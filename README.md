@@ -1,6 +1,6 @@
 # E7 Lab Hydrator
 
-A Windows desktop app that builds a complete **Microsoft 365 E7 learning lab** in your own lab tenant and Azure subscription, and removes it again when you're done.
+A desktop app for Windows and macOS that builds a complete **Microsoft 365 E7 learning lab** in your own lab tenant and Azure subscription, and removes it again when you're done.
 
 E7 brings together identity, endpoint, security operations and AI governance. To learn it hands-on you need a tenant where all of those are switched on, connected to each other, and populated with users, a managed device and live security data. Done by hand, that is a day of work spread over half a dozen admin portals. The app does it in about 30–40 minutes, in a fixed and repeatable way, and shows you where it stands at every moment.
 
@@ -41,7 +41,7 @@ Everything the lab creates carries the lab id (for example `bdc805`) in its name
 | **Lab group** `LAB-E7-<id>` | Security group holding the personas and the VM | One scope for policies, Intune enrollment and EDR onboarding |
 | **8 personas** `lab-*` | Cloud-only users, each licensed for E7 | Each E7 scenario is done as the right role, not as Global Admin |
 | **PIM roles** | Time-bound directory role assignments | Least privilege, and they expire on their own |
-| **Temporary Access Pass** | Policy enabled for the lab group | Personas sign in with a one-time pass; no passwords to manage |
+| **Temporary Access Pass** | Policy enabled for the lab group | Personas sign in with a Temporary Access Pass (valid 8 hours); no passwords to manage |
 | **Intune auto-enrollment** | MDM user scope set to the lab group | Devices joined by lab users enroll in Intune automatically |
 
 | Persona | Role | Used for |
@@ -70,20 +70,22 @@ Everything above is created in **the tenant and Azure subscription you pick on C
 
 | Where | What the lab configures |
 | --- | --- |
-| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy (copied from the tenant's "Auto from connector" policy) targets the lab group; a platform script installs the Global Secure Access client |
+| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy ("Auto from connector", created by the app) targets the lab group; a platform script installs the Global Secure Access client |
 | **Defender for Endpoint** | The VM onboards through that policy and reports in |
-| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on, so the VM's traffic (including AI apps) flows through Entra Internet Access |
+| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on. The client install is held while the lab desktop is multi-session, which the client does not support |
+| **Microsoft Foundry** | A Foundry resource and project in the lab resource group, a small pay-per-token model (gpt-5.4-mini), Foundry User for the lab group and you, and a sample agent with its own Entra agent identity. Agents appear in Agent 365 once a Global Administrator activates Agent 365 |
+| **Defender for AI agents** | An Intune policy turns on Defender's runtime protection for AI agents on the lab devices (prompt and network inspection in audit mode, prompt evidence), and the app checks that Defender discovers local agents such as OpenClaw |
 | **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (primary in a new tenant; secondary if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go billed to the lab subscription |
 
 ---
 
 ## How the app builds it
 
-![The 20 hydrate steps](docs/img/steps.png)
+![The hydrate steps (earlier version, 20 steps)](docs/img/steps.png)
 
-**Hydrate** runs 20 steps in five stages. Each step does the same three things:
+**Hydrate** runs 30 steps in eight stages: preflight, identity, Azure, endpoint, security operations, Global Secure Access, AI agents and Microsoft Foundry. Each step does the same three things:
 
-1. **Inspect.** It reads the tenant first. Anything already in place, from an earlier run or set up by hand, is reused and not touched. This is why the app works the same in a brand-new tenant and in one that already has configuration.
+1. **Inspect.** It reads the tenant first. Anything already in place, from an earlier run or set up by hand, is reused. Tenant-wide settings the lab needs (for example Temporary Access Pass for the lab group) are changed, recorded and restored on dehydrate; an object with a lab name that the lab did not create stops the step instead of being taken over. This is why the app works the same in a brand-new tenant and in one that already has configuration.
 2. **Apply.** It makes only the change that is missing and records it in a local journal, with how to undo it.
 3. **Verify.** It checks the change really took effect before moving on.
 
@@ -126,14 +128,14 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 | --- | --- |
 | **Connect** | Add the lab tenant, run the one-time tenant setup, sign in and pick the Azure subscription |
 | **Lab options** | Region, VM size, which personas, which license, daily shutdown time, monthly budget |
-| **Hydrate** | The app reads the tenant, shows the plan and the cost, then builds it |
-| **Use the lab** | *Lab overview* shows whether the desktop is ready, gives one-time access passes for the personas, starts and stops the VM, and opens the Windows App. Sign in there with your admin account or a persona |
+| **Hydrate** | The app reads the tenant, shows the plan, asks you to confirm the monthly cost of anything billable, then builds it |
+| **Use the lab** | *Lab overview* shows whether the desktop is ready, gives Temporary Access Passes (valid 8 hours) for the personas, starts and stops the VM, and opens the Windows App. Sign in there with your admin account or a persona |
 | **Save cost** | Deletes the billable Azure resources and returns the licenses. Identities, policies and portal settings stay, so the next Hydrate only rebuilds what was removed |
-| **Dehydrate** | Undoes everything the journal recorded, newest first. A setting you changed by hand after the lab set it is left alone and listed |
+| **Dehydrate** | Undoes everything the journal recorded, newest first. Settings the lab changed are restored; what you changed by hand after the lab set it is kept and listed |
 
 ## Verified so far
 
-As of 0.3.15 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
+As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
 
 | Step | Status |
 | --- | --- |
@@ -146,8 +148,10 @@ As of 0.3.15 (December 2026) the app has run end to end in **one** tenant, which
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Built; runs once the tenant setup grants the Intune scripts permission |
-| Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
+| Global Secure Access client on the VM | Held: the lab desktop is multi-session, which the client does not support |
+| Defender for AI agents (Intune policy) | Created by the app live |
+| Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
+| Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
 
 Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
 
@@ -158,7 +162,7 @@ Anything Microsoft only allows in a portal is listed, with exact clicks and how 
 - **Only lab objects.** Everything is created under lab names and recorded; nothing else in the tenant is changed or deleted.
 - **Drift check.** A setting is restored only if it still holds the value the lab applied.
 - **No purchases.** The app never buys licenses. Pay-as-you-go is turned on only after it shows the cost and you agree in the app.
-- **No passwords.** Personas use one-time Temporary Access Passes, shown once and never stored.
+- **No passwords.** Personas use Temporary Access Passes, valid 8 hours, shown once and never stored by the app. A pass copied to the clipboard can stay in Windows clipboard history.
 
 ---
 
@@ -176,7 +180,7 @@ The engine also runs without the window: `e7-lab-hydrator cli plan|hydrate|statu
 
 On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page / with `cli sign-in --browser-profile <name>`).
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md). Next recipes: Global Secure Access, Purview, Foundry and Agent 365.
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md). Next recipes: Purview Data Security Posture Management and Agent 365 activation checks. [authentication](docs/authentication.md) describes the first version and is kept for history.
 
 ## Author
 

@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For each one, this guide gives the exact clicks, what you should see when it's done, and how the app checks it. In the app these steps show as **Your turn**, with the same instructions and an **Open portal** button.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For each one, this guide gives the exact clicks, what you should see when it's done, and how the app checks it. In the app these steps show as **Your turn**, with the clicks and a link to the right portal page.
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
@@ -13,7 +13,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 3. Name it `E7 Lab <id> EDR onboarding`.
 4. Set **Microsoft Defender for Endpoint client configuration package type** to **Auto from connector**.
 5. Assign it to `LAB-E7-<id>` and choose **Create**.
-6. In the app, choose **Verify**.
+6. In the app, choose **Check now**.
 
 **Done when:** the policy is assigned to the lab group. Within about 30 minutes the VM shows in Defender > **Assets** > **Devices**, and the `Sense` service runs on it. To speed this up, run **Sync** on the VM: Settings > Accounts > Access work or school > Info.
 
@@ -25,7 +25,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 2. Pick `law-e7lab-<id>`.
 3. Choose **Connect and set as primary** only if the tenant has no primary workspace yet.
 
-**Done when:** the workspace shows **Connected**. The Defender XDR connector appears on the workspace a few minutes later, and that is what **Verify** checks.
+**Done when:** the workspace shows **Connected**. The Defender XDR connector appears on the workspace a few minutes later, and that is what **Check now** checks.
 
 ## Defender unified RBAC
 
@@ -45,7 +45,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 ## Global Secure Access
 
-The app activates Global Secure Access, enables the Microsoft and Internet traffic profiles, and installs the client on the VM through an Intune script. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
+The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine, so it is not installed on the lab's multi-session desktop; install it on a single-session Windows device (an Azure VM or a single-session desktop) from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
 
 1. **Global Secure Access** > **Get started** > **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.

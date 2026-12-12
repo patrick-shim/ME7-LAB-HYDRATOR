@@ -4,7 +4,7 @@ E7 Lab Hydrator works against **your** lab tenant and **your** Azure subscriptio
 
 ## 1. Add the lab
 
-Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-lab.onmicrosoft.com`), and choose **Add lab**. The app gives the lab a short random ID (for example `k3x9qa`) used in every name it creates.
+Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-lab.onmicrosoft.com`), and choose **Add lab**. The app gives the lab a short random ID (for example `l4bfe4`) used in every name it creates.
 
 ## 2. Tenant setup (one time per tenant)
 
@@ -39,7 +39,7 @@ The plan is read from the tenant without changing anything. **Hydrate lab** runs
 | --- | --- |
 | Automatic | The app makes the change and verifies it. |
 | Waits | The app makes the change and waits for Azure or Intune (the VM deploy can take 20 to 40 minutes). |
-| Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **I've done it, verify**. |
+| Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **Check now**, or **I've done it** for steps only you can confirm. |
 
 You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that the journal did not create blocks the step instead of being taken over.
 
@@ -58,7 +58,18 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Global Secure Access | Automatic | Nothing. Activates Global Secure Access in the tenant (one-way; Microsoft has no deactivation). |
 | Enable the traffic profiles | Automatic | Nothing. Turns on the Microsoft and Internet traffic forwarding profiles; dehydrate restores their previous state. |
-| Install the client on the VM | Automatic | Nothing. An Intune platform script assigned to the lab group installs the client at the VM's next check-in. Needs the Intune scripts permission: run **Set up this tenant again** once if the step asks for it. |
+| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine, so the step is held on the lab's multi-session desktop. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
+
+### AI agents and Microsoft Foundry steps
+
+| Step | Mode | What you do |
+| --- | --- | --- |
+| Turn on Defender protection for AI agents | Automatic | Nothing. Intune policy `E7 Lab <id> AI agent protection` for the lab group: prompt and network protection in audit mode, prompt evidence on. |
+| Check that Defender sees the AI agents on the lab VM | Waits on Microsoft | Run an agent such as OpenClaw on the VM. Defender discovery can take hours. |
+| Create the Foundry resource and project | Automatic | Nothing. `aif-e7lab-<id>` and project `lab-<id>` in the lab resource group; a new resource can take 10 to 15 minutes. No standing charge. |
+| Deploy a small model | Automatic | Nothing. gpt-5.4-mini, Global Standard, billed per token only. |
+| Give the lab access | Automatic | Nothing. Foundry User on the project for the lab group and you. |
+| Create a sample agent | Automatic | Nothing. `e7lab-<id>-helpdesk`; Foundry gives it an Entra agent identity. Dehydrate deletes the agent and its identity. |
 
 For anything that stays manual, see the [follow-up guide](follow-up-guide.md).
 
@@ -66,7 +77,7 @@ Everything is created in the tenant and Azure subscription you chose on **Connec
 
 ### Verified so far
 
-As of 0.3.15 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
+As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
 
 | Step | Status |
 | --- | --- |
@@ -79,8 +90,10 @@ As of 0.3.15 (December 2026) the app has run end to end in **one** tenant, which
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Built; runs once the tenant setup grants the Intune scripts permission |
-| Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
+| Global Secure Access client on the VM | Held: the lab desktop is multi-session, which the client does not support |
+| Defender for AI agents (Intune policy) | Created by the app live |
+| Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
+| Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
 
 Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
 
