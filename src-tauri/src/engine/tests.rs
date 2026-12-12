@@ -639,3 +639,29 @@ fn engine_strings_name_real_buttons() {
         assert!(!src.contains("Workloads settings"), "the portal label is Workload settings");
     }
 }
+
+#[tokio::test]
+async fn gsa_client_is_blocked_on_a_multi_session_desktop() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "gsa-profiles", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "intune-enrollment", StepState::Done, "").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient)];
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let planned = plan(&with_vm, &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Blocked { reason } if reason.contains("multi-session")), "{:?}", planned[0].inspection);
+}
+
+#[tokio::test]
+async fn gsa_activation_reports_its_real_states() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "onboardingInProgress"}))
+        .expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "onboardingErrorOccurred", "onboardingErrorMessage": "License missing"}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaTenant)];
+    let first = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&first[0].inspection, Inspection::Needed { changes } if changes[0].contains("Wait")));
+    let second = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&second[0].inspection, Inspection::Blocked { reason } if reason.contains("License missing")));
+}

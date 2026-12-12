@@ -15,6 +15,9 @@ fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
+/// The Global Secure Access client supports one interactive session per machine.
+pub const MULTI_SESSION_REASON: &str = "The lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Use a single-session desktop for the client; see the follow-up guide.";
+
 // ------------------------------------------------------------ tenant
 
 pub struct GsaTenant;
@@ -36,14 +39,21 @@ impl Step for GsaTenant {
         let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
         Ok(match s(&status, "onboardingStatus").as_str() {
             "onboarded" => Inspection::Done { evidence: "Global Secure Access is active in the tenant.".into() },
-            "onboarding" => Inspection::Needed { changes: vec!["Wait for Global Secure Access activation to finish".into()] },
+            "onboardingInProgress" | "offboardingInProgress" => Inspection::Needed { changes: vec!["Wait for Global Secure Access activation to finish (a few minutes)".into()] },
+            "onboardingErrorOccurred" | "offboardingErrorOccurred" => Inspection::Blocked {
+                reason: format!("Global Secure Access activation failed: {}. Check Entra admin center > Global Secure Access > Get started.", s(&status, "onboardingErrorMessage")),
+            },
             other => Inspection::Needed { changes: vec![format!("Activate Global Secure Access (now: {})", if other.is_empty() { "not activated" } else { other })] },
         })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/networkAccess/microsoft.graph.networkaccess.onboard"), None).await {
+        let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
+        let requested = matches!(s(&status, "onboardingStatus").as_str(), "onboarded" | "onboardingInProgress");
+        match if requested { Ok(Value::Null) } else { ctx.api.call(Method::Post, &format!("{GRAPH}/beta/networkAccess/microsoft.graph.networkaccess.onboard"), None).await } {
             Ok(_) => {}
+            // Already activated.
+            Err(ApiError::Failed(m)) if m.contains("409") => {}
             Err(ApiError::Permission(_)) => {
                 return Err(format!(
                     "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Get started > Activate (needs Global Secure Access Administrator or Security Administrator), then choose Check now."
@@ -156,6 +166,9 @@ impl Step for GsaClient {
         if !ctx.lab.options.include_vm {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
+        if super::steps::DESKTOP_IS_MULTI_SESSION {
+            return Ok(Inspection::Blocked { reason: MULTI_SESSION_REASON.into() });
+        }
         let name = script_name(&ctx.lab.lab_id);
         let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {
             Ok(list) => list,
@@ -180,8 +193,7 @@ impl Step for GsaClient {
         let states = ctx
             .api
             .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}/deviceRunStates?$expand=managedDevice($select=deviceName)", s(script, "id")))
-            .await
-            .unwrap_or_default();
+            .await?;
         let vm = ctx.output("vmName")?.unwrap_or_default();
         let state = states
             .iter()
@@ -192,7 +204,7 @@ impl Step for GsaClient {
             Some("fail") | Some("scriptError") => Inspection::Blocked {
                 reason: format!("The client install script failed on {vm}. Check Intune > Devices > Scripts > {name} > Device status."),
             },
-            _ => Inspection::Done { evidence: format!("Script '{name}' is assigned to {}; {vm} runs it at its next Intune check-in (up to an hour).", ctx.lab.group_name()) },
+            _ => Inspection::Needed { changes: vec![format!("Wait for {vm} to run '{name}' at its next Intune check-in (up to an hour)")] },
         })
     }
 

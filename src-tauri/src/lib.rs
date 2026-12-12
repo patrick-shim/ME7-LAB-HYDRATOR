@@ -125,6 +125,14 @@ fn running_operation(state: &AppState) -> Option<Operation> {
     state.busy.lock().ok().and_then(|slot| slot.clone())
 }
 
+/// Refuses actions that would pull the session or the lab out from under a running operation.
+fn ensure_idle(state: &AppState) -> Result<(), String> {
+    match running_operation(state) {
+        Some(running) => Err(format!("{} is still running. Wait for it to finish, then try again.", running.label)),
+        None => Ok(()),
+    }
+}
+
 /// Claims the single lab-operation slot and tells every page what runs.
 fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: &str, label: String) -> Result<BusyGuard<'a>, String> {
     let mut slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
@@ -216,6 +224,7 @@ fn set_client_id(lab_id: String, client_id: String, state: State<'_, AppState>) 
 
 #[tauri::command]
 async fn sign_in(lab_id: String, state: State<'_, AppState>) -> Result<SessionInfo, String> {
+    ensure_idle(&state)?;
     let mut profile = state.profiles.get(&lab_id)?;
     if profile.client_id.is_empty() {
         return Err("Set up this tenant first.".into());
@@ -267,6 +276,7 @@ async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 async fn sign_out(state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
     cancel_sign_in(state).await
 }
 
@@ -434,6 +444,7 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
 
 #[tauri::command]
 fn save_options(lab_id: String, options: LabOptions, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    ensure_idle(&state)?;
     validate_options(&options)?;
     let mut profile = state.profiles.get(&lab_id)?;
     profile.options = Some(options);
@@ -650,6 +661,7 @@ async fn issue_access_pass(lab_id: String, alias: String, state: State<'_, AppSt
 
 #[tauri::command]
 async fn vm_power(lab_id: String, action: String, state: State<'_, AppState>) -> Result<String, String> {
+    ensure_idle(&state)?;
     let lab = lab_context(&state, &lab_id).await?;
     let verb = match action.as_str() {
         "start" => "start",

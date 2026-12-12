@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -62,6 +62,25 @@ describe("run status", () => {
     expect(runStatus(plan, { "session-host": "failed" }, null).kind).toBe("failed");
     expect(runStatus(plan, { c: "waiting_for_user" }, null).kind).toBe("turn");
     expect(runStatus(plan, { "session-host": "failed" }, op).kind).not.toBe("failed");
+  });
+
+  it("says what blocks the run instead of offering to continue", () => {
+    const blocked = [step("a", "s", "done"), step("b", "s", "blocked"), step("c", "s", "needed")];
+    expect(runStatus(blocked, {}, null)).toMatchObject({ kind: "ready" });
+    expect(runStatus(blocked, { c: "done" }, null)).toMatchObject({ kind: "blocked" });
+    expect(runStatus(blocked, { c: "done" }, null).step?.info.id).toBe("b");
+  });
+
+  it("shows a cleanup, a portal sign-in or a read error rather than a hydrate step", () => {
+    expect(runStatus(plan, {}, { ...op, kind: "dehydrate" }).kind).toBe("cleanup");
+    expect(runStatus(plan, {}, { ...op, kind: "portal" }).kind).toBe("portal");
+    expect(runStatus(null, {}, null, "Sign in again.").kind).toBe("error");
+  });
+
+  it("lists the recurring cost still to be started", () => {
+    const costly = [step("a", "s", "done"), step("b", "s", "needed"), step("c", "s", "needed")];
+    costly[0].info.estMonthlyUsd = 50; costly[1].info.estMonthlyUsd = 70; costly[2].info.estMonthlyUsd = 0;
+    expect(remainingCost(costly)).toMatchObject({ total: 70, steps: [{ usd: 70 }] });
   });
 
   it("is done when every step is in place", () => {

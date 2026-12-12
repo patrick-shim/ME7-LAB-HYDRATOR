@@ -107,7 +107,7 @@ export function typicalMinutes(stepId: string): [number, number] {
 }
 
 /** The one thing the Hydrate page tells the user, and the one button it offers. */
-export type RunKind = "reading" | "ready" | "running" | "microsoft" | "turn" | "failed" | "done";
+export type RunKind = "reading" | "error" | "ready" | "blocked" | "running" | "microsoft" | "portal" | "cleanup" | "turn" | "failed" | "done";
 
 export interface RunStatus {
   kind: RunKind;
@@ -119,8 +119,11 @@ export interface RunStatus {
   remaining: [number, number];
 }
 
-export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepState>, operation: Operation | null): RunStatus {
-  if (!plan) return { kind: operation ? "running" : "reading", step: null, done: 0, total: 0, remaining: [0, 0] };
+export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepState>, operation: Operation | null, planError: string | null = null): RunStatus {
+  const empty = { step: null, done: 0, total: 0, remaining: [0, 0] as [number, number] };
+  // Dehydrate and Save cost are not about a hydrate step.
+  if (operation && (operation.kind === "dehydrate" || operation.kind === "remove-billable")) return { ...empty, kind: "cleanup" };
+  if (!plan) return { ...empty, kind: operation ? "running" : planError ? "error" : "reading" };
   const statuses = plan.map(step => ({ step, status: stepStatus(step, live) }));
   const done = statuses.filter(item => item.status === "done").length;
   const left = statuses.filter(item => item.status !== "done");
@@ -130,6 +133,10 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   }, [0, 0]);
   const base = { done, total: plan.length, remaining };
   const find = (status: StepStatus) => statuses.find(item => item.status === status)?.step ?? null;
+  if (operation && operation.kind === "portal") {
+    // "Do it for me" first waits for the user to sign in to the app's Defender window.
+    return { ...base, kind: "portal", step: find("running") ?? find("waiting") ?? left[0]?.step ?? null };
+  }
   if (operation) {
     // The first step that is not done is the one being worked on.
     const step = find("running") ?? left[0]?.step ?? null;
@@ -138,7 +145,20 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   if (find("failed")) return { ...base, kind: "failed", step: find("failed") };
   if (find("waiting")) return { ...base, kind: "turn", step: find("waiting") };
   if (left.length === 0) return { ...base, kind: "done", step: null };
-  return { ...base, kind: "ready", step: left[0].step };
+  const todo = statuses.find(item => item.status === "todo");
+  // Only blocked steps left: say what blocks them instead of offering to continue.
+  if (!todo) {
+    return { ...base, kind: "blocked", step: find("blocked") };
+  }
+  return { ...base, kind: "ready", step: todo.step };
+}
+
+/** Recurring monthly cost of the steps a hydrate run would still build. */
+export function remainingCost(plan: PlannedStep[], live: Record<string, StepState> = {}): { steps: { title: string; usd: number }[]; total: number } {
+  const steps = plan
+    .filter(step => !["done", "blocked"].includes(stepStatus(step, live)) && step.info.estMonthlyUsd > 0)
+    .map(step => ({ title: step.info.title, usd: step.info.estMonthlyUsd }));
+  return { steps, total: steps.reduce((sum, step) => sum + step.usd, 0) };
 }
 
 export function minutesText([low, high]: [number, number]): string {

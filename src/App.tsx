@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { useEvent } from "./events";
 import { HydratePage } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
@@ -59,8 +60,14 @@ export default function App() {
   const [titles, setTitles] = useState<Record<string, string>>({});
   useEffect(() => { if (desktop) invoke<{ id: string; title: string }[]>("step_catalog").then(list => setTitles(Object.fromEntries(list.map(item => [item.id, item.title])))).catch(() => {}); }, []);
   const addLog = useCallback((level: LogLine["level"], text: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text }]), []);
+  // What each step ended as during the current operation, so its outcome can be told on any page.
+  const outcomes = useRef<Record<string, StepUpdate>>({});
+  const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
+  const [ended, setEnded] = useState<{ tone: "turn" | "error" | "done"; text: string; labId: string } | null>(null);
   useEvent<StepUpdate>("lab-progress", useCallback(update => {
     const title = titles[update.stepId] ?? update.stepId;
+    outcomes.current[update.stepId] = update;
+    if (update.state === "running") setCurrentStep(previous => previous?.id === update.stepId ? previous : { id: update.stepId, since: Date.now() });
     if (update.state === "running") setStepStarted(previous => previous[update.stepId] && Date.now() - previous[update.stepId] < 3600_000 ? previous : { ...previous, [update.stepId]: Date.now() });
     const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" ? "turn" : "info";
     addLog(level, `${title}: ${update.message}`);
@@ -68,10 +75,27 @@ export default function App() {
   useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
   const lastOperation = useRef<Operation | null>(null);
   useEffect(() => {
-    if (operation && !lastOperation.current) { addLog("info", `${operation.label} started.`); setStepStarted({}); }
-    if (!operation && lastOperation.current) addLog("info", `${lastOperation.current.label} ended.`);
+    if (operation && !lastOperation.current) { addLog("info", `${operation.label} started.`); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setEnded(null); }
+    if (!operation && lastOperation.current) {
+      const was = lastOperation.current;
+      addLog("info", `${was.label} ended.`);
+      const list = Object.values(outcomes.current);
+      const failed = list.find(item => item.state === "failed");
+      const waiting = list.find(item => item.state === "waiting_for_user");
+      const name = (item: StepUpdate) => titles[item.stepId] ?? item.stepId;
+      const next = failed ? { tone: "error" as const, text: `${was.label} stopped at ${name(failed)}: ${failed.message}` }
+        : waiting ? { tone: "turn" as const, text: `${was.label} needs you: ${name(waiting)}` }
+        : { tone: "done" as const, text: `${was.label} finished.` };
+      setEnded({ ...next, labId: was.labId });
+      setCurrentStep(null);
+      if (desktop) (async () => {
+        let granted = await isPermissionGranted();
+        if (!granted) granted = (await requestPermission()) === "granted";
+        if (granted) sendNotification({ title: `E7 Lab Hydrator · ${next.tone === "error" ? "Stopped" : next.tone === "turn" ? "Your turn" : "Finished"}`, body: next.text });
+      })().catch(() => {});
+    }
     lastOperation.current = operation;
-  }, [operation, addLog]);
+  }, [operation, addLog, titles]);
 
   const refreshLabs = useCallback(async () => {
     const list = await invoke<LabProfile[]>("list_labs");
@@ -120,11 +144,16 @@ export default function App() {
     <div className="workspace">
       <header className="topbar"><div className="breadcrumb">{lab ? labLabel(lab) : "Labs"}<Icon name="chevron" size={11} /><strong>{current.name}</strong></div>
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : "Not signed in"}</span>
-          {signedIn && <button className="button small ghost" onClick={signOut}><Icon name="logout" size={13} />Sign out</button>}</div>
+          {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? `${operation.label} is running` : undefined}><Icon name="logout" size={13} />Sign out</button>}</div>
       </header>
       <main>
         {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>Desktop runtime required.</strong> This browser preview cannot reach a tenant. Start the app with <code>npm run desktop</code>.</div></div>}
-        {operation && page !== "hydrate" && <OperationBanner operation={operation} />}
+        {operation && page !== "hydrate" && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
+        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "turn" ? "" : "success"}`} role="status">
+          <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : "info"} size={17} />
+          <div>{ended.text}{page !== "hydrate" && ended.tone !== "done" && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go("hydrate"); }}>Open Hydrate</button></>}</div>
+          <button className="dismiss" onClick={() => setEnded(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button>
+        </div>}
         {error && <div className="notice error" role="alert"><Icon name="info" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
 
         {page === "labs" && <LabsPage labs={labs} selected={labId} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
@@ -382,14 +411,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
 // ------------------------------------------------------------------ operation
 
 /** Shown on every page while a long lab operation runs, with its elapsed time. */
-function OperationBanner({ operation }: { operation: Operation }) {
+function OperationBanner({ operation, step, titles }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string> }) {
   const [now, setNow] = useState(() => Date.now());
-  const [titles, setTitles] = useState<Record<string, string>>({});
-  const [step, setStep] = useState<{ id: string; since: number } | null>(null);
-  useEffect(() => { invoke<{ id: string; title: string }[]>("step_catalog").then(list => setTitles(Object.fromEntries(list.map(item => [item.id, item.title])))).catch(() => {}); }, []);
-  useEvent<StepUpdate>("lab-progress", useCallback(update => {
-    if (update.state === "running") setStep(previous => previous?.id === update.stepId ? previous : { id: update.stepId, since: Date.now() });
-  }, []));
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
   const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;

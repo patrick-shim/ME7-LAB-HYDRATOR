@@ -1035,6 +1035,9 @@ fn role_label(role: &str) -> &'static str {
 
 // ---------------------------------------------------------------- endpoint
 
+/// The session host template builds a pooled Windows 11 Enterprise multi-session desktop.
+pub const DESKTOP_IS_MULTI_SESSION: bool = true;
+
 pub const AVD_TEMPLATE: &str = include_str!("../../templates/avd-session-host.json");
 const AVD_AGENT_SCRIPT: &str = include_str!("../../templates/install-avd-agent.ps1");
 
