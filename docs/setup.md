@@ -52,6 +52,16 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workloads settings > activate at least one workload. |
 | Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go and, when asked where to bill, pick the lab subscription and `rg-e7lab-<id>`; check RBAC; pick agents. Billed per agent outcome; budgets only notify. |
 
+### Global Secure Access steps
+
+| Step | Mode | What you do |
+| --- | --- | --- |
+| Turn on Global Secure Access | Automatic | Nothing. Activates Global Secure Access in the tenant (one-way; Microsoft has no deactivation). |
+| Enable the traffic profiles | Automatic | Nothing. Turns on the Microsoft and Internet traffic forwarding profiles; dehydrate restores their previous state. |
+| Install the client on the VM | Automatic | Nothing. An Intune platform script assigned to the lab group installs the client at the VM's next check-in. Needs the Intune scripts permission: run **Set up this tenant again** once if the step asks for it. |
+
+For anything that stays manual, see the [follow-up guide](follow-up-guide.md).
+
 Everything is created in the tenant and Azure subscription you chose on **Connect**: the Log Analytics workspace, Microsoft Sentinel, the Defender portal connection and Perception's pay-as-you-go billing. Nothing is taken from another tenant or subscription. If the tenant already has Sentinel or Perception set up elsewhere (for example in another subscription), the app detects it and leaves it as it is.
 
 ### Verified so far

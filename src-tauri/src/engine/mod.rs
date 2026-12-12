@@ -25,6 +25,7 @@ pub mod activity {
     }
 }
 pub mod journal;
+pub mod gsa;
 pub mod secops;
 pub mod steps;
 

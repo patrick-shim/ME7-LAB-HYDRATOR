@@ -1,0 +1,263 @@
+//! Global Secure Access recipe: tenant activation, the Microsoft and Internet
+//! traffic forwarding profiles, and the Global Secure Access client on the lab
+//! VM, installed by an Intune platform script assigned to the lab group.
+
+use super::journal::Change;
+use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
+use crate::api::{ApiError, Method, GRAPH};
+use async_trait::async_trait;
+use base64::Engine;
+use serde_json::{json, Value};
+
+const GSA_PORTAL: &str = "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView";
+
+fn s(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+// ------------------------------------------------------------ tenant
+
+pub struct GsaTenant;
+
+#[async_trait]
+impl Step for GsaTenant {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "gsa-tenant", stage: "Global Secure Access", title: "Turn on Global Secure Access",
+            why: "Global Secure Access (Entra Internet Access and Private Access) routes the lab's traffic through Microsoft's edge, so you can see and control which sites and AI services users and agents reach.",
+            mode: StepMode::Auto, reversibility: Reversibility::Irreversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-get-started-with-global-secure-access",
+            portal_url: Some(GSA_PORTAL),
+            depends_on: &["operator-roles"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
+        Ok(match s(&status, "onboardingStatus").as_str() {
+            "onboarded" => Inspection::Done { evidence: "Global Secure Access is active in the tenant.".into() },
+            "onboarding" => Inspection::Needed { changes: vec!["Wait for Global Secure Access activation to finish".into()] },
+            other => Inspection::Needed { changes: vec![format!("Activate Global Secure Access (now: {})", if other.is_empty() { "not activated" } else { other })] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/networkAccess/microsoft.graph.networkaccess.onboard"), None).await {
+            Ok(_) => {}
+            Err(ApiError::Permission(_)) => {
+                return Err(format!(
+                    "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Get started > Activate (needs Global Secure Access Administrator or Security Administrator), then choose Verify."
+                ))
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        // Activation is tenant-wide and stays; Microsoft offers no deactivation.
+        ctx.record(Change::Manual {
+            label: "Global Secure Access activated in the tenant".into(),
+            undo_hint: "Activation cannot be undone. Turn off the traffic forwarding profiles if you no longer want traffic routed.".into(),
+            portal_url: GSA_PORTAL.into(),
+        })?;
+        Ok("Global Secure Access activation started.".into())
+    }
+}
+
+// ------------------------------------------------------------ profiles
+
+pub struct GsaProfiles;
+
+/// The forwarding profiles a lab needs on: Microsoft traffic and Internet traffic.
+pub const LAB_PROFILES: &[&str] = &["m365", "internet"];
+
+#[async_trait]
+impl Step for GsaProfiles {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "gsa-profiles", stage: "Global Secure Access", title: "Enable the Microsoft and Internet traffic profiles",
+            why: "Traffic forwarding profiles decide which traffic the client sends through Global Secure Access. Microsoft traffic gives tenant restrictions and sign-in logs; Internet traffic lets web content filtering and AI app discovery see the rest.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/concept-traffic-forwarding",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/ForwardingProfile.ReactView"),
+            depends_on: &["gsa-tenant"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
+        let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| s(p, "name")).collect();
+        Ok(if off.is_empty() {
+            Inspection::Done { evidence: "Microsoft and Internet traffic forwarding profiles are enabled.".into() }
+        } else {
+            Inspection::Needed { changes: off.into_iter().map(|n| format!("Enable {n}")).collect() }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
+        let mut enabled = vec![];
+        for profile in disabled_lab_profiles(&profiles) {
+            let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", s(profile, "id"));
+            let applied = json!({ "state": "enabled" });
+            ctx.api.call(Method::Patch, &url, Some(applied.clone())).await?;
+            ctx.record(Change::Patched {
+                label: s(profile, "name"),
+                url,
+                restore_method: "PATCH".into(),
+                prior: json!({ "state": s(profile, "state") }),
+                applied,
+                compare_keys: vec!["state".into()],
+            })?;
+            enabled.push(s(profile, "name"));
+        }
+        Ok(format!("Enabled {}.", enabled.join(" and ")))
+    }
+}
+
+pub fn disabled_lab_profiles(profiles: &[Value]) -> Vec<&Value> {
+    profiles
+        .iter()
+        .filter(|p| LAB_PROFILES.contains(&s(p, "trafficForwardingType").as_str()) && !s(p, "state").eq_ignore_ascii_case("enabled"))
+        .collect()
+}
+
+// ------------------------------------------------------------ client
+
+pub struct GsaClient;
+
+/// Installs the Global Secure Access client when it is missing. Runs as SYSTEM
+/// through the Intune Management Extension.
+pub const CLIENT_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+if (Get-Service -Name GlobalSecureAccessEngineService -ErrorAction SilentlyContinue) { 'Global Secure Access client already installed'; exit 0 }
+$dst = Join-Path $env:TEMP 'GlobalSecureAccessClient.exe'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Invoke-WebRequest -Uri 'https://aka.ms/GlobalSecureAccess-windows' -OutFile $dst -UseBasicParsing
+$p = Start-Process -FilePath $dst -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
+if ($p.ExitCode -notin 0, 3010) { throw "Installer exit code $($p.ExitCode)" }
+'Global Secure Access client installed'
+"#;
+
+pub fn script_name(lab_id: &str) -> String {
+    format!("E7 Lab {lab_id} Global Secure Access client")
+}
+
+#[async_trait]
+impl Step for GsaClient {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "gsa-client", stage: "Global Secure Access", title: "Install the Global Secure Access client on the VM",
+            why: "The client on the device sends its traffic through the forwarding profiles. Intune installs it with a platform script assigned to the lab group, the same way you would roll it out to real devices.",
+            mode: StepMode::Auto, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-install-windows-client",
+            portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesMenu/~/powershell"),
+            depends_on: &["gsa-profiles", "intune-enrollment"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+        }
+        let name = script_name(&ctx.lab.lab_id);
+        let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {
+            Ok(list) => list,
+            Err(ApiError::Permission(_)) => {
+                return Ok(Inspection::Blocked {
+                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
+                })
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let Some(script) = scripts.iter().find(|x| s(x, "displayName") == name) else {
+            return Ok(Inspection::Needed { changes: vec![format!("Intune platform script '{name}' that installs the client, assigned to {}", ctx.lab.group_name())] });
+        };
+        let group_id = ctx.output("groupId")?.unwrap_or_default();
+        let assigned = script
+            .get("assignments")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id.as_str())));
+        if !assigned {
+            return Ok(Inspection::Needed { changes: vec![format!("Assign '{name}' to {}", ctx.lab.group_name())] });
+        }
+        let states = ctx
+            .api
+            .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}/deviceRunStates?$expand=managedDevice($select=deviceName)", s(script, "id")))
+            .await
+            .unwrap_or_default();
+        let vm = ctx.output("vmName")?.unwrap_or_default();
+        let state = states
+            .iter()
+            .find(|r| r.pointer("/managedDevice/deviceName").and_then(Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case(&vm)))
+            .map(|r| s(r, "runState"));
+        Ok(match state.as_deref() {
+            Some("success") => Inspection::Done { evidence: format!("Intune installed the client on {vm} (script run succeeded).") },
+            Some("fail") | Some("scriptError") => Inspection::Blocked {
+                reason: format!("The client install script failed on {vm}. Check Intune > Devices > Scripts > {name} > Device status."),
+            },
+            _ => Inspection::Done { evidence: format!("Script '{name}' is assigned to {}; {vm} runs it at its next Intune check-in (up to an hour).", ctx.lab.group_name()) },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let name = script_name(&ctx.lab.lab_id);
+        let scripts = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await?;
+        let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
+            Some(existing) => s(existing, "id"),
+            None => {
+                let created = ctx
+                    .api
+                    .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts"), Some(json!({
+                        "@odata.type": "#microsoft.graph.deviceManagementScript",
+                        "displayName": name,
+                        "description": format!("Installs the Global Secure Access client on {} devices. Managed by E7 Lab Hydrator.", ctx.lab.group_name()),
+                        "scriptContent": base64::engine::general_purpose::STANDARD.encode(CLIENT_SCRIPT),
+                        "runAsAccount": "system",
+                        "enforceSignatureCheck": false,
+                        "fileName": "install-gsa-client.ps1",
+                        "runAs32Bit": false
+                    })))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let id = s(&created, "id");
+                ctx.record(Change::Created {
+                    label: format!("Intune script {name}"),
+                    delete_url: format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{id}"),
+                    purge_url: None,
+                })?;
+                id
+            }
+        };
+        ctx.api
+            .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{id}/assign"), Some(json!({
+                "deviceManagementScriptAssignments": [{
+                    "@odata.type": "#microsoft.graph.deviceManagementScriptAssignment",
+                    "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id }
+                }]
+            })))
+            .await?;
+        Ok(format!("Intune will install the Global Secure Access client on {} devices.", ctx.lab.group_name()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_disabled_lab_profiles_are_switched_on() {
+        let profiles = vec![
+            json!({"id": "1", "name": "Microsoft 365", "state": "enabled", "trafficForwardingType": "m365"}),
+            json!({"id": "2", "name": "Internet", "state": "disabled", "trafficForwardingType": "internet"}),
+            json!({"id": "3", "name": "Private", "state": "disabled", "trafficForwardingType": "private"}),
+        ];
+        let off = disabled_lab_profiles(&profiles);
+        assert_eq!(off.len(), 1);
+        assert_eq!(s(off[0], "id"), "2");
+    }
+
+    #[test]
+    fn the_client_script_is_idempotent_and_quiet() {
+        assert!(CLIENT_SCRIPT.contains("GlobalSecureAccessEngineService"));
+        assert!(CLIENT_SCRIPT.contains("/quiet"));
+        assert_eq!(script_name("abc123"), "E7 Lab abc123 Global Secure Access client");
+    }
+}

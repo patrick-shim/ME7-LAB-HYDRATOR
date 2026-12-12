@@ -69,6 +69,9 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::secops::DefenderPortalConnect),
         Box::new(super::secops::DefenderUrbac),
         Box::new(super::secops::Perception),
+        Box::new(super::gsa::GsaTenant),
+        Box::new(super::gsa::GsaProfiles),
+        Box::new(super::gsa::GsaClient),
     ]
 }
 

@@ -70,8 +70,9 @@ Everything above is created in **the tenant and Azure subscription you pick on C
 
 | Where | What the lab configures |
 | --- | --- |
-| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy targets the lab group |
+| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy (copied from the tenant's "Auto from connector" policy) targets the lab group; a platform script installs the Global Secure Access client |
 | **Defender for Endpoint** | The VM onboards through that policy and reports in |
+| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on, so the VM's traffic (including AI apps) flows through Entra Internet Access |
 | **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (primary in a new tenant; secondary if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go billed to the lab subscription |
 
 ---
@@ -147,6 +148,8 @@ As of 0.3.10 (December 2026) the app has run end to end in **one** tenant, which
 | Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
 
 Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
+
+Anything Microsoft only allows in a portal is listed, with exact clicks and how to check it, in the [follow-up guide](docs/follow-up-guide.md).
 
 ## Safety
 
