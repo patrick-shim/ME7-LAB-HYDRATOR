@@ -513,3 +513,20 @@ fn an_edr_policy_from_another_lab_does_not_onboard_this_one() {
     assert!(steps::edr_targets_lab(&ours, "g1"));
     assert!(!steps::edr_targets_lab(&unassigned, "g1"));
 }
+
+#[tokio::test]
+async fn dehydrate_deletes_the_edr_policy_named_for_the_lab_even_when_made_in_the_portal() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "mde-onboarding", &Change::Manual { label: "Intune EDR onboarding policy".into(), undo_hint: "Delete it".into(), portal_url: "https://intune".into() })
+        .unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [
+            {"id": "p1", "name": "E7 Lab abc123 EDR onboarding"},
+            {"id": "p2", "name": "Company EDR"}
+        ]}))
+        .expect(Method::Delete, "configurationPolicies/p1", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    assert_eq!(report.removed, vec!["Intune EDR onboarding policy".to_string()]);
+    assert!(api.calls_matching(Method::Delete, "configurationPolicies/p2").is_empty(), "never someone else's policy");
+}

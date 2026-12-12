@@ -611,7 +611,17 @@ where
         }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
-        match undo(api, &entry.change).await {
+        let outcome = match (&entry.change, entry.step_id.as_str()) {
+            // The policy was made in the portal (the app lacked permission then),
+            // but it carries the lab's name: find it and delete it.
+            (Change::Manual { undo_hint, portal_url, .. }, "mde-onboarding") => match delete_named_edr_policy(api, &lab.lab_id).await {
+                Ok(true) => Ok(UndoOutcome::Removed),
+                Ok(false) => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
+                Err(e) => Ok(UndoOutcome::Manual(format!("Could not delete it automatically ({e}). {undo_hint}"), portal_url.clone())),
+            },
+            _ => undo(api, &entry.change).await,
+        };
+        match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
                 report.removed.push(label);
@@ -631,6 +641,22 @@ where
         journal.reset_lab(&lab.lab_id)?;
     }
     Ok(report)
+}
+
+/// Delete Intune EDR policies named for this lab. True when one was deleted.
+async fn delete_named_edr_policy(api: &dyn Api, lab_id: &str) -> Result<bool, String> {
+    let name = format!("E7 Lab {lab_id} EDR onboarding");
+    let policies = api
+        .list(&format!("{}/beta/deviceManagement/configurationPolicies?$select=id,name", crate::api::GRAPH))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut deleted = false;
+    for p in policies.iter().filter(|p| p.get("name").and_then(serde_json::Value::as_str) == Some(name.as_str())) {
+        let id = p.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+        api.delete(&format!("{}/beta/deviceManagement/configurationPolicies/{id}", crate::api::GRAPH)).await.map_err(|e| e.to_string())?;
+        deleted = true;
+    }
+    Ok(deleted)
 }
 
 enum UndoOutcome {
