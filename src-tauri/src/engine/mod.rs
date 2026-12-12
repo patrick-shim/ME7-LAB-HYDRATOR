@@ -25,6 +25,8 @@ pub mod activity {
     }
 }
 pub mod journal;
+pub mod ai_agents;
+pub mod foundry;
 pub mod gsa;
 pub mod secops;
 pub mod steps;

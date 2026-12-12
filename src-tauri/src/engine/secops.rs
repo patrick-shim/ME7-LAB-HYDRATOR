@@ -31,12 +31,12 @@ fn onboarding_url(ctx: &StepCtx<'_>) -> String {
     )
 }
 
-fn attested_key(step_id: &str) -> String {
+pub(super) fn attested_key(step_id: &str) -> String {
     format!("attested:{step_id}")
 }
 
 /// Inspection for a step that only the operator can confirm.
-fn attested(ctx: &StepCtx<'_>, changes: Vec<String>) -> Result<Inspection, String> {
+pub(super) fn attested(ctx: &StepCtx<'_>, changes: Vec<String>) -> Result<Inspection, String> {
     Ok(match ctx.output(&attested_key(ctx.step_id))? {
         Some(when) => Inspection::Done { evidence: format!("You confirmed this on {when}.") },
         None => Inspection::Needed { changes },

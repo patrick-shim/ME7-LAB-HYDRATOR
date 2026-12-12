@@ -72,6 +72,13 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::gsa::GsaTenant),
         Box::new(super::gsa::GsaProfiles),
         Box::new(super::gsa::GsaClient),
+        Box::new(super::ai_agents::DefenderAiProtection),
+        Box::new(super::ai_agents::LocalAgents),
+        Box::new(super::foundry::FoundryAccount),
+        Box::new(super::foundry::FoundryProject),
+        Box::new(super::foundry::FoundryModel),
+        Box::new(super::foundry::FoundryAccess),
+        Box::new(super::foundry::FoundryAgent),
     ]
 }
 
@@ -477,7 +484,7 @@ pub struct OperatorRoles;
 /// like the security admin persona.
 pub const OPERATOR_AZURE_ROLES: &[&str] = &[azure_role::VM_ADMIN_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER, azure_role::SENTINEL_CONTRIBUTOR];
 
-async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
+pub(super) async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
     let me = ctx.api.call(Method::Get, &format!("{GRAPH}/v1.0/me?$select=id"), None).await?;
     me.get("id").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "Microsoft Graph did not return your account id.".into())
 }
@@ -907,7 +914,7 @@ impl Step for Budget {
 
 pub struct AzureRoles;
 
-fn role_assignment_name(lab_id: &str, principal: &str, role: &str) -> String {
+pub(super) fn role_assignment_name(lab_id: &str, principal: &str, role: &str) -> String {
     // Deterministic GUID per (lab, principal, role) so re-runs are idempotent.
     uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("e7lab|{lab_id}|{principal}|{role}").as_bytes()).to_string()
 }

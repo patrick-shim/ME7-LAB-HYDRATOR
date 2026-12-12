@@ -189,6 +189,8 @@ fn collect_details(error: &Value, out: &mut Vec<String>, depth: usize) {
 pub enum Audience {
     Graph,
     Arm,
+    /// Microsoft Foundry project endpoints (https://<resource>.services.ai.azure.com/api/projects/...).
+    Foundry,
 }
 
 /// Supplies fresh tokens on demand, so long runs survive token expiry.
@@ -202,9 +204,20 @@ pub fn audience_for(url: &str) -> Option<Audience> {
         Some(Audience::Graph)
     } else if url.starts_with(&format!("{ARM}/")) {
         Some(Audience::Arm)
+    } else if is_foundry_url(url) {
+        Some(Audience::Foundry)
     } else {
         None
     }
+}
+
+/// A Foundry project endpoint on a lab resource: https://<name>.services.ai.azure.com/...
+fn is_foundry_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    host.strip_suffix(".services.ai.azure.com")
+        .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && rest.len() > host.len()
 }
 
 /// Real implementation: one bearer token per audience, chosen by URL host.
@@ -375,5 +388,9 @@ mod tests {
         assert_eq!(audience_for("https://management.azure.com/subscriptions"), Some(Audience::Arm));
         assert_eq!(audience_for("https://graph.microsoft.com.evil.test/x"), None);
         assert_eq!(audience_for("https://evil.test/https://graph.microsoft.com/"), None);
+        assert_eq!(audience_for("https://aif-e7lab-x.services.ai.azure.com/api/projects/p/agents"), Some(Audience::Foundry));
+        assert_eq!(audience_for("https://a.b.services.ai.azure.com/x"), None);
+        assert_eq!(audience_for("https://x.services.ai.azure.com.evil.test/x"), None);
+        assert_eq!(audience_for("https://evil.test/x.services.ai.azure.com/"), None);
     }
 }

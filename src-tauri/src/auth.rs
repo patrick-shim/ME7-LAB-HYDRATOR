@@ -60,6 +60,8 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
+/// Microsoft Foundry data plane (agents), resource app "Azure Machine Learning Services".
+pub const FOUNDRY_SCOPE: &str = "https://ai.azure.com/user_impersonation";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
@@ -113,6 +115,7 @@ pub enum Resource {
     Graph,
     GraphWrite,
     Azure,
+    Foundry,
 }
 
 struct CachedToken {
@@ -127,6 +130,7 @@ pub struct AuthSession {
     graph: CachedToken,
     graph_write: Option<CachedToken>,
     azure: Option<CachedToken>,
+    foundry: Option<CachedToken>,
     refresh_token: Option<RefreshToken>,
     http: reqwest::Client,
 }
@@ -159,6 +163,7 @@ impl AuthSession {
             graph: cached_token(&response)?,
             graph_write: None,
             azure: None,
+            foundry: None,
             refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
             http,
         })
@@ -172,6 +177,7 @@ impl AuthSession {
             Resource::Graph => Some(&self.graph),
             Resource::GraphWrite => self.graph_write.as_ref(),
             Resource::Azure => self.azure.as_ref(),
+            Resource::Foundry => self.foundry.as_ref(),
         };
         if let Some(token) = cached.filter(|token| Instant::now() < token.usable_until) {
             return Ok(token.value.secret().to_owned());
@@ -226,6 +232,7 @@ impl AuthSession {
                 Resource::Azure => "Azure access could not be acquired. In the same app registration, add and consent to Azure Service Management > user_impersonation, then sign in again. Conditional Access may also require fresh sign-in. Tenant checks can still run without Azure access.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                 Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
+                Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
             }.to_string() + &reason
         })?;
         let token = cached_token(&response)?;
@@ -237,6 +244,7 @@ impl AuthSession {
             Resource::Graph => self.graph = token,
             Resource::GraphWrite => self.graph_write = Some(token),
             Resource::Azure => self.azure = Some(token),
+            Resource::Foundry => self.foundry = Some(token),
         }
         Ok(value)
     }
@@ -330,6 +338,7 @@ where
         graph: cached_token(&response)?,
         graph_write: None,
         azure: None,
+        foundry: None,
         refresh_token: response.refresh_token().cloned(),
         http,
     })
@@ -402,6 +411,7 @@ fn resource_scopes(resource: Resource) -> Vec<String> {
         // setup had to skip) does not refuse the whole token.
         Resource::GraphWrite => vec!["https://graph.microsoft.com/.default".to_owned()],
         Resource::Azure => vec![AZURE_SCOPE.to_owned()],
+        Resource::Foundry => vec![FOUNDRY_SCOPE.to_owned()],
     }
 }
 

@@ -80,6 +80,17 @@ if (-not $armSp) {
     $armSp = Get-Sp $armAppId
 }
 
+# Microsoft Foundry agents (data plane https://ai.azure.com). Optional: skipped if the tenant lacks it.
+$foundryAppId = '18a66f5f-dbdf-4c17-9dd7-1634712a9cbe'
+$foundrySp = Get-Sp $foundryAppId
+if (-not $foundrySp) {
+    try {
+        Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $foundryAppId } | ConvertTo-Json) | Out-Null
+        $foundrySp = Get-Sp $foundryAppId
+    } catch { Write-Step 'Microsoft Foundry is not available in this tenant; skipping its permission.' }
+}
+$foundryScope = if ($foundrySp) { @($foundrySp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user_impersonation' } | Select-Object -First 1 }
+
 if (-not $graphSp) { throw 'Could not read the Microsoft Graph service principal in this tenant.' }
 $known = @{}
 foreach ($item in @($graphSp.oauth2PermissionScopes)) { if ($item.value) { $known[[string]$item.value] = [string]$item.id } }
@@ -109,6 +120,9 @@ $body = @{
         @{ resourceAppId = '00000003-0000-0000-c000-000000000000'; resourceAccess = $graphAccess },
         @{ resourceAppId = $armAppId; resourceAccess = @(@{ id = $armScope.id; type = 'Scope' }) }
     )
+}
+if ($foundryScope) {
+    $body.requiredResourceAccess += @{ resourceAppId = $foundryAppId; resourceAccess = @(@{ id = $foundryScope.id; type = 'Scope' }) }
 }
 
 $existing = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=id,appId").value | Select-Object -First 1
@@ -145,6 +159,7 @@ Write-Step "Granting permissions to $($me.userPrincipalName) only..."
 $grantScopes = @($wanted | Where-Object { $known.ContainsKey($_) }) + @('offline_access', 'openid', 'profile' | Where-Object { $known.ContainsKey($_) })
 Set-Grant $graphSp.id (($grantScopes | Select-Object -Unique) -join ' ')
 Set-Grant $armSp.id 'user_impersonation'
+if ($foundryScope) { Set-Grant $foundrySp.id 'user_impersonation' }
 
 $org = (Invoke-MgGraphRequest -Method GET -Uri 'v1.0/organization?$select=id,displayName').value | Select-Object -First 1
 Disconnect-MgGraph | Out-Null

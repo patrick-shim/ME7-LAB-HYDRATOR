@@ -102,6 +102,7 @@ impl TokenSource for SessionTokens {
             (Audience::Graph, true) => Resource::GraphWrite,
             (Audience::Graph, false) => Resource::Graph,
             (Audience::Arm, _) => Resource::Azure,
+            (Audience::Foundry, _) => Resource::Foundry,
         };
         session.auth.access_token(resource).await.map_err(ApiError::Permission)
     }
