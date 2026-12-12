@@ -91,6 +91,13 @@ if (-not $foundrySp) {
 }
 $foundryScope = if ($foundrySp) { @($foundrySp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user_impersonation' } | Select-Object -First 1 }
 
+# Office 365 Exchange Online, Exchange.Manage: read-only checks of the audit
+# log and the Purview DSPM policies. Optional: skipped if the tenant lacks it.
+$exchangeAppId = '00000002-0000-0ff1-ce00-000000000000'
+$exchangeSp = Get-Sp $exchangeAppId
+$exchangeScope = if ($exchangeSp) { @($exchangeSp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'Exchange.Manage' } | Select-Object -First 1 }
+if (-not $exchangeScope) { Write-Step 'Exchange Online is not available in this tenant; the app will ask you to confirm the Purview step instead.' }
+
 if (-not $graphSp) { throw 'Could not read the Microsoft Graph service principal in this tenant.' }
 $known = @{}
 foreach ($item in @($graphSp.oauth2PermissionScopes)) { if ($item.value) { $known[[string]$item.value] = [string]$item.id } }
@@ -120,6 +127,9 @@ $body = @{
         @{ resourceAppId = '00000003-0000-0000-c000-000000000000'; resourceAccess = $graphAccess },
         @{ resourceAppId = $armAppId; resourceAccess = @(@{ id = $armScope.id; type = 'Scope' }) }
     )
+}
+if ($exchangeScope) {
+    $body.requiredResourceAccess += @{ resourceAppId = $exchangeAppId; resourceAccess = @(@{ id = $exchangeScope.id; type = 'Scope' }) }
 }
 if ($foundryScope) {
     $body.requiredResourceAccess += @{ resourceAppId = $foundryAppId; resourceAccess = @(@{ id = $foundryScope.id; type = 'Scope' }) }
@@ -160,6 +170,7 @@ $grantScopes = @($wanted | Where-Object { $known.ContainsKey($_) }) + @('offline
 Set-Grant $graphSp.id (($grantScopes | Select-Object -Unique) -join ' ')
 Set-Grant $armSp.id 'user_impersonation'
 if ($foundryScope) { Set-Grant $foundrySp.id 'user_impersonation' }
+if ($exchangeScope) { Set-Grant $exchangeSp.id 'Exchange.Manage' }
 
 $org = (Invoke-MgGraphRequest -Method GET -Uri 'v1.0/organization?$select=id,displayName').value | Select-Object -First 1
 Disconnect-MgGraph | Out-Null

@@ -59,7 +59,7 @@ pub struct BootstrapResult {
 }
 
 /// PowerShell 7 if present, else Windows PowerShell (which also runs the Graph module).
-fn shells() -> Vec<&'static str> {
+pub(crate) fn shells() -> Vec<&'static str> {
     if cfg!(windows) {
         vec!["pwsh.exe", "powershell.exe"]
     } else {

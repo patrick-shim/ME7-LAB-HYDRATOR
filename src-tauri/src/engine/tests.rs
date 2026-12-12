@@ -1048,3 +1048,42 @@ async fn agent365_and_dspm_wait_for_you_and_are_kept_for_other_labs() {
     assert!(at("foundry-agent") < at("agent365") && at("agent365") < at("local-agents"));
     assert!(catalog.iter().filter(|s| ["agent365", "purview-dspm"].contains(&s.info().id)).all(|s| s.info().est_monthly_usd == 0));
 }
+
+#[tokio::test]
+async fn agent365_is_verified_when_the_catalog_lists_the_lab_agent() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": [{"displayName": "e7lab-abc123-helpdesk"}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "agent365" };
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // Not listed yet: your confirmation is still asked for.
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": []}));
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // Refused (permission not consented yet): fall back to your confirmation.
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 403, json!({}));
+    journal.set_output("abc123", "attested:agent365", "2026-12-13").unwrap();
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+}
+
+#[tokio::test]
+async fn dspm_says_what_is_still_missing_and_reads_only() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "purview-dspm" };
+    api.expect(Method::Get, "ps://purview/read?org=", 200, json!({"audit": false, "policies": [{"name": "DSPM for AI: Detect sensitive info added to AI sites", "enabled": true}]}));
+    match governance::PurviewDspm.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => {
+            assert_eq!(changes.len(), 2, "{changes:?}");
+            assert!(changes[0].contains("auditing") && changes[1].contains("Capture interactions"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let all_on = json!({"audit": true, "policies": governance::DSPM_POLICIES.iter().map(|n| json!({"name": n, "enabled": true})).collect::<Vec<_>>()});
+    api.expect(Method::Get, "ps://purview/read", 200, all_on);
+    assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // Security & Compliance refused the token: the read cannot tell, so you confirm.
+    api.expect(Method::Get, "ps://purview/read", 200, json!({"audit": true, "complianceError": "UnAuthorized"}));
+    assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert!(governance::dspm_missing(&json!({"moduleMissing": true})).is_none());
+    assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+}

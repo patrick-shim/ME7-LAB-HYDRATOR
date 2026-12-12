@@ -191,7 +191,16 @@ pub enum Audience {
     Arm,
     /// Microsoft Foundry project endpoints (https://<resource>.services.ai.azure.com/api/projects/...).
     Foundry,
+    /// Exchange Online PowerShell (reads only).
+    Exchange,
+    /// Security & Compliance PowerShell (reads only).
+    Compliance,
 }
+
+/// Purview and audit settings have no REST read; this pseudo-URL asks for a
+/// read-only PowerShell check instead (templates/purview-read.ps1). The query
+/// holds the tenant domain: `ps://purview/read?org=contoso.onmicrosoft.com`.
+pub const PURVIEW_READ: &str = "ps://purview/read";
 
 /// Supplies fresh tokens on demand, so long runs survive token expiry.
 #[async_trait]
@@ -235,6 +244,13 @@ impl HttpApi {
 #[async_trait]
 impl Api for HttpApi {
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
+        if let Some(query) = url.strip_prefix(PURVIEW_READ) {
+            if method != Method::Get {
+                return Err(ApiError::Failed("Purview settings are only read, never changed.".into()));
+            }
+            let org = query.strip_prefix("?org=").unwrap_or_default();
+            return crate::purview::read(self.tokens.as_ref(), org).await;
+        }
         let audience = audience_for(url).ok_or_else(|| ApiError::Failed("Refusing to send a token to an unknown host.".into()))?;
         let token = self.tokens.token(audience).await?;
         let mut attempt = 0;

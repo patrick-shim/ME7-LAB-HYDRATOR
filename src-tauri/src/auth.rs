@@ -57,11 +57,18 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     "NetworkAccess.ReadWrite.All",
     "DeviceManagementScripts.ReadWrite.All",
     "ThreatHunting.Read.All",
+    // Agent 365: is the lab's agent listed (agent365 verify).
+    "CopilotPackages.Read.All",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
 /// Microsoft Foundry data plane (agents), resource app "Azure Machine Learning Services".
 pub const FOUNDRY_SCOPE: &str = "https://ai.azure.com/user_impersonation";
+/// Office 365 Exchange Online, delegated Exchange.Manage. Used only for reads
+/// (the PowerShell sessions are limited to Get-* cmdlets).
+pub const EXCHANGE_SCOPE: &str = "https://outlook.office365.com/Exchange.Manage";
+/// The same permission, for the Security & Compliance endpoint.
+pub const COMPLIANCE_SCOPE: &str = "https://ps.compliance.protection.outlook.com/Exchange.Manage";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_CALLBACK_BYTES: usize = 16 * 1024;
@@ -116,6 +123,10 @@ pub enum Resource {
     GraphWrite,
     Azure,
     Foundry,
+    /// Exchange Online PowerShell, for one read: is the unified audit log on.
+    Exchange,
+    /// Security & Compliance PowerShell, for reads of the Purview DSPM policies.
+    Compliance,
 }
 
 struct CachedToken {
@@ -131,6 +142,8 @@ pub struct AuthSession {
     graph_write: Option<CachedToken>,
     azure: Option<CachedToken>,
     foundry: Option<CachedToken>,
+    exchange: Option<CachedToken>,
+    compliance: Option<CachedToken>,
     refresh_token: Option<RefreshToken>,
     http: reqwest::Client,
 }
@@ -164,6 +177,8 @@ impl AuthSession {
             graph_write: None,
             azure: None,
             foundry: None,
+            exchange: None,
+            compliance: None,
             refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
             http,
         })
@@ -178,6 +193,8 @@ impl AuthSession {
             Resource::GraphWrite => self.graph_write.as_ref(),
             Resource::Azure => self.azure.as_ref(),
             Resource::Foundry => self.foundry.as_ref(),
+            Resource::Exchange => self.exchange.as_ref(),
+            Resource::Compliance => self.compliance.as_ref(),
         };
         if let Some(token) = cached.filter(|token| Instant::now() < token.usable_until) {
             return Ok(token.value.secret().to_owned());
@@ -241,6 +258,7 @@ impl AuthSession {
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                 Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
                 Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
+                Resource::Exchange | Resource::Compliance => "Exchange Online access was refused. Run Set up this tenant again so the lab app can read the audit and Purview settings, then sign in again.",
             }.to_string() + &reason
         })?;
         let token = cached_token(&response)?;
@@ -253,6 +271,8 @@ impl AuthSession {
             Resource::GraphWrite => self.graph_write = Some(token),
             Resource::Azure => self.azure = Some(token),
             Resource::Foundry => self.foundry = Some(token),
+            Resource::Exchange => self.exchange = Some(token),
+            Resource::Compliance => self.compliance = Some(token),
         }
         Ok(value)
     }
@@ -367,6 +387,8 @@ where
         graph_write: None,
         azure: None,
         foundry: None,
+        exchange: None,
+        compliance: None,
         refresh_token: response.refresh_token().cloned(),
         http,
     })
@@ -440,6 +462,8 @@ fn resource_scopes(resource: Resource) -> Vec<String> {
         Resource::GraphWrite => vec!["https://graph.microsoft.com/.default".to_owned()],
         Resource::Azure => vec![AZURE_SCOPE.to_owned()],
         Resource::Foundry => vec![FOUNDRY_SCOPE.to_owned()],
+        Resource::Exchange => vec![EXCHANGE_SCOPE.to_owned()],
+        Resource::Compliance => vec![COMPLIANCE_SCOPE.to_owned()],
     }
 }
 
@@ -810,6 +834,9 @@ mod tests {
         for scope in GRAPH_SCOPES.iter().chain(GRAPH_WRITE_SCOPES) {
             assert!(guide.contains(scope), "docs/setup.md does not list {scope}");
         }
+        assert!(guide.contains("Exchange Online: Exchange.Manage"), "docs/setup.md does not list Exchange.Manage");
+        let bootstrap = include_str!("../templates/bootstrap.ps1");
+        assert!(bootstrap.contains("'Exchange.Manage'") && EXCHANGE_SCOPE.ends_with("/Exchange.Manage") && COMPLIANCE_SCOPE.ends_with("/Exchange.Manage"), "setup consents the scope the app asks for");
     }
 }
 

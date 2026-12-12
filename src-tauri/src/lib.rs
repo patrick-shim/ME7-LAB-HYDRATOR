@@ -7,6 +7,7 @@ mod portal;
 pub mod engine;
 pub mod models;
 pub(crate) mod profiles;
+mod purview;
 mod readiness;
 
 use api::{Api, ApiError, Audience, HttpApi, Method, TokenSource, GRAPH};
@@ -103,6 +104,8 @@ impl TokenSource for SessionTokens {
             (Audience::Graph, false) => Resource::Graph,
             (Audience::Arm, _) => Resource::Azure,
             (Audience::Foundry, _) => Resource::Foundry,
+            (Audience::Exchange, _) => Resource::Exchange,
+            (Audience::Compliance, _) => Resource::Compliance,
         };
         session.auth.access_token(resource).await.map_err(ApiError::Permission)
     }

@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too: no Microsoft API reads those settings yet, so they count as done when you choose **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
@@ -58,7 +58,7 @@ The app activates Global Secure Access and enables the Microsoft and Internet tr
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 
-In the app: the **Activate Agent 365 for the tenant** step, after the Foundry agent. No API reads the activation, so choose **I've done it** when the end state below is true. Agent 365 is part of E7: activating it adds no charge.
+In the app: the **Activate Agent 365 for the tenant** step, after the Foundry agent. The app reads the Agent 365 catalog (permission CopilotPackages.Read.All) and marks the step Done when the lab agent is listed. If that read is refused, choose **I've done it** when the end state below is true. Agent 365 is part of E7: activating it adds no charge.
 
 Agent 365 must be activated once per tenant. Until it is, published Foundry agents don't appear in the Agent 365 registry, and Defender's Security for AI isn't turned on.
 
@@ -82,7 +82,7 @@ Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Bloc
 
 ## Purview Data Security Posture Management
 
-In the app: the **Turn on Purview DSPM for AI policies** step. No API reads these policies, so choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
+In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether both policies exist and are on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; the ExchangeOnlineManagement module must be installed), and lists what is still missing. If the read is refused or the module is missing, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
 
 DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
 

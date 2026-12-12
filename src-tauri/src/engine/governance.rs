@@ -1,12 +1,42 @@
-//! Tenant switches that exist only in an admin portal: Agent 365 activation
-//! and Purview DSPM for AI policies. No Microsoft API reads either setting
-//! today, so each step shows the exact clicks and the end state and counts as
-//! done once you confirm it.
+//! Tenant switches made only in an admin portal: Agent 365 activation and
+//! Purview DSPM for AI policies. The app reads the result where it can (the
+//! Agent 365 package catalog; the audit and DLP settings through read-only
+//! PowerShell) and says what is still missing. Where the read is refused or
+//! unavailable, your confirmation counts instead.
 
+use super::foundry::agent_name;
 use super::journal::Change;
-use super::secops::attested;
+use super::secops::{attested, attested_key};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
+use crate::api::{ApiError, PURVIEW_READ, GRAPH};
 use async_trait::async_trait;
+use serde_json::Value;
+
+/// The DSPM for AI one-click policies this lab turns on.
+pub const DSPM_POLICIES: &[&str] = &["DSPM for AI - Capture interactions for Copilot experiences", "DSPM for AI: Detect sensitive info added to AI sites"];
+
+/// What the Purview read shows is still missing; None when it could not tell.
+pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
+    if read.get("moduleMissing").is_some() || read.get("complianceError").is_some() || read.get("policies").is_none() {
+        return None;
+    }
+    let mut missing = Vec::new();
+    match read.get("audit").and_then(Value::as_bool) {
+        Some(false) => missing.push("Turn on auditing (Purview Audit)".to_owned()),
+        Some(true) => {}
+        None => return None,
+    }
+    let policies = read["policies"].as_array().cloned().unwrap_or_default();
+    for wanted in DSPM_POLICIES {
+        let on = policies.iter().any(|p| {
+            p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(wanted)) && p.get("enabled").and_then(Value::as_bool) != Some(false)
+        });
+        if !on {
+            missing.push(format!("Turn on \"{wanted}\""));
+        }
+    }
+    Some(missing)
+}
 
 pub const AGENT365_URL: &str = "https://admin.cloud.microsoft/";
 pub const DSPM_URL: &str = "https://purview.microsoft.com/dspm";
@@ -27,6 +57,22 @@ impl Step for Agent365 {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        // Agent 365 lists the lab agent in the package catalog once it is
+        // active. A refused read (no permission yet) falls back to you.
+        let name = agent_name(&ctx.lab.lab_id);
+        match ctx.api.list(&format!("{GRAPH}/v1.0/copilot/admin/catalog/packages")).await {
+            Ok(packages) => {
+                if packages.iter().any(|p| p.get("displayName").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
+                    return Ok(Inspection::Done { evidence: format!("Agent 365 lists the lab agent {name}.") });
+                }
+                if let Some(when) = ctx.output(&attested_key(ctx.step_id))? {
+                    return Ok(Inspection::Done { evidence: format!("You confirmed this on {when}. Agent 365 does not list {name} yet.") });
+                }
+                ctx.note(format!("Agent 365 answered but does not list {name} yet."));
+            }
+            Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
             format!("Check that Agents > All agents lists the lab agent e7lab-{}-helpdesk", ctx.lab.lab_id),
@@ -63,6 +109,25 @@ impl Step for PurviewDspm {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let read = ctx.api.get(&format!("{PURVIEW_READ}?org={}", ctx.lab.default_domain)).await;
+        match read.as_ref().ok().and_then(dspm_missing) {
+            Some(missing) if missing.is_empty() => {
+                return Ok(Inspection::Done { evidence: "Auditing is on and both DSPM for AI policies are on (read through Purview PowerShell).".into() });
+            }
+            Some(missing) => {
+                if let Some(when) = ctx.output(&attested_key(ctx.step_id))? {
+                    return Ok(Inspection::Done { evidence: format!("You confirmed this on {when}. The Purview read still shows: {}.", missing.join("; ")) });
+                }
+                return Ok(Inspection::Needed { changes: missing });
+            }
+            None => {
+                if let Ok(body) = &read {
+                    if body.get("moduleMissing").is_some() {
+                        ctx.note("Install the ExchangeOnlineManagement PowerShell module so the app can check this itself.");
+                    }
+                }
+            }
+        }
         attested(ctx, vec![
             "Purview portal > Data Security Posture Management: turn on auditing if the page asks for it".into(),
             "AI observability > Recommendations: turn on \"DSPM for AI - Capture interactions for Copilot experiences\" and \"DSPM for AI: Detect sensitive info added to AI sites\"".into(),
