@@ -558,7 +558,14 @@ where
     let sku = &lab.options.license_sku_id;
     // Personas are shared by name across labs in a tenant: keep their licenses
     // while another lab still has them assigned.
-    let licenses_shared = lab.other_labs.iter().any(|o| journal.step_state(o, "licenses").map(|s| s == StepState::Done).unwrap_or(false));
+    // Licenses are shared only if another lab recorded the same persona users.
+    let mut licenses_shared = false;
+    for other in &lab.other_labs {
+        let theirs = journal.outputs(other)?;
+        if theirs.iter().any(|(key, value)| key.starts_with("user:") && persona_user_ids.iter().any(|id| id == value)) {
+            licenses_shared = true;
+        }
+    }
     if licenses_shared && !persona_user_ids.is_empty() {
         report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
     }
@@ -589,8 +596,15 @@ where
 /// recorded: one whose same step is done, for a change that is not named after
 /// this lab (personas, connectors, your roles; not rg-e7lab-<id>).
 fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) -> Result<Option<String>, String> {
-    let text = serde_json::to_string(&entry.change).unwrap_or_default();
-    if text.contains(&lab.lab_id) {
+    // Only tenant-wide settings can be shared: patches of tenant policies,
+    // portal changes, and roles held by the operator. Objects a lab created
+    // (users, groups, resources) are always its own.
+    let tenant_wide = match &entry.change {
+        Change::Patched { .. } | Change::Manual { .. } => true,
+        Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
+        Change::Created { .. } => false,
+    };
+    if !tenant_wide {
         return Ok(None);
     }
     for other in &lab.other_labs {
@@ -681,6 +695,46 @@ enum UndoOutcome {
     Manual(String, String),
 }
 
+fn target_ids(value: &serde_json::Value) -> Vec<String> {
+    value
+        .get("includeTargets")
+        .and_then(serde_json::Value::as_array)
+        .map(|t| t.iter().filter_map(|x| x.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)).collect())
+        .unwrap_or_default()
+}
+
+/// Restores tenant-wide policies without wiping what an admin added later:
+/// TAP loses only the lab's target (and is turned off only if nothing else
+/// remains); MDM scope goes back to "none" only if no other group is in it.
+async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, applied: &serde_json::Value, current: &serde_json::Value) -> Result<Option<UndoOutcome>, String> {
+    if applied.get("includeTargets").is_some() {
+        let prior_ids = target_ids(prior);
+        let added: Vec<String> = target_ids(applied).into_iter().filter(|id| !prior_ids.contains(id)).collect();
+        let remaining: Vec<serde_json::Value> = current
+            .get("includeTargets")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| !added.iter().any(|id| t.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())))
+            .collect();
+        let mut body = serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": remaining.clone() });
+        if remaining.is_empty() || target_ids(&serde_json::json!({ "includeTargets": remaining })) == prior_ids {
+            // Nothing but what was there before: put the prior state and targets back.
+            body = prior.clone();
+        }
+        api.call(Method::Patch, url, Some(body)).await?;
+        return Ok(Some(UndoOutcome::Removed));
+    }
+    if url.contains("mobileDeviceManagementPolicies") && prior.get("appliesTo").and_then(serde_json::Value::as_str) == Some("none") {
+        let groups = api.list(&format!("{url}/includedGroups")).await?;
+        if groups.len() > 1 {
+            return Ok(Some(UndoOutcome::Drifted("Left as is: other groups are in the Intune enrollment scope; only the lab group is removed.".into())));
+        }
+    }
+    Ok(None)
+}
+
 fn is_resource_group(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
     path.starts_with(crate::api::ARM) && !path.contains("/providers/") && path.split('/').rev().nth(1) == Some("resourceGroups")
@@ -741,6 +795,9 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 )));
             }
             let method = if restore_method == "PUT" { Method::Put } else { Method::Patch };
+            if let Some(restore) = surgical_restore(api, url, prior, applied, &current).await? {
+                return Ok(restore);
+            }
             api.call(method, url, Some(prior.clone())).await?;
             Ok(UndoOutcome::Removed)
         }

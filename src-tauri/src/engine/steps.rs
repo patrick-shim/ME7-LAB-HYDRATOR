@@ -340,8 +340,18 @@ impl Step for TapPolicy {
             .cloned()
             .unwrap_or_default()
             .into_iter()
-            .map(|t| json!({ "targetType": t.get("targetType").cloned().unwrap_or(json!("group")), "id": t.get("id").cloned().unwrap_or(Value::Null), "isRegistrationRequired": false }))
+            .map(|t| json!({
+                "targetType": t.get("targetType").cloned().unwrap_or(json!("group")),
+                "id": t.get("id").cloned().unwrap_or(Value::Null),
+                "isRegistrationRequired": t.get("isRegistrationRequired").cloned().unwrap_or(json!(false))
+            }))
             .collect();
+        // A disabled policy carries Microsoft's default all_users target. Turning
+        // it on as is would allow passes for everyone: target the lab group only.
+        let disabled = s(&policy, "state") != "enabled";
+        if disabled && targets.iter().all(|t| s(t, "id") == "all_users") {
+            targets.clear();
+        }
         if !targets.iter().any(|t| s(t, "id") == group_id) {
             targets.push(json!({ "targetType": "group", "id": group_id, "isRegistrationRequired": false }));
         }

@@ -478,34 +478,44 @@ fn a_stored_vm_join_failure_reads_as_a_next_step() {
 }
 
 #[tokio::test]
-async fn dehydrate_keeps_what_another_lab_in_the_tenant_still_uses() {
+async fn dehydrate_hands_tenant_wide_settings_to_another_lab_but_deletes_its_own_objects() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let created = |label: &str, url: &str| Change::Created { label: label.into(), delete_url: url.into(), purge_url: None };
     journal.record("abc123", "personas", &created("User lab-user1", "https://graph.microsoft.com/v1.0/users/u1")).unwrap();
-    journal.record("abc123", "lab-group", &created("Group LAB-E7-abc123", "https://graph.microsoft.com/v1.0/groups/g1")).unwrap();
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled"}), applied: json!({"state": "enabled"}), compare_keys: vec!["state".into()],
+    }).unwrap();
     journal.set_step("xyz789", "personas", StepState::Done, "").unwrap();
-    journal.set_step("xyz789", "lab-group", StepState::Done, "").unwrap();
-    api.expect(Method::Delete, "groups/g1", 204, json!(null));
+    journal.set_step("xyz789", "tap-policy", StepState::Done, "").unwrap();
+    api.expect(Method::Delete, "users/u1", 204, json!(null));
     let mut ctx = lab();
     ctx.other_labs = vec!["xyz789".into()];
 
     let report = dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
-    assert!(api.calls_matching(Method::Delete, "users/u1").is_empty(), "the shared persona stays");
-    assert_eq!(api.calls_matching(Method::Delete, "groups/g1").len(), 1, "this lab's own group goes");
+    assert_eq!(api.calls_matching(Method::Delete, "users/u1").len(), 1, "this lab's persona is its own, whatever the other lab did");
+    assert!(api.calls_matching(Method::Patch, "policies/tap").is_empty(), "the shared tenant setting stays");
     assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept: still used by lab xyz789")));
-    assert!(journal.open_entries("abc123").unwrap().is_empty());
-    assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1, "the other lab now removes it");
+    assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1, "the other lab now restores it");
 }
 
 #[tokio::test]
-async fn saving_cost_keeps_licenses_another_lab_uses() {
+async fn saving_cost_keeps_licenses_only_for_users_another_lab_recorded() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     journal.set_step("xyz789", "licenses", StepState::Done, "").unwrap();
     let mut ctx = lab();
     ctx.options.license_sku_id = "sku".into();
     ctx.other_labs = vec!["xyz789".into()];
+    // The other lab's personas are different users: this lab's licenses go back.
+    journal.set_output("xyz789", "user:lab-user1", "u9").unwrap();
+    api.expect(Method::Post, "users/u1/assignLicense", 200, json!({}));
+    remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "assignLicense").len(), 1);
+    // Same user recorded by the other lab: kept.
+    let api = FakeApi::new();
+    journal.set_output("xyz789", "user:lab-user1", "u1").unwrap();
     let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Post, "assignLicense").is_empty());
     assert!(report.residuals.iter().any(|r| r.label == "Persona licenses"));
@@ -664,4 +674,38 @@ async fn gsa_activation_reports_its_real_states() {
     assert!(matches!(&first[0].inspection, Inspection::Needed { changes } if changes[0].contains("Wait")));
     let second = plan(&lab(), &api, &journal, &steps).await.unwrap();
     assert!(matches!(&second[0].inspection, Inspection::Blocked { reason } if reason.contains("License missing")));
+}
+
+#[tokio::test]
+async fn tap_undo_removes_only_the_lab_target_and_keeps_what_an_admin_added() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled", "includeTargets": [{"id": "all_users"}]}),
+        applied: json!({"state": "enabled", "includeTargets": [{"id": "g1"}]}),
+        compare_keys: vec!["state".into()],
+    }).unwrap();
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}, {"id": "helpdesk"}]}))
+        .expect(Method::Patch, "policies/tap", 204, json!(null));
+    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
+    assert!(body.contains("helpdesk") && !body.contains("\"g1\"") && !body.contains("all_users"), "{body}");
+}
+
+#[tokio::test]
+async fn tap_undo_puts_the_prior_policy_back_when_nothing_else_was_added() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled", "includeTargets": [{"id": "all_users"}]}),
+        applied: json!({"state": "enabled", "includeTargets": [{"id": "g1"}]}),
+        compare_keys: vec!["state".into()],
+    }).unwrap();
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}]}))
+        .expect(Method::Patch, "policies/tap", 204, json!(null));
+    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
+    assert!(body.contains("disabled") && body.contains("all_users"), "{body}");
 }
