@@ -1076,9 +1076,6 @@ fn role_label(role: &str) -> &'static str {
 
 // ---------------------------------------------------------------- endpoint
 
-/// The session host template builds a pooled Windows 11 Enterprise multi-session desktop.
-pub const DESKTOP_IS_MULTI_SESSION: bool = true;
-
 pub const AVD_TEMPLATE: &str = include_str!("../../templates/avd-session-host.json");
 const AVD_AGENT_SCRIPT: &str = include_str!("../../templates/install-avd-agent.ps1");
 
@@ -1204,9 +1201,15 @@ impl SessionHost {
 
     /// Labs built before 0.3.9 have a personal pool: one owner per VM, so
     /// the operator could not sign in next to the lab users.
+    /// True when the existing desktop is not the kind Lab options ask for: a
+    /// personal pool from before 0.3.9, or the other session type.
     async fn is_personal_pool(ctx: &StepCtx<'_>) -> Result<bool, String> {
         let url = format!("{}?api-version=2024-04-03", Self::host_pool_url(ctx));
-        Ok(ctx.api.get_opt(&url).await?.and_then(|p| p.pointer("/properties/hostPoolType").and_then(Value::as_str).map(|t| t == "Personal")).unwrap_or(false))
+        let Some(pool) = ctx.api.get_opt(&url).await? else { return Ok(false) };
+        let personal = pool.pointer("/properties/hostPoolType").and_then(Value::as_str) == Some("Personal");
+        let sessions = pool.pointer("/properties/maxSessionLimit").and_then(Value::as_u64);
+        let other_kind = sessions.is_some_and(|n| (n == 1) != ctx.lab.options.single_session);
+        Ok(personal || other_kind)
     }
 
     /// Remove the personal desktop (VM, its registration, app group,
@@ -1272,7 +1275,9 @@ impl SessionHost {
             "registrationExpiry": { "value": expiry },
             "shutdownTime": { "value": ctx.lab.options.shutdown_time },
             "timeZone": { "value": ctx.lab.options.time_zone },
-            "agentScript": { "value": base64::engine::general_purpose::STANDARD.encode(AVD_AGENT_SCRIPT) }
+            "agentScript": { "value": base64::engine::general_purpose::STANDARD.encode(AVD_AGENT_SCRIPT) },
+            "imageSku": { "value": ctx.lab.options.image_sku() },
+            "maxSessionLimit": { "value": ctx.lab.options.max_sessions() }
         })
     }
 }
@@ -1304,8 +1309,8 @@ impl Step for SessionHost {
         if state == "Succeeded" && Self::is_personal_pool(ctx).await? {
             return Ok(Inspection::Needed {
                 changes: vec![
-                    format!("Rebuild the VM as a shared desktop, so you and the lab users can all sign in (replaces {}, about 15 min)", ctx.vm_name()?),
-                    "Windows 11 Enterprise multi-session, Entra join with Intune auto-enrollment, no public IP".into(),
+                    format!("Rebuild the VM as the desktop Lab options ask for (replaces {}, about 15 min)", ctx.vm_name()?),
+                    format!("{}, Entra join with Intune auto-enrollment, no public IP", ctx.lab.options.desktop_kind()),
                 ],
             });
         }
@@ -1314,7 +1319,7 @@ impl Step for SessionHost {
         }
         Ok(Inspection::Needed {
             changes: vec![
-                format!("Deploy a shared AVD desktop (host pool, workspace) and Windows 11 Enterprise multi-session VM {} ({})", ctx.vm_name()?, ctx.lab.options.vm_size),
+                format!("Deploy an AVD desktop (host pool, workspace) and a {} VM {} ({})", ctx.lab.options.desktop_kind(), ctx.vm_name()?, ctx.lab.options.vm_size),
                 "Entra join with Intune auto-enrollment, no public IP".into(),
                 format!("Auto-shutdown at {} ({})", ctx.lab.options.shutdown_time, ctx.lab.options.time_zone),
             ],

@@ -439,6 +439,12 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
         <label className="field">Azure region<input value={options.region} onChange={event => set("region", event.target.value.trim())} spellCheck={false} /></label>
         <label className="field">VM size<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} spellCheck={false} disabled={!options.includeVm} /></label>
       </div>
+      <fieldset className="field" disabled={!options.includeVm}>
+        <legend>Desktop type</legend>
+        <label className="check-line"><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />Multi-session: you and up to three lab users at once. The Global Secure Access client can't run on it.</label>
+        <label className="check-line"><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />Single-session: one person at a time, and the Global Secure Access client is installed. Same VM size and cost.</label>
+        <small>Changing this on a built lab rebuilds the VM on the next Hydrate (about 15 minutes); anything installed on the VM is lost.</small>
+      </fieldset>
       <div className="field-row">
         <label className="field">Daily shutdown (HHMM)<input value={options.shutdownTime} onChange={event => set("shutdownTime", event.target.value.trim())} maxLength={4} disabled={!options.includeVm} /></label>
         <label className="field">Time zone (Windows ID)<input value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm} /></label>
@@ -530,7 +536,7 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
         <ol className="connect-steps">
           <li>Choose the account. <strong>Your admin account{operator ? <> (<code>{operator}</code>)</> : null}</strong> signs in as a VM administrator. {status.personas.find(p => p.alias === "lab-user1") && <>Lab users sign in as <code>{status.personas.find(p => p.alias === "lab-user1")!.upn}</code>, <code>lab-user2</code> or <code>lab-endpoint</code>; get them an <em>Access pass</em> above.</>}</li>
           <li>Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.</li>
-          <li>Choose the <strong>E7 lab {lab.labId}</strong> desktop. Up to four people can be signed in at once.</li>
+          <li>Choose the <strong>E7 lab {lab.labId}</strong> desktop. {lab.options?.singleSession ? "One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect." : "Up to four people can be signed in at once."}</li>
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>

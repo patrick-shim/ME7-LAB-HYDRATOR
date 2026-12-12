@@ -96,6 +96,24 @@ pub struct LabOptions {
     pub time_zone: String,
     pub budget_usd: u32,
     pub include_vm: bool,
+    /// Windows 11 Enterprise single-session, one person at a time. Needed for
+    /// the Global Secure Access client. Labs saved before 0.3.18 are multi-session.
+    #[serde(default)]
+    pub single_session: bool,
+}
+
+impl LabOptions {
+    /// Marketplace image of the desktop.
+    pub fn image_sku(&self) -> &'static str {
+        if self.single_session { "win11-24h2-ent" } else { "win11-24h2-avd" }
+    }
+    /// Sessions the host pool allows at once.
+    pub fn max_sessions(&self) -> u32 {
+        if self.single_session { 1 } else { 4 }
+    }
+    pub fn desktop_kind(&self) -> &'static str {
+        if self.single_session { "Windows 11 Enterprise (single-session, one person at a time)" } else { "Windows 11 Enterprise multi-session (up to four people at once)" }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

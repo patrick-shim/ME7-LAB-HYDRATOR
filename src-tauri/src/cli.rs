@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -255,6 +255,12 @@ async fn run(args: Args) -> Result<(), String> {
             }
             if let Some(r) = args.value("region") {
                 options.region = r.to_owned();
+            }
+            match args.value("desktop") {
+                Some("single") => options.single_session = true,
+                Some("multi") => options.single_session = false,
+                Some(_) => return Err("--desktop must be single or multi.".into()),
+                None => {}
             }
             crate::validate_options(&options)?;
             profile.options = Some(options);

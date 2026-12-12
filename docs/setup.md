@@ -58,7 +58,7 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Global Secure Access | Automatic | Nothing. Activates Global Secure Access in the tenant (one-way; Microsoft has no deactivation). |
 | Enable the traffic profiles | Automatic | Nothing. Turns on the Microsoft and Internet traffic forwarding profiles; dehydrate restores their previous state. |
-| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine, so on the lab's multi-session desktop the step is marked skipped and the run carries on. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
+| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine. With **Lab options > Desktop type > Single-session** an Intune platform script installs it. On a multi-session desktop the step is marked skipped and the run carries on. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
 
 ### AI agents and Microsoft Foundry steps
 
@@ -90,7 +90,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Skipped by design: the lab desktop is multi-session, which the client does not support |
+| Global Secure Access client on the VM | Skipped on the multi-session desktop by design; the single-session desktop option (0.3.18) is built, not yet deployed live |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |

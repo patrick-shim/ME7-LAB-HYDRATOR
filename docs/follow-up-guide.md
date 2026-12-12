@@ -49,7 +49,7 @@ Open https://security.microsoft.com/ (Perception is on the home page).
 
 ## Global Secure Access
 
-The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine, so it is not installed on the lab's multi-session desktop; install it on a single-session Windows device (an Azure VM or a single-session desktop) from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
+The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine. Choose **Lab options > Desktop type > Single-session** and hydrate again to have Intune install it on the lab VM (this rebuilds the VM). With the multi-session desktop, install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
 
 1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.

@@ -7,7 +7,7 @@ function step(id: string, stage: string, status: "done" | "needed" | "blocked", 
   return { info: { id, stage, title: id, why: "", mode: "auto", reversibility: "reversible", learnUrl: "", portalUrl: null, dependsOn: [], estMonthlyUsd: cost }, inspection, state: "pending", selfAttested: false, guide: [], message: "" };
 }
 
-const options: LabOptions = { region: "eastus2", vmSize: "Standard_D4s_v5", licenseSkuId: "", personas: ["lab-user1"], shutdownTime: "1900", timeZone: "Korea Standard Time", budgetUsd: 300, includeVm: true };
+const options: LabOptions = { region: "eastus2", vmSize: "Standard_D4s_v5", licenseSkuId: "", personas: ["lab-user1"], shutdownTime: "1900", timeZone: "Korea Standard Time", budgetUsd: 300, includeVm: true, singleSession: false };
 const lab: LabProfile = { labId: "a1b2c3", tenant: "x.onmicrosoft.com", tenantId: "", tenantName: "", defaultDomain: "", clientId: "", subscriptionId: "", subscriptionName: "", options: null, createdAt: "" };
 
 describe("lab view", () => {

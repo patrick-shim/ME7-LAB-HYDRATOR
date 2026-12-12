@@ -419,6 +419,7 @@ pub(crate) fn initial_options() -> LabOptions {
         time_zone: "Korea Standard Time".into(),
         budget_usd: 300,
         include_vm: true,
+        single_session: false,
     }
 }
 

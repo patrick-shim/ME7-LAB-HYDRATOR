@@ -21,6 +21,7 @@ fn lab() -> LabContext {
             time_zone: "Korea Standard Time".into(),
             budget_usd: 300,
             include_vm: false,
+            single_session: false,
         },
         other_labs: vec![],
     }
@@ -919,4 +920,64 @@ async fn a_soft_deleted_foundry_resource_is_purged_before_it_is_created_again() 
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
     FoundryAccount.apply(&ctx).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, "deletedAccounts").len(), 1);
+}
+
+#[test]
+fn both_desktop_types_deploy_the_matching_image_and_session_limit() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    let size = steps::VmSize { name: "Standard_D4s_v5".into(), disk_controller: "SCSI".into() };
+    let mut multi = lab();
+    multi.options.include_vm = true;
+    let ctx = StepCtx { lab: &multi, api: &api, journal: &journal, step_id: "session-host" };
+    let p = steps::SessionHost::parameters(&ctx, "e7lab-abc123", &size);
+    assert_eq!(p["imageSku"]["value"], "win11-24h2-avd");
+    assert_eq!(p["maxSessionLimit"]["value"], 4);
+    let mut single = multi.clone();
+    single.options.single_session = true;
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "session-host" };
+    let p = steps::SessionHost::parameters(&ctx, "e7lab-abc123", &size);
+    assert_eq!(p["imageSku"]["value"], "win11-24h2-ent");
+    assert_eq!(p["maxSessionLimit"]["value"], 1);
+    // The template takes both parameters.
+    let template: serde_json::Value = serde_json::from_str(steps::AVD_TEMPLATE).unwrap();
+    assert!(template["parameters"]["maxSessionLimit"].is_object() && template["parameters"]["imageSku"].is_object());
+    assert!(steps::AVD_TEMPLATE.contains("\"maxSessionLimit\": \"[parameters('maxSessionLimit')]\""));
+}
+
+#[test]
+fn labs_saved_before_the_desktop_choice_stay_multi_session() {
+    let old = json!({"region": "eastus2", "vmSize": "Standard_D4s_v5", "licenseSkuId": "", "personas": [], "shutdownTime": "1900", "timeZone": "UTC", "budgetUsd": 300, "includeVm": true});
+    let options: LabOptions = serde_json::from_value(old).unwrap();
+    assert!(!options.single_session);
+}
+
+#[tokio::test]
+async fn gsa_client_installs_on_a_single_session_desktop() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "gsa-profiles", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "intune-enrollment", StepState::Done, "").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts", 200, json!({"value": []}));
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient)];
+    let planned = plan(&single, &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Needed { changes } if changes[0].contains("platform script")), "{:?}", planned[0].inspection);
+}
+
+#[tokio::test]
+async fn switching_the_desktop_type_rebuilds_the_vm() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}));
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "session-host" };
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].starts_with("Rebuild") && changes[1].contains("single-session")), "{inspection:?}");
 }

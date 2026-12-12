@@ -62,6 +62,8 @@ export interface LabOptions {
   timeZone: string;
   budgetUsd: number;
   includeVm: boolean;
+  /** Windows 11 Enterprise single-session (one person at a time; runs the Global Secure Access client). */
+  singleSession?: boolean;
 }
 
 export interface EdgeProfile {

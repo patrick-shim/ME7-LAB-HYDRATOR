@@ -171,7 +171,7 @@ impl Step for GsaClient {
         if !ctx.lab.options.include_vm {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
-        if super::steps::DESKTOP_IS_MULTI_SESSION {
+        if !ctx.lab.options.single_session {
             // Not fatal: the run carries on to the AI agent and Foundry steps.
             return Ok(Inspection::Done { evidence: MULTI_SESSION_REASON.into() });
         }
