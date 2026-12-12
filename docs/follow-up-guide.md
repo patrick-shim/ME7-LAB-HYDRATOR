@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too: no Microsoft API reads those settings yet, so they count as done when you choose **I've done it**. The Frontier preview is manual: no step in the app covers it.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too: no Microsoft API reads those settings yet, so they count as done when you choose **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
@@ -69,7 +69,7 @@ Agent 365 must be activated once per tenant. Until it is, published Foundry agen
 
 ## Frontier preview (Global Administrator)
 
-Manual: the app does not check this yet.
+Shown in the app as the last instruction of the Agent 365 step. The app does not verify it.
 
 The **Shadow AI** page, which lists unmanaged agents such as OpenClaw found on devices, is part of the Frontier preview.
 

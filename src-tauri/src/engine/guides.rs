@@ -92,6 +92,11 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
             GuideItem { control: Some("Activate"), ..item("Follow the Agent 365 activation prompt, accept the terms, then click") },
             GuideItem { control: Some("Agents > All agents"), expect: Some("The lab agent e7lab-{lab}-helpdesk is listed."), ..item("Open") },
+            GuideItem {
+                control: Some("Copilot > Settings > Frontier"),
+                expect: Some("Agents shows a Shadow AI page, where agents found on devices such as OpenClaw appear."),
+                ..item("For the Shadow AI page, opt the tenant in to the Frontier preview: open")
+            },
             item("Come back here and choose \"I've done it\"."),
         ],
         "purview-dspm" => vec![

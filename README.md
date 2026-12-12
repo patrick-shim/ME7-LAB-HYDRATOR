@@ -148,7 +148,9 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Defender for Endpoint onboarding (EDR policy) | Created by the app live by API; the VM onboarded (sensor running) |
 | Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
-| Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
+| Defender unified RBAC | **Confirmed by you:** the app does not verify it (Microsoft has no API that shows whether a workload is active). It was already on in the test tenant |
+| Microsoft Perception | Checked live by the app (its pay-as-you-go entitlement); it was already on, so the guided setup has not been walked through in a new tenant |
+| Agent 365 activation, Purview DSPM for AI policies | **Confirmed by you:** the app does not verify them yet. Microsoft Graph has no read for either; a check through Exchange and Purview PowerShell is being evaluated |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
 | Global Secure Access client on the VM | Skipped on the multi-session desktop by design; the single-session desktop option (0.3.18) is built, not yet deployed live |
 | Defender for AI agents (Intune policy) | Created by the app live |
