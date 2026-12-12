@@ -296,6 +296,19 @@ async fn run(args: Args) -> Result<(), String> {
             let ok = engine::confirm_guided(&ctx, &api, &state.journal, step.as_ref()).await?;
             println!("CONFIRMED {step_id}: {ok}");
         }
+        "check-edr-api" => {
+            // Creates an unassigned EDR policy by API, reads it back, deletes it.
+            let id = lab_id()?;
+            let api = crate::engine_api(&state, &id, true);
+            let base = format!("{}/beta/deviceManagement/configurationPolicies", crate::api::GRAPH);
+            let body = engine::steps::edr_policy_body(&format!("E7 Lab {id} EDR onboarding (api check)"));
+            let created = crate::api::Api::call(&api, crate::api::Method::Post, &base, Some(body)).await.map_err(|e| e.to_string())?;
+            let pid = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let settings = crate::api::Api::get(&api, &format!("{base}/{pid}/settings")).await.map_err(|e| e.to_string())?;
+            let state_of_secret = settings.to_string().contains("encryptedValueToken");
+            crate::api::Api::delete(&api, &format!("{base}/{pid}")).await.map_err(|e| e.to_string())?;
+            print(&json!({ "created": pid, "connectorSecretStoredEncrypted": state_of_secret, "deleted": true }));
+        }
         "get" => {
             // Read-only diagnostics: GET a Graph or ARM URL with the lab's read token.
             let id = lab_id()?;

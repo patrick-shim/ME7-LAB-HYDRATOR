@@ -1564,9 +1564,29 @@ impl Step for MdeOnboardingPolicy {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let group_id = ctx.require_output("groupId")?;
         let name = format!("E7 Lab {} EDR onboarding", ctx.lab.lab_id);
-        // Graph cannot create "Auto from connector" from scratch: the onboarding
-        // package is a secret only the Intune portal fills in. Duplicating an
-        // existing connector-based EDR policy carries that secret over.
+        let assign = |id: String| async move {
+            ctx.api
+                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
+                    "assignments": [{ "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id } }]
+                })))
+                .await
+        };
+        // 1. Create it. Intune swaps the placeholder secret for the connector's
+        //    onboarding package once the Defender connector is connected.
+        let first_error = match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(edr_policy_body(&name))).await {
+            Ok(created) => {
+                let id = s(&created, "id");
+                ctx.record(Change::Created {
+                    label: "Intune EDR onboarding policy".into(),
+                    delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
+                    purge_url: None,
+                })?;
+                assign(id).await?;
+                return Ok(format!("Created EDR policy '{name}' (onboarding from the Defender connector) for {}.", ctx.lab.group_name()));
+            }
+            Err(e) => e.to_string(),
+        };
+        // 2. Duplicate an existing connector-based EDR policy, which carries the package over.
         let policies = ctx
             .api
             .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference"))
@@ -1591,23 +1611,72 @@ impl Step for MdeOnboardingPolicy {
                 delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
                 purge_url: None,
             })?;
-            ctx.api
-                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
-                    "assignments": [{ "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id } }]
-                })))
-                .await?;
+            assign(id).await?;
             return Ok(format!("Created EDR policy '{name}' (copied from '{}', onboarding from the Defender connector) for {}.", s(source, "name"), ctx.lab.group_name()));
         }
+        // 3. Guide the portal step, with the reason the API refused.
         ctx.record(Change::Manual {
             label: "Intune EDR onboarding policy".into(),
             undo_hint: format!("Delete '{name}' in Intune > Endpoint security > Endpoint detection and response."),
             portal_url: "https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr".into(),
         })?;
         Err(format!(
-            "{NEEDS_PORTAL} Intune > Endpoint security > Endpoint detection and response > Create policy: Windows, Endpoint detection and response. Name it '{name}', set Microsoft Defender for Endpoint client configuration package type to Auto from connector, assign it to {}, then choose Verify. Microsoft only lets the portal fill in the connector's onboarding package; later labs copy this policy automatically.",
-            ctx.lab.group_name()
+            "{NEEDS_PORTAL} Intune > Endpoint security > Endpoint detection and response > Create policy: Windows, Endpoint detection and response. Name it '{name}', set Microsoft Defender for Endpoint client configuration package type to Auto from connector, assign it to {}, then choose Verify. (The API refused: {})",
+            ctx.lab.group_name(),
+            super::summarize_error(&first_error)
         ))
     }
+}
+
+/// Intune EDR policy (Windows) with the onboarding package "Auto from connector".
+/// The connector secret is sent as a placeholder; Intune replaces it.
+pub fn edr_policy_body(name: &str) -> Value {
+    json!({
+        "name": name,
+        "description": "Onboards lab devices to Microsoft Defender for Endpoint through the Intune connector. Managed by E7 Lab Hydrator.",
+        "platforms": "windows10",
+        "technologies": "mdm,microsoftSense",
+        "roleScopeTagIds": ["0"],
+        "templateReference": { "templateId": "0385b795-0f2f-44ac-8602-9f65bf6adede_1" },
+        "settings": [
+            {
+                "@odata.type": "#microsoft.graph.deviceManagementConfigurationSetting",
+                "settingInstance": {
+                    "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance",
+                    "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
+                    "settingInstanceTemplateReference": { "settingInstanceTemplateId": "23ab0ea3-1b12-429a-8ed0-7390cf699160" },
+                    "choiceSettingValue": {
+                        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingValue",
+                        "value": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype_autofromconnector",
+                        "settingValueTemplateReference": { "settingValueTemplateId": "e5c7c98c-c854-4140-836e-bd22db59d651" },
+                        "children": [{
+                            "@odata.type": "#microsoft.graph.deviceManagementConfigurationSimpleSettingInstance",
+                            "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_onboarding_fromconnector",
+                            "simpleSettingValue": {
+                                "@odata.type": "#microsoft.graph.deviceManagementConfigurationSecretSettingValue",
+                                "value": "Microsoft ATP connector enabled",
+                                "valueState": "notEncrypted"
+                            }
+                        }]
+                    }
+                }
+            },
+            {
+                "@odata.type": "#microsoft.graph.deviceManagementConfigurationSetting",
+                "settingInstance": {
+                    "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance",
+                    "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configuration_samplesharing",
+                    "settingInstanceTemplateReference": { "settingInstanceTemplateId": "6998c81e-2814-4f5e-b492-a6159128a97b" },
+                    "choiceSettingValue": {
+                        "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingValue",
+                        "value": "device_vendor_msft_windowsadvancedthreatprotection_configuration_samplesharing_1",
+                        "settingValueTemplateReference": { "settingValueTemplateId": "f72c326c-7c5b-4224-b890-0b9b54522bd9" },
+                        "children": []
+                    }
+                }
+            }
+        ]
+    })
 }
 
 /// True when an EDR policy's assignments reach the lab group's devices.

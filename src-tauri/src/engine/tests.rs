@@ -232,6 +232,7 @@ async fn mde_onboarding_copies_a_connector_policy_and_assigns_it() {
     let edr = |id: &str, name: &str, group: &str| json!({"id": id, "name": name, "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
         "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group}}]});
     api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Post, "deviceManagement/configurationPolicies", 400, json!({"error": {"message": "rejected"}}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
         .expect(Method::Post, "configurationPolicies/old/createCopy", 200, json!({"id": "p1"}))
         .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
@@ -532,4 +533,27 @@ async fn dehydrate_deletes_the_edr_policy_named_for_the_lab_even_when_made_in_th
     let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
     assert_eq!(report.removed, vec!["Intune EDR onboarding policy".to_string()]);
     assert!(api.calls_matching(Method::Delete, "configurationPolicies/p2").is_empty(), "never someone else's policy");
+}
+
+#[tokio::test]
+async fn mde_onboarding_creates_the_connector_policy_by_api_first() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
+        .expect(Method::Post, "deviceManagement/configurationPolicies", 201, json!({"id": "p1"}))
+        .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding",
+            "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
+            "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]}]}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(MdeOnboardingPolicy)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "mde-onboarding").unwrap(), StepState::Done);
+    assert!(api.calls_matching(Method::Post, "createCopy").is_empty());
+    let body = api.calls_matching(Method::Post, "deviceManagement/configurationPolicies")[0].clone().unwrap().to_string();
+    assert!(body.contains("configurationtype_autofromconnector"));
+    assert!(body.contains("onboarding_fromconnector") && body.contains("notEncrypted"), "the required connector child is sent");
+    assert!(!body.contains("telemetryreportingfrequency"));
 }

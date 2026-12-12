@@ -4,9 +4,9 @@ The app builds the lab end to end where Microsoft offers an API. A few settings 
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
-## Defender for Endpoint onboarding policy (only in a tenant that has none)
+## Defender for Endpoint onboarding policy (only if the app's API call is refused)
 
-The app copies an existing "Auto from connector" EDR policy for each lab. Graph can't create the first one, because only the Intune portal can fill in the connector's onboarding package.
+The app creates the "Auto from connector" EDR policy itself, and if that is refused it copies an existing one. You only need these steps if the step shows **Your turn** with the reason the API gave.
 
 1. Intune admin center > **Endpoint security** > **Endpoint detection and response** > **Create policy**.
 2. Platform **Windows**, profile **Endpoint detection and response** > **Create**.

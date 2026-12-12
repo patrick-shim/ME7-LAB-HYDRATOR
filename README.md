@@ -133,18 +133,20 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 
 ## Verified so far
 
-As of 0.3.10 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC and Perception pay-as-you-go before the first run. So:
+As of 0.3.15 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
 
 | Step | Status |
 | --- | --- |
 | Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live |
-| Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona Azure roles | Created by the app live |
+| Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona and operator Azure roles | Created by the app live |
 | Microsoft Sentinel on the lab workspace | Created by the app live (new workspace in the lab subscription) |
-| Windows 11 VM, Intune enrollment, Defender ↔ Intune, EDR onboarding | Created by the app live (as a personal desktop) |
+| Shared Windows 11 desktop, Intune enrollment, Defender ↔ Intune | Created by the app live; the admin account signs in through Windows App |
+| Defender for Endpoint onboarding (EDR policy) | Created by the app live by API; the VM onboarded (sensor running) |
 | Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
-| Shared desktop (0.3.9) and your admin account's Azure roles | Not yet run live |
+| Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
+| Global Secure Access client on the VM | Built; runs once the tenant setup grants the Intune scripts permission |
 | Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
 
 Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
