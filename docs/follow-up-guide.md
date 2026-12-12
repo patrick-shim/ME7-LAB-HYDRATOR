@@ -52,12 +52,38 @@ The app activates Global Secure Access, enables the Microsoft and Internet traff
 
 **Done when:** on the VM, the Global Secure Access client icon in the system tray shows **Connected**. The app checks the Intune script's run status for the VM.
 
-## Not automated yet
+## Agent 365: activate and accept the terms (Global Administrator)
 
-These are the next recipes in the plan. Each moves out of this section as it ships.
+Agent 365 must be activated once per tenant. Until it is, published Foundry agents don't appear in the Agent 365 registry, and Defender's Security for AI isn't turned on.
+
+1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents**.
+2. Follow the Agent 365 activation prompt and accept the terms.
+
+**Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `e7lab-<id>-helpdesk` shows there after it is published.
+
+## Frontier preview (Global Administrator)
+
+The **Shadow AI** page, which lists unmanaged agents such as OpenClaw found on devices, is part of the Frontier preview.
+
+1. Microsoft 365 admin center > **Copilot** > **Settings** > **Frontier**.
+2. Opt the tenant in.
+
+**Done when:** **Agents** shows a **Shadow AI** page. Agents installed on a device never appear under **All agents**. Defender for Endpoint discovers them once the device is onboarded and the agent has run; they then show in Defender > **Assets** > **AI agents** > **Local agents** and on the Shadow AI page.
+
+Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Block OpenClaw". That policy also blocks other Node.js-based agents.
+
+## Purview Data Security Posture Management
+
+DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
+
+1. Purview portal > **Data Security Posture Management** > **AI observability** > **Recommendations**.
+2. Turn on the policies you want, for example "DSPM for AI: Detect sensitive info added to AI sites" and "DSPM for AI - Capture interactions for Copilot experiences".
+3. Pay-as-you-go billing for non-Microsoft AI apps is set in the portal. Check the price shown before you turn it on.
+
+**Done when:** the policies show as on under **Policies**.
+
+## Not automated yet
 
 | Feature | Where to start in the portal |
 | --- | --- |
-| Purview DSPM for AI | Purview portal > **Solutions** > **DSPM for AI** > **Recommendations** |
-| Microsoft Foundry | ai.azure.com > **Create project** in the lab subscription and resource group |
-| Agent 365 and Entra Agent ID | Microsoft 365 admin center > **Agents**; Entra admin center > **Agent ID** |
+| Global Secure Access traffic profile assignment to the lab group | Entra admin center > **Global Secure Access** > **Connect** > **Traffic forwarding** > the profile > **User and group assignments** |

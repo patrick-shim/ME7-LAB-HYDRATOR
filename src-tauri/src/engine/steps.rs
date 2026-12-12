@@ -1479,7 +1479,7 @@ impl Step for DefenderIntuneConnection {
             (true, false) => Inspection::Needed { changes: vec!["Intune: connect Windows devices to Defender for Endpoint".into()] },
             (false, _) => Inspection::Needed {
                 changes: vec![
-                    "In Defender: Settings > Endpoints > Optional features > Microsoft Intune connection: On (portal only)".into(),
+                    "In the Defender portal: System > Settings > Endpoints > General > Advanced features > Intune connection: On, then Save preferences (portal only)".into(),
                     "Intune: connect Windows devices to Defender for Endpoint".into(),
                 ],
             },
@@ -1492,10 +1492,10 @@ impl Step for DefenderIntuneConnection {
         if !partner_on {
             ctx.record(Change::Manual {
                 label: "Defender for Endpoint ↔ Intune connection".into(),
-                undo_hint: "Tenant-wide setting turned on in the portal. Leave it on, or turn off Microsoft Intune connection in Defender optional features.".into(),
+                undo_hint: "Tenant-wide setting turned on in the portal. Leave it on, or turn off Intune connection in Defender > System > Settings > Endpoints > Advanced features.".into(),
                 portal_url: "https://security.microsoft.com/securitysettings/endpoints/integration".into(),
             })?;
-            return Err(format!("{NEEDS_PORTAL} Turn on Defender > Settings > Endpoints > Optional features > Microsoft Intune connection and save; Microsoft offers no API for it. Then resume: the app finishes the Intune side."));
+            return Err(format!("{NEEDS_PORTAL} In the Defender portal, go to System > Settings > Endpoints > General > Advanced features, turn on Intune connection and choose Save preferences; Microsoft offers no API for it. Then resume: the app finishes the Intune side."));
         }
         let url = format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}");
         let applied = json!({ "windowsEnabled": true });

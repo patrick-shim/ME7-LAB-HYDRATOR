@@ -19,7 +19,7 @@ Already have a registration? Choose **I already have an app registration** and p
 
 ### Permissions
 
-Microsoft Graph (delegated): User.Read, Organization.Read.All, LicenseAssignment.Read.All, RoleManagement.Read.Directory, Directory.Read.All, DeviceManagementServiceConfig.Read.All, DeviceManagementManagedDevices.Read.All, Policy.Read.All, NetworkAccess.Read.All, DeviceManagementConfiguration.Read.All, User.ReadWrite.All, Group.ReadWrite.All, LicenseAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, RoleAssignmentSchedule.ReadWrite.Directory, Policy.ReadWrite.AuthenticationMethod, Policy.ReadWrite.MobilityManagement, UserAuthenticationMethod.ReadWrite.All, User.DeleteRestore.All, Device.ReadWrite.All, DeviceManagementManagedDevices.ReadWrite.All.
+Microsoft Graph (delegated): User.Read, Organization.Read.All, LicenseAssignment.Read.All, RoleManagement.Read.Directory, Directory.Read.All, DeviceManagementServiceConfig.Read.All, DeviceManagementManagedDevices.Read.All, Policy.Read.All, NetworkAccess.Read.All, DeviceManagementConfiguration.Read.All, User.ReadWrite.All, Group.ReadWrite.All, LicenseAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, RoleAssignmentSchedule.ReadWrite.Directory, Policy.ReadWrite.AuthenticationMethod, Policy.ReadWrite.MobilityManagement, UserAuthenticationMethod.ReadWrite.All, User.DeleteRestore.All, Device.ReadWrite.All, DeviceManagementManagedDevices.ReadWrite.All, DeviceManagementConfiguration.ReadWrite.All, DeviceManagementServiceConfig.ReadWrite.All, RoleManagement.Read.Defender, NetworkAccess.ReadWrite.All, DeviceManagementScripts.ReadWrite.All, ThreatHunting.Read.All, NetworkAccessPolicy.Read.All, Policy.ReadWrite.ConditionalAccess, AgentIdentityBlueprint.Create, AgentIdentityBlueprint.AddRemoveCreds.All, AgentIdentityBlueprint.UpdateAuthProperties.All, AgentIdentityBlueprintPrincipal.Create, AgentIdentity.Create.All, CopilotPackages.Read.All. Azure Service Management: user_impersonation. Azure Machine Learning Services (Microsoft Foundry agents): user_impersonation. Permissions a tenant does not offer yet are skipped and listed during setup.
 
 Azure Service Management (delegated): user_impersonation.
 
@@ -29,7 +29,7 @@ Azure Service Management (delegated): user_impersonation.
 
 ## 4. Options
 
-Defaults: `eastus2`, `Standard_D4s_v5`, all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 Korea Standard Time, US$300 monthly budget alert, VM included. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
+Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, the app picks the first available 4 vCPU / 16 GiB size, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 Korea Standard Time, US$300 monthly budget alert, VM included. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
 
 ## 5. Hydrate
 
