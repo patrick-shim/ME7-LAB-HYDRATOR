@@ -56,6 +56,7 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     "RoleManagement.Read.Defender",
     "NetworkAccess.ReadWrite.All",
     "DeviceManagementScripts.ReadWrite.All",
+    "ThreatHunting.Read.All",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
