@@ -1,0 +1,80 @@
+# Build E7 Lab Hydrator yourself
+
+Most people should download a ready-made installer from the repository's **Releases** page (see the README). This page is for building from source.
+
+## Supported platforms
+
+| Platform | Rust target | Installer |
+| --- | --- | --- |
+| Windows, Intel or AMD | `x86_64-pc-windows-msvc` | NSIS `.exe` |
+| Windows on ARM | `aarch64-pc-windows-msvc` | NSIS `.exe` |
+| macOS, Apple silicon | `aarch64-apple-darwin` | `.dmg` |
+
+## 1. Prepare the machine (once)
+
+Clone the repository, then run the bootstrap script for your platform from the repository folder. It installs only what is missing and is safe to run again.
+
+**Windows** (PowerShell):
+
+```powershell
+git clone <repository URL>
+cd me7-hydrated-labs
+powershell -ExecutionPolicy Bypass -File scripts\bootstrap-dev.ps1
+```
+
+It installs with `winget`: Git, Node.js LTS, PowerShell 7, the WebView2 runtime, Visual Studio 2022 Build Tools (C++ workload), Rust (rustup, stable, MSVC) and, on Windows on ARM, LLVM (the `ring` crypto crate needs clang there). Then it runs `npm ci` and a first `cargo build`.
+
+**macOS** (Terminal):
+
+```bash
+git clone <repository URL>
+cd me7-hydrated-labs
+bash scripts/bootstrap-dev.sh
+```
+
+It installs the Xcode Command Line Tools, Homebrew, Node.js LTS, PowerShell 7 and Rust, then runs `npm ci` and a first `cargo build`.
+
+Open a new terminal afterwards so the PATH changes apply.
+
+## 2. Run from source
+
+```
+npm run desktop
+```
+
+## 3. Build an installer
+
+| Platform | Command | Output |
+| --- | --- | --- |
+| Windows x64 | `npx tauri build --target x86_64-pc-windows-msvc --bundles nsis` | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` |
+| Windows ARM | `npx tauri build --target aarch64-pc-windows-msvc --bundles nsis` (clang on PATH) | `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/` |
+| macOS | `npx tauri build --target aarch64-apple-darwin --bundles dmg` | `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/` |
+
+The Windows installer upgrades an existing installation in place, without asking you to uninstall first.
+
+## 4. Test
+
+```
+npm test
+npm run test:rust
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+The Rust tests run every step against a scripted fake of the Microsoft APIs, so they need no tenant.
+
+## Releases (maintainers)
+
+`.github/workflows/release.yml` builds all three installers and attaches them to a **draft** GitHub Release named after the version in `package.json`:
+
+1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+2. Commit, then tag and push: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab).
+3. Check the draft release, then publish it.
+
+Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. They are not code-signed; the release notes tell people how to open them.
+
+`.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.
+
+## Notes
+
+- **Tenant setup needs PowerShell 7** on every platform (it runs the Microsoft Graph module once per tenant).
+- **npm registry:** `package-lock.json` points at the public npm registry. If your network uses an internal mirror, set it in your user `.npmrc`; npm uses it in place of the public registry automatically.

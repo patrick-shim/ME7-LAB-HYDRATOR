@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText } from "./lab-view";
+import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
+
+function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
+  const inspection: Inspection = status === "done" ? { status, evidence: "ok" } : status === "blocked" ? { status, reason: "no" } : { status, changes: ["x"] };
+  return { info: { id, stage, title: id, why: "", mode: "auto", reversibility: "reversible", learnUrl: "", portalUrl: null, dependsOn: [], estMonthlyUsd: cost }, inspection, state: "pending", selfAttested: false, guide: [], message: "" };
+}
+
+const options: LabOptions = { region: "eastus2", vmSize: "Standard_D4s_v5", licenseSkuId: "", personas: ["lab-user1"], shutdownTime: "1900", timeZone: "Korea Standard Time", budgetUsd: 300, includeVm: true };
+const lab: LabProfile = { labId: "a1b2c3", tenant: "x.onmicrosoft.com", tenantId: "", tenantName: "", defaultDomain: "", clientId: "", subscriptionId: "", subscriptionName: "", options: null, createdAt: "" };
+
+describe("lab view", () => {
+  it("groups steps by stage in order", () => {
+    const groups = groupByStage([step("a", "Identity", "done"), step("b", "Identity", "needed"), step("c", "Azure", "needed")]);
+    expect(groups.map(group => [group.stage, group.steps.length])).toEqual([["Identity", 2], ["Azure", 1]]);
+  });
+
+  it("summarizes plan with live states and skips blocked cost", () => {
+    const summary = summarizePlan([step("a", "s", "done", 5), step("b", "s", "needed", 100), step("c", "s", "blocked", 50)], { b: "waiting_for_user" });
+    expect(summary).toMatchObject({ done: 1, waiting: 1, blocked: 1, needed: 0, monthlyUsd: 105 });
+  });
+
+  it("unlocks pages as the lab progresses", () => {
+    expect([...reachablePages(null, false)]).toEqual(["labs"]);
+    expect(reachablePages(lab, false).has("readiness")).toBe(false);
+    expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("options")).toBe(true);
+    expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("hydrate")).toBe(false);
+    expect(reachablePages({ ...lab, subscriptionId: "s", options }, true).has("dehydrate")).toBe(true);
+  });
+
+  it("explains invalid options", () => {
+    expect(optionProblems(options)).toEqual([]);
+    expect(optionProblems({ ...options, region: "East US", shutdownTime: "2560", budgetUsd: 5, personas: [] })).toHaveLength(4);
+  });
+});
+
+it("portal guides use this lab's names", () => {
+  const lab = { labId: "bdc805", defaultDomain: "contoso.onmicrosoft.com" };
+  expect(fillGuide("{group} · {workspace} · E7 Lab {lab} · lab-user1@{domain}", lab))
+    .toBe("LAB-E7-bdc805 · law-e7lab-bdc805 · E7 Lab bdc805 · lab-user1@contoso.onmicrosoft.com");
+});
+
+describe("run status", () => {
+  const plan = [step("a", "s", "done"), step("session-host", "s", "needed"), step("c", "s", "needed")];
+  plan[1].info.mode = "wait";
+  const op = { labId: "x", kind: "hydrate" as const, label: "Hydrating", startedAt: "" };
+
+  it("is ready with the time the remaining steps usually take", () => {
+    const status = runStatus(plan, {}, null);
+    expect(status).toMatchObject({ kind: "ready", done: 1, total: 3 });
+    expect(status.step?.info.id).toBe("session-host");
+    expect(minutesText(status.remaining)).toBe("10–16 minutes");
+  });
+
+  it("says Microsoft is working while a wait step runs", () => {
+    expect(runStatus(plan, { "session-host": "running" }, op)).toMatchObject({ kind: "microsoft" });
+    expect(runStatus(plan, { "session-host": "done", c: "running" }, op)).toMatchObject({ kind: "running", done: 2 });
+  });
+
+  it("puts a failure or your turn first only when nothing runs", () => {
+    expect(runStatus(plan, { "session-host": "failed" }, null).kind).toBe("failed");
+    expect(runStatus(plan, { c: "waiting_for_user" }, null).kind).toBe("turn");
+    expect(runStatus(plan, { "session-host": "failed" }, op).kind).not.toBe("failed");
+  });
+
+  it("is done when every step is in place", () => {
+    expect(runStatus(plan, { "session-host": "done", c: "done" }, null)).toMatchObject({ kind: "done", done: 3 });
+  });
+});

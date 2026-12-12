@@ -1,0 +1,219 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "E7 Lab Hydrator: personal Azure Virtual Desktop host pool with one Entra-joined, Intune-enrolled Windows 11 Enterprise session host. No public IP."
+  },
+  "parameters": {
+    "location": { "type": "string" },
+    "labId": { "type": "string" },
+    "vmName": { "type": "string", "maxLength": 15 },
+    "vmSize": { "type": "string", "defaultValue": "Standard_D4s_v5" },
+    "diskControllerType": { "type": "string", "defaultValue": "SCSI", "allowedValues": [ "SCSI", "NVMe" ] },
+    "adminPassword": { "type": "securestring", "metadata": { "description": "Random local admin password; never stored. Users sign in with Entra ID." } },
+    "registrationExpiry": { "type": "string" },
+    "shutdownTime": { "type": "string", "defaultValue": "1900" },
+    "timeZone": { "type": "string", "defaultValue": "UTC" },
+    "agentScript": { "type": "securestring", "metadata": { "description": "Base64 of install-avd-agent.ps1" } },
+    "imageSku": { "type": "string", "defaultValue": "win11-24h2-avd" }
+  },
+  "variables": {
+    "tags": { "e7lab": "[parameters('labId')]", "managed-by": "E7 Lab Hydrator" },
+    "hostPoolName": "[concat('hp-e7lab-', parameters('labId'))]",
+    "appGroupName": "[concat('dag-e7lab-', parameters('labId'))]",
+    "workspaceName": "[concat('ws-e7lab-', parameters('labId'))]",
+    "vnetName": "[concat('vnet-e7lab-', parameters('labId'))]",
+    "nsgName": "[concat('nsg-e7lab-', parameters('labId'))]",
+    "nicName": "[concat(parameters('vmName'), '-nic')]",
+    "subnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'hosts')]",
+    "intuneMdmId": "0000000a-0000-0000-c000-000000000000"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('nsgName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": { "securityRules": [] }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('vnetName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [ "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" ],
+      "properties": {
+        "addressSpace": { "addressPrefixes": [ "10.70.0.0/16" ] },
+        "subnets": [
+          {
+            "name": "hosts",
+            "properties": {
+              "addressPrefix": "10.70.1.0/24",
+              "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.DesktopVirtualization/hostPools",
+      "apiVersion": "2024-04-03",
+      "name": "[variables('hostPoolName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "friendlyName": "[concat('E7 lab ', parameters('labId'))]",
+        "hostPoolType": "Pooled",
+        "loadBalancerType": "BreadthFirst",
+        "preferredAppGroupType": "Desktop",
+        "maxSessionLimit": 4,
+        "startVMOnConnect": false,
+        "validationEnvironment": false,
+        "customRdpProperty": "targetisaadjoined:i:1;enablerdsaadauth:i:1;",
+        "registrationInfo": {
+          "expirationTime": "[parameters('registrationExpiry')]",
+          "registrationTokenOperation": "Update"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DesktopVirtualization/applicationGroups",
+      "apiVersion": "2024-04-03",
+      "name": "[variables('appGroupName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [ "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]" ],
+      "properties": {
+        "friendlyName": "E7 lab desktop",
+        "applicationGroupType": "Desktop",
+        "hostPoolArmPath": "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]"
+      }
+    },
+    {
+      "type": "Microsoft.DesktopVirtualization/workspaces",
+      "apiVersion": "2024-04-03",
+      "name": "[variables('workspaceName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [ "[resourceId('Microsoft.DesktopVirtualization/applicationGroups', variables('appGroupName'))]" ],
+      "properties": {
+        "friendlyName": "[concat('E7 lab ', parameters('labId'))]",
+        "applicationGroupReferences": [ "[resourceId('Microsoft.DesktopVirtualization/applicationGroups', variables('appGroupName'))]" ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('nicName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [ "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]" ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": { "privateIPAllocationMethod": "Dynamic", "subnet": { "id": "[variables('subnetId')]" } }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('vmName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": { "type": "SystemAssigned" },
+      "dependsOn": [ "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]" ],
+      "properties": {
+        "hardwareProfile": { "vmSize": "[parameters('vmSize')]" },
+        "licenseType": "Windows_Client",
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": { "secureBootEnabled": true, "vTpmEnabled": true }
+        },
+        "osProfile": {
+          "computerName": "[parameters('vmName')]",
+          "adminUsername": "e7labadmin",
+          "adminPassword": "[parameters('adminPassword')]",
+          "windowsConfiguration": { "enableAutomaticUpdates": true, "provisionVMAgent": true }
+        },
+        "storageProfile": {
+          "diskControllerType": "[parameters('diskControllerType')]",
+          "imageReference": {
+            "publisher": "MicrosoftWindowsDesktop",
+            "offer": "windows-11",
+            "sku": "[parameters('imageSku')]",
+            "version": "latest"
+          },
+          "osDisk": {
+            "name": "[concat(parameters('vmName'), '-osdisk')]",
+            "createOption": "FromImage",
+            "deleteOption": "Delete",
+            "managedDisk": { "storageAccountType": "StandardSSD_LRS" }
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [ { "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]", "properties": { "deleteOption": "Delete" } } ]
+        },
+        "diagnosticsProfile": { "bootDiagnostics": { "enabled": true } }
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines/extensions",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('vmName'), '/AADLoginForWindows')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [ "[resourceId('Microsoft.Compute/virtualMachines', parameters('vmName'))]" ],
+      "properties": {
+        "publisher": "Microsoft.Azure.ActiveDirectory",
+        "type": "AADLoginForWindows",
+        "typeHandlerVersion": "2.0",
+        "autoUpgradeMinorVersion": true,
+        "settings": { "mdmId": "[variables('intuneMdmId')]" }
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines/extensions",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('vmName'), '/InstallAvdAgent')]",
+      "location": "[parameters('location')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Compute/virtualMachines/extensions', parameters('vmName'), 'AADLoginForWindows')]",
+        "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]"
+      ],
+      "properties": {
+        "publisher": "Microsoft.Compute",
+        "type": "CustomScriptExtension",
+        "typeHandlerVersion": "1.10",
+        "autoUpgradeMinorVersion": true,
+        "settings": {},
+        "protectedSettings": {
+          "commandToExecute": "[concat('powershell -ExecutionPolicy Bypass -NoProfile -Command \"& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(''', parameters('agentScript'), ''')))) -Token ''', listRegistrationTokens(resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName')), '2024-04-03').value[0].token, '''\"')]"
+        }
+      }
+    },
+    {
+      "type": "Microsoft.DevTestLab/schedules",
+      "apiVersion": "2018-09-15",
+      "name": "[concat('shutdown-computevm-', parameters('vmName'))]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [ "[resourceId('Microsoft.Compute/virtualMachines', parameters('vmName'))]" ],
+      "properties": {
+        "status": "Enabled",
+        "taskType": "ComputeVmShutdownTask",
+        "dailyRecurrence": { "time": "[parameters('shutdownTime')]" },
+        "timeZoneId": "[parameters('timeZone')]",
+        "notificationSettings": { "status": "Disabled" },
+        "targetResourceId": "[resourceId('Microsoft.Compute/virtualMachines', parameters('vmName'))]"
+      }
+    }
+  ],
+  "outputs": {
+    "vmId": { "type": "string", "value": "[resourceId('Microsoft.Compute/virtualMachines', parameters('vmName'))]" },
+    "hostPoolId": { "type": "string", "value": "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]" }
+  }
+}

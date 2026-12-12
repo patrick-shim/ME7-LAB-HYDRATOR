@@ -1,0 +1,379 @@
+//! A small HTTP seam for the hydration engine. Steps talk to Microsoft Graph and
+//! Azure Resource Manager only through [`Api`], so tests can script responses
+//! without network access and tokens never leave the Rust process.
+
+use async_trait::async_trait;
+use serde_json::Value;
+#[cfg(test)]
+use std::collections::VecDeque;
+#[cfg(test)]
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub const GRAPH: &str = "https://graph.microsoft.com";
+pub const ARM: &str = "https://management.azure.com";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ApiResponse {
+    pub status: u16,
+    pub body: Value,
+}
+
+impl ApiResponse {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiError {
+    /// 401/403: the signed-in identity or app lacks a permission.
+    Permission(String),
+    /// 404 on an object we expected.
+    NotFound(String),
+    /// Any other failure. Response bodies are summarised, never echoed whole.
+    Failed(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ApiError::Permission(m) => write!(f, "Permission required: {m}"),
+            ApiError::NotFound(m) => write!(f, "Not found: {m}"),
+            ApiError::Failed(m) => write!(f, "{m}"),
+        }
+    }
+}
+
+impl From<ApiError> for String {
+    fn from(e: ApiError) -> Self {
+        e.to_string()
+    }
+}
+
+#[async_trait]
+pub trait Api: Send + Sync {
+    async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError>;
+
+    async fn call(&self, method: Method, url: &str, body: Option<Value>) -> Result<Value, ApiError> {
+        let response = self.send(method, url, body).await?;
+        classify(method, url, response)
+    }
+
+    async fn get(&self, url: &str) -> Result<Value, ApiError> {
+        self.call(Method::Get, url, None).await
+    }
+
+    /// GET that maps 404 to `None` instead of an error.
+    async fn get_opt(&self, url: &str) -> Result<Option<Value>, ApiError> {
+        let response = self.send(Method::Get, url, None).await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        classify(Method::Get, url, response).map(Some)
+    }
+
+    /// DELETE that treats 404 as already gone.
+    async fn delete(&self, url: &str) -> Result<(), ApiError> {
+        let response = self.send(Method::Delete, url, None).await?;
+        if response.status == 404 || response.ok() {
+            return Ok(());
+        }
+        classify(Method::Delete, url, response).map(|_| ())
+    }
+
+    /// Follows `@odata.nextLink` / `nextLink` on the same host, at most 50 pages.
+    async fn list(&self, url: &str) -> Result<Vec<Value>, ApiError> {
+        let origin = origin_of(url);
+        let mut next = Some(url.to_owned());
+        let mut items = Vec::new();
+        let mut pages = 0;
+        while let Some(current) = next.take() {
+            pages += 1;
+            if pages > 50 {
+                return Err(ApiError::Failed("Listing exceeded 50 pages.".into()));
+            }
+            let page = self.get(&current).await?;
+            if let Some(values) = page.get("value").and_then(Value::as_array) {
+                items.extend(values.iter().cloned());
+            }
+            next = page
+                .get("@odata.nextLink")
+                .or_else(|| page.get("nextLink"))
+                .and_then(Value::as_str)
+                .filter(|link| origin_of(link) == origin)
+                .map(str::to_owned);
+        }
+        Ok(items)
+    }
+}
+
+fn origin_of(url: &str) -> String {
+    url::Url::parse(url)
+        .map(|u| u.origin().ascii_serialization())
+        .unwrap_or_default()
+}
+
+fn classify(method: Method, url: &str, response: ApiResponse) -> Result<Value, ApiError> {
+    if response.ok() {
+        return Ok(response.body);
+    }
+    let path = url::Url::parse(url).map(|u| u.path().to_owned()).unwrap_or_default();
+    let detail = error_message(&response.body);
+    let what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
+    Err(match response.status {
+        401 | 403 => ApiError::Permission(what),
+        404 => ApiError::NotFound(what),
+        _ => ApiError::Failed(what),
+    })
+}
+
+/// Microsoft error envelopes carry a code and a human message; keep only those.
+fn error_message(body: &Value) -> String {
+    let error = body.get("error").unwrap_or(body);
+    let code = error.get("code").and_then(Value::as_str).unwrap_or("");
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    let mut message: String = message.chars().take(300).collect();
+    // ARM puts the real cause in nested details (e.g. preflight validation).
+    let mut inner = Vec::new();
+    collect_details(error, &mut inner, 0);
+    if !inner.is_empty() {
+        let joined: String = inner.join(" | ").chars().take(900).collect();
+        message.push_str(" Details: ");
+        message.push_str(&joined);
+    }
+    match (code.is_empty(), message.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!(" ({code})"),
+        (true, false) => format!(": {message}"),
+        (false, false) => format!(" ({code}): {message}"),
+    }
+}
+
+fn collect_details(error: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 4 || out.len() >= 6 {
+        return;
+    }
+    for detail in error.get("details").and_then(Value::as_array).into_iter().flatten() {
+        let code = detail.get("code").and_then(Value::as_str).unwrap_or("");
+        let message: String = detail.get("message").and_then(Value::as_str).unwrap_or("").chars().take(300).collect();
+        if !message.is_empty() {
+            out.push(if code.is_empty() { message } else { format!("{code}: {message}") });
+        }
+        collect_details(detail, out, depth + 1);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Audience {
+    Graph,
+    Arm,
+}
+
+/// Supplies fresh tokens on demand, so long runs survive token expiry.
+#[async_trait]
+pub trait TokenSource: Send + Sync {
+    async fn token(&self, audience: Audience) -> Result<String, ApiError>;
+}
+
+pub fn audience_for(url: &str) -> Option<Audience> {
+    if url.starts_with(&format!("{GRAPH}/")) {
+        Some(Audience::Graph)
+    } else if url.starts_with(&format!("{ARM}/")) {
+        Some(Audience::Arm)
+    } else {
+        None
+    }
+}
+
+/// Real implementation: one bearer token per audience, chosen by URL host.
+pub struct HttpApi {
+    client: reqwest::Client,
+    tokens: std::sync::Arc<dyn TokenSource>,
+}
+
+impl HttpApi {
+    pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>) -> Self {
+        Self { client, tokens }
+    }
+}
+
+#[async_trait]
+impl Api for HttpApi {
+    async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
+        let audience = audience_for(url).ok_or_else(|| ApiError::Failed("Refusing to send a token to an unknown host.".into()))?;
+        let token = self.tokens.token(audience).await?;
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let mut request = match method {
+                Method::Get => self.client.get(url),
+                Method::Post => self.client.post(url),
+                Method::Put => self.client.put(url),
+                Method::Patch => self.client.patch(url),
+                Method::Delete => self.client.delete(url),
+            }
+            .bearer_auth(&token);
+            if let Some(body) = body.as_ref() {
+                request = request.json(body);
+            } else if matches!(method, Method::Post | Method::Put) {
+                request = request.header("Content-Length", "0");
+            }
+            let response = request
+                .send()
+                .await
+                .map_err(|_| ApiError::Failed(format!("Network error calling {}.", origin_of(url))))?;
+            let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok());
+            let text = response.text().await.unwrap_or_default();
+            if (status == 429 || status == 503 || status == 504) && attempt < 5 {
+                let wait = retry_after.unwrap_or(2u64.pow(attempt)).min(60);
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                continue;
+            }
+            let body = if text.trim().is_empty() {
+                Value::Null
+            } else {
+                serde_json::from_str(&text).unwrap_or(Value::Null)
+            };
+            return Ok(ApiResponse { status, body });
+        }
+    }
+}
+
+#[cfg(test)]
+/// Scripted fake used by unit tests. Each expectation matches a method and a
+/// URL substring, in order, and returns a canned response.
+pub struct FakeApi {
+    script: Mutex<VecDeque<(Method, String, ApiResponse)>>,
+    pub calls: Mutex<Vec<(Method, String, Option<Value>)>>,
+    /// Answer every unscripted call with 404 instead of failing the test.
+    lenient: bool,
+}
+
+#[cfg(test)]
+impl FakeApi {
+    pub fn new() -> Self {
+        Self { script: Mutex::new(VecDeque::new()), calls: Mutex::new(Vec::new()), lenient: false }
+    }
+
+    /// A fake for calls made in any order: everything is "not found".
+    pub fn lenient() -> Self {
+        Self { lenient: true, ..Self::new() }
+    }
+
+    pub fn expect(&self, method: Method, url_contains: &str, status: u16, body: Value) -> &Self {
+        self.script
+            .lock()
+            .unwrap()
+            .push_back((method, url_contains.to_owned(), ApiResponse { status, body }));
+        self
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.script.lock().unwrap().len()
+    }
+
+    pub fn calls_matching(&self, method: Method, url_contains: &str) -> Vec<Option<Value>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, u, _)| *m == method && u.contains(url_contains))
+            .map(|(_, _, b)| b.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+impl Default for FakeApi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl Api for FakeApi {
+    async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
+        self.calls.lock().unwrap().push((method, url.to_owned(), body));
+        if self.lenient {
+            return Ok(ApiResponse { status: 404, body: Value::Null });
+        }
+        let mut script = self.script.lock().unwrap();
+        let Some((expected_method, fragment, response)) = script.pop_front() else {
+            panic!("unexpected call: {} {url}", method.as_str());
+        };
+        assert_eq!(expected_method, method, "method mismatch for {url} (expected fragment {fragment})");
+        assert!(url.contains(&fragment), "expected URL containing {fragment}, got {url}");
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn list_follows_same_origin_next_links_only() {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "/users", 200, json!({"value": [1], "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?page=2"}))
+            .expect(Method::Get, "page=2", 200, json!({"value": [2], "@odata.nextLink": "https://evil.test/next"}));
+        let items = api.list("https://graph.microsoft.com/v1.0/users").await.unwrap();
+        assert_eq!(items, vec![json!(1), json!(2)]);
+        assert_eq!(api.remaining(), 0);
+    }
+
+    #[tokio::test]
+    async fn errors_are_classified_and_summarised() {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "/a", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}}))
+            .expect(Method::Get, "/b", 404, json!({}))
+            .expect(Method::Delete, "/c", 404, json!({}));
+        assert!(matches!(api.get("https://graph.microsoft.com/v1.0/a").await, Err(ApiError::Permission(m)) if m.contains("Insufficient privileges")));
+        assert_eq!(api.get_opt("https://graph.microsoft.com/v1.0/b").await.unwrap(), None);
+        assert!(api.delete("https://graph.microsoft.com/v1.0/c").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn nested_arm_error_details_are_kept() {
+        let api = FakeApi::new();
+        api.expect(Method::Put, "/deployments/x", 400, json!({"error": {"code": "InvalidTemplateDeployment", "message": "See inner errors.", "details": [{"code": "SkuNotAvailable", "message": "Standard_D4s_v5 is not available in eastus2."}]}}));
+        let error = api.call(Method::Put, "https://management.azure.com/deployments/x", None).await.unwrap_err();
+        assert!(error.to_string().contains("SkuNotAvailable: Standard_D4s_v5"), "{error}");
+    }
+
+    #[test]
+    fn tokens_only_go_to_known_audiences() {
+        assert_eq!(audience_for("https://graph.microsoft.com/v1.0/me"), Some(Audience::Graph));
+        assert_eq!(audience_for("https://management.azure.com/subscriptions"), Some(Audience::Arm));
+        assert_eq!(audience_for("https://graph.microsoft.com.evil.test/x"), None);
+        assert_eq!(audience_for("https://evil.test/https://graph.microsoft.com/"), None);
+    }
+}

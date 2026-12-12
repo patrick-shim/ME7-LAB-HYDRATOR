@@ -1,0 +1,226 @@
+export type ScenarioId = "managed_endpoint" | "local_ai" | "security_operations";
+export type CheckCategory = "licenses" | "roles" | "connectors" | "payg";
+export type CheckStatus =
+  | "ready"
+  | "missing"
+  | "permission_required"
+  | "manual_check"
+  | "unknown"
+  | "not_applicable";
+
+export interface SessionInfo {
+  tenantId: string;
+  tenantName: string;
+  userId: string;
+  displayName: string;
+  userPrincipalName: string;
+  defaultDomain?: string;
+}
+
+export interface Subscription {
+  id: string;
+  displayName: string;
+  state: string;
+  tenantId: string;
+}
+
+export interface SubscriptionList {
+  subscriptions: Subscription[];
+  warning: string | null;
+}
+
+export interface ReadinessCheck {
+  id: string;
+  title: string;
+  category: CheckCategory;
+  scenarios: ScenarioId[];
+  status: CheckStatus;
+  summary: string;
+  evidence: string[];
+  remediation: string;
+  portalUrl: string;
+  sourceUrl: string;
+  requiredPermissions: string[];
+}
+
+export interface ScanReport {
+  scannedAt: string;
+  tenantId: string;
+  subscriptionId: string | null;
+  checks: ReadinessCheck[];
+  warnings: string[];
+}
+
+// ---------------------------------------------------------------- labs
+
+export interface LabOptions {
+  region: string;
+  vmSize: string;
+  licenseSkuId: string;
+  personas: string[];
+  shutdownTime: string;
+  timeZone: string;
+  budgetUsd: number;
+  includeVm: boolean;
+}
+
+export interface LabProfile {
+  labId: string;
+  tenant: string;
+  tenantId: string;
+  tenantName: string;
+  defaultDomain: string;
+  clientId: string;
+  subscriptionId: string;
+  subscriptionName: string;
+  options: LabOptions | null;
+  createdAt: string;
+}
+
+export interface ActiveSession {
+  labId: string;
+  info: SessionInfo;
+}
+
+export interface LicenseSku {
+  skuId: string;
+  skuPartNumber: string;
+  available: number;
+  recommended: boolean;
+}
+
+export interface PersonaInfo {
+  alias: string;
+  displayName: string;
+  purpose: string;
+  directoryRoles: string[];
+}
+
+// ---------------------------------------------------------------- engine
+
+export type StepMode = "auto" | "guided" | "wait";
+export type Reversibility = "reversible" | "partial" | "irreversible";
+export type StepState = "pending" | "running" | "done" | "waiting_for_user" | "failed" | "skipped" | "undone";
+
+export interface StepInfo {
+  id: string;
+  stage: string;
+  title: string;
+  why: string;
+  mode: StepMode;
+  reversibility: Reversibility;
+  learnUrl: string;
+  portalUrl: string | null;
+  dependsOn: string[];
+  estMonthlyUsd: number;
+}
+
+export type Inspection =
+  | { status: "done"; evidence: string }
+  | { status: "needed"; changes: string[] }
+  | { status: "blocked"; reason: string };
+
+export interface PlannedStep {
+  info: StepInfo;
+  inspection: Inspection;
+  state: StepState;
+  selfAttested: boolean;
+  guide: GuideItem[];
+  /** What the last run said: why it failed, what it waits for. */
+  message: string;
+}
+
+/** One line of the live activity log. */
+export interface LogLine {
+  at: number;
+  level: "info" | "done" | "wait" | "turn" | "error";
+  text: string;
+}
+
+export interface GuideItem {
+  action: string;
+  control: string | null;
+  value: string | null;
+  url: string | null;
+  expect: string | null;
+}
+
+export interface StepUpdate {
+  stepId: string;
+  state: StepState;
+  message: string;
+}
+
+export interface StepRecord {
+  stepId: string;
+  state: StepState;
+  message: string;
+  updatedAt: string;
+}
+
+export interface PersonaStatus {
+  alias: string;
+  upn: string;
+  displayName: string;
+  purpose: string;
+  created: boolean;
+}
+
+export interface LabStatus {
+  steps: StepRecord[];
+  personas: PersonaStatus[];
+  resourceGroup: string;
+  vmName: string;
+  openChanges: number;
+}
+
+export type Change =
+  | { kind: "created"; label: string; delete_url: string; purge_url: string | null }
+  | { kind: "patched"; label: string; url: string }
+  | { kind: "role_assigned"; label: string }
+  | { kind: "manual"; label: string; undo_hint: string; portal_url: string };
+
+export interface JournalEntry {
+  id: number;
+  stepId: string;
+  change: Change;
+  createdAt: string;
+}
+
+export interface Residual {
+  label: string;
+  reason: string;
+  portalUrl: string | null;
+}
+
+export interface DehydrateReport {
+  removed: string[];
+  residuals: Residual[];
+}
+
+export interface BillablePreview {
+  items: { label: string; stepId: string; monthlyUsd: number }[];
+  licensedPersonas: number;
+  monthlyUsd: number;
+}
+
+/** The one long lab operation running now (hydrate, cleanup, portal step). */
+export interface Operation {
+  labId: string;
+  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal";
+  label: string;
+  startedAt: string;
+}
+
+export interface PlanProgress {
+  labId: string;
+  checked: number;
+  total: number;
+  title: string;
+}
+
+export interface DesktopAccess {
+  host: string;
+  status: string;
+  assignedUser: string | null;
+}

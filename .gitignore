@@ -1,0 +1,17 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+installer/*.exe
+*.bundle
+
+# local preview harness
+preview/
+preview.html
+docs/~$*

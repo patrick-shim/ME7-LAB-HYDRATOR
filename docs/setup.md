@@ -1,0 +1,76 @@
+# Setting up a lab tenant
+
+E7 Lab Hydrator works against **your** lab tenant and **your** Azure subscription in that same tenant. You need Global Administrator in the tenant and Owner on the subscription (or Contributor plus User Access Administrator).
+
+## 1. Add the lab
+
+Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-lab.onmicrosoft.com`), and choose **Add lab**. The app gives the lab a short random ID (for example `k3x9qa`) used in every name it creates.
+
+## 2. Tenant setup (one time per tenant)
+
+**Connect → Set up tenant** runs `templates/bootstrap.ps1` with PowerShell 7 (`pwsh`), falling back to Windows PowerShell. It:
+
+1. Installs the `Microsoft.Graph.Authentication` module for your user if it is missing.
+2. Opens a Microsoft sign-in for `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant.
+3. Creates (or updates) a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret.
+4. Grants its delegated permissions **for your account only** (consent type Principal), so teammates in the same tenant each consent for themselves.
+
+Already have a registration? Choose **I already have an app registration** and paste its client ID. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent.
+
+### Permissions
+
+Microsoft Graph (delegated): User.Read, Organization.Read.All, LicenseAssignment.Read.All, RoleManagement.Read.Directory, Directory.Read.All, DeviceManagementServiceConfig.Read.All, DeviceManagementManagedDevices.Read.All, Policy.Read.All, NetworkAccess.Read.All, DeviceManagementConfiguration.Read.All, User.ReadWrite.All, Group.ReadWrite.All, LicenseAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, RoleAssignmentSchedule.ReadWrite.Directory, Policy.ReadWrite.AuthenticationMethod, Policy.ReadWrite.MobilityManagement, UserAuthenticationMethod.ReadWrite.All, User.DeleteRestore.All, Device.ReadWrite.All, DeviceManagementManagedDevices.ReadWrite.All.
+
+Azure Service Management (delegated): user_impersonation.
+
+## 3. Sign in and pick the subscription
+
+**Sign in with Microsoft** opens your browser on this computer. After sign-in, choose the subscription. The lab's Azure resources go into a new resource group `rg-e7lab-<id>` in it.
+
+## 4. Options
+
+Defaults: `eastus2`, `Standard_D4s_v5`, all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 Korea Standard Time, US$300 monthly budget alert, VM included. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
+
+## 5. Hydrate
+
+The plan is read from the tenant without changing anything. **Hydrate lab** runs the steps in order:
+
+| Mode | Meaning |
+| --- | --- |
+| Automatic | The app makes the change and verifies it. |
+| Waits | The app makes the change and waits for Azure or Intune (the VM deploy can take 20 to 40 minutes). |
+| Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **I've done it, verify**. |
+
+You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that the journal did not create blocks the step instead of being taken over.
+
+### Security operations steps
+
+| Step | Mode | What you do |
+| --- | --- | --- |
+| Turn on Microsoft Sentinel | Automatic | Nothing. The app registers `Microsoft.SecurityInsights` and onboards `law-e7lab-<id>` (31-day free trial on new workspaces). |
+| Connect to the Defender portal | Guided | Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace > pick the lab workspace as primary. Needs Security Administrator and Owner on the subscription. The app verifies it by finding the Defender XDR connector this turns on. |
+| Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workloads settings > activate at least one workload. |
+| Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go, check RBAC, pick agents. Billed per agent outcome; budgets only notify. |
+
+If your tenant already has a primary Sentinel workspace in the Defender portal, keep it: only one can be primary. Mark the step done yourself only if you are happy using that workspace instead.
+
+## 6. Use the lab
+
+**Lab overview** issues an 8-hour Temporary Access Pass for any persona (shown once) and shows whether the desktop is ready. Connect to the VM through the Windows App (web client: https://windows.cloud.microsoft/) as **your own admin account** (it is a lab identity: VM administrator sign-in, desktop access, Security Administrator and Sentinel Contributor, all assigned by Hydrate) or as `lab-user1`, `lab-user2` or `lab-endpoint`. The desktop is shared, so up to four people can be signed in at once. A lab built before 0.3.9 had a personal desktop that only one lab user could use; run Hydrate once and the app rebuilds it as a shared desktop. Stop and deallocate the VM when you are done; it also shuts down daily.
+
+## 7. Dehydrate
+
+Before you dehydrate, disconnect the lab workspace in Defender portal > Settings > Microsoft Sentinel > Workspaces and pause or remove Perception agents and pay-as-you-go. The app lists these as portal steps because Microsoft offers no API for them.
+
+Type the lab ID to confirm. The app deletes what it created (users and groups are also purged from the recycle bin), removes PIM role assignments, and restores settings it changed. Anything you changed by hand since is left alone and listed with a portal link. Guided steps are listed with what to undo in the portal. When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab.
+
+## Troubleshooting
+
+| Symptom | Next action |
+| --- | --- |
+| Tenant setup says PowerShell was not found | Install PowerShell 7: `winget install Microsoft.PowerShell` |
+| Sign-in: redirect URI mismatch | The registration needs Mobile and desktop redirect `http://localhost` only. Rerun tenant setup. |
+| Step blocked: "Missing lab value" | An earlier step has not finished. Hydrate again. |
+| Step blocked: object exists but not created by this lab | Rename or remove the existing object, or forget this lab and start a new one (new lab ID). |
+| Azure step fails with authorization error | You need Owner (or Contributor + User Access Administrator) on the subscription. |
+| Guided step does not verify | Portal changes can take a few minutes to appear in Graph. Wait, then verify again. |

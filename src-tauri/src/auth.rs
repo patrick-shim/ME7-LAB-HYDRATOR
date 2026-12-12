@@ -1,0 +1,765 @@
+//! Native public-client authentication. Tokens never cross the Tauri IPC boundary.
+//!
+//! Register `http://localhost` under Mobile and desktop applications in the
+//! tenant-owned app registration. Microsoft ignores the localhost port for
+//! matching, allowing an ephemeral, loopback-only callback listener.
+//!
+//! Protocol references:
+//! https://learn.microsoft.com/entra/identity-platform/v2-oauth2-auth-code-flow
+//! https://learn.microsoft.com/entra/identity-platform/reply-url
+//! https://docs.rs/oauth2/5.0.0/oauth2/
+
+use oauth2::basic::{BasicClient, BasicTokenResponse, BasicTokenType};
+use oauth2::{
+    AccessToken, AuthUrl, AuthorizationCode, ClientId, CsrfToken, EndpointNotSet, EndpointSet,
+    PkceCodeChallenge, RedirectUrl, RefreshToken, Scope, TokenResponse, TokenUrl,
+};
+use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_util::sync::CancellationToken;
+use url::Url;
+use uuid::Uuid;
+
+/// Fixed permissions: callers cannot supply arbitrary OAuth scopes.
+pub const GRAPH_SCOPES: &[&str] = &[
+    "User.Read",
+    "Organization.Read.All",
+    "LicenseAssignment.Read.All",
+    "RoleManagement.Read.Directory",
+    "Directory.Read.All",
+    "DeviceManagementServiceConfig.Read.All",
+    "DeviceManagementManagedDevices.Read.All",
+    "Policy.Read.All",
+    "NetworkAccess.Read.All",
+    "DeviceManagementConfiguration.Read.All",
+];
+
+/// Write permissions, requested only when a lab plan is applied or removed.
+/// The per-tenant bootstrap consents to these for the operator alone.
+pub const GRAPH_WRITE_SCOPES: &[&str] = &[
+    "User.ReadWrite.All",
+    "Group.ReadWrite.All",
+    "LicenseAssignment.ReadWrite.All",
+    "RoleManagement.ReadWrite.Directory",
+    "RoleAssignmentSchedule.ReadWrite.Directory",
+    "Policy.ReadWrite.AuthenticationMethod",
+    "Policy.ReadWrite.MobilityManagement",
+    "UserAuthenticationMethod.ReadWrite.All",
+    "User.DeleteRestore.All",
+    "Device.ReadWrite.All",
+    "DeviceManagementManagedDevices.ReadWrite.All",
+    "DeviceManagementConfiguration.ReadWrite.All",
+    "DeviceManagementServiceConfig.ReadWrite.All",
+    "RoleManagement.Read.Defender",
+];
+
+pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CALLBACK_BYTES: usize = 16 * 1024;
+
+type NativeClient =
+    BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthConfig {
+    pub tenant: String,
+    pub client_id: String,
+}
+
+impl AuthConfig {
+    pub fn validate(&self) -> Result<Self, String> {
+        let tenant = self.tenant.trim().to_ascii_lowercase();
+        if matches!(tenant.as_str(), "common" | "organizations" | "consumers") {
+            return Err(
+                "Enter your specific tenant ID or verified tenant domain, not a shared authority."
+                    .into(),
+            );
+        }
+        let tenant = if let Ok(id) = Uuid::parse_str(&tenant) {
+            if id.is_nil() {
+                return Err("The tenant ID cannot be the all-zero GUID.".into());
+            }
+            id.hyphenated().to_string()
+        } else if valid_tenant_domain(&tenant) {
+            tenant
+        } else {
+            return Err(
+                "Enter a tenant GUID or verified domain such as contoso.onmicrosoft.com.".into(),
+            );
+        };
+        let client_id = Uuid::parse_str(self.client_id.trim()).map_err(|_| {
+            "Enter the Application (client) ID GUID from your app registration.".to_string()
+        })?;
+        if client_id.is_nil() {
+            return Err("The Application (client) ID cannot be the all-zero GUID.".into());
+        }
+        Ok(Self {
+            tenant,
+            client_id: client_id.hyphenated().to_string(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Resource {
+    Graph,
+    GraphWrite,
+    Azure,
+}
+
+struct CachedToken {
+    value: AccessToken,
+    usable_until: Instant,
+}
+
+/// Intentionally has no Debug or Serialize implementation. All credentials stay
+/// in backend memory and disappear when the session is dropped on sign-out.
+pub struct AuthSession {
+    pub config: AuthConfig,
+    graph: CachedToken,
+    graph_write: Option<CachedToken>,
+    azure: Option<CachedToken>,
+    refresh_token: Option<RefreshToken>,
+    http: reqwest::Client,
+}
+
+impl AuthSession {
+    pub fn requested_tenant(&self) -> &str {
+        &self.config.tenant
+    }
+
+    /// For the headless CLI only, which keeps it in Windows Credential Manager.
+    pub fn export_refresh_token(&self) -> Option<String> {
+        self.refresh_token.as_ref().map(|t| t.secret().to_owned())
+    }
+
+    /// Rebuild a session from a stored refresh token (headless CLI).
+    pub async fn resume(config: AuthConfig, refresh_token: String) -> Result<Self, String> {
+        let config = config.validate()?;
+        let http = token_http_client()?;
+        let refresh = RefreshToken::new(refresh_token);
+        let client = oauth_client(&config, None)?;
+        let mut exchange = client.exchange_refresh_token(&refresh);
+        for scope in resource_scopes(Resource::Graph) {
+            exchange = exchange.add_scope(Scope::new(scope));
+        }
+        let response = exchange.request_async(&http).await.map_err(|error| {
+            format!("The stored sign-in could not be resumed; run sign-in again.{}", token_error_reason(&error))
+        })?;
+        Ok(AuthSession {
+            config,
+            graph: cached_token(&response)?,
+            graph_write: None,
+            azure: None,
+            refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
+            http,
+        })
+    }
+
+    /// Tokens are for Rust provider use only; do not return this value from IPC.
+    /// Azure acquisition requires the registration's Azure Service Management
+    /// delegated permission to have already been consented to.
+    pub async fn access_token(&mut self, resource: Resource) -> Result<String, String> {
+        let cached = match resource {
+            Resource::Graph => Some(&self.graph),
+            Resource::GraphWrite => self.graph_write.as_ref(),
+            Resource::Azure => self.azure.as_ref(),
+        };
+        if let Some(token) = cached.filter(|token| Instant::now() < token.usable_until) {
+            return Ok(token.value.secret().to_owned());
+        }
+
+        let refresh = self.refresh_token.as_ref().ok_or_else(|| {
+            "This session cannot refresh access. Sign in again to continue.".to_string()
+        })?;
+        let client = oauth_client(&self.config, None)?;
+        let mut exchange = client.exchange_refresh_token(refresh);
+        for scope in resource_scopes(resource) {
+            exchange = exchange.add_scope(Scope::new(scope));
+        }
+        // Never format token endpoint errors: they may contain response bodies.
+        let refreshed = exchange.request_async(&self.http).await;
+        if resource == Resource::GraphWrite {
+            if let Err(error) = &refreshed {
+                // The silent exchange can be refused (Conditional Access, a
+                // consent the refresh token predates, a policy change). One
+                // interactive browser sign-in for the write permissions fixes
+                // all of those, so try that before giving up.
+                let silent_reason = token_error_reason(error);
+                let config = self.config.clone();
+                let scopes = resource_scopes(Resource::GraphWrite);
+                let interactive = tokio::time::timeout(
+                    SIGN_IN_TIMEOUT,
+                    sign_in_inner(config, &scopes, |url| {
+                        webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".to_string())
+                    }),
+                )
+                .await
+                .map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())
+                .and_then(|r| r);
+                return match interactive {
+                    Ok(session) => {
+                        let value = session.graph.value.secret().to_owned();
+                        if session.refresh_token.is_some() {
+                            self.refresh_token = session.refresh_token;
+                        }
+                        self.graph_write = Some(session.graph);
+                        Ok(value)
+                    }
+                    Err(interactive_error) => Err(format!(
+                        "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.{silent_reason} Browser sign-in for write access also failed: {interactive_error}"
+                    )),
+                };
+            }
+        }
+        let response = refreshed.map_err(|error| {
+            let reason = token_error_reason(&error);
+            match resource {
+                Resource::Azure => "Azure access could not be acquired. In the same app registration, add and consent to Azure Service Management > user_impersonation, then sign in again. Conditional Access may also require fresh sign-in. Tenant checks can still run without Azure access.",
+                Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
+                Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
+            }.to_string() + &reason
+        })?;
+        let token = cached_token(&response)?;
+        let value = token.value.secret().to_owned();
+        if let Some(refresh) = response.refresh_token() {
+            self.refresh_token = Some(refresh.clone());
+        }
+        match resource {
+            Resource::Graph => self.graph = token,
+            Resource::GraphWrite => self.graph_write = Some(token),
+            Resource::Azure => self.azure = Some(token),
+        }
+        Ok(value)
+    }
+}
+
+/// Start a cancellable, five-minute browser sign-in. `open_browser` must open
+/// the supplied URL in the system browser, not an embedded credential form.
+/// It is only called with a generated Microsoft authorization URL.
+pub async fn sign_in<F>(
+    config: AuthConfig,
+    cancel: CancellationToken,
+    open_browser: F,
+) -> Result<AuthSession, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let config = config.validate()?;
+    if cancel.is_cancelled() {
+        return Err("Sign-in was cancelled.".into());
+    }
+    let scopes = resource_scopes(Resource::Graph);
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("Sign-in was cancelled.".into()),
+        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_inner(config, &scopes, open_browser)) => {
+            result.map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())?
+        }
+    }
+}
+
+/// Microsoft Graph PowerShell's public client, which every tenant trusts for
+/// admin sign-in. Tenant setup uses it once to create the lab app.
+const GRAPH_POWERSHELL_CLIENT: &str = "14d82eec-204b-4c2f-b7e8-296a70dab67e";
+
+/// Browser sign-in for tenant setup, through this app's own loopback flow
+/// rather than PowerShell's (which needs a console window on Windows).
+pub async fn admin_setup_token<F>(tenant: &str, open_browser: F) -> Result<String, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let config = AuthConfig { tenant: tenant.into(), client_id: GRAPH_POWERSHELL_CLIENT.into() }.validate()?;
+    let scopes: Vec<String> = ["Application.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All"]
+        .iter()
+        .map(|s| format!("https://graph.microsoft.com/{s}"))
+        .collect();
+    let mut session = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_inner(config, &scopes, open_browser))
+        .await
+        .map_err(|_| "Sign-in timed out after five minutes. Start setup again.".to_string())??;
+    session.access_token(Resource::Graph).await
+}
+
+async fn sign_in_inner<F>(config: AuthConfig, scopes: &[String], open_browser: F) -> Result<AuthSession, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .map_err(|_| {
+            "Could not open the local sign-in callback. Check local firewall policy and try again."
+                .to_string()
+        })?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| "Could not read the callback address.".to_string())?
+        .port();
+    let redirect_uri = format!("http://localhost:{port}/");
+    let client = oauth_client(&config, Some(&redirect_uri))?;
+    let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+    let mut request = client
+        .authorize_url(CsrfToken::new_random)
+        .set_pkce_challenge(challenge)
+        .add_scope(Scope::new("offline_access".into()))
+        .add_extra_param("response_mode", "query")
+        .add_extra_param("prompt", "select_account");
+    for scope in scopes {
+        request = request.add_scope(Scope::new(scope.clone()));
+    }
+    let (authorization_url, state) = request.url();
+    open_browser(authorization_url.as_str())
+        .map_err(|_| "Could not open your default browser. Check your default browser settings and retry sign-in.".to_string())?;
+
+    let code = wait_for_callback(&listener, port, state.secret()).await?;
+    let http = token_http_client()?;
+    let response = client.exchange_code(AuthorizationCode::new(code))
+        .set_pkce_verifier(verifier)
+        .request_async(&http)
+        .await
+        .map_err(|_| "Microsoft could not complete sign-in. Check that the app is configured as a Mobile and desktop application with redirect URI http://localhost, that required read permissions have admin consent, and that tenant policy permits this app. Then retry.".to_string())?;
+    Ok(AuthSession {
+        config,
+        graph: cached_token(&response)?,
+        graph_write: None,
+        azure: None,
+        refresh_token: response.refresh_token().cloned(),
+        http,
+    })
+}
+
+fn token_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent("E7LabHydrator/0.1")
+        .build()
+        .map_err(|_| "Could not initialize the secure authentication client.".to_string())
+}
+
+fn cached_token(response: &BasicTokenResponse) -> Result<CachedToken, String> {
+    if response.token_type() != &BasicTokenType::Bearer
+        || response.access_token().secret().is_empty()
+    {
+        return Err("Microsoft returned an unsupported token response. Sign in again.".into());
+    }
+    // A missing expiry is not interpreted as an indefinitely valid credential.
+    let lifetime = response.expires_in().unwrap_or(Duration::from_secs(300));
+    let usable_lifetime = lifetime
+        .min(Duration::from_secs(24 * 60 * 60))
+        .saturating_sub(Duration::from_secs(60));
+    Ok(CachedToken {
+        value: response.access_token().clone(),
+        usable_until: Instant::now() + usable_lifetime,
+    })
+}
+
+/// The identity platform's own reason (e.g. "AADSTS65001: ... consent"),
+/// without the trace/correlation IDs and timestamp. No tokens are in it.
+fn token_error_reason<RE: std::error::Error, T: oauth2::ErrorResponse>(error: &oauth2::RequestTokenError<RE, T>) -> String {
+    let response = match error {
+        oauth2::RequestTokenError::ServerResponse(response) => response,
+        oauth2::RequestTokenError::Request(_) => {
+            return " Could not reach login.microsoftonline.com (network, proxy or timeout).".into();
+        }
+        oauth2::RequestTokenError::Parse(parse, body) => {
+            let kind = if body.trim_ascii_start().starts_with(b"<") { "an HTML page" } else { "unexpected JSON" };
+            return format!(" Microsoft's token endpoint returned {kind} (field '{}').", parse.path());
+        }
+        oauth2::RequestTokenError::Other(message) => {
+            let message: String = message.chars().take(160).collect();
+            return format!(" Token endpoint: {message}.");
+        }
+    };
+    let text = format!("{response}");
+    let Some(start) = text.find("AADSTS") else {
+        let code: String = text.split(':').next().unwrap_or("").chars().take(60).collect();
+        return if code.trim().is_empty() { String::new() } else { format!(" Microsoft said: {}.", code.trim()) };
+    };
+    let detail = &text[start..];
+    let end = ["Trace ID", "Correlation ID", "Timestamp"].iter().filter_map(|m| detail.find(m)).min().unwrap_or(detail.len());
+    let detail: String = detail[..end].trim().trim_end_matches('.').chars().take(300).collect();
+    format!(" Microsoft said: {detail}.")
+}
+
+fn resource_scopes(resource: Resource) -> Vec<String> {
+    match resource {
+        Resource::Graph => GRAPH_SCOPES
+            .iter()
+            .map(|scope| format!("https://graph.microsoft.com/{scope}"))
+            .collect(),
+        // `.default` asks for every Graph permission the lab app has been
+        // granted for this user, so one permission a tenant lacks (or that
+        // setup had to skip) does not refuse the whole token.
+        Resource::GraphWrite => vec!["https://graph.microsoft.com/.default".to_owned()],
+        Resource::Azure => vec![AZURE_SCOPE.to_owned()],
+    }
+}
+
+fn oauth_client(config: &AuthConfig, redirect: Option<&str>) -> Result<NativeClient, String> {
+    let authority = format!(
+        "https://login.microsoftonline.com/{}/oauth2/v2.0",
+        config.tenant
+    );
+    let mut client = BasicClient::new(ClientId::new(config.client_id.clone()))
+        .set_auth_uri(
+            AuthUrl::new(format!("{authority}/authorize"))
+                .map_err(|_| "Invalid tenant authority.".to_string())?,
+        )
+        .set_token_uri(
+            TokenUrl::new(format!("{authority}/token"))
+                .map_err(|_| "Invalid tenant authority.".to_string())?,
+        );
+    if let Some(redirect) = redirect {
+        client = client.set_redirect_uri(
+            RedirectUrl::new(redirect.to_owned())
+                .map_err(|_| "Invalid local callback URI.".to_string())?,
+        );
+    }
+    Ok(client)
+}
+
+fn valid_tenant_domain(value: &str) -> bool {
+    value.len() <= 253
+        && value.contains('.')
+        && value.bytes().any(|c| c.is_ascii_alphabetic())
+        && value.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+enum Callback {
+    Code(String),
+    Denied,
+    Invalid,
+}
+
+/// Parse only the exact callback origin/path and a unique, matching state.
+/// Invalid or unsolicited requests never consume this sign-in attempt.
+fn parse_callback(request: &str, port: u16, expected_state: &str) -> Callback {
+    let mut lines = request.split("\r\n");
+    let Some(first) = lines.next() else {
+        return Callback::Invalid;
+    };
+    let parts: Vec<_> = first.split_ascii_whitespace().collect();
+    if parts.len() != 3 || parts[0] != "GET" || !matches!(parts[2], "HTTP/1.0" | "HTTP/1.1") {
+        return Callback::Invalid;
+    }
+    if !parts[1].starts_with("/?") || parts[1].contains('#') {
+        return Callback::Invalid;
+    }
+    let mut hosts = Vec::new();
+    for header in lines.take_while(|line| !line.is_empty()) {
+        let Some((name, value)) = header.split_once(':') else {
+            return Callback::Invalid;
+        };
+        if name.eq_ignore_ascii_case("host") {
+            hosts.push(value.trim());
+        }
+    }
+    if hosts.len() != 1 || !hosts[0].eq_ignore_ascii_case(&format!("localhost:{port}")) {
+        return Callback::Invalid;
+    }
+    let Ok(url) = Url::parse(&format!("http://localhost:{port}{}", parts[1])) else {
+        return Callback::Invalid;
+    };
+    if url.path() != "/" {
+        return Callback::Invalid;
+    }
+    let pairs: Vec<_> = url.query_pairs().collect();
+    let states: Vec<_> = pairs.iter().filter(|(name, _)| name == "state").collect();
+    if states.len() != 1 || !bool::from(states[0].1.as_bytes().ct_eq(expected_state.as_bytes())) {
+        return Callback::Invalid;
+    }
+    let codes: Vec<_> = pairs.iter().filter(|(name, _)| name == "code").collect();
+    let errors: Vec<_> = pairs.iter().filter(|(name, _)| name == "error").collect();
+    if codes.len() == 1 && !codes[0].1.is_empty() && errors.is_empty() {
+        Callback::Code(codes[0].1.to_string())
+    } else if errors.len() == 1 && !errors[0].1.is_empty() && codes.is_empty() {
+        Callback::Denied
+    } else {
+        Callback::Invalid
+    }
+}
+
+async fn wait_for_callback(
+    listener: &TcpListener,
+    port: u16,
+    state: &str,
+) -> Result<String, String> {
+    loop {
+        let (mut stream, peer) = listener.accept().await.map_err(|_| {
+            "The local sign-in listener stopped unexpectedly. Please retry.".to_string()
+        })?;
+        if !peer.ip().is_loopback() {
+            continue;
+        }
+        // Bound slow or malformed requests independently of the five-minute
+        // overall deadline. No raw requests/authorization codes are logged.
+        let request =
+            match tokio::time::timeout(Duration::from_secs(2), read_headers(&mut stream)).await {
+                Ok(Ok(request)) => request,
+                _ => continue,
+            };
+        let outcome = parse_callback(&request, port, state);
+        let (status, body) = match &outcome {
+            Callback::Invalid => ("400 Bad Request", "This request is not a valid sign-in callback. Return to the app or finish sign-in in the original browser tab."),
+            Callback::Denied => ("200 OK", "Microsoft sign-in was not completed. Return to E7 Lab Hydrator for next steps."),
+            Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this tab and return to E7 Lab Hydrator."),
+        };
+        let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}", body.len());
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            stream.write_all(response.as_bytes()),
+        )
+        .await;
+        match outcome {
+            Callback::Code(code) => return Ok(code),
+            Callback::Denied => return Err("Microsoft sign-in was declined or blocked. Check admin consent and tenant access policies, then try again.".into()),
+            Callback::Invalid => continue,
+        }
+    }
+}
+
+async fn read_headers(stream: &mut TcpStream) -> Result<String, ()> {
+    let mut bytes = Vec::with_capacity(2048);
+    let mut buffer = [0u8; 1024];
+    loop {
+        let read = stream.read(&mut buffer).await.map_err(|_| ())?;
+        if read == 0 || bytes.len() + read > MAX_CALLBACK_BYTES {
+            return Err(());
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            return String::from_utf8(bytes[..end + 4].to_vec()).map_err(|_| ());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(tenant: &str) -> AuthConfig {
+        AuthConfig {
+            tenant: tenant.into(),
+            client_id: "12345678-1234-4321-9876-123456789abc".into(),
+        }
+    }
+
+    fn callback(target: &str) -> String {
+        format!("GET {target} HTTP/1.1\r\nHost: localhost:4567\r\n\r\n")
+    }
+
+    #[test]
+    fn authority_accepts_tenant_ids_and_verified_domain_shape() {
+        assert_eq!(
+            config(" Contoso.onmicrosoft.com ")
+                .validate()
+                .unwrap()
+                .tenant,
+            "contoso.onmicrosoft.com"
+        );
+        assert!(config("87654321-4321-4321-9876-123456789abc")
+            .validate()
+            .is_ok());
+    }
+
+    #[test]
+    fn authority_rejects_shared_authorities_and_url_injection() {
+        for tenant in [
+            "common",
+            "organizations",
+            "consumers",
+            "contoso.com/../../common",
+            "contoso.com?x=1",
+            "contoso.com%2fcommon",
+            "https://contoso.com",
+            "contoso.com@evil.test",
+            "contoso..com",
+            "-contoso.com",
+            "127.0.0.1",
+            "localhost",
+            "00000000-0000-0000-0000-000000000000",
+        ] {
+            assert!(config(tenant).validate().is_err(), "accepted {tenant}");
+        }
+    }
+
+    #[test]
+    fn authority_rejects_invalid_client_id() {
+        let mut input = config("contoso.com");
+        input.client_id = "client-secret-is-not-an-id".into();
+        assert!(input.validate().is_err());
+    }
+
+    #[test]
+    fn callback_accepts_unique_matching_state_and_decodes_code() {
+        let response = parse_callback(
+            &callback("/?code=hello%2Bworld&state=expected"),
+            4567,
+            "expected",
+        );
+        assert!(matches!(response, Callback::Code(code) if code == "hello+world"));
+    }
+
+    #[test]
+    fn callback_rejects_state_mismatch_and_duplicate_fields() {
+        for target in [
+            "/?code=c&state=wrong",
+            "/?code=c",
+            "/?code=c&state=expected&state=expected",
+            "/?code=a&code=b&state=expected",
+            "/?code=c&error=denied&state=expected",
+            "/?code=&state=expected",
+        ] {
+            assert!(matches!(
+                parse_callback(&callback(target), 4567, "expected"),
+                Callback::Invalid
+            ));
+        }
+    }
+
+    #[test]
+    fn callback_rejects_wrong_path_method_and_host() {
+        for request in [
+            callback("/favicon.ico"),
+            callback("/callback?code=c&state=expected"),
+            callback("http://evil.test/?code=c&state=expected"),
+            callback("/?code=c&state=expected").replace("GET ", "POST "),
+            callback("/?code=c&state=expected").replace("localhost:4567", "evil.test:4567"),
+            callback("/?code=c&state=expected").replace(
+                "Host: localhost:4567",
+                "Host: localhost:4567\r\nHost: evil.test",
+            ),
+        ] {
+            assert!(matches!(
+                parse_callback(&request, 4567, "expected"),
+                Callback::Invalid
+            ));
+        }
+    }
+
+    #[test]
+    fn error_callback_also_requires_matching_state() {
+        assert!(matches!(
+            parse_callback(
+                &callback("/?error=access_denied&state=expected"),
+                4567,
+                "expected"
+            ),
+            Callback::Denied
+        ));
+        assert!(matches!(
+            parse_callback(
+                &callback("/?error=access_denied&state=wrong"),
+                4567,
+                "expected"
+            ),
+            Callback::Invalid
+        ));
+    }
+
+    #[tokio::test]
+    async fn already_cancelled_sign_in_never_opens_browser() {
+        let cancellation = CancellationToken::new();
+        cancellation.cancel();
+        let result = sign_in(config("contoso.com"), cancellation, |_| {
+            panic!("must not open a browser")
+        })
+        .await;
+        assert!(matches!(result, Err(message) if message.contains("cancelled")));
+    }
+
+    #[tokio::test]
+    async fn invalid_loopback_request_does_not_consume_the_valid_callback() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let waiting =
+            tokio::spawn(async move { wait_for_callback(&listener, port, "expected-state").await });
+        let mut invalid = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        invalid
+            .write_all(
+                format!(
+                    "GET /?code=untrusted&state=wrong HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut response = String::new();
+        invalid.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 400"));
+        assert!(!waiting.is_finished());
+
+        let mut valid = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+            .await
+            .unwrap();
+        valid.write_all(format!("GET /?code=trusted&state=expected-state HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").as_bytes()).await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap(), "trusted");
+    }
+
+    #[test]
+    fn token_error_reason_keeps_the_aadsts_message_without_ids() {
+        let response: oauth2::basic::BasicErrorResponse = serde_json::from_value(serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": "AADSTS65001: The user or administrator has not consented to use the application with ID 'x'. Trace ID: t Correlation ID: c Timestamp: 2026"
+        })).unwrap();
+        let error: oauth2::RequestTokenError<oauth2::reqwest::Error, _> = oauth2::RequestTokenError::ServerResponse(response);
+        let reason = token_error_reason(&error);
+        assert!(reason.starts_with(" Microsoft said: AADSTS65001"), "{reason}");
+        assert!(!reason.contains("Trace ID"));
+        assert!(resource_scopes(Resource::GraphWrite) == vec!["https://graph.microsoft.com/.default".to_owned()]);
+    }
+
+    #[test]
+    fn token_error_reason_explains_non_server_failures_without_bodies() {
+        type E = oauth2::RequestTokenError<oauth2::reqwest::Error, oauth2::basic::BasicErrorResponse>;
+        let other: E = oauth2::RequestTokenError::Other("unexpected response Content-Type: \"text/html\"".into());
+        assert!(token_error_reason(&other).contains("Content-Type"));
+        let body = b"<html>blocked access_token=secret</html>".to_vec();
+        let parse_error = serde_path_to_error::deserialize::<_, oauth2::basic::BasicTokenResponse>(
+            &mut serde_json::Deserializer::from_slice(b"{\"access_token\":1}"),
+        )
+        .unwrap_err();
+        let parse: E = oauth2::RequestTokenError::Parse(parse_error, body);
+        let reason = token_error_reason(&parse);
+        assert!(reason.contains("HTML page"), "{reason}");
+        assert!(!reason.contains("secret"));
+        let bare: oauth2::basic::BasicErrorResponse = serde_json::from_value(serde_json::json!({"error": "invalid_grant"})).unwrap();
+        let bare: E = oauth2::RequestTokenError::ServerResponse(bare);
+        assert_eq!(token_error_reason(&bare), " Microsoft said: invalid_grant.");
+    }
+
+    #[test]
+    fn resource_scope_sets_do_not_mix_audiences_or_allow_writes() {
+        assert!(resource_scopes(Resource::Graph)
+            .iter()
+            .all(|scope| scope.starts_with("https://graph.microsoft.com/")
+                && !scope.contains("Write")));
+        assert_eq!(
+            resource_scopes(Resource::Azure),
+            vec![AZURE_SCOPE.to_owned()]
+        );
+    }
+}

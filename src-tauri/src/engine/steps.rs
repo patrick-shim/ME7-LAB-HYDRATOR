@@ -1,0 +1,1690 @@
+//! The foundation recipe (milestone M2): identities, roles, Azure landing zone,
+//! and an Entra-joined, Intune-enrolled Windows 11 session host.
+//!
+//! Names and IDs are never hardcoded to a tenant: everything comes from the
+//! [`LabContext`] or is looked up at run time (role definitions by display name,
+//! SKUs from the tenant's own subscriptions).
+
+use super::journal::Change;
+use super::{find_one, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
+use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use async_trait::async_trait;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub struct Persona {
+    pub alias: &'static str,
+    pub display_name: &'static str,
+    pub purpose: &'static str,
+    /// Entra built-in role display names, resolved per tenant at run time.
+    pub directory_roles: &'static [&'static str],
+    /// Azure built-in role definition GUIDs (identical in every tenant).
+    pub azure_roles: &'static [&'static str],
+}
+
+pub mod azure_role {
+    pub const CONTRIBUTOR: &str = "b24988ac-6180-42a0-ab88-20f7382dd24c";
+    pub const VM_USER_LOGIN: &str = "fb879df8-f326-4884-b1cf-06f3ad86be52";
+    pub const VM_ADMIN_LOGIN: &str = "1c0163c0-47e6-4577-8991-ea5c82e286e4";
+    pub const DESKTOP_VIRTUALIZATION_USER: &str = "1d18fff3-a72a-46b5-b4a9-0b38a3cd7e63";
+    pub const SENTINEL_CONTRIBUTOR: &str = "ab8e14d6-4a74-4a29-9ba8-549422addade";
+    pub const SENTINEL_RESPONDER: &str = "3e150937-b8fe-4cfb-8069-0eaf05ecd056";
+    pub const OWNER: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+}
+
+pub const PERSONAS: &[Persona] = &[
+    Persona { alias: "lab-secadmin", display_name: "Lab Security Admin", purpose: "Perception setup, Defender, ISOC", directory_roles: &["Security Administrator"], azure_roles: &[azure_role::SENTINEL_CONTRIBUTOR] },
+    Persona { alias: "lab-analyst", display_name: "Lab SOC Analyst", purpose: "Investigations, Perception run/view", directory_roles: &["Security Reader"], azure_roles: &[azure_role::SENTINEL_RESPONDER] },
+    Persona { alias: "lab-aiadmin", display_name: "Lab AI Admin", purpose: "Agent 365, agent identities, Foundry", directory_roles: &["AI Administrator", "Agent ID Administrator"], azure_roles: &[] },
+    Persona { alias: "lab-compliance", display_name: "Lab Compliance Admin", purpose: "Purview, DSPM for AI, DLP", directory_roles: &["Compliance Administrator"], azure_roles: &[] },
+    Persona { alias: "lab-endpoint", display_name: "Lab Endpoint Admin", purpose: "Intune, Global Secure Access, VM admin", directory_roles: &["Intune Administrator", "Global Secure Access Administrator"], azure_roles: &[azure_role::VM_ADMIN_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER] },
+    Persona { alias: "lab-billing", display_name: "Lab Billing Admin", purpose: "Purview and Perception pay-as-you-go", directory_roles: &["Billing Administrator"], azure_roles: &[azure_role::CONTRIBUTOR] },
+    Persona { alias: "lab-user1", display_name: "Lab User 1", purpose: "Signs in to the VM, runs local agents", directory_roles: &[], azure_roles: &[azure_role::VM_USER_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER] },
+    Persona { alias: "lab-user2", display_name: "Lab User 2", purpose: "Second end user for sharing and DLP tests", directory_roles: &[], azure_roles: &[azure_role::VM_USER_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER] },
+];
+
+/// The well-known Intune MDM application ID used for automatic enrollment.
+pub const INTUNE_MDM_APP_ID: &str = "0000000a-0000-0000-c000-000000000000";
+
+pub fn catalog() -> Vec<Box<dyn Step>> {
+    vec![
+        Box::new(OperatorRoles),
+        Box::new(LabGroup),
+        Box::new(Personas),
+        Box::new(Licenses),
+        Box::new(TapPolicy),
+        Box::new(DirectoryRoles),
+        Box::new(MdmScope),
+        Box::new(ResourceGroup),
+        Box::new(LogAnalytics),
+        Box::new(EntraDiagnostics),
+        Box::new(Budget),
+        Box::new(AzureRoles),
+        Box::new(SessionHost),
+        Box::new(IntuneEnrollment),
+        Box::new(DefenderIntuneConnection),
+        Box::new(MdeOnboardingPolicy),
+        Box::new(super::secops::SentinelOnboard),
+        Box::new(super::secops::DefenderPortalConnect),
+        Box::new(super::secops::DefenderUrbac),
+        Box::new(super::secops::Perception),
+    ]
+}
+
+pub fn selected_personas<'a>(ctx: &StepCtx<'a>) -> Vec<&'static Persona> {
+    PERSONAS
+        .iter()
+        .filter(|p| ctx.lab.options.personas.iter().any(|a| a == p.alias))
+        .collect()
+}
+
+pub fn upn(ctx: &StepCtx<'_>, persona: &Persona) -> String {
+    format!("{}@{}", persona.alias, ctx.lab.default_domain)
+}
+
+fn enc(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn s(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Strong random password for accounts nobody signs in to with a password
+/// (persona first sign-in uses a Temporary Access Pass; VM uses Entra ID).
+pub fn random_password() -> String {
+    let a = uuid::Uuid::new_v4().simple().to_string();
+    let b = uuid::Uuid::new_v4().simple().to_string().to_uppercase();
+    format!("E7!{}{}#", &a[..16], &b[..16])
+}
+
+// ---------------------------------------------------------------- identity
+
+pub struct LabGroup;
+
+#[async_trait]
+impl Step for LabGroup {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "lab-group", stage: "Identity", title: "Create the lab security group",
+            why: "Every persona and device the lab owns goes in one group, so policies can target the lab without touching anyone else in the tenant.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/fundamentals/concept-learn-about-groups",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/GroupsManagementMenuBlade/~/AllGroups"),
+            depends_on: &[], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let name = ctx.lab.group_name();
+        let url = format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&name));
+        Ok(match find_one(ctx.api, &url).await? {
+            Some(group) => {
+                if ctx.output("groupId")?.as_deref() == Some(&s(&group, "id")) {
+                    Inspection::Done { evidence: format!("Group {name} exists ({}).", s(&group, "id")) }
+                } else {
+                    Inspection::Blocked { reason: format!("A group named {name} exists but was not created by this lab.") }
+                }
+            }
+            None => Inspection::Needed { changes: vec![format!("Create security group {name}")] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let name = ctx.lab.group_name();
+        let group = ctx
+            .api
+            .call(Method::Post, &format!("{GRAPH}/v1.0/groups"), Some(json!({
+                "displayName": name,
+                "mailEnabled": false,
+                "mailNickname": name.to_lowercase(),
+                "securityEnabled": true,
+                "description": format!("E7 lab {} personas and devices. Managed by E7 Lab Hydrator.", ctx.lab.lab_id)
+            })))
+            .await?;
+        let id = s(&group, "id");
+        ctx.record(Change::Created {
+            label: format!("Group {name}"),
+            delete_url: format!("{GRAPH}/v1.0/groups/{id}"),
+            purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{id}")),
+        })?;
+        ctx.set_output("groupId", &id)?;
+        Ok(format!("Created group {name}."))
+    }
+}
+
+pub struct Personas;
+
+#[async_trait]
+impl Step for Personas {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "personas", stage: "Identity", title: "Create lab personas",
+            why: "You exercise the lab as role-scoped admins instead of Global Admin, so you see exactly what each E7 role can do. First sign-in uses a Temporary Access Pass, never a shared password.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/fundamentals/how-to-create-delete-users",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_UsersAndTenants/UserManagementMenuBlade/~/AllUsers"),
+            depends_on: &["lab-group"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let mut missing = Vec::new();
+        for persona in selected_personas(ctx) {
+            let upn = upn(ctx, persona);
+            match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await? {
+                Some(user) => {
+                    if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&s(&user, "id")) {
+                        return Ok(Inspection::Blocked { reason: format!("{upn} already exists but was not created by this lab. Remove it or deselect that persona.") });
+                    }
+                }
+                None => missing.push(format!("Create {upn} ({})", persona.purpose)),
+            }
+        }
+        Ok(if missing.is_empty() {
+            Inspection::Done { evidence: "All selected personas exist.".into() }
+        } else {
+            Inspection::Needed { changes: missing }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let org = find_one(ctx.api, &format!("{GRAPH}/v1.0/organization?$select=countryLetterCode")).await?;
+        let usage_location = org.map(|o| s(&o, "countryLetterCode")).filter(|c| c.len() == 2).unwrap_or_else(|| "US".into());
+        let mut created = 0;
+        for persona in selected_personas(ctx) {
+            let upn = upn(ctx, persona);
+            if ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await?.is_some() {
+                continue;
+            }
+            let user = ctx
+                .api
+                .call(Method::Post, &format!("{GRAPH}/v1.0/users"), Some(json!({
+                    "accountEnabled": true,
+                    "displayName": persona.display_name,
+                    "mailNickname": persona.alias,
+                    "userPrincipalName": upn,
+                    "usageLocation": usage_location,
+                    "passwordProfile": { "forceChangePasswordNextSignIn": true, "password": random_password() }
+                })))
+                .await?;
+            let id = s(&user, "id");
+            ctx.record(Change::Created {
+                label: format!("User {upn}"),
+                delete_url: format!("{GRAPH}/v1.0/users/{id}"),
+                purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{id}")),
+            })?;
+            ctx.set_output(&format!("user:{}", persona.alias), &id)?;
+            ctx.api
+                .call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(json!({
+                    "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{id}")
+                })))
+                .await?;
+            created += 1;
+        }
+        Ok(format!("Created {created} persona(s) in {}.", ctx.lab.group_name()))
+    }
+}
+
+pub struct Licenses;
+
+#[async_trait]
+impl Step for Licenses {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "licenses", stage: "Identity", title: "Assign E7 licenses to personas",
+            why: "Most E7 features only light up for licensed users: Defender, Purview, Agent 365 and Copilot all check the signed-in user's license.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/identity/users/licensing-groups-assign",
+            portal_url: Some("https://admin.microsoft.com/#/licenses"),
+            depends_on: &["personas"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let sku = &ctx.lab.options.license_sku_id;
+        if sku.is_empty() {
+            return Ok(Inspection::Done { evidence: "Licensing skipped by choice.".into() });
+        }
+        let mut needed = Vec::new();
+        for persona in selected_personas(ctx) {
+            let Some(id) = ctx.output(&format!("user:{}", persona.alias))? else {
+                needed.push(format!("License {}", upn(ctx, persona)));
+                continue;
+            };
+            let user = ctx.api.get(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await?;
+            let has = user
+                .get("assignedLicenses")
+                .and_then(Value::as_array)
+                .is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku)));
+            if !has {
+                needed.push(format!("License {}", upn(ctx, persona)));
+            }
+        }
+        Ok(if needed.is_empty() {
+            Inspection::Done { evidence: "All personas hold the selected license.".into() }
+        } else {
+            Inspection::Needed { changes: needed }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let sku = &ctx.lab.options.license_sku_id;
+        let mut count = 0;
+        for persona in selected_personas(ctx) {
+            let id = ctx.require_output(&format!("user:{}", persona.alias))?;
+            ctx.api
+                .call(Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(json!({
+                    "addLicenses": [{ "skuId": sku, "disabledPlans": [] }],
+                    "removeLicenses": []
+                })))
+                .await?;
+            count += 1;
+        }
+        // No journal entry: licenses return to the pool when the user is deleted.
+        Ok(format!("Assigned licenses to {count} persona(s)."))
+    }
+}
+
+pub struct TapPolicy;
+
+const TAP_URL: &str = "/v1.0/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass";
+
+#[async_trait]
+impl Step for TapPolicy {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "tap-policy", stage: "Identity", title: "Allow Temporary Access Pass for the lab group",
+            why: "A Temporary Access Pass lets each persona sign in for the first time and register passwordless methods, so no password is ever shown or shared.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/identity/authentication/howto-authentication-temporary-access-pass",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AuthenticationMethodsMenuBlade/~/AdminAuthMethods"),
+            depends_on: &["lab-group"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let policy = ctx.api.get(&format!("{GRAPH}{TAP_URL}")).await?;
+        let enabled = s(&policy, "state") == "enabled";
+        let targeted = policy
+            .get("includeTargets")
+            .and_then(Value::as_array)
+            .is_some_and(|t| t.iter().any(|x| s(x, "id") == "all_users" || s(x, "id") == group_id));
+        Ok(if enabled && targeted {
+            Inspection::Done { evidence: "Temporary Access Pass is enabled for the lab group.".into() }
+        } else {
+            Inspection::Needed { changes: vec!["Enable Temporary Access Pass for the lab group (other targets kept)".into()] }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let url = format!("{GRAPH}{TAP_URL}");
+        let policy = ctx.api.get(&url).await?;
+        let prior_targets = policy.get("includeTargets").cloned().unwrap_or_else(|| json!([]));
+        let mut targets: Vec<Value> = prior_targets
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| json!({ "targetType": t.get("targetType").cloned().unwrap_or(json!("group")), "id": t.get("id").cloned().unwrap_or(Value::Null), "isRegistrationRequired": false }))
+            .collect();
+        if !targets.iter().any(|t| s(t, "id") == group_id) {
+            targets.push(json!({ "targetType": "group", "id": group_id, "isRegistrationRequired": false }));
+        }
+        let prior = json!({
+            "@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration",
+            "state": policy.get("state").cloned().unwrap_or(json!("disabled")),
+            "includeTargets": prior_targets
+        });
+        let applied = json!({
+            "@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration",
+            "state": "enabled",
+            "includeTargets": targets
+        });
+        ctx.api.call(Method::Patch, &url, Some(applied.clone())).await?;
+        ctx.record(Change::Patched {
+            label: "Temporary Access Pass policy".into(),
+            url,
+            restore_method: "PATCH".into(),
+            prior,
+            applied,
+            compare_keys: vec!["state".into()],
+        })?;
+        Ok("Temporary Access Pass enabled for the lab group.".into())
+    }
+}
+
+pub struct DirectoryRoles;
+
+async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<String>, String> {
+    let url = format!(
+        "{GRAPH}/v1.0/roleManagement/directory/roleDefinitions?$filter=displayName%20eq%20'{}'&$select=id,displayName",
+        enc(display_name)
+    );
+    Ok(find_one(api, &url).await?.map(|d| s(&d, "id")))
+}
+
+async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
+    let url = format!(
+        "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
+    );
+    Ok(!api.list(&url).await?.is_empty())
+}
+
+#[async_trait]
+impl Step for DirectoryRoles {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "directory-roles", stage: "Identity", title: "Grant time-bound admin roles (PIM)",
+            why: "Each persona gets only the Entra roles its job needs, as 30-day PIM assignments, so a forgotten lab loses its privileges on its own.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/id-governance/privileged-identity-management/pim-configure",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_PIMCommon/CommonMenuBlade/~/quickStart"),
+            depends_on: &["personas"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let mut needed = Vec::new();
+        for persona in selected_personas(ctx) {
+            let principal = ctx.output(&format!("user:{}", persona.alias))?;
+            for role in persona.directory_roles {
+                let Some(role_id) = role_definition_id(ctx.api, role).await? else { continue };
+                let ok = match &principal {
+                    Some(p) => has_active_role(ctx.api, p, &role_id).await?,
+                    None => false,
+                };
+                if !ok {
+                    needed.push(format!("{role} → {}", upn(ctx, persona)));
+                }
+            }
+        }
+        Ok(if needed.is_empty() {
+            Inspection::Done { evidence: "All persona roles are active.".into() }
+        } else {
+            Inspection::Needed { changes: needed }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let mut granted = 0;
+        let mut skipped = Vec::new();
+        for persona in selected_personas(ctx) {
+            let principal = ctx.require_output(&format!("user:{}", persona.alias))?;
+            for role in persona.directory_roles {
+                let Some(role_id) = role_definition_id(ctx.api, role).await? else {
+                    skipped.push(role.to_string());
+                    continue;
+                };
+                if has_active_role(ctx.api, &principal, &role_id).await? {
+                    continue;
+                }
+                let body = json!({
+                    "action": "adminAssign",
+                    "principalId": principal,
+                    "roleDefinitionId": role_id,
+                    "directoryScopeId": "/",
+                    "justification": format!("E7 lab {} persona", ctx.lab.lab_id),
+                    "scheduleInfo": {
+                        "startDateTime": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        "expiration": { "type": "afterDuration", "duration": "P30D" }
+                    }
+                });
+                // New users can take a moment to replicate to PIM.
+                let url = format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests");
+                let mut attempt = 0;
+                loop {
+                    attempt += 1;
+                    match ctx.api.call(Method::Post, &url, Some(body.clone())).await {
+                        Ok(_) => break,
+                        Err(ApiError::Failed(m)) if attempt < 6 && (m.contains("does not exist") || m.contains("NotFound") || m.contains("404")) => {
+                            tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
+                        }
+                        Err(e) => return Err(format!("{role} for {}: {e}", upn(ctx, persona))),
+                    }
+                }
+                ctx.record(Change::RoleAssigned {
+                    label: format!("{role} for {}", upn(ctx, persona)),
+                    principal_id: principal.clone(),
+                    role_definition_id: role_id,
+                })?;
+                granted += 1;
+            }
+        }
+        let mut message = format!("Granted {granted} role assignment(s) for 30 days.");
+        if !skipped.is_empty() {
+            message.push_str(&format!(" Not available in this tenant: {}.", skipped.join(", ")));
+        }
+        Ok(message)
+    }
+}
+
+/// Roles the operator (the signed-in admin) needs explicitly, even as Global
+/// Administrator: Perception, Purview pay-as-you-go and agent identities
+/// check for these by name.
+pub const OPERATOR_ROLES: &[&str] = &["Billing Administrator", "Security Administrator", "AI Administrator", "Agent ID Administrator"];
+
+pub struct OperatorRoles;
+
+/// The operator signs in to the lab VM as an admin and works in Sentinel,
+/// like the security admin persona.
+pub const OPERATOR_AZURE_ROLES: &[&str] = &[azure_role::VM_ADMIN_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER, azure_role::SENTINEL_CONTRIBUTOR];
+
+async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
+    let me = ctx.api.call(Method::Get, &format!("{GRAPH}/v1.0/me?$select=id"), None).await?;
+    me.get("id").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "Microsoft Graph did not return your account id.".into())
+}
+
+impl OperatorRoles {
+    async fn me(ctx: &StepCtx<'_>) -> Result<String, String> {
+        let me = ctx.api.call(Method::Get, &format!("{GRAPH}/v1.0/me?$select=id"), None).await?;
+        Ok(s(&me, "id"))
+    }
+
+    async fn owns_subscription(ctx: &StepCtx<'_>, me: &str) -> Result<bool, String> {
+        let url = format!(
+            "{ARM}/subscriptions/{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=assignedTo('{me}')",
+            ctx.lab.subscription_id
+        );
+        let assignments = ctx.api.list(&url).await?;
+        Ok(assignments.iter().any(|a| {
+            a.pointer("/properties/roleDefinitionId").and_then(Value::as_str).is_some_and(|d| d.to_ascii_lowercase().ends_with(azure_role::OWNER))
+        }))
+    }
+}
+
+#[async_trait]
+impl Step for OperatorRoles {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "operator-roles", stage: "Preflight", title: "Give your admin account the roles the lab needs",
+            why: "Your admin account is a lab identity, the one colleagues usually work in. Perception, Purview and agent identity setup check for these roles by name (Security, Billing, AI and Agent ID Administrator), even for a Global Administrator, and Perception needs Owner on the subscription. Roles you already hold are left alone; roles the app adds are removed when you dehydrate.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade"),
+            depends_on: &[], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let me = Self::me(ctx).await?;
+        let mut needed = vec![];
+        let mut held = vec![];
+        for role in OPERATOR_ROLES {
+            match role_definition_id(ctx.api, role).await? {
+                None => held.push(format!("{role} (not offered in this tenant, skipped)")),
+                Some(id) if has_active_role(ctx.api, &me, &id).await? => held.push(format!("{role} (already held)")),
+                Some(_) => needed.push(format!("Assign {role} to you")),
+            }
+        }
+        if !Self::owns_subscription(ctx, &me).await? {
+            needed.push("Owner on the lab subscription (Perception needs it)".into());
+        }
+        Ok(if needed.is_empty() {
+            Inspection::Done { evidence: format!("You hold every role the lab needs: {}; Owner on the subscription.", held.join(", ")) }
+        } else {
+            Inspection::Needed { changes: needed }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let me = Self::me(ctx).await?;
+        let mut report = vec![];
+        for role in OPERATOR_ROLES {
+            let Some(role_id) = role_definition_id(ctx.api, role).await? else {
+                report.push(format!("{role}: not offered in this tenant"));
+                continue;
+            };
+            if has_active_role(ctx.api, &me, &role_id).await? {
+                report.push(format!("{role}: already held"));
+                continue;
+            }
+            // PIM policies cap active assignments per role; use the longest one allowed.
+            let mut assigned = None;
+            for duration in ["P365D", "P180D", "P90D", "P30D", "P15D"] {
+                let body = json!({
+                    "action": "adminAssign",
+                    "principalId": me,
+                    "roleDefinitionId": role_id,
+                    "directoryScopeId": "/",
+                    "justification": format!("E7 lab {} operator", ctx.lab.lab_id),
+                    "scheduleInfo": {
+                        "startDateTime": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        "expiration": { "type": "afterDuration", "duration": duration }
+                    }
+                });
+                match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests"), Some(body)).await {
+                    Ok(_) => {
+                        assigned = Some(duration);
+                        break;
+                    }
+                    Err(ApiError::Failed(m)) if m.contains("ExpirationRule") => continue,
+                    Err(e) => return Err(format!("{role}: {e}")),
+                }
+            }
+            let Some(duration) = assigned else {
+                return Err(format!("{role}: this tenant's PIM policy allows no active assignment of 15 days or more. Activate the role in Entra PIM yourself, then resume."));
+            };
+            let days = duration.trim_start_matches('P').trim_end_matches('D');
+            ctx.record(Change::RoleAssigned { label: format!("{role} for you (operator)"), principal_id: me.clone(), role_definition_id: role_id })?;
+            report.push(format!("{role}: assigned for {days} days"));
+        }
+        if Self::owns_subscription(ctx, &me).await? {
+            report.push("Owner on the subscription: already held".into());
+        } else {
+            let url = format!(
+                "{ARM}/subscriptions/{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+                ctx.lab.subscription_id,
+                role_assignment_name(&ctx.lab.lab_id, &me, azure_role::OWNER)
+            );
+            let body = json!({ "properties": {
+                "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{}", ctx.lab.subscription_id, azure_role::OWNER),
+                "principalId": me, "principalType": "User"
+            }});
+            match ctx.api.call(Method::Put, &url, Some(body)).await {
+                Ok(_) => {
+                    ctx.record(Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url, purge_url: None })?;
+                    report.push("Owner on the subscription: assigned".into());
+                }
+                Err(ApiError::Permission(_)) => {
+                    return Err(format!(
+                        "{NEEDS_PORTAL} {}. You are not allowed to grant yourself Owner on this subscription. Ask a subscription Owner to add you as Owner (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then resume.",
+                        report.join("; ")
+                    ));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(report.join("; "))
+    }
+}
+
+pub struct MdmScope;
+
+#[async_trait]
+impl Step for MdmScope {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "mdm-scope", stage: "Identity", title: "Let lab devices enroll in Intune automatically",
+            why: "When the lab VM joins Entra ID, automatic enrollment hands it to Intune so policies, Defender onboarding and app installs follow without touching the machine.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/enrollment/windows-enroll",
+            portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesEnrollmentMenu/~/windowsEnrollment"),
+            depends_on: &["lab-group"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let base = format!("{GRAPH}/beta/policies/mobileDeviceManagementPolicies/{INTUNE_MDM_APP_ID}");
+        // GET .../includedGroups answers 404; $expand is the readable form.
+        let Some(policy) = ctx.api.get_opt(&format!("{base}?$expand=includedGroups($select=id)")).await? else {
+            return Ok(Inspection::Blocked { reason: "Intune MDM is not available in this tenant. Check the Intune license.".into() });
+        };
+        match s(&policy, "appliesTo").as_str() {
+            "all" => Ok(Inspection::Done { evidence: "Intune automatic enrollment already applies to all users.".into() }),
+            "selected" => {
+                let groups = policy.get("includedGroups").and_then(Value::as_array).cloned().unwrap_or_default();
+                Ok(if groups.iter().any(|g| s(g, "id") == group_id) {
+                    Inspection::Done { evidence: "Lab group is in the Intune enrollment scope.".into() }
+                } else {
+                    Inspection::Needed { changes: vec!["Add the lab group to Intune automatic enrollment (existing groups kept)".into()] }
+                })
+            }
+            _ => Ok(Inspection::Needed { changes: vec!["Set Intune automatic enrollment scope to Some, containing only the lab group".into()] }),
+        }
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let base = format!("{GRAPH}/beta/policies/mobileDeviceManagementPolicies/{INTUNE_MDM_APP_ID}");
+        let policy = ctx.api.get(&base).await?;
+        let applies_to = s(&policy, "appliesTo");
+        if applies_to == "all" {
+            return Ok("Already enrolling all users.".into());
+        }
+        // Graph refuses PATCH appliesTo=selected ("Possible values are 'all'
+        // or 'none'"): the scope becomes "selected" when a group is included.
+        ctx.api
+            .call(Method::Post, &format!("{base}/includedGroups/$ref"), Some(json!({
+                "@odata.id": format!("{GRAPH}/beta/groups/{group_id}")
+            })))
+            .await?;
+        ctx.record(Change::Created {
+            label: "Lab group in Intune enrollment scope".into(),
+            delete_url: format!("{base}/includedGroups/{group_id}/$ref"),
+            purge_url: None,
+        })?;
+        if applies_to != "selected" {
+            let after = s(&ctx.api.get(&base).await?, "appliesTo");
+            if after != "selected" {
+                return Err(format!(
+                    "The lab group was added, but Intune automatic enrollment is still '{after}'. In Intune > Devices > Enrollment > Windows > Automatic Enrollment, set MDM user scope to Some (the lab group is already listed), then run Hydrate again."
+                ));
+            }
+            ctx.record(Change::Patched {
+                label: "Intune automatic enrollment scope".into(),
+                url: base.clone(),
+                restore_method: "PATCH".into(),
+                prior: json!({ "appliesTo": applies_to }),
+                applied: json!({ "appliesTo": "selected" }),
+                compare_keys: vec!["appliesTo".into()],
+            })?;
+        }
+        Ok("Lab group added to Intune automatic enrollment.".into())
+    }
+}
+
+// ---------------------------------------------------------------- Azure
+
+/// Plain words for a resource in the VM deployment.
+fn describe_resource(name: &str) -> String {
+    let leaf = name.rsplit('/').next().unwrap_or(name);
+    match leaf {
+        "AADLoginForWindows" => "joining the VM to Entra".into(),
+        "InstallAvdAgent" => "installing the Azure Virtual Desktop agent".into(),
+        n if n.ends_with("-nic") => "creating the network card".into(),
+        n if n.starts_with("vnet") => "creating the virtual network".into(),
+        n if n.starts_with("hp-") => "creating the host pool".into(),
+        n if n.starts_with("ws-") => "creating the AVD workspace".into(),
+        n if n.starts_with("shutdown-") => "setting the daily shutdown".into(),
+        n if n.starts_with("e7lab-") => format!("creating the VM {n}"),
+        n => format!("creating {n}"),
+    }
+}
+
+pub struct ResourceGroup;
+
+#[async_trait]
+impl Step for ResourceGroup {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "resource-group", stage: "Azure", title: "Create the lab resource group",
+            why: "All Azure resources for this lab live in one resource group, so pausing, costing and deleting the lab is one boundary.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/manage-resource-groups-portal",
+            portal_url: Some("https://portal.azure.com/#browse/resourcegroups"),
+            depends_on: &[], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let url = format!("{}?api-version=2021-04-01", ctx.lab.rg_url());
+        Ok(match ctx.api.get_opt(&url).await? {
+            Some(rg) if rg.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Deleting") => Inspection::Needed {
+                changes: vec![format!("Wait for the earlier {} to finish deleting, then create it again", ctx.lab.resource_group())],
+            },
+            Some(rg) => {
+                let owned = rg.pointer("/tags/e7lab").and_then(Value::as_str) == Some(&ctx.lab.lab_id);
+                if owned {
+                    Inspection::Done { evidence: format!("{} exists in {}.", ctx.lab.resource_group(), s(&rg, "location")) }
+                } else {
+                    Inspection::Blocked { reason: format!("{} exists but is not tagged for this lab.", ctx.lab.resource_group()) }
+                }
+            }
+            None => Inspection::Needed { changes: vec![format!("Create {} in {}", ctx.lab.resource_group(), ctx.lab.options.region)] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let url = format!("{}?api-version=2021-04-01", ctx.lab.rg_url());
+        // A cost cleanup or dehydrate may still be deleting the old group.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+        while let Some(rg) = ctx.api.get_opt(&url).await? {
+            if rg.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting") {
+                break;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{} is still being deleted after 30 minutes. Resume later.", ctx.lab.resource_group()));
+            }
+            ctx.note(format!("Azure is still deleting the old {}. Next check in 20 s.", ctx.lab.resource_group()));
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
+        ctx.api
+            .call(Method::Put, &url, Some(json!({
+                "location": ctx.lab.options.region,
+                "tags": { "e7lab": ctx.lab.lab_id, "e7lab-owner": ctx.lab.operator_upn, "managed-by": "E7 Lab Hydrator" }
+            })))
+            .await?;
+        ctx.record(Change::Created { label: format!("Resource group {}", ctx.lab.resource_group()), delete_url: url, purge_url: None })?;
+        Ok(format!("Created {}.", ctx.lab.resource_group()))
+    }
+}
+
+pub struct LogAnalytics;
+
+impl LogAnalytics {
+    fn url(ctx: &StepCtx<'_>) -> String {
+        format!(
+            "{}/providers/Microsoft.OperationalInsights/workspaces/law-e7lab-{}?api-version=2023-09-01",
+            ctx.lab.rg_url(),
+            ctx.lab.lab_id
+        )
+    }
+}
+
+#[async_trait]
+impl Step for LogAnalytics {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "log-analytics", stage: "Azure", title: "Create the Log Analytics workspace",
+            why: "Entra sign-in and audit logs land here, and it is the workspace Sentinel or ISOC attaches to for hunting across identity and endpoint signals.",
+            mode: StepMode::Auto, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/azure/azure-monitor/logs/log-analytics-workspace-overview",
+            portal_url: Some("https://portal.azure.com/#browse/Microsoft.OperationalInsights%2Fworkspaces"),
+            depends_on: &["resource-group"], est_monthly_usd: 10,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
+            Some(ws) if s(ws.get("properties").unwrap_or(&Value::Null), "provisioningState") == "Succeeded" => {
+                ctx.set_output("workspaceId", &s(&ws, "id"))?;
+                Inspection::Done { evidence: "Workspace is provisioned.".into() }
+            }
+            Some(_) => Inspection::Needed { changes: vec!["Wait for the workspace to finish provisioning".into()] },
+            None => Inspection::Needed { changes: vec![format!("Create workspace law-e7lab-{} (30-day retention)", ctx.lab.lab_id)] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let ws = ctx
+            .api
+            .call(Method::Put, &Self::url(ctx), Some(json!({
+                "location": ctx.lab.options.region,
+                "tags": { "e7lab": ctx.lab.lab_id },
+                "properties": { "sku": { "name": "PerGB2018" }, "retentionInDays": 30 }
+            })))
+            .await?;
+        ctx.set_output("workspaceId", &s(&ws, "id"))?;
+        ctx.record(Change::Created {
+            label: format!("Log Analytics workspace law-e7lab-{}", ctx.lab.lab_id),
+            // force=true skips the 14-day soft-delete so the name is reusable.
+            delete_url: Self::url(ctx).replace("?api-version", "?force=true&api-version"),
+            purge_url: None,
+        })?;
+        Ok("Workspace created with 30-day retention.".into())
+    }
+}
+
+pub struct EntraDiagnostics;
+
+impl EntraDiagnostics {
+    fn url(ctx: &StepCtx<'_>) -> String {
+        format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{}?api-version=2017-04-01", ctx.lab.lab_id)
+    }
+}
+
+const ENTRA_LOG_CATEGORIES: &[&str] = &["AuditLogs", "SignInLogs", "NonInteractiveUserSignInLogs", "ServicePrincipalSignInLogs"];
+
+#[async_trait]
+impl Step for EntraDiagnostics {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "entra-diagnostics", stage: "Azure", title: "Send Entra ID logs to the workspace",
+            why: "Sign-in and audit logs are the identity half of every investigation; streaming them into the workspace lets Sentinel, ISOC and Perception correlate them with endpoint alerts.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/entra/identity/monitoring-health/howto-configure-diagnostic-settings",
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/DiagnosticSettingsMenuBlade/~/General"),
+            depends_on: &["log-analytics"], est_monthly_usd: 2,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
+            Some(_) => Inspection::Done { evidence: "Entra diagnostic setting exists.".into() },
+            None => Inspection::Needed { changes: vec![format!("Stream {} to the lab workspace", ENTRA_LOG_CATEGORIES.join(", "))] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let workspace = ctx.require_output("workspaceId")?;
+        let logs: Vec<Value> = ENTRA_LOG_CATEGORIES.iter().map(|c| json!({ "category": c, "enabled": true })).collect();
+        ctx.api
+            .call(Method::Put, &Self::url(ctx), Some(json!({ "properties": { "workspaceId": workspace, "logs": logs } })))
+            .await?;
+        ctx.record(Change::Created { label: "Entra ID diagnostic setting".into(), delete_url: Self::url(ctx), purge_url: None })?;
+        Ok("Entra ID logs now stream to the lab workspace.".into())
+    }
+}
+
+pub struct Budget;
+
+impl Budget {
+    fn url(ctx: &StepCtx<'_>) -> String {
+        format!("{}/providers/Microsoft.Consumption/budgets/e7lab-{}?api-version=2023-05-01", ctx.lab.rg_url(), ctx.lab.lab_id)
+    }
+}
+
+#[async_trait]
+impl Step for Budget {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "budget", stage: "Azure", title: "Set a monthly budget alert",
+            why: "Azure emails you at 50, 80 and 100 percent of the lab budget. It is an alert, not a hard cap, so the VM shutdown schedule does the actual saving.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets",
+            portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_CostManagement/Menu/~/budgets"),
+            depends_on: &["resource-group"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
+            Some(_) => Inspection::Done { evidence: "Budget alert exists.".into() },
+            None => Inspection::Needed { changes: vec![format!("Budget of US${} per month, alerts to {}", ctx.lab.options.budget_usd, ctx.lab.operator_upn)] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let start = chrono::Utc::now().format("%Y-%m-01T00:00:00Z").to_string();
+        let notification = |threshold: u32| json!({
+            "enabled": true, "operator": "GreaterThan", "threshold": threshold,
+            "contactEmails": [ctx.lab.operator_upn], "thresholdType": "Actual"
+        });
+        ctx.api
+            .call(Method::Put, &Self::url(ctx), Some(json!({
+                "properties": {
+                    "category": "Cost",
+                    "amount": ctx.lab.options.budget_usd,
+                    "timeGrain": "Monthly",
+                    "timePeriod": { "startDate": start },
+                    "notifications": { "actual50": notification(50), "actual80": notification(80), "actual100": notification(100) }
+                }
+            })))
+            .await?;
+        ctx.record(Change::Created { label: "Budget alert".into(), delete_url: Self::url(ctx), purge_url: None })?;
+        Ok(format!("Budget alert set at US${}/month.", ctx.lab.options.budget_usd))
+    }
+}
+
+pub struct AzureRoles;
+
+fn role_assignment_name(lab_id: &str, principal: &str, role: &str) -> String {
+    // Deterministic GUID per (lab, principal, role) so re-runs are idempotent.
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("e7lab|{lab_id}|{principal}|{role}").as_bytes()).to_string()
+}
+
+#[async_trait]
+impl Step for AzureRoles {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "azure-roles", stage: "Azure", title: "Grant Azure roles on the lab resource group",
+            why: "Global Admin is not an Azure role. Personas get only the Azure access their job needs, scoped to the lab resource group: VM sign-in for users, Sentinel roles for the SOC personas. Your admin account gets VM administrator sign-in, desktop access and Sentinel Contributor, so you can use the lab VM and Sentinel yourself.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/azure/role-based-access-control/rbac-and-directory-admin-roles",
+            portal_url: None,
+            depends_on: &["resource-group", "personas"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let mut needed = Vec::new();
+        for persona in selected_personas(ctx) {
+            let principal = ctx.output(&format!("user:{}", persona.alias))?;
+            for role in persona.azure_roles {
+                let exists = match &principal {
+                    Some(p) => ctx.api.get_opt(&self.url(ctx, p, role)).await?.is_some(),
+                    None => false,
+                };
+                if !exists {
+                    needed.push(format!("{} → {}", role_label(role), upn(ctx, persona)));
+                }
+            }
+        }
+        let me = operator_id(ctx).await?;
+        for role in OPERATOR_AZURE_ROLES {
+            if ctx.api.get_opt(&self.url(ctx, &me, role)).await?.is_none() {
+                needed.push(format!("{} → you (operator)", role_label(role)));
+            }
+        }
+        Ok(if needed.is_empty() {
+            Inspection::Done { evidence: "All persona and operator Azure roles exist.".into() }
+        } else {
+            Inspection::Needed { changes: needed }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let mut count = 0;
+        for persona in selected_personas(ctx) {
+            let principal = ctx.require_output(&format!("user:{}", persona.alias))?;
+            for role in persona.azure_roles {
+                let url = self.url(ctx, &principal, role);
+                if ctx.api.get_opt(&url).await?.is_some() {
+                    continue;
+                }
+                let body = json!({ "properties": {
+                    "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{role}", ctx.lab.subscription_id),
+                    "principalId": principal,
+                    "principalType": "User"
+                }});
+                let mut attempt = 0;
+                loop {
+                    attempt += 1;
+                    match ctx.api.call(Method::Put, &url, Some(body.clone())).await {
+                        Ok(_) => break,
+                        // New Entra users take a minute or two to reach Azure RBAC.
+                        Err(ApiError::Failed(m)) if attempt < 8 && m.contains("PrincipalNotFound") => {
+                            tokio::time::sleep(Duration::from_secs(15)).await;
+                        }
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+                ctx.record(Change::Created {
+                    label: format!("{} for {}", role_label(role), upn(ctx, persona)),
+                    delete_url: url,
+                    purge_url: None,
+                })?;
+                count += 1;
+            }
+        }
+        let me = operator_id(ctx).await?;
+        for role in OPERATOR_AZURE_ROLES {
+            let url = self.url(ctx, &me, role);
+            if ctx.api.get_opt(&url).await?.is_some() {
+                continue;
+            }
+            let body = json!({ "properties": {
+                "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{role}", ctx.lab.subscription_id),
+                "principalId": me, "principalType": "User"
+            }});
+            ctx.api.call(Method::Put, &url, Some(body)).await?;
+            ctx.record(Change::Created { label: format!("{} for you (operator)", role_label(role)), delete_url: url, purge_url: None })?;
+            count += 1;
+        }
+        Ok(format!("Created {count} Azure role assignment(s)."))
+    }
+}
+
+impl AzureRoles {
+    fn url(&self, ctx: &StepCtx<'_>, principal: &str, role: &str) -> String {
+        format!(
+            "{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+            ctx.lab.rg_url(),
+            role_assignment_name(&ctx.lab.lab_id, principal, role)
+        )
+    }
+}
+
+fn role_label(role: &str) -> &'static str {
+    match role {
+        azure_role::CONTRIBUTOR => "Contributor",
+        azure_role::VM_USER_LOGIN => "Virtual Machine User Login",
+        azure_role::VM_ADMIN_LOGIN => "Virtual Machine Administrator Login",
+        azure_role::DESKTOP_VIRTUALIZATION_USER => "Desktop Virtualization User",
+        azure_role::SENTINEL_CONTRIBUTOR => "Microsoft Sentinel Contributor",
+        azure_role::SENTINEL_RESPONDER => "Microsoft Sentinel Responder",
+        _ => "Azure role",
+    }
+}
+
+// ---------------------------------------------------------------- endpoint
+
+pub const AVD_TEMPLATE: &str = include_str!("../../templates/avd-session-host.json");
+const AVD_AGENT_SCRIPT: &str = include_str!("../../templates/install-avd-agent.ps1");
+
+pub struct SessionHost;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VmSize {
+    pub name: String,
+    pub disk_controller: &'static str,
+}
+
+/// 4 vCPU / 16 GiB sizes, SCSI-capable first, then NVMe-only generations.
+const VM_SIZE_FALLBACKS: &[&str] = &[
+    "Standard_D4s_v5", "Standard_D4ds_v5", "Standard_D4as_v5", "Standard_D4s_v4", "Standard_D4ds_v4", "Standard_D4s_v3",
+    "Standard_D4as_v6", "Standard_D4ads_v6", "Standard_D4s_v6", "Standard_D4ds_v6", "Standard_D4as_v7", "Standard_D4s_v7",
+];
+
+pub fn pick_vm_size(preferred: &str, skus: &[Value]) -> Option<VmSize> {
+    let usable = |name: &str| -> Option<VmSize> {
+        let sku = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(name))?;
+        let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| s(x, "type") == "Location"));
+        if blocked {
+            return None;
+        }
+        let controllers = sku
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .and_then(|caps| caps.iter().find(|c| s(c, "name") == "DiskControllerTypes"))
+            .map(|c| s(c, "value"))
+            .unwrap_or_default();
+        let nvme_only = controllers.contains("NVMe") && !controllers.contains("SCSI");
+        Some(VmSize { name: s(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
+    };
+    std::iter::once(preferred).chain(VM_SIZE_FALLBACKS.iter().copied()).find_map(usable)
+}
+
+impl SessionHost {
+    fn deployment_url(ctx: &StepCtx<'_>) -> String {
+        format!("{}/providers/Microsoft.Resources/deployments/e7lab-session-host?api-version=2021-04-01", ctx.lab.rg_url())
+    }
+
+    fn host_pool_url(ctx: &StepCtx<'_>) -> String {
+        format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}", ctx.lab.rg_url(), ctx.lab.lab_id)
+    }
+
+    /// What Azure is working on in the deployment right now, in plain words.
+    async fn deployment_activity(ctx: &StepCtx<'_>) -> String {
+        let url = Self::deployment_url(ctx).replace("?api-version", "/operations?api-version");
+        let Ok(ops) = ctx.api.list(&url).await else { return "Azure is deploying the VM".into() };
+        let running: Vec<String> = ops
+            .iter()
+            .filter(|op| matches!(op.pointer("/properties/provisioningState").and_then(Value::as_str), Some("Running") | Some("Accepted") | Some("Creating")))
+            .filter_map(|op| op.pointer("/properties/targetResource/resourceName").and_then(Value::as_str))
+            .map(describe_resource)
+            .collect();
+        if running.is_empty() { "Azure is deploying the VM".into() } else { format!("Azure is {}", running.join(", ")) }
+    }
+
+    fn vm_url(ctx: &StepCtx<'_>, name: &str) -> String {
+        format!("{}/providers/Microsoft.Compute/virtualMachines/{name}?api-version=2024-03-01", ctx.lab.rg_url())
+    }
+
+    /// Entra keeps a device record after its VM is deleted, and a new VM with
+    /// the same host name then cannot join. Picks a name Entra does not hold,
+    /// removing a VM whose join failed for that reason.
+    pub async fn choose_vm_name(ctx: &StepCtx<'_>) -> Result<String, String> {
+        let current = ctx.vm_name()?;
+        let vm_exists = ctx.api.get_opt(&Self::vm_url(ctx, &current)).await?.is_some();
+        if vm_exists {
+            let last_error = ctx
+                .api
+                .get_opt(&Self::deployment_url(ctx))
+                .await?
+                .map(|d| d.pointer("/properties/error").map(Value::to_string).unwrap_or_default())
+                .unwrap_or_default();
+            if !last_error.contains("hostname is already used") {
+                return Ok(current);
+            }
+            Self::delete_vm(ctx, &current).await?;
+        }
+        let base: String = ctx.lab.vm_name().chars().take(12).collect();
+        let mut candidates = vec![current.clone(), base.clone()];
+        candidates.extend((2..=9).map(|n| format!("{base}-{n}")));
+        candidates.dedup();
+        for name in candidates {
+            let url = format!("{GRAPH}/v1.0/devices?$filter=displayName%20eq%20'{}'&$select=id", enc(&name));
+            if !ctx.api.list(&url).await?.is_empty() {
+                ctx.note(format!("Entra still holds a device named {name} from an earlier build; trying another name."));
+                continue;
+            }
+            if name != current || ctx.output("vmName")?.is_none() {
+                ctx.set_output("vmName", &name)?;
+            }
+            if name != ctx.lab.vm_name() {
+                ctx.note(format!("The new VM will be named {name}."));
+            }
+            return Ok(name);
+        }
+        Err(format!("Entra already holds devices named {base} to {base}-9 from earlier builds. Delete the old ones in Entra > Devices, then resume."))
+    }
+
+    async fn delete_vm(ctx: &StepCtx<'_>, name: &str) -> Result<(), String> {
+        ctx.note(format!("Removing {name} before building a new VM."));
+        ctx.api.delete(&Self::vm_url(ctx, name).replace("?api-version", "?forceDeletion=true&api-version")).await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+        while ctx.api.get_opt(&Self::vm_url(ctx, name)).await?.is_some() {
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{name} is still being deleted after 15 minutes. Resume later."));
+            }
+            ctx.note(format!("Azure is still deleting {name}. Next check in 15 s."));
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        let rg = ctx.lab.rg_url();
+        for url in [
+            format!("{rg}/providers/Microsoft.Network/networkInterfaces/{name}-nic?api-version=2023-09-01"),
+            format!("{rg}/providers/Microsoft.Compute/disks/{name}-osdisk?api-version=2023-04-02"),
+            format!("{rg}/providers/Microsoft.DevTestLab/schedules/shutdown-computevm-{name}?api-version=2018-09-15"),
+        ] {
+            ctx.api.delete(&url).await?;
+        }
+        Ok(())
+    }
+
+    /// Labs built before 0.3.9 have a personal pool: one owner per VM, so
+    /// the operator could not sign in next to the lab users.
+    async fn is_personal_pool(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let url = format!("{}?api-version=2024-04-03", Self::host_pool_url(ctx));
+        Ok(ctx.api.get_opt(&url).await?.and_then(|p| p.pointer("/properties/hostPoolType").and_then(Value::as_str).map(|t| t == "Personal")).unwrap_or(false))
+    }
+
+    /// Remove the personal desktop (VM, its registration, app group,
+    /// workspace and pool) so the shared one can be deployed in its place.
+    async fn remove_personal_desktop(ctx: &StepCtx<'_>) -> Result<(), String> {
+        ctx.note("Replacing the personal desktop with a shared one, so your admin account and the lab users can all sign in.");
+        let vm = ctx.vm_name()?;
+        if ctx.api.get_opt(&Self::vm_url(ctx, &vm)).await?.is_some() {
+            Self::delete_vm(ctx, &vm).await?;
+        }
+        let pool = Self::host_pool_url(ctx);
+        let avd = format!("{}/providers/Microsoft.DesktopVirtualization", ctx.lab.rg_url());
+        for host in ctx.api.list(&format!("{pool}/sessionHosts?api-version=2024-04-03")).await.unwrap_or_default() {
+            if let Some(id) = host.get("id").and_then(Value::as_str) {
+                ctx.api.delete(&format!("https://management.azure.com{id}?force=true&api-version=2024-04-03")).await?;
+            }
+        }
+        for url in [
+            format!("{avd}/workspaces/ws-e7lab-{}?api-version=2024-04-03", ctx.lab.lab_id),
+            format!("{avd}/applicationGroups/dag-e7lab-{}?api-version=2024-04-03", ctx.lab.lab_id),
+            format!("{pool}?force=true&api-version=2024-04-03"),
+        ] {
+            ctx.api.delete(&url).await?;
+        }
+        ctx.note("The personal desktop is removed.");
+        Ok(())
+    }
+
+    async fn session_host_available(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let url = format!("{}/sessionHosts?api-version=2024-04-03", Self::host_pool_url(ctx));
+        let hosts = match ctx.api.list(&url).await {
+            Ok(h) => h,
+            Err(ApiError::NotFound(_)) => return Ok(false),
+            Err(e) => return Err(e.to_string()),
+        };
+        Ok(hosts.iter().any(|h| h.pointer("/properties/status").and_then(Value::as_str) == Some("Available")))
+    }
+
+    /// The chosen size if this subscription may use it in the region, else the
+    /// first 4 vCPU / 16 GiB equivalent it may (SCSI sizes first). Lab
+    /// subscriptions often have older sizes blocked with SkuNotAvailable.
+    pub async fn resolve_size(ctx: &StepCtx<'_>) -> Result<VmSize, String> {
+        let url = format!(
+            "{ARM}/subscriptions/{}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{}'",
+            ctx.lab.subscription_id, ctx.lab.options.region
+        );
+        let skus = ctx.api.list(&url).await?;
+        pick_vm_size(&ctx.lab.options.vm_size, &skus).ok_or_else(|| format!(
+            "No 4 vCPU VM size is open to this subscription in {}. Pick another region in Lab options, or ask for a quota/SKU enablement (https://aka.ms/azureskunotavailable).",
+            ctx.lab.options.region
+        ))
+    }
+
+    pub fn parameters(ctx: &StepCtx<'_>, vm_name: &str, size: &VmSize) -> Value {
+        let expiry = (chrono::Utc::now() + chrono::Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        json!({
+            "location": { "value": ctx.lab.options.region },
+            "labId": { "value": ctx.lab.lab_id },
+            "vmName": { "value": vm_name },
+            "vmSize": { "value": size.name },
+            "diskControllerType": { "value": size.disk_controller },
+            "adminPassword": { "value": random_password() },
+            "registrationExpiry": { "value": expiry },
+            "shutdownTime": { "value": ctx.lab.options.shutdown_time },
+            "timeZone": { "value": ctx.lab.options.time_zone },
+            "agentScript": { "value": base64::engine::general_purpose::STANDARD.encode(AVD_AGENT_SCRIPT) }
+        })
+    }
+}
+
+#[async_trait]
+impl Step for SessionHost {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "session-host", stage: "Endpoint", title: "Build the Entra-joined Windows 11 VM",
+            why: "A shared Azure Virtual Desktop host gives you and the lab users a Windows 11 machine that is Entra joined and Intune enrolled from first boot, reachable with your lab user's Entra account and no public IP.",
+            mode: StepMode::Wait, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/azure/virtual-desktop/azure-ad-joined-session-hosts",
+            portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_WVD/WvdManagerMenuBlade/~/hostpools"),
+            depends_on: &["resource-group", "mdm-scope", "azure-roles"], est_monthly_usd: 60,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+        }
+        let deployment = ctx.api.get_opt(&Self::deployment_url(ctx)).await?;
+        let state = deployment
+            .as_ref()
+            .and_then(|d| d.pointer("/properties/provisioningState"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if state == "Succeeded" && Self::is_personal_pool(ctx).await? {
+            return Ok(Inspection::Needed {
+                changes: vec![
+                    format!("Rebuild the VM as a shared desktop, so you and the lab users can all sign in (replaces {}, about 15 min)", ctx.vm_name()?),
+                    "Windows 11 Enterprise multi-session, Entra join with Intune auto-enrollment, no public IP".into(),
+                ],
+            });
+        }
+        if state == "Succeeded" && Self::session_host_available(ctx).await? {
+            return Ok(Inspection::Done { evidence: format!("{} is available in the host pool.", ctx.vm_name()?) });
+        }
+        Ok(Inspection::Needed {
+            changes: vec![
+                format!("Deploy a shared AVD desktop (host pool, workspace) and Windows 11 Enterprise multi-session VM {} ({})", ctx.vm_name()?, ctx.lab.options.vm_size),
+                "Entra join with Intune auto-enrollment, no public IP".into(),
+                format!("Auto-shutdown at {} ({})", ctx.lab.options.shutdown_time, ctx.lab.options.time_zone),
+            ],
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let url = Self::deployment_url(ctx);
+        let running = ctx
+            .api
+            .get_opt(&url)
+            .await?
+            .and_then(|d| d.pointer("/properties/provisioningState").and_then(Value::as_str).map(str::to_owned))
+            .is_some_and(|s| matches!(s.as_str(), "Running" | "Accepted" | "Creating"));
+        if !running && Self::is_personal_pool(ctx).await? {
+            Self::remove_personal_desktop(ctx).await?;
+        }
+        if !running {
+            let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+            let size = Self::resolve_size(ctx).await?;
+            ctx.set_output("vmSize", &size.name)?;
+            let vm_name = Self::choose_vm_name(ctx).await?;
+            ctx.note(format!("Starting the Azure deployment for {vm_name} ({}).", size.name));
+            ctx.api
+                .call(Method::Put, &url, Some(json!({
+                    "properties": { "mode": "Incremental", "template": template, "parameters": Self::parameters(ctx, &vm_name, &size) }
+                })))
+                .await?;
+        }
+        // Deployments take 15–30 minutes; poll without holding a token-bearing request open.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(50 * 60);
+        let started = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let doing = Self::deployment_activity(ctx).await;
+            ctx.note(format!("{doing} ({} min so far). Next check in 30 s.", started.elapsed().as_secs() / 60));
+            let deployment = ctx.api.get(&url).await?;
+            match deployment.pointer("/properties/provisioningState").and_then(Value::as_str) {
+                Some("Succeeded") => break,
+                Some("Failed") | Some("Canceled") => {
+                    let error = deployment
+                        .pointer("/properties/error/details/0/message")
+                        .or_else(|| deployment.pointer("/properties/error/message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("see the deployment in the Azure portal");
+                    if error.contains("hostname is already used") {
+                        return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Try again: the app replaces the VM under a new name.".into());
+                    }
+                    return Err(format!("VM deployment failed: {error}"));
+                }
+                _ if tokio::time::Instant::now() > deadline => {
+                    return Err("VM deployment is still running after 50 minutes. Resume later to check again.".into())
+                }
+                _ => {}
+            }
+        }
+        // Everything is inside the resource group, which dehydration deletes.
+        // The Entra and Intune device records are recorded by the enrollment step.
+        Ok(format!("{} deployed.", ctx.vm_name()?))
+    }
+
+    async fn verify(&self, ctx: &StepCtx<'_>) -> Result<bool, String> {
+        Self::session_host_available(ctx).await
+    }
+
+    fn verify_timeout(&self) -> Duration {
+        Duration::from_secs(20 * 60)
+    }
+}
+
+pub struct IntuneEnrollment;
+
+impl IntuneEnrollment {
+    async fn entra_object_id(ctx: &StepCtx<'_>, device: &Value) -> Result<Option<String>, String> {
+        let device_id = s(device, "azureADDeviceId");
+        if device_id.is_empty() {
+            return Ok(None);
+        }
+        Ok(find_one(ctx.api, &format!("{GRAPH}/v1.0/devices?$filter=deviceId%20eq%20'{device_id}'&$select=id")).await?.map(|d| s(&d, "id")))
+    }
+
+    async fn in_lab_group(ctx: &StepCtx<'_>, device: &Value) -> Result<bool, String> {
+        let Some(object_id) = Self::entra_object_id(ctx, device).await? else { return Ok(false) };
+        let group_id = ctx.require_output("groupId")?;
+        let members = ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group_id}/members/microsoft.graph.device?$select=id")).await?;
+        Ok(members.iter().any(|m| s(m, "id") == object_id))
+    }
+
+    async fn find_device(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        let url = format!(
+            "{GRAPH}/v1.0/deviceManagement/managedDevices?$filter=deviceName%20eq%20'{}'&$select=id,deviceName,azureADDeviceId,complianceState,lastSyncDateTime",
+            enc(&ctx.vm_name()?)
+        );
+        find_one(ctx.api, &url).await
+    }
+}
+
+#[async_trait]
+impl Step for IntuneEnrollment {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "intune-enrollment", stage: "Endpoint", title: "Wait for the VM to appear in Intune",
+            why: "Entra join and Intune enrollment are separate gates. The VM must check in with Intune before Defender onboarding and app installs can reach it.",
+            mode: StepMode::Wait, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/azure-virtual-desktop",
+            portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesWindowsMenu/~/windowsDevices"),
+            depends_on: &["session-host"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+        }
+        Ok(match (Self::find_device(ctx).await?, ctx.output("managedDeviceId")?) {
+            (Some(device), Some(recorded)) if s(&device, "id") == recorded => {
+                if !Self::in_lab_group(ctx, &device).await? {
+                    return Ok(Inspection::Needed { changes: vec![format!("Add {} to {}", ctx.vm_name()?, ctx.lab.group_name())] });
+                }
+                Inspection::Done { evidence: format!("{} is managed by Intune (last sync {}) and in {}.", s(&device, "deviceName"), s(&device, "lastSyncDateTime"), ctx.lab.group_name()) }
+            }
+            _ => Inspection::Needed { changes: vec![format!("Wait until {} checks in with Intune (up to 30 minutes)", ctx.vm_name()?)] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
+        let device = loop {
+            if let Some(device) = Self::find_device(ctx).await? {
+                break device;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err("The VM has not appeared in Intune after 30 minutes. Sign in to it once as lab-user1, then resume.".into());
+            }
+            ctx.note(format!("Checked Intune: {} has not checked in yet. Next check in 60 s.", ctx.vm_name()?));
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        };
+        let managed_id = s(&device, "id");
+        let entra_object_id = Self::entra_object_id(ctx, &device).await?;
+        let already_recorded = ctx.output("managedDeviceId")?.as_deref() == Some(managed_id.as_str());
+        if !already_recorded {
+            // Entra device first in the journal so it is removed after the Intune record.
+            if let Some(id) = entra_object_id.as_ref() {
+                ctx.record(Change::Created {
+                    label: format!("Entra device {}", ctx.vm_name()?),
+                    delete_url: format!("{GRAPH}/v1.0/devices/{id}"),
+                    purge_url: None,
+                })?;
+            }
+            ctx.record(Change::Created {
+                label: format!("Intune device record {}", ctx.vm_name()?),
+                delete_url: format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{managed_id}"),
+                purge_url: None,
+            })?;
+            ctx.set_output("managedDeviceId", &managed_id)?;
+        }
+        // Device-targeted policies (EDR onboarding, compliance) reach the VM through the lab group.
+        let Some(object_id) = entra_object_id else {
+            return Err("The VM is in Intune but its Entra device is not visible yet. Resume in a few minutes.".into());
+        };
+        if !Self::in_lab_group(ctx, &device).await? {
+            let group_id = ctx.require_output("groupId")?;
+            ctx.api
+                .call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(json!({
+                    "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{object_id}")
+                })))
+                .await?;
+            ctx.record(Change::Created {
+                label: format!("{} in {}", ctx.vm_name()?, ctx.lab.group_name()),
+                delete_url: format!("{GRAPH}/v1.0/groups/{group_id}/members/{object_id}/$ref"),
+                purge_url: None,
+            })?;
+        }
+        Ok(format!("{} is enrolled in Intune and in {}.", ctx.vm_name()?, ctx.lab.group_name()))
+    }
+
+    fn verify_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+/// Defender for Endpoint's Mobile Threat Defense connector ID in Intune.
+const MDE_CONNECTOR_ID: &str = "fc780465-2017-40d4-a0c5-307022471b92";
+
+pub struct DefenderIntuneConnection;
+
+#[async_trait]
+impl Step for DefenderIntuneConnection {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "defender-intune", stage: "Endpoint", title: "Connect Defender for Endpoint to Intune",
+            why: "This connection lets Intune push Defender onboarding and lets Defender risk feed Intune compliance. The app turns on the Intune side; the Defender side is a portal switch if it is not already on.",
+            mode: StepMode::Auto, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/protect/advanced-threat-protection-configure",
+            portal_url: Some("https://security.microsoft.com/securitysettings/endpoints/integration"),
+            depends_on: &[], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let connector = Self::connector(ctx).await?;
+        let partner_on = connector.as_ref().is_some_and(|c| matches!(s(c, "partnerState").as_str(), "available" | "enabled"));
+        let windows_on = connector.as_ref().and_then(|c| c.get("windowsEnabled")).and_then(Value::as_bool).unwrap_or(false);
+        Ok(match (partner_on, windows_on) {
+            (true, true) => Inspection::Done { evidence: "Defender for Endpoint connector is active in Intune for Windows.".into() },
+            (true, false) => Inspection::Needed { changes: vec!["Intune: connect Windows devices to Defender for Endpoint".into()] },
+            (false, _) => Inspection::Needed {
+                changes: vec![
+                    "In Defender: Settings > Endpoints > Optional features > Microsoft Intune connection: On (portal only)".into(),
+                    "Intune: connect Windows devices to Defender for Endpoint".into(),
+                ],
+            },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let connector = Self::connector(ctx).await?;
+        let partner_on = connector.as_ref().is_some_and(|c| matches!(s(c, "partnerState").as_str(), "available" | "enabled"));
+        if !partner_on {
+            ctx.record(Change::Manual {
+                label: "Defender for Endpoint ↔ Intune connection".into(),
+                undo_hint: "Tenant-wide setting turned on in the portal. Leave it on, or turn off Microsoft Intune connection in Defender optional features.".into(),
+                portal_url: "https://security.microsoft.com/securitysettings/endpoints/integration".into(),
+            })?;
+            return Err(format!("{NEEDS_PORTAL} Turn on Defender > Settings > Endpoints > Optional features > Microsoft Intune connection and save; Microsoft offers no API for it. Then resume: the app finishes the Intune side."));
+        }
+        let url = format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}");
+        let applied = json!({ "windowsEnabled": true });
+        match ctx.api.call(Method::Patch, &url, Some(applied.clone())).await {
+            Ok(_) => {}
+            Err(ApiError::Permission(_)) => {
+                return Err(format!("{NEEDS_PORTAL} The lab app lacks DeviceManagementServiceConfig.ReadWrite.All (run Set up this tenant again to add it). Or turn on Intune > Endpoint security > Microsoft Defender for Endpoint > Connect Windows devices, then resume."));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        ctx.record(Change::Patched {
+            label: "Intune: Windows devices connected to Defender for Endpoint".into(),
+            url,
+            restore_method: "PATCH".into(),
+            prior: json!({ "windowsEnabled": false }),
+            applied,
+            compare_keys: vec!["windowsEnabled".into()],
+        })?;
+        Ok("Windows devices are connected to Defender for Endpoint in Intune.".into())
+    }
+}
+
+impl DefenderIntuneConnection {
+    async fn connector(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        ctx.api
+            .get_opt(&format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}"))
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+pub struct MdeOnboardingPolicy;
+
+#[async_trait]
+impl Step for MdeOnboardingPolicy {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "mde-onboarding", stage: "Endpoint", title: "Onboard the VM to Defender with an Intune EDR policy",
+            why: "An Endpoint detection and response policy assigned to the lab group onboards the VM's Defender sensor. Local AI agent discovery needs this sensor running.",
+            mode: StepMode::Auto, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/protect/endpoint-security-edr-policy",
+            portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr"),
+            depends_on: &["defender-intune"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let policies = ctx
+            .api
+            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference"))
+            .await?;
+        let edr = policies.iter().find(|p| {
+            p.pointer("/templateReference/templateFamily")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
+        });
+        Ok(match edr {
+            Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' exists.", s(policy, "name")) },
+            None => Inspection::Needed {
+                changes: vec![format!(
+                    "Create an Endpoint detection and response policy (Windows), onboarding from connector, assigned to {}",
+                    ctx.lab.group_name()
+                )],
+            },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let group_id = ctx.require_output("groupId")?;
+        let body = edr_policy_body(&ctx.lab.lab_id);
+        match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(body)).await {
+            Ok(policy) => {
+                let id = s(&policy, "id");
+                ctx.record(Change::Created {
+                    label: "Intune EDR onboarding policy".into(),
+                    delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
+                    purge_url: None,
+                })?;
+                ctx.api
+                    .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
+                        "assignments": [{ "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id } }]
+                    })))
+                    .await?;
+                return Ok(format!("Created EDR policy 'E7 Lab {} EDR onboarding' (from connector) for {}.", ctx.lab.lab_id, ctx.lab.group_name()));
+            }
+            Err(ApiError::Permission(_)) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        ctx.record(Change::Manual {
+            label: "Intune EDR onboarding policy".into(),
+            undo_hint: "Delete the EDR policy you created for the lab group in Intune > Endpoint security > Endpoint detection and response.".into(),
+            portal_url: "https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr".into(),
+        })?;
+        Err(format!(
+            "{NEEDS_PORTAL} The lab app lacks DeviceManagementConfiguration.ReadWrite.All (run Set up this tenant again to add it). Or create an Endpoint detection and response policy (Windows, Auto from connector) assigned to {} in Intune, then resume.",
+            ctx.lab.group_name()
+        ))
+    }
+}
+
+/// Intune EDR template, Windows: onboarding package "Auto from connector".
+pub fn edr_policy_body(lab_id: &str) -> Value {
+    json!({
+        "name": format!("E7 Lab {lab_id} EDR onboarding"),
+        "description": format!("Onboards LAB-E7-{lab_id} devices to Defender for Endpoint. Managed by E7 Lab Hydrator."),
+        "platforms": "windows10",
+        "technologies": "mdm,microsoftSense",
+        "templateReference": { "templateId": "0385b795-0f2f-44ac-8602-9f65bf6adede_1" },
+        "settings": [{
+            "@odata.type": "#microsoft.graph.deviceManagementConfigurationSetting",
+            "settingInstance": {
+                "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance",
+                "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
+                "settingInstanceTemplateReference": { "settingInstanceTemplateId": "23ab0ea3-1b12-429a-8ed0-7390cf699160" },
+                "choiceSettingValue": {
+                    "value": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype_autofromconnector",
+                    "settingValueTemplateReference": { "settingValueTemplateId": "e5c7c98c-c854-4140-836e-bd22db59d651" },
+                    "children": []
+                }
+            }
+        }]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_assignment_names_are_stable_guids() {
+        let a = role_assignment_name("abc123", "p1", azure_role::CONTRIBUTOR);
+        assert_eq!(a, role_assignment_name("abc123", "p1", azure_role::CONTRIBUTOR));
+        assert_ne!(a, role_assignment_name("abc123", "p2", azure_role::CONTRIBUTOR));
+        assert!(uuid::Uuid::parse_str(&a).is_ok());
+    }
+
+    #[test]
+    fn random_passwords_meet_entra_complexity() {
+        let p = random_password();
+        assert!(p.len() >= 16);
+        assert!(p.chars().any(|c| c.is_ascii_lowercase()) || p.chars().any(|c| c.is_ascii_digit()));
+        assert!(p.chars().any(|c| c.is_ascii_uppercase()));
+        assert!(p.contains('!'));
+        assert_ne!(p, random_password());
+    }
+
+    #[test]
+    fn catalog_dependencies_point_backwards() {
+        let catalog = catalog();
+        let ids: Vec<_> = catalog.iter().map(|s| s.info().id).collect();
+        for (i, step) in catalog.iter().enumerate() {
+            for dep in step.info().depends_on {
+                let at = ids.iter().position(|id| id == dep).unwrap_or_else(|| panic!("{dep} missing"));
+                assert!(at < i, "{} depends on later step {dep}", ids[i]);
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_vm_size_falls_back_to_an_open_equivalent() {
+        let skus = vec![
+            json!({"resourceType": "virtualMachines", "name": "Standard_D4s_v5", "restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}]}),
+            json!({"resourceType": "virtualMachines", "name": "Standard_D4s_v3", "restrictions": [{"type": "Zone"}], "capabilities": []}),
+            json!({"resourceType": "virtualMachines", "name": "Standard_D4as_v6", "restrictions": [], "capabilities": [{"name": "DiskControllerTypes", "value": "NVMe"}]}),
+        ];
+        assert_eq!(pick_vm_size("Standard_D4s_v5", &skus).unwrap(), VmSize { name: "Standard_D4s_v3".into(), disk_controller: "SCSI" });
+        assert_eq!(pick_vm_size("Standard_D4as_v6", &skus).unwrap(), VmSize { name: "Standard_D4as_v6".into(), disk_controller: "NVMe" });
+        assert!(pick_vm_size("Standard_D4s_v5", &skus[..1]).is_none());
+    }
+
+    #[test]
+    fn avd_template_is_valid_json_with_required_parameters() {
+        let template: Value = serde_json::from_str(AVD_TEMPLATE).unwrap();
+        for p in ["location", "labId", "vmName", "vmSize", "diskControllerType", "adminPassword", "registrationExpiry", "shutdownTime", "timeZone", "agentScript"] {
+            assert!(template.pointer(&format!("/parameters/{p}")).is_some(), "missing parameter {p}");
+        }
+    }
+}
+
+
+/// The session host of the lab's host pool, as the Windows App sees it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopAccess {
+    pub host: String,
+    pub status: String,
+    pub assigned_user: Option<String>,
+}
+
+fn session_host_url(lab: &crate::engine::LabContext, vm_name: &str) -> String {
+    format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}/sessionHosts/{vm_name}?api-version=2024-04-03", lab.rg_url(), lab.lab_id)
+}
+
+pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<Option<DesktopAccess>, String> {
+    let Some(host) = api.get_opt(&session_host_url(lab, vm_name)).await? else { return Ok(None) };
+    Ok(Some(DesktopAccess {
+        host: vm_name.to_owned(),
+        status: host.pointer("/properties/status").and_then(Value::as_str).unwrap_or("Unknown").to_owned(),
+        assigned_user: host.pointer("/properties/assignedUser").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_owned),
+    }))
+}
+

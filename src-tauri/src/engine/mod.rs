@@ -1,0 +1,657 @@
+//! Hydration engine: every step implements inspect → apply → verify, and every
+//! change it makes is written to the [`journal`] so dehydration can reverse it.
+
+pub mod guides;
+
+/// Human log lines from inside long steps (each poll, each wait), shown in
+/// the app's live log. The app or the CLI installs the sink at startup.
+pub mod activity {
+    use std::sync::{Mutex, OnceLock};
+    type Sink = Box<dyn Fn(&str, &str) + Send + Sync>;
+    static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
+
+    pub fn set_sink(sink: Sink) {
+        if let Ok(mut slot) = SINK.get_or_init(Default::default).lock() {
+            *slot = Some(sink);
+        }
+    }
+
+    pub fn note(step_id: &str, message: &str) {
+        if let Some(Ok(slot)) = SINK.get().map(|s| s.lock()) {
+            if let Some(sink) = slot.as_ref() {
+                sink(step_id, message);
+            }
+        }
+    }
+}
+pub mod journal;
+pub mod secops;
+pub mod steps;
+
+use crate::api::{Api, ApiError, Method};
+use async_trait::async_trait;
+use journal::{Change, Journal, StepState};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::time::Duration;
+
+/// Everything a step needs to know about the lab it is building. Nothing in
+/// here is tied to one tenant: it is filled from the user's own choices and
+/// from discovery at run time.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabContext {
+    /// Short random id, used in names so labs never collide.
+    pub lab_id: String,
+    pub tenant_id: String,
+    pub default_domain: String,
+    pub operator_id: String,
+    pub operator_upn: String,
+    pub subscription_id: String,
+    pub options: LabOptions,
+}
+
+impl LabContext {
+    pub fn resource_group(&self) -> String {
+        format!("rg-e7lab-{}", self.lab_id)
+    }
+
+    pub fn rg_url(&self) -> String {
+        format!(
+            "{}/subscriptions/{}/resourcegroups/{}",
+            crate::api::ARM,
+            self.subscription_id,
+            self.resource_group()
+        )
+    }
+
+    pub fn group_name(&self) -> String {
+        format!("LAB-E7-{}", self.lab_id)
+    }
+
+    pub fn vm_name(&self) -> String {
+        // Windows computer names are limited to 15 characters.
+        format!("e7lab-{}", self.lab_id).chars().take(15).collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LabOptions {
+    pub region: String,
+    pub vm_size: String,
+    /// skuId of the license given to personas; empty skips licensing.
+    pub license_sku_id: String,
+    /// Persona aliases to create, from [`steps::PERSONAS`].
+    pub personas: Vec<String>,
+    /// Daily auto-shutdown, "HHMM".
+    pub shutdown_time: String,
+    /// Windows time-zone id for the shutdown schedule, e.g. "Korea Standard Time".
+    pub time_zone: String,
+    pub budget_usd: u32,
+    pub include_vm: bool,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepMode {
+    Auto,
+    Guided,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Reversibility {
+    Reversible,
+    Partial,
+    Irreversible,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepInfo {
+    pub id: &'static str,
+    pub stage: &'static str,
+    pub title: &'static str,
+    /// Two sentences on what this does and why it matters for E7.
+    pub why: &'static str,
+    pub mode: StepMode,
+    pub reversibility: Reversibility,
+    pub learn_url: &'static str,
+    pub portal_url: Option<&'static str>,
+    pub depends_on: &'static [&'static str],
+    /// Rough monthly Azure consumption this step adds, for the plan screen.
+    pub est_monthly_usd: u32,
+}
+
+/// What a step found when it looked at the tenant.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Inspection {
+    /// Already in the desired state; nothing to do.
+    Done { evidence: String },
+    /// These changes would be made.
+    Needed { changes: Vec<String> },
+    /// Cannot proceed; the reason is shown to the user.
+    Blocked { reason: String },
+}
+
+pub struct StepCtx<'a> {
+    pub lab: &'a LabContext,
+    pub api: &'a dyn Api,
+    pub journal: &'a Journal,
+    pub step_id: &'static str,
+}
+
+impl StepCtx<'_> {
+    pub fn record(&self, change: Change) -> Result<(), String> {
+        self.journal.record(&self.lab.lab_id, self.step_id, &change).map(|_| ())
+    }
+
+    pub fn output(&self, key: &str) -> Result<Option<String>, String> {
+        self.journal.output(&self.lab.lab_id, key)
+    }
+
+    pub fn require_output(&self, key: &str) -> Result<String, String> {
+        self.output(key)?
+            .ok_or_else(|| format!("Missing lab value '{key}'. Run the earlier steps first."))
+    }
+
+    pub fn set_output(&self, key: &str, value: &str) -> Result<(), String> {
+        self.journal.set_output(&self.lab.lab_id, key, value)
+    }
+
+    /// One line for the live log.
+    pub fn note(&self, message: impl AsRef<str>) {
+        activity::note(self.step_id, message.as_ref());
+    }
+
+    /// The lab VM's name (and Windows host name). A rebuild may pick a new
+    /// one when Entra still holds a device by the old name.
+    pub fn vm_name(&self) -> Result<String, String> {
+        Ok(self.output("vmName")?.unwrap_or_else(|| self.lab.vm_name()))
+    }
+}
+
+#[async_trait]
+pub trait Step: Send + Sync {
+    fn info(&self) -> StepInfo;
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String>;
+    /// Make the change. Must record every created or modified object.
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String>;
+    /// Confirm the outcome is observable. Guided steps use this after the
+    /// user says they finished the portal task.
+    async fn verify(&self, ctx: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(matches!(self.inspect(ctx).await?, Inspection::Done { .. }))
+    }
+    /// How long `verify` may keep retrying (propagation, enrollment).
+    fn verify_timeout(&self) -> Duration {
+        Duration::from_secs(90)
+    }
+    /// Guided steps that no API can observe: the operator's confirmation is
+    /// the verification, and it is recorded with its date.
+    fn self_attested(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedStep {
+    pub info: StepInfo,
+    pub inspection: Inspection,
+    pub state: StepState,
+    /// The operator's confirmation is the verification (no API can see it).
+    pub self_attested: bool,
+    /// Click-by-click portal instructions, for the parts with no API.
+    pub guide: Vec<guides::GuideItem>,
+    /// What the last run said about this step (why it failed, what it waits for).
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepUpdate {
+    pub step_id: String,
+    pub state: StepState,
+    pub message: String,
+}
+
+/// An automatic step's apply returns an error starting with this when it
+/// cannot make the change itself (a missing permission, a portal-only
+/// switch). The engine then waits for the user instead of failing.
+pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
+
+/// Inspect every step without changing anything.
+pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
+    plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
+}
+
+/// How long one step may take to read before the plan shows it as not read.
+const INSPECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// Reads every step at once (each is a few independent GETs), reporting
+/// each one as it finishes, then applies the dependency rule in order.
+pub async fn plan_with_progress<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], progress: F) -> Result<Vec<PlannedStep>, String>
+where
+    F: Fn(usize, usize, &str) + Sync,
+{
+    let total = catalog.len();
+    let checked = std::sync::atomic::AtomicUsize::new(0);
+    let reads = futures_util::future::join_all(catalog.iter().map(|step| {
+        let (checked, progress) = (&checked, &progress);
+        async move {
+            let info = step.info();
+            let ctx = StepCtx { lab, api, journal, step_id: info.id };
+            let result = match tokio::time::timeout(INSPECT_TIMEOUT, step.inspect(&ctx)).await {
+                Ok(result) => result,
+                Err(_) => Err(format!("Microsoft did not answer within {} seconds. Choose Re-check.", INSPECT_TIMEOUT.as_secs())),
+            };
+            let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            progress(n, total, info.title);
+            result
+        }
+    }))
+    .await;
+
+    let journal_messages: std::collections::HashMap<String, String> =
+        journal.steps(&lab.lab_id)?.into_iter().map(|r| (r.step_id, r.message)).collect();
+    let mut planned: Vec<PlannedStep> = Vec::new();
+    for (step, read) in catalog.iter().zip(reads) {
+        let info = step.info();
+        let mut state = journal.step_state(&lab.lab_id, info.id)?;
+        let deps: Vec<&PlannedStep> = info.depends_on.iter().filter_map(|dep| planned.iter().find(|p| p.info.id == *dep)).collect();
+        let blocked_dep = deps.iter().find(|p| matches!(p.inspection, Inspection::Blocked { .. }));
+        let pending_dep = deps.iter().find(|p| !matches!(p.inspection, Inspection::Done { .. }));
+        let read = match read {
+            Ok(inspection) => inspection,
+            // A step whose inputs come from an earlier step can't be
+            // inspected until that step has run; show it as needed.
+            Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![info.title.to_owned()] },
+            Err(e) => Inspection::Blocked { reason: summarize_error(&e) },
+        };
+        let inspection = match (blocked_dep, pending_dep, read) {
+            (_, _, done @ Inspection::Done { .. }) => done,
+            (Some(dep), _, _) => Inspection::Blocked { reason: format!("Waits for '{}'.", dep.info.title) },
+            // An earlier step still has to run: this one is simply next in line,
+            // never "your turn" and never an error yet.
+            (None, Some(dep), _) => {
+                if matches!(state, StepState::WaitingForUser | StepState::Failed) {
+                    state = StepState::Pending;
+                }
+                Inspection::Needed { changes: vec![format!("Runs after '{}'", dep.info.title)] }
+            }
+            (None, None, read) => read,
+        };
+        let guide = guides::for_step(info.id);
+        let message = match state {
+            StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
+            _ => String::new(),
+        };
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, message });
+    }
+    Ok(planned)
+}
+
+/// A stored step message as the user should read it.
+pub fn readable_message(message: &str) -> String {
+    if message.contains("hostname is already used") {
+        return "The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Try again: the app replaces the VM under a new name.".into();
+    }
+    if message.contains(" returned ") && message.contains('{') {
+        return summarize_error(message);
+    }
+    message.to_owned()
+}
+
+/// One readable sentence from an API error, without URLs or JSON.
+pub fn summarize_error(error: &str) -> String {
+    let message = error
+        .find("\"message\":\"")
+        .map(|at| &error[at + 11..])
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or(error);
+    let status = ["400", "401", "403", "404", "409", "429", "500", "503"].iter().find(|code| error.contains(&format!("returned {code}")));
+    let first: String = message.split(". ").next().unwrap_or(message).chars().take(220).collect();
+    let first = first.trim_end_matches('.').trim();
+    match status {
+        Some(code) if first != error => format!("Microsoft answered {code}: {first}."),
+        _ => format!("{first}."),
+    }
+}
+
+/// Run steps in catalog order until done, a guided step needs the user, or
+/// something fails. Safe to call again: finished steps are re-inspected and
+/// skipped, so a second run creates no duplicates.
+pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], mut notify: F) -> Result<(), String>
+where
+    F: FnMut(StepUpdate) + Send,
+{
+    for step in catalog {
+        let info = step.info();
+        if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
+            continue;
+        }
+        let ctx = StepCtx { lab, api, journal, step_id: info.id };
+        let mut update = |state: StepState, message: String| -> Result<(), String> {
+            journal.set_step(&lab.lab_id, info.id, state.clone(), &message)?;
+            notify(StepUpdate { step_id: info.id.into(), state, message });
+            Ok(())
+        };
+        for dep in info.depends_on {
+            if journal.step_state(&lab.lab_id, dep)? != StepState::Done && (selected.is_empty() || selected.iter().any(|s| s == dep)) {
+                update(StepState::Pending, format!("Waiting for '{dep}'."))?;
+                return Ok(());
+            }
+        }
+        update(StepState::Running, "Checking current state…".into())?;
+        let inspection = match step.inspect(&ctx).await {
+            Ok(i) => i,
+            Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
+            Err(e) => {
+                update(StepState::Failed, e.clone())?;
+                return Err(e);
+            }
+        };
+        match inspection {
+            Inspection::Done { evidence } => {
+                update(StepState::Done, evidence)?;
+                continue;
+            }
+            Inspection::Blocked { reason } => {
+                update(StepState::Failed, reason.clone())?;
+                return Err(reason);
+            }
+            Inspection::Needed { .. } => {}
+        }
+        if info.mode == StepMode::Guided {
+            if journal.step_state(&lab.lab_id, info.id)? != StepState::WaitingForUser {
+                // Record once so dehydration can remind the user to reverse it.
+                let _ = step.apply(&ctx).await?;
+            }
+            update(StepState::WaitingForUser, "Finish this step in the portal, then choose Verify.".into())?;
+            return Ok(());
+        }
+        update(StepState::Running, "Applying…".into())?;
+        let applied = match step.apply(&ctx).await {
+            Ok(message) => message,
+            Err(e) if e.starts_with(NEEDS_PORTAL) => {
+                update(StepState::WaitingForUser, e[NEEDS_PORTAL.len()..].trim().to_owned())?;
+                return Ok(());
+            }
+            Err(e) => {
+                update(StepState::Failed, e.clone())?;
+                return Err(e);
+            }
+        };
+        update(StepState::Running, format!("{applied} Verifying…"))?;
+        if verify_with_retry(step.as_ref(), &ctx).await? {
+            update(StepState::Done, applied)?;
+        } else {
+            let message = format!("{applied} The change was submitted but is not visible yet. Resume later to check again.");
+            update(StepState::Failed, message.clone())?;
+            return Err(message);
+        }
+    }
+    Ok(())
+}
+
+async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, String> {
+    let deadline = tokio::time::Instant::now() + step.verify_timeout();
+    let mut wait = Duration::from_secs(3);
+    loop {
+        if step.verify(ctx).await? {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() + wait > deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// Called after the user finishes a guided portal task.
+pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, step: &dyn Step) -> Result<bool, String> {
+    let info = step.info();
+    let ctx = StepCtx { lab, api, journal, step_id: info.id };
+    if step.self_attested() {
+        secops::attest(&ctx)?;
+    }
+    let ok = step.verify(&ctx).await?;
+    if ok {
+        journal.set_step(&lab.lab_id, info.id, StepState::Done, if step.self_attested() { "Confirmed by you." } else { "Verified." })?;
+    } else {
+        journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Check the portal step and verify again in a few minutes.")?;
+    }
+    Ok(ok)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Residual {
+    pub label: String,
+    pub reason: String,
+    pub portal_url: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DehydrateReport {
+    pub removed: Vec<String>,
+    pub residuals: Vec<Residual>,
+}
+
+/// Preview of what dehydration would do, newest change first.
+pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal::Entry>, String> {
+    let mut entries = journal.open_entries(lab_id)?;
+    entries.reverse();
+    Ok(entries)
+}
+
+/// Steps whose resources cost money every month. "Remove billable resources
+/// only" undoes just these, keeps everything else (identities, groups,
+/// policies, Defender and Intune configuration) so the lab can be rebuilt
+/// later by hydrating again.
+pub const BILLABLE_STEPS: &[&str] = &["session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget", "resource-group"];
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillableItem {
+    pub label: String,
+    pub step_id: String,
+    /// Estimated monthly saving of the step this item belongs to (first item only).
+    pub monthly_usd: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillablePreview {
+    pub items: Vec<BillableItem>,
+    /// Personas that hold a license the lab assigned.
+    pub licensed_personas: usize,
+    pub monthly_usd: u32,
+}
+
+pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step>], licensed_personas: usize) -> Result<BillablePreview, String> {
+    let mut items = vec![];
+    let mut counted: Vec<String> = vec![];
+    for entry in dehydrate_preview(journal, lab_id)? {
+        if !BILLABLE_STEPS.contains(&entry.step_id.as_str()) {
+            continue;
+        }
+        let first = !counted.contains(&entry.step_id);
+        let cost = if first { catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| s.info().est_monthly_usd) } else { 0 };
+        counted.push(entry.step_id.clone());
+        items.push(BillableItem { label: entry.change.label().to_owned(), step_id: entry.step_id, monthly_usd: cost });
+    }
+    // Resources deployed inside the resource group (the VM, its disk and
+    // network) have no entry of their own; they go with the group.
+    for step in catalog.iter().map(|s| s.info()).filter(|i| BILLABLE_STEPS.contains(&i.id) && !counted.iter().any(|c| c == i.id)) {
+        if journal.step_state(lab_id, step.id)? == StepState::Done && step.est_monthly_usd > 0 {
+            items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: step.est_monthly_usd });
+        }
+    }
+    let monthly_usd = items.iter().map(|i| i.monthly_usd).sum();
+    Ok(BillablePreview { items, licensed_personas, monthly_usd })
+}
+
+/// Undo only the billable resources (newest first) and optionally take the
+/// lab's licenses back from the personas. Tenant configuration stays.
+/// Affected steps go back to Pending so the next hydrate rebuilds them.
+pub async fn remove_billable<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, persona_user_ids: &[String], mut notify: F) -> Result<DehydrateReport, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        let label = entry.change.label().to_owned();
+        notify(format!("Removing {label}…"));
+        match undo(api, &entry.change).await {
+            Ok(UndoOutcome::Removed) => {
+                journal.mark_undone(entry.id)?;
+                report.removed.push(label);
+            }
+            Ok(UndoOutcome::Drifted(reason)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason, portal_url: None });
+            }
+            Ok(UndoOutcome::Manual(hint, portal)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
+            }
+            // A stale Entra device record costs nothing; deleting it needs a
+            // device admin role. Point to it and move on.
+            Err(e) if e.contains("/devices/") && e.contains("403") => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual {
+                    label,
+                    reason: "Free to keep. Deleting device records needs Cloud Device Administrator; delete it in Entra > Devices if you want it gone.".into(),
+                    portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices".into()),
+                });
+            }
+            Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
+        }
+    }
+    let sku = &lab.options.license_sku_id;
+    if !sku.is_empty() {
+        for id in persona_user_ids {
+            notify("Returning persona licenses to the pool…".into());
+            match api
+                .call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": [sku] })))
+                .await
+            {
+                Ok(_) => report.removed.push(format!("License for persona {id}")),
+                Err(e) => report.residuals.push(Residual { label: format!("License for persona {id}"), reason: e.to_string(), portal_url: None }),
+            }
+        }
+        if !persona_user_ids.is_empty() {
+            journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Hydrate again to reassign.")?;
+        }
+    }
+    for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
+        if journal.step_state(&lab.lab_id, step)? == StepState::Done {
+            journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Hydrate again to rebuild.")?;
+        }
+    }
+    Ok(report)
+}
+
+/// Reverse every recorded change, newest first. Failures don't stop the run;
+/// they come back as residuals with the object and the next action.
+pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, mut notify: F) -> Result<DehydrateReport, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    for entry in dehydrate_preview(journal, &lab.lab_id)? {
+        let label = entry.change.label().to_owned();
+        notify(format!("Removing {label}…"));
+        match undo(api, &entry.change).await {
+            Ok(UndoOutcome::Removed) => {
+                journal.mark_undone(entry.id)?;
+                report.removed.push(label);
+            }
+            Ok(UndoOutcome::Drifted(reason)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason, portal_url: None });
+            }
+            Ok(UndoOutcome::Manual(hint, portal)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
+            }
+            Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
+        }
+    }
+    if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is")) {
+        journal.reset_lab(&lab.lab_id)?;
+    }
+    Ok(report)
+}
+
+enum UndoOutcome {
+    Removed,
+    Drifted(String),
+    Manual(String, String),
+}
+
+async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
+    match change {
+        Change::Created { delete_url, purge_url, .. } => {
+            api.delete(delete_url).await?;
+            if let Some(purge) = purge_url {
+                // The recycle bin can lag a few seconds behind the delete.
+                for attempt in 0..5 {
+                    match api.delete(purge).await {
+                        Ok(()) => break,
+                        Err(_) if attempt < 4 => tokio::time::sleep(Duration::from_secs(3)).await,
+                        Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
+                    }
+                }
+            }
+            Ok(UndoOutcome::Removed)
+        }
+        Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => {
+            let current = api.get(url).await?;
+            let drifted = compare_keys.iter().any(|k| current.get(k) != applied.get(k));
+            if drifted {
+                return Ok(UndoOutcome::Drifted(format!(
+                    "Left as is: someone changed this setting after the lab did ({}).",
+                    compare_keys.join(", ")
+                )));
+            }
+            let method = if restore_method == "PUT" { Method::Put } else { Method::Patch };
+            api.call(method, url, Some(prior.clone())).await?;
+            Ok(UndoOutcome::Removed)
+        }
+        Change::RoleAssigned { principal_id, role_definition_id, .. } => {
+            let body = serde_json::json!({
+                "action": "adminRemove",
+                "principalId": principal_id,
+                "roleDefinitionId": role_definition_id,
+                "directoryScopeId": "/",
+                "justification": "E7 lab dehydration"
+            });
+            match api
+                .call(Method::Post, &format!("{}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests", crate::api::GRAPH), Some(body))
+                .await
+            {
+                Ok(_) => Ok(UndoOutcome::Removed),
+                // Already gone, e.g. the user was deleted first or the grant expired.
+                Err(ApiError::NotFound(_)) => Ok(UndoOutcome::Removed),
+                Err(ApiError::Failed(m)) if m.contains("RoleAssignmentDoesNotExist") || m.contains("400") => Ok(UndoOutcome::Removed),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        Change::Manual { undo_hint, portal_url, .. } => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
+    }
+}
+
+/// Helper for steps: the first item of a Graph `$filter` query, if any.
+pub async fn find_one(api: &dyn Api, url: &str) -> Result<Option<Value>, String> {
+    Ok(api.list(url).await?.into_iter().next())
+}
+
+#[cfg(test)]
+mod tests;

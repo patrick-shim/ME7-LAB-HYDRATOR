@@ -1,0 +1,411 @@
+//! Headless mode for end-to-end testing: `e7-lab-hydrator cli <command> ...`.
+//!
+//! `sign-in --remember` keeps the refresh token in Windows Credential Manager
+//! (target "E7LabHydrator", user "refresh:<lab>") so later commands run without
+//! a browser. `forget-sign-in` deletes it. Tokens are never printed.
+
+use crate::auth::{self, AuthConfig, AuthSession, Resource};
+use crate::engine::journal::StepState;
+use crate::engine::{self, StepUpdate};
+use crate::{bootstrap, readiness, AppState, ConnectedSession};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tokio_util::sync::CancellationToken;
+
+const KEYRING_SERVICE: &str = "E7LabHydrator";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Args {
+    pub command: String,
+    pub values: HashMap<String, String>,
+    pub flags: Vec<String>,
+}
+
+impl Args {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+    fn flag(&self, name: &str) -> bool {
+        self.flags.iter().any(|f| f == name)
+    }
+    fn require(&self, name: &str) -> Result<&str, String> {
+        self.value(name).ok_or_else(|| format!("Missing --{name}."))
+    }
+}
+
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses"];
+
+pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
+    let mut iter = args.iter();
+    let command = iter.next().ok_or("Missing command.")?.clone();
+    let mut values = HashMap::new();
+    let mut flags = Vec::new();
+    while let Some(arg) = iter.next() {
+        let name = arg.strip_prefix("--").ok_or_else(|| format!("Unexpected argument {arg}."))?;
+        if VALUE_OPTIONS.contains(&name) {
+            let value = iter.next().ok_or_else(|| format!("--{name} needs a value."))?;
+            values.insert(name.to_owned(), value.clone());
+        } else if FLAG_OPTIONS.contains(&name) {
+            flags.push(name.to_owned());
+        } else {
+            return Err(format!("Unknown option --{name}."));
+        }
+    }
+    Ok(Args { command, values, flags })
+}
+
+fn print(value: &Value) {
+    println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+}
+
+/// Credential Manager holds at most 2560 bytes per entry, and Entra refresh
+/// tokens are often longer, so the token is split over numbered entries.
+const CHUNK: usize = 2000;
+const MAX_CHUNKS: usize = 16;
+
+fn keyring_entry(lab_id: &str, part: usize) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:{part}")).map_err(|e| format!("System credential store: {e}"))
+}
+
+pub(crate) fn split_secret(secret: &str) -> Vec<&[u8]> {
+    secret.as_bytes().chunks(CHUNK).collect()
+}
+
+fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
+    let Some(token) = session.export_refresh_token() else { return Ok(()) };
+    let parts = split_secret(&token);
+    if parts.len() >= MAX_CHUNKS {
+        return Err("The sign-in token is too large to store.".into());
+    }
+    for (i, part) in parts.iter().enumerate() {
+        keyring_entry(lab_id, i)?.set_secret(part).map_err(|e| format!("System credential store: {e}"))?;
+    }
+    for i in parts.len()..MAX_CHUNKS {
+        let _ = keyring_entry(lab_id, i)?.delete_credential();
+    }
+    Ok(())
+}
+
+fn load_refresh(lab_id: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    for i in 0..MAX_CHUNKS {
+        match keyring_entry(lab_id, i).ok()?.get_secret() {
+            Ok(part) => bytes.extend(part),
+            Err(_) => break,
+        }
+    }
+    String::from_utf8(bytes).ok().filter(|t| !t.is_empty())
+}
+
+fn forget_refresh(lab_id: &str) -> Result<(), String> {
+    for i in 0..MAX_CHUNKS {
+        let _ = keyring_entry(lab_id, i)?.delete_credential();
+    }
+    Ok(())
+}
+
+async fn connect(state: &AppState, lab_id: &str, mut auth: AuthSession, remember: bool) -> Result<Value, String> {
+    let graph = auth.access_token(Resource::Graph).await?;
+    let info = readiness::get_profile(&state.client, &graph, auth.requested_tenant()).await?;
+    if remember {
+        store_refresh(lab_id, &auth)?;
+    }
+    let mut profile = state.profiles.get(lab_id)?;
+    profile.tenant_id = info.tenant_id.clone();
+    profile.tenant_name = info.tenant_name.clone();
+    profile.default_domain = info.default_domain.clone();
+    state.profiles.upsert(profile)?;
+    let summary = json!({ "user": info.user_principal_name, "tenantId": info.tenant_id, "defaultDomain": info.default_domain });
+    *state.session.lock().await = Some(ConnectedSession { lab_id: lab_id.into(), auth, info });
+    Ok(summary)
+}
+
+fn auth_config(state: &AppState, lab_id: &str) -> Result<AuthConfig, String> {
+    let profile = state.profiles.get(lab_id)?;
+    if profile.client_id.is_empty() {
+        return Err("Run setup first.".into());
+    }
+    Ok(AuthConfig { tenant: profile.tenant, client_id: profile.client_id })
+}
+
+async fn resume(state: &AppState, lab_id: &str) -> Result<(), String> {
+    let token = load_refresh(lab_id).ok_or("No stored sign-in for this lab. Run: cli sign-in --lab <id> --remember")?;
+    let auth = AuthSession::resume(auth_config(state, lab_id)?, token).await?;
+    connect(state, lab_id, auth, true).await.map(|_| ())
+}
+
+/// Store the rotated refresh token after work that may have refreshed it.
+async fn save_rotated(state: &AppState, lab_id: &str) -> Result<(), String> {
+    if let Some(session) = state.session.lock().await.as_ref() {
+        store_refresh(lab_id, &session.auth)?;
+    }
+    Ok(())
+}
+
+async fn subscriptions(state: &AppState) -> Result<Vec<crate::models::Subscription>, String> {
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Not signed in.")?;
+    let token = session.auth.access_token(Resource::Azure).await?;
+    let tenant = session.info.tenant_id.clone();
+    drop(guard);
+    let all = readiness::list_subscriptions(&state.client, &token).await?;
+    Ok(all.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant)).collect())
+}
+
+fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
+    Ok(serde_json::to_value(state.journal.steps(lab_id)?).unwrap_or_default())
+}
+
+async fn run(args: Args) -> Result<(), String> {
+    let state = AppState::new();
+    crate::engine::activity::set_sink(Box::new(|step_id, message| println!("LOG {step_id}: {message}")));
+    let lab = args.value("lab").map(str::to_owned);
+    let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
+    let needs_session = !matches!(
+        args.command.as_str(),
+        "labs" | "add-lab" | "setup" | "sign-in" | "forget-sign-in" | "options" | "status" | "remove-setup" | "billable"
+    );
+    if needs_session {
+        resume(&state, &lab_id()?).await?;
+    }
+    match args.command.as_str() {
+        "labs" => print(&serde_json::to_value(state.profiles.load()?).unwrap_or_default()),
+        "add-lab" => {
+            let tenant = args.require("tenant")?;
+            let checked = AuthConfig { tenant: tenant.into(), client_id: "12345678-1234-4321-9876-123456789abc".into() }.validate()?;
+            let profile = state.profiles.for_tenant(&checked.tenant)?;
+            print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+        }
+        "setup" => {
+            let id = lab_id()?;
+            let mut profile = state.profiles.get(&id)?;
+            let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
+            let result = bootstrap::run(&profile.tenant, &scopes, None, |step| eprintln!("SETUP: {step}")).await?;
+            profile.client_id = result.app_id;
+            if !result.tenant_id.is_empty() {
+                profile.tenant_id = result.tenant_id;
+            }
+            if !result.tenant_name.is_empty() {
+                profile.tenant_name = result.tenant_name;
+            }
+            print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+        }
+        "sign-in" => {
+            let id = lab_id()?;
+            eprintln!("Opening the browser for sign-in (5 minute limit)...");
+            let auth = auth::sign_in(auth_config(&state, &id)?, CancellationToken::new(), |url| {
+                webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".into())
+            })
+            .await?;
+            print(&connect(&state, &id, auth, args.flag("remember")).await?);
+        }
+        "forget-sign-in" => {
+            forget_refresh(&lab_id()?)?;
+            println!("Stored sign-in removed.");
+        }
+        "subscriptions" => print(&serde_json::to_value(subscriptions(&state).await?).unwrap_or_default()),
+        "subscription" => {
+            let id = lab_id()?;
+            let wanted = args.require("id")?;
+            let sub = subscriptions(&state)
+                .await?
+                .into_iter()
+                .find(|s| s.id.eq_ignore_ascii_case(wanted) && s.state.eq_ignore_ascii_case("Enabled"))
+                .ok_or("That subscription is not an enabled subscription in the signed-in tenant.")?;
+            let mut profile = state.profiles.get(&id)?;
+            profile.subscription_id = sub.id;
+            profile.subscription_name = sub.display_name;
+            print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+        }
+        "options" => {
+            let id = lab_id()?;
+            let mut profile = state.profiles.get(&id)?;
+            let mut options = profile.options.clone().unwrap_or_else(crate::initial_options);
+            if args.flag("no-vm") {
+                options.include_vm = false;
+            }
+            if let Some(p) = args.value("personas") {
+                options.personas = p.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+            }
+            if let Some(l) = args.value("license") {
+                options.license_sku_id = if l == "none" { String::new() } else { l.to_owned() };
+            }
+            if let Some(b) = args.value("budget") {
+                options.budget_usd = b.parse().map_err(|_| "--budget must be a number.")?;
+            }
+            if let Some(r) = args.value("region") {
+                options.region = r.to_owned();
+            }
+            crate::validate_options(&options)?;
+            profile.options = Some(options);
+            print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+        }
+        "plan" => {
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
+            print(&serde_json::to_value(plan).unwrap_or_default());
+        }
+        "hydrate" => {
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
+                println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
+            })
+            .await;
+            save_rotated(&state, &id).await?;
+            print(&steps_json(&state, &id)?);
+            let waiting: Vec<String> = state
+                .journal
+                .steps(&id)?
+                .into_iter()
+                .filter(|s| s.state == StepState::WaitingForUser)
+                .map(|s| s.step_id)
+                .collect();
+            if !waiting.is_empty() {
+                println!("WAITING_FOR_USER: {}", waiting.join(","));
+            }
+            result?;
+        }
+        "confirm" => {
+            let id = lab_id()?;
+            let step_id = args.require("step")?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let catalog = engine::steps::catalog();
+            let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
+            let ok = engine::confirm_guided(&ctx, &api, &state.journal, step.as_ref()).await?;
+            println!("CONFIRMED {step_id}: {ok}");
+        }
+        "get" => {
+            // Read-only diagnostics: GET a Graph or ARM URL with the lab's read token.
+            let id = lab_id()?;
+            let url = args.require("url")?;
+            let api = crate::engine_api(&state, &id, false);
+            let response = crate::api::Api::send(&api, crate::api::Method::Get, url, None).await.map_err(|e| e.to_string())?;
+            print(&json!({ "status": response.status, "body": response.body }));
+        }
+        "status" => {
+            let id = lab_id()?;
+            let outputs: serde_json::Map<String, Value> = state.journal.outputs(&id)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+            print(&json!({
+                "profile": state.profiles.get(&id)?,
+                "steps": steps_json(&state, &id)?,
+                "openEntries": state.journal.open_entries(&id)?,
+                "outputs": outputs,
+            }));
+        }
+        "dehydrate" => {
+            if !args.flag("yes") {
+                return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
+            }
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let report = engine::dehydrate(&ctx, &api, &state.journal, |m| println!("UNDO {m}")).await;
+            save_rotated(&state, &id).await?;
+            print(&serde_json::to_value(report?).unwrap_or_default());
+        }
+        "billable" => {
+            let id = lab_id()?;
+            let users = state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).count();
+            print(&serde_json::to_value(engine::billable_preview(&state.journal, &id, &engine::steps::catalog(), users)?).unwrap_or_default());
+        }
+        "remove-billable" => {
+            if !args.flag("yes") {
+                return Err("This deletes the lab's billable Azure resources. Pass --yes.".into());
+            }
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let users: Vec<String> = if args.flag("keep-licenses") {
+                vec![]
+            } else {
+                state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect()
+            };
+            let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| println!("UNDO {m}")).await;
+            save_rotated(&state, &id).await?;
+            print(&serde_json::to_value(report?).unwrap_or_default());
+        }
+        "remove-setup" => {
+            let id = lab_id()?;
+            if !state.journal.open_entries(&id)?.is_empty() {
+                return Err("Dehydrate the lab first; its resources are still recorded.".into());
+            }
+            let profile = state.profiles.get(&id)?;
+            if !profile.client_id.is_empty() {
+                bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
+            }
+            forget_refresh(&id)?;
+            println!("Tenant setup removed.");
+        }
+        other => return Err(format!("Unknown command {other}.")),
+    }
+    Ok(())
+}
+
+/// Entry point for `e7-lab-hydrator cli ...`. Returns the process exit code.
+pub fn main(args: Vec<String>) -> i32 {
+    let parsed = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("ERROR: {error}");
+            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, dehydrate --yes, remove-setup. All but labs/add-lab take --lab <id>.");
+            return 2;
+        }
+    };
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(_) => {
+            eprintln!("ERROR: could not start the async runtime.");
+            return 1;
+        }
+    };
+    match runtime.block_on(run(parsed)) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("ERROR: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn parses_values_and_flags() {
+        let args = parse_args(&v(&["options", "--lab", "bdc805", "--no-vm", "--personas", "lab-user1,lab-user2"])).unwrap();
+        assert_eq!(args.command, "options");
+        assert_eq!(args.value("lab"), Some("bdc805"));
+        assert_eq!(args.value("personas"), Some("lab-user1,lab-user2"));
+        assert!(args.flag("no-vm"));
+        assert!(!args.flag("yes"));
+    }
+
+    #[test]
+    fn long_secrets_split_into_entries_under_the_platform_limit() {
+        let token = "x".repeat(4500);
+        let parts = split_secret(&token);
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|p| p.len() <= 2560));
+        assert_eq!(parts.concat(), token.as_bytes());
+    }
+
+    #[test]
+    fn rejects_unknown_and_incomplete_arguments() {
+        assert!(parse_args(&[]).is_err());
+        assert!(parse_args(&v(&["plan", "--lab"])).is_err());
+        assert!(parse_args(&v(&["plan", "--token", "x"])).is_err());
+        assert!(parse_args(&v(&["plan", "stray"])).is_err());
+    }
+}

@@ -1,0 +1,816 @@
+mod api;
+mod auth;
+mod bootstrap;
+pub mod cli;
+mod portal;
+pub mod engine;
+pub mod models;
+pub(crate) mod profiles;
+mod readiness;
+
+use api::{Api, ApiError, Audience, HttpApi, Method, TokenSource, GRAPH};
+use async_trait::async_trait;
+use auth::{AuthConfig, AuthSession, Resource};
+use engine::journal::{Entry, Journal, StepRecord};
+use engine::{DehydrateReport, LabContext, LabOptions, PlannedStep, StepInfo, StepUpdate};
+use models::{ScanReport, SessionInfo, SubscriptionList};
+use profiles::{LabProfile, ProfileStore};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Emitter, State};
+use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
+use url::Url;
+
+pub(crate) struct ConnectedSession {
+    pub(crate) lab_id: String,
+    pub(crate) auth: AuthSession,
+    pub(crate) info: SessionInfo,
+}
+
+type SharedSession = Arc<Mutex<Option<ConnectedSession>>>;
+
+pub(crate) struct AppState {
+    pub(crate) session: SharedSession,
+    auth_cancel: Mutex<Option<CancellationToken>>,
+    generation: AtomicU64,
+    pub(crate) client: reqwest::Client,
+    pub(crate) profiles: ProfileStore,
+    pub(crate) journal: Journal,
+    /// The one long lab operation running now (hydrate, cleanup, portal step).
+    busy: std::sync::Mutex<Option<Operation>>,
+}
+
+/// A long lab operation, shown on every page until it ends.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Operation {
+    lab_id: String,
+    kind: String,
+    label: String,
+    started_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl AppState {
+    pub(crate) fn new() -> Self {
+        let dir = profiles::data_dir();
+        Self {
+            session: Arc::new(Mutex::new(None)),
+            auth_cancel: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("E7LabHydrator/0.2.0")
+                .build()
+                .expect("HTTP client initialization failed"),
+            profiles: ProfileStore::new(&dir),
+            journal: Journal::open(&dir.join("journal.db")).expect("Could not open the local lab journal"),
+            busy: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn ensure_current(&self, generation: u64) -> Result<(), String> {
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Err("Session changed. Sign in again before continuing.".into());
+        }
+        Ok(())
+    }
+}
+
+/// Tokens for the engine, fetched per request from the live session so
+/// long deployments outlast a single access token.
+struct SessionTokens {
+    session: SharedSession,
+    lab_id: String,
+    write: bool,
+}
+
+#[async_trait]
+impl TokenSource for SessionTokens {
+    async fn token(&self, audience: Audience) -> Result<String, ApiError> {
+        let mut guard = self.session.lock().await;
+        let session = guard
+            .as_mut()
+            .filter(|s| s.lab_id == self.lab_id)
+            .ok_or_else(|| ApiError::Permission("You were signed out. Sign in again and resume.".into()))?;
+        let resource = match (audience, self.write) {
+            (Audience::Graph, true) => Resource::GraphWrite,
+            (Audience::Graph, false) => Resource::Graph,
+            (Audience::Arm, _) => Resource::Azure,
+        };
+        session.auth.access_token(resource).await.map_err(ApiError::Permission)
+    }
+}
+
+struct BusyGuard<'a> {
+    slot: &'a std::sync::Mutex<Option<Operation>>,
+    app: tauri::AppHandle,
+}
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = None;
+        }
+        let _ = self.app.emit("operation", Option::<Operation>::None);
+    }
+}
+
+fn running_operation(state: &AppState) -> Option<Operation> {
+    state.busy.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// Claims the single lab-operation slot and tells every page what runs.
+fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: &str, label: String) -> Result<BusyGuard<'a>, String> {
+    let mut slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
+    if let Some(running) = slot.as_ref() {
+        let minutes = (chrono::Utc::now() - running.started_at).num_minutes();
+        return Err(format!("{} is still running ({} min so far). It continues on its own; this page shows its progress.", running.label, minutes));
+    }
+    let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now() };
+    *slot = Some(op.clone());
+    drop(slot);
+    let _ = app.emit("operation", Some(op));
+    Ok(BusyGuard { slot: &state.busy, app: app.clone() })
+}
+
+/// The lab operation running now, if any; pages call this when they open.
+#[tauri::command]
+fn current_operation(state: State<'_, AppState>) -> Option<Operation> {
+    running_operation(&state)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActiveSession {
+    lab_id: String,
+    info: SessionInfo,
+}
+
+#[tauri::command]
+async fn get_session(state: State<'_, AppState>) -> Result<Option<ActiveSession>, String> {
+    Ok(state
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .map(|s| ActiveSession { lab_id: s.lab_id.clone(), info: s.info.clone() }))
+}
+
+// ------------------------------------------------------------ labs & setup
+
+#[tauri::command]
+fn list_labs(state: State<'_, AppState>) -> Result<Vec<LabProfile>, String> {
+    state.profiles.load()
+}
+
+/// Start (or reopen) the lab for a tenant the user typed.
+#[tauri::command]
+fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let checked = AuthConfig { tenant: tenant.clone(), client_id: "12345678-1234-4321-9876-123456789abc".into() }.validate()?;
+    let profile = state.profiles.for_tenant(&checked.tenant)?;
+    state.profiles.upsert(profile)
+}
+
+#[tauri::command]
+fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    if !state.journal.open_entries(&lab_id)?.is_empty() {
+        return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
+    }
+    state.profiles.remove(&lab_id)
+}
+
+#[tauri::command]
+async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let mut profile = state.profiles.get(&lab_id)?;
+    let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
+    let result = bootstrap::run(&profile.tenant, &scopes, None, |step| {
+        let _ = app.emit("setup-progress", step);
+    })
+    .await?;
+    profile.client_id = result.app_id;
+    if !result.tenant_id.is_empty() {
+        profile.tenant_id = result.tenant_id;
+    }
+    if !result.tenant_name.is_empty() {
+        profile.tenant_name = result.tenant_name;
+    }
+    state.profiles.upsert(profile)
+}
+
+/// Optional, user-supplied client ID for tenants that already have a registration.
+#[tauri::command]
+fn set_client_id(lab_id: String, client_id: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let mut profile = state.profiles.get(&lab_id)?;
+    let checked = AuthConfig { tenant: profile.tenant.clone(), client_id }.validate()?;
+    profile.client_id = checked.client_id;
+    state.profiles.upsert(profile)
+}
+
+// ------------------------------------------------------------ sign-in
+
+#[tauri::command]
+async fn sign_in(lab_id: String, state: State<'_, AppState>) -> Result<SessionInfo, String> {
+    let mut profile = state.profiles.get(&lab_id)?;
+    if profile.client_id.is_empty() {
+        return Err("Set up this tenant first.".into());
+    }
+    let config = AuthConfig { tenant: profile.tenant.clone(), client_id: profile.client_id.clone() }.validate()?;
+    let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = CancellationToken::new();
+    if let Some(previous) = state.auth_cancel.lock().await.replace(cancel.clone()) {
+        previous.cancel();
+    }
+    *state.session.lock().await = None;
+    let result: Result<SessionInfo, String> = async {
+        let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
+            webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".into())
+        })
+        .await?;
+        let graph_token = authenticated.access_token(Resource::Graph).await?;
+        let info = readiness::get_profile(&state.client, &graph_token, authenticated.requested_tenant()).await?;
+        state.ensure_current(generation)?;
+        if cancel.is_cancelled() {
+            return Err("Sign-in cancelled.".into());
+        }
+        let mut session = state.session.lock().await;
+        state.ensure_current(generation)?;
+        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone() });
+        Ok(info)
+    }
+    .await;
+    if state.generation.load(Ordering::SeqCst) == generation {
+        state.auth_cancel.lock().await.take();
+    }
+    let info = result?;
+    profile.tenant_id = info.tenant_id.clone();
+    profile.tenant_name = info.tenant_name.clone();
+    profile.default_domain = info.default_domain.clone();
+    state.profiles.upsert(profile)?;
+    Ok(info)
+}
+
+#[tauri::command]
+async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    if let Some(cancel) = state.auth_cancel.lock().await.take() {
+        cancel.cancel();
+    }
+    *state.session.lock().await = None;
+    Ok(())
+}
+
+#[tauri::command]
+async fn sign_out(state: State<'_, AppState>) -> Result<(), String> {
+    cancel_sign_in(state).await
+}
+
+pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionInfo, String> {
+    state
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .filter(|s| s.lab_id == lab_id)
+        .map(|s| s.info.clone())
+        .ok_or_else(|| "Sign in to this lab's tenant first.".into())
+}
+
+pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi {
+    HttpApi::new(state.client.clone(), Arc::new(SessionTokens { session: state.session.clone(), lab_id: lab_id.into(), write }))
+}
+
+// ------------------------------------------------------------ subscription & options
+
+#[tauri::command]
+async fn list_subscriptions(state: State<'_, AppState>) -> Result<SubscriptionList, String> {
+    let generation = state.generation.load(Ordering::SeqCst);
+    let (token, tenant_id) = {
+        let mut guard = state.session.lock().await;
+        let session = guard.as_mut().ok_or("Sign in before listing subscriptions.")?;
+        (session.auth.access_token(Resource::Azure).await, session.info.tenant_id.clone())
+    };
+    let result = match token {
+        Ok(token) => match readiness::list_subscriptions(&state.client, &token).await {
+            Ok(subscriptions) => SubscriptionList {
+                subscriptions: subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect(),
+                warning: None,
+            },
+            Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
+        },
+        Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
+    };
+    state.ensure_current(generation)?;
+    Ok(result)
+}
+
+#[tauri::command]
+async fn select_subscription(lab_id: String, subscription_id: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let info = signed_in(&state, &lab_id).await?;
+    uuid::Uuid::parse_str(&subscription_id).map_err(|_| "Select a valid Azure subscription.")?;
+    let list = list_subscriptions(state.clone()).await?;
+    let subscription = list
+        .subscriptions
+        .into_iter()
+        .find(|s| s.id.eq_ignore_ascii_case(&subscription_id) && s.state.eq_ignore_ascii_case("Enabled"))
+        .ok_or("That subscription is not an enabled subscription in the signed-in tenant.")?;
+    let mut profile = state.profiles.get(&lab_id)?;
+    if !state.journal.open_entries(&lab_id)?.is_empty() && profile.subscription_id != subscription.id && !profile.subscription_id.is_empty() {
+        return Err("This lab already has resources in another subscription. Dehydrate it before switching.".into());
+    }
+    profile.subscription_id = subscription.id;
+    profile.subscription_name = subscription.display_name;
+    profile.tenant_id = info.tenant_id;
+    state.profiles.upsert(profile)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LicenseSku {
+    sku_id: String,
+    sku_part_number: String,
+    available: i64,
+    recommended: bool,
+}
+
+#[tauri::command]
+async fn list_license_skus(lab_id: String, state: State<'_, AppState>) -> Result<Vec<LicenseSku>, String> {
+    signed_in(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, false);
+    let skus = api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,servicePlans")).await?;
+    let mut result: Vec<LicenseSku> = skus
+        .iter()
+        .filter(|s| s.get("capabilityStatus").and_then(Value::as_str) == Some("Enabled"))
+        .map(|s| {
+            let part = s.get("skuPartNumber").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let enabled = s.pointer("/prepaidUnits/enabled").and_then(Value::as_i64).unwrap_or(0);
+            let consumed = s.get("consumedUnits").and_then(Value::as_i64).unwrap_or(0);
+            let has_agent_365 = s
+                .get("servicePlans")
+                .and_then(Value::as_array)
+                .is_some_and(|plans| plans.iter().any(|p| p.get("servicePlanName").and_then(Value::as_str) == Some("AGENT_365")));
+            LicenseSku {
+                sku_id: s.get("skuId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                recommended: part.to_ascii_uppercase().contains("E7") || has_agent_365,
+                sku_part_number: part,
+                available: enabled - consumed,
+            }
+        })
+        .collect();
+    result.sort_by(|a, b| b.recommended.cmp(&a.recommended).then(b.available.cmp(&a.available)));
+    Ok(result)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonaInfo {
+    alias: String,
+    display_name: String,
+    purpose: String,
+    directory_roles: Vec<String>,
+}
+
+#[tauri::command]
+fn persona_catalog() -> Vec<PersonaInfo> {
+    engine::steps::PERSONAS
+        .iter()
+        .map(|p| PersonaInfo {
+            alias: p.alias.into(),
+            display_name: p.display_name.into(),
+            purpose: p.purpose.into(),
+            directory_roles: p.directory_roles.iter().map(|r| (*r).into()).collect(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn default_options() -> LabOptions {
+    initial_options()
+}
+
+pub(crate) fn initial_options() -> LabOptions {
+    LabOptions {
+        region: "eastus2".into(),
+        vm_size: "Standard_D4s_v5".into(),
+        license_sku_id: String::new(),
+        personas: engine::steps::PERSONAS.iter().map(|p| p.alias.to_owned()).collect(),
+        shutdown_time: "1900".into(),
+        time_zone: "Korea Standard Time".into(),
+        budget_usd: 300,
+        include_vm: true,
+    }
+}
+
+pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
+    let region_ok = !options.region.is_empty() && options.region.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+    if !region_ok {
+        return Err("Pick an Azure region such as eastus2.".into());
+    }
+    if !options.vm_size.starts_with("Standard_") || !options.vm_size.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err("Pick a VM size such as Standard_D4s_v5.".into());
+    }
+    if !options.license_sku_id.is_empty() {
+        uuid::Uuid::parse_str(&options.license_sku_id).map_err(|_| "Pick a license from the list.")?;
+    }
+    if options.shutdown_time.len() != 4 || !options.shutdown_time.chars().all(|c| c.is_ascii_digit()) {
+        return Err("Shutdown time must be HHMM, for example 1900.".into());
+    }
+    if options.personas.is_empty() {
+        return Err("Pick at least one persona.".into());
+    }
+    if options.personas.iter().any(|a| !engine::steps::PERSONAS.iter().any(|p| p.alias == a)) {
+        return Err("Unknown persona selected.".into());
+    }
+    if !(10..=5000).contains(&options.budget_usd) {
+        return Err("Budget must be between 10 and 5000 US dollars.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_options(lab_id: String, options: LabOptions, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    validate_options(&options)?;
+    let mut profile = state.profiles.get(&lab_id)?;
+    profile.options = Some(options);
+    state.profiles.upsert(profile)
+}
+
+// ------------------------------------------------------------ readiness (M1)
+
+#[tauri::command]
+async fn scan_readiness(subscription_id: Option<String>, state: State<'_, AppState>) -> Result<ScanReport, String> {
+    if let Some(id) = subscription_id.as_ref() {
+        uuid::Uuid::parse_str(id).map_err(|_| "Select a valid Azure subscription ID.")?;
+    }
+    let generation = state.generation.load(Ordering::SeqCst);
+    let (graph_token, arm_token, info) = {
+        let mut guard = state.session.lock().await;
+        let session = guard.as_mut().ok_or("Sign in before running a scan.")?;
+        let graph = session.auth.access_token(Resource::Graph).await?;
+        let azure = session.auth.access_token(Resource::Azure).await;
+        (graph, azure, session.info.clone())
+    };
+    if let (Some(id), Ok(token)) = (subscription_id.as_deref(), arm_token.as_ref()) {
+        let subscriptions = readiness::list_subscriptions(&state.client, token).await?;
+        if !subscriptions.iter().any(|s| s.id.eq_ignore_ascii_case(id) && s.tenant_id.eq_ignore_ascii_case(&info.tenant_id) && s.state.eq_ignore_ascii_case("Enabled")) {
+            return Err("The selected subscription is not an enabled subscription in the signed-in tenant.".into());
+        }
+    }
+    state.ensure_current(generation)?;
+    let report = readiness::scan(&state.client, &graph_token, arm_token, &info, subscription_id.as_deref()).await?;
+    state.ensure_current(generation)?;
+    Ok(report)
+}
+
+// ------------------------------------------------------------ hydrate / dehydrate
+
+pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabContext, String> {
+    let info = signed_in(state, lab_id).await?;
+    let profile = state.profiles.get(lab_id)?;
+    if profile.subscription_id.is_empty() {
+        return Err("Choose an Azure subscription first.".into());
+    }
+    let options = profile.options.clone().ok_or("Choose the lab options first.")?;
+    if info.default_domain.is_empty() {
+        return Err("Could not read the tenant's default domain. Sign in again.".into());
+    }
+    Ok(LabContext {
+        lab_id: profile.lab_id,
+        tenant_id: info.tenant_id,
+        default_domain: info.default_domain,
+        operator_id: info.user_id,
+        operator_upn: info.user_principal_name,
+        subscription_id: profile.subscription_id,
+        options,
+    })
+}
+
+#[tauri::command]
+fn step_catalog() -> Vec<StepInfo> {
+    engine::steps::catalog().iter().map(|s| s.info()).collect()
+}
+
+#[tauri::command]
+async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<PlannedStep>, String> {
+    let lab = lab_context(&state, &lab_id).await?;
+    // Read with the write token: inspections touch the same objects apply will.
+    let api = engine_api(&state, &lab_id, true);
+    engine::plan_with_progress(&lab, &api, &state.journal, &engine::steps::catalog(), |checked, total, title| {
+        let _ = app.emit("plan-progress", json!({ "labId": lab_id, "checked": checked, "total": total, "title": title }));
+    })
+    .await
+}
+
+#[tauri::command]
+async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
+        let _ = app.emit("lab-progress", update);
+    })
+    .await;
+    let steps = state.journal.steps(&lab_id)?;
+    result.map(|_| steps)
+}
+
+#[tauri::command]
+async fn verify_guided(lab_id: String, step_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    if running_operation(&state).is_some() {
+        // The running operation re-checks this step itself.
+        return Ok(false);
+    }
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let catalog = engine::steps::catalog();
+    let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
+    engine::confirm_guided(&lab, &api, &state.journal, step.as_ref()).await
+}
+
+/// Steps the app can finish in its own Defender window.
+const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal"];
+
+/// Runs a portal-only step in the app's own Defender window, then re-checks
+/// it through supported APIs and continues the step.
+#[tauri::command]
+async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    if !PORTAL_STEPS.contains(&step_id.as_str()) {
+        return Err("This step has no in-app portal action.".into());
+    }
+    let _busy = take_busy(&state, &app, &lab_id, "portal", "Working in the Microsoft Defender portal".into())?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let action = if step_id == "defender-intune" {
+        portal::Action::IntuneConnection
+    } else {
+        let workspace_id = state.journal.output(&lab_id, "workspaceId")?.ok_or("Run the Sentinel step first.")?;
+        let record = api::Api::send(&api, api::Method::Get, &format!("{}{workspace_id}?api-version=2023-09-01", api::ARM), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        portal::Action::ConnectWorkspace(portal::workspace_from_arm(&record.body).ok_or("Could not read the lab workspace.")?)
+    };
+    let tenant = state.profiles.get(&lab_id)?.tenant;
+    let connected_workspace = match &action {
+        portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
+        portal::Action::IntuneConnection => None,
+    };
+    let outcome = portal::run(&app, &tenant, action).await?;
+    if !outcome.ok {
+        return Err(outcome.message);
+    }
+    if let Some(customer_id) = connected_workspace {
+        // The portal listed it as connected; keep that for the step's check.
+        state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
+    }
+    engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
+        let _ = app.emit("lab-progress", update);
+    })
+    .await?;
+    Ok(outcome.message)
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PersonaStatus {
+    alias: String,
+    upn: String,
+    display_name: String,
+    purpose: String,
+    created: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LabStatus {
+    steps: Vec<StepRecord>,
+    personas: Vec<PersonaStatus>,
+    resource_group: String,
+    vm_name: String,
+    open_changes: usize,
+}
+
+#[tauri::command]
+fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<LabStatus, String> {
+    let profile = state.profiles.get(&lab_id)?;
+    let outputs = state.journal.outputs(&lab_id)?;
+    let personas = engine::steps::PERSONAS
+        .iter()
+        .filter(|p| profile.options.as_ref().is_none_or(|o| o.personas.iter().any(|a| a == p.alias)))
+        .map(|p| PersonaStatus {
+            alias: p.alias.into(),
+            upn: format!("{}@{}", p.alias, profile.default_domain),
+            display_name: p.display_name.into(),
+            purpose: p.purpose.into(),
+            created: outputs.iter().any(|(k, _)| k == &format!("user:{}", p.alias)),
+        })
+        .collect();
+    let id = &profile.lab_id;
+    Ok(LabStatus {
+        steps: state.journal.steps(id)?,
+        personas,
+        resource_group: format!("rg-e7lab-{id}"),
+        vm_name: format!("e7lab-{id}").chars().take(15).collect(),
+        open_changes: state.journal.open_entries(id)?.len(),
+    })
+}
+
+/// Issues a Temporary Access Pass for a persona and returns it once. Never stored.
+#[tauri::command]
+async fn issue_access_pass(lab_id: String, alias: String, state: State<'_, AppState>) -> Result<String, String> {
+    signed_in(&state, &lab_id).await?;
+    let user_id = state
+        .journal
+        .output(&lab_id, &format!("user:{alias}"))?
+        .ok_or("That persona has not been created yet.")?;
+    let api = engine_api(&state, &lab_id, true);
+    let tap = api
+        .call(Method::Post, &format!("{GRAPH}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods"), Some(json!({
+            "lifetimeInMinutes": 480,
+            "isUsableOnce": false
+        })))
+        .await?;
+    tap.get("temporaryAccessPass")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "Microsoft did not return an access pass. Check the Temporary Access Pass policy step.".into())
+}
+
+#[tauri::command]
+async fn vm_power(lab_id: String, action: String, state: State<'_, AppState>) -> Result<String, String> {
+    let lab = lab_context(&state, &lab_id).await?;
+    let verb = match action.as_str() {
+        "start" => "start",
+        "deallocate" => "deallocate",
+        _ => return Err("Unknown VM action.".into()),
+    };
+    let api = engine_api(&state, &lab_id, false);
+    let vm_name = state.journal.output(&lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name());
+    api.call(
+        Method::Post,
+        &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", lab.rg_url()),
+        None,
+    )
+    .await?;
+    Ok(if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." }.into())
+}
+
+#[tauri::command]
+async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<Option<engine::steps::DesktopAccess>, String> {
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, false);
+    let vm_name = state.journal.output(&lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name());
+    engine::steps::desktop_access(&api, &lab, &vm_name).await
+}
+
+#[tauri::command]
+fn dehydrate_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
+    engine::dehydrate_preview(&state.journal, &lab_id)
+}
+
+#[tauri::command]
+async fn dehydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    engine::dehydrate(&lab, &api, &state.journal, |message| {
+        let _ = app.emit("dehydrate-progress", message);
+    })
+    .await
+}
+
+fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
+    Ok(state.journal.outputs(lab_id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect())
+}
+
+/// What "Remove billable resources only" would delete, with the monthly saving.
+#[tauri::command]
+async fn billable_preview(lab_id: String, state: State<'_, AppState>) -> Result<engine::BillablePreview, String> {
+    let licensed = persona_user_ids(&state, &lab_id)?.len();
+    engine::billable_preview(&state.journal, &lab_id, &engine::steps::catalog(), licensed)
+}
+
+/// Deletes the lab's billable Azure resources (and, if asked, its persona
+/// licenses) and keeps the tenant configuration for a later rebuild.
+#[tauri::command]
+async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "remove-billable", format!("Removing billable resources of lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
+    engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
+        let _ = app.emit("dehydrate-progress", message);
+    })
+    .await
+}
+
+/// Last step of a full teardown: delete the tenant's lab app registration.
+#[tauri::command]
+async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if !state.journal.open_entries(&lab_id)?.is_empty() {
+        return Err("Dehydrate the lab first; its resources are still recorded.".into());
+    }
+    let profile = state.profiles.get(&lab_id)?;
+    if !profile.client_id.is_empty() {
+        bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| {
+            let _ = app.emit("setup-progress", step);
+        })
+        .await?;
+    }
+    cancel_sign_in(state.clone()).await?;
+    state.profiles.remove(&lab_id)
+}
+
+// ------------------------------------------------------------ links
+
+fn validate_external_url(value: &str) -> Result<Url, String> {
+    const HOSTS: &[&str] = &[
+        "learn.microsoft.com", "portal.azure.com", "entra.microsoft.com",
+        "intune.microsoft.com", "admin.microsoft.com", "security.microsoft.com",
+        "purview.microsoft.com", "ai.azure.com", "aifoundry.microsoft.com",
+        "myaccount.microsoft.com", "windows.cloud.microsoft", "aka.ms",
+    ];
+    let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port_or_known_default() != Some(443)
+        || !url.host_str().is_some_and(|host| HOSTS.contains(&host)) {
+        return Err("Only approved Microsoft HTTPS help and admin portals can be opened.".into());
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let url = validate_external_url(&url)?;
+    webbrowser::open(url.as_str()).map(|_| ()).map_err(|_| "Could not open the default browser.".into())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState::new())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            engine::activity::set_sink(Box::new(move |step_id, message| {
+                let _ = handle.emit("lab-activity", json!({ "stepId": step_id, "message": message }));
+            }));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            vm_access,
+            get_session, current_operation, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
+            sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,
+            list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
+            step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
+            issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
+            open_external
+        ])
+        .run(tauri::generate_context!())
+        .expect("Could not start E7 Lab Hydrator");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_links_cannot_launch_arbitrary_urls_or_commands() {
+        assert!(validate_external_url("https://learn.microsoft.com/en-us/graph/overview").is_ok());
+        assert!(validate_external_url("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/TenantOverview.ReactView").is_ok());
+        for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/"] {
+            assert!(validate_external_url(invalid).is_err(), "accepted {invalid}");
+        }
+    }
+
+    #[test]
+    fn every_step_portal_and_learn_link_is_openable() {
+        for step in engine::steps::catalog() {
+            let info = step.info();
+            assert!(validate_external_url(info.learn_url).is_ok(), "{}", info.learn_url);
+            if let Some(portal) = info.portal_url {
+                assert!(validate_external_url(portal).is_ok(), "{portal}");
+            }
+        }
+    }
+
+    #[test]
+    fn option_validation_rejects_injection_and_bad_values() {
+        let good = default_options();
+        assert!(validate_options(&good).is_ok());
+        let mut bad = good.clone();
+        bad.region = "eastus2/../x".into();
+        assert!(validate_options(&bad).is_err());
+        let mut bad = good.clone();
+        bad.vm_size = "Standard_D4s_v5'; drop".into();
+        assert!(validate_options(&bad).is_err());
+        let mut bad = good.clone();
+        bad.personas = vec!["global-admin".into()];
+        assert!(validate_options(&bad).is_err());
+        let mut bad = good;
+        bad.shutdown_time = "7pm".into();
+        assert!(validate_options(&bad).is_err());
+    }
+}

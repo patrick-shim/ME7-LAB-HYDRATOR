@@ -1,0 +1,151 @@
+param(
+    [Parameter(Mandatory = $true)][string]$TenantId,
+    [string]$GraphScopes = '',
+    [string]$RemoveAppId = ''
+)
+# E7 Lab Hydrator per-tenant bootstrap.
+#
+# Creates (or reuses) a single-tenant public-client app registration named
+# "E7 Lab Hydrator" in YOUR tenant, and grants the delegated permissions it
+# needs to YOU only (consentType Principal), not to every user in the tenant.
+# Uses the Microsoft Graph PowerShell module's own sign-in, so no client ID
+# has to exist beforehand. Run with -RemoveAppId to delete the registration.
+#
+# Output: one JSON line on stdout, prefixed with "E7LAB-RESULT:".
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+# Plain text errors: the app shows them as-is, so no colour escape codes.
+if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }
+
+function Write-Step([string]$Text) { [Console]::Error.WriteLine("E7LAB-STEP: $Text") }
+
+# Any failure: one clean line the app can show, with the script line number.
+trap {
+    $line = $_.InvocationInfo.ScriptLineNumber
+    [Console]::Error.WriteLine("E7LAB-ERROR: $($_.Exception.Message) (bootstrap.ps1 line $line)")
+    exit 1
+}
+
+if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) {
+    Write-Step 'Installing the Microsoft.Graph.Authentication module for the current user...'
+    if ($PSVersionTable.PSVersion.Major -lt 6) {
+        # Windows PowerShell 5.1 (built into Windows): needs TLS 1.2 and the
+        # NuGet provider before Install-Module can run without prompting.
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
+            Write-Step 'Installing the NuGet package provider for the current user...'
+            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+        }
+    }
+    if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
+    Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -Repository PSGallery
+}
+Import-Module Microsoft.Graph.Authentication
+
+if ($env:E7LAB_GRAPH_TOKEN) {
+    # The app signed the admin in already (its own browser flow).
+    Connect-MgGraph -AccessToken (ConvertTo-SecureString $env:E7LAB_GRAPH_TOKEN -AsPlainText -Force) -NoWelcome
+    Remove-Item Env:E7LAB_GRAPH_TOKEN
+} else {
+    Write-Step 'Sign in as a Global Administrator of the lab tenant in the browser window...'
+    Connect-MgGraph -TenantId $TenantId -Scopes 'Application.ReadWrite.All', 'DelegatedPermissionGrant.ReadWrite.All' -NoWelcome
+}
+$context = Get-MgContext
+$tag = 'e7-lab-hydrator'
+
+function Get-Sp([string]$AppId) {
+    (Invoke-MgGraphRequest -Method GET -Uri "v1.0/servicePrincipals?`$filter=appId eq '$AppId'&`$select=id,appId,oauth2PermissionScopes").value | Select-Object -First 1
+}
+
+if ($RemoveAppId) {
+    $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,tags").value | Select-Object -First 1
+    if ($app -and ($app.tags -contains $tag)) {
+        Write-Step 'Deleting the lab app registration...'
+        Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/applications/$($app.id)" | Out-Null
+        Start-Sleep -Seconds 5
+        try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/directory/deletedItems/$($app.id)" | Out-Null } catch { }
+    }
+    Disconnect-MgGraph | Out-Null
+    Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId } | ConvertTo-Json -Compress))
+    exit 0
+}
+
+$me = Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id,userPrincipalName'
+$graphSp = Get-Sp '00000003-0000-0000-c000-000000000000'
+$armAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'
+$armSp = Get-Sp $armAppId
+if (-not $armSp) {
+    Write-Step 'Adding the Azure Service Management service principal to the tenant...'
+    $armSp = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $armAppId } | ConvertTo-Json)
+    $armSp = Get-Sp $armAppId
+}
+
+if (-not $graphSp) { throw 'Could not read the Microsoft Graph service principal in this tenant.' }
+$known = @{}
+foreach ($item in @($graphSp.oauth2PermissionScopes)) { if ($item.value) { $known[[string]$item.value] = [string]$item.id } }
+# offline_access/openid/profile are OpenID Connect scopes; Entra grants them
+# without listing them on the app, so they are not required here.
+$wanted = @($GraphScopes -split '\s+' | Where-Object { $_ }) | Select-Object -Unique
+$graphAccess = @()
+$skipped = @()
+foreach ($name in $wanted) {
+    if ($known.ContainsKey($name)) { $graphAccess += @{ id = $known[$name]; type = 'Scope' } }
+    else { $skipped += $name }
+}
+if ($skipped.Count -gt 0) {
+    Write-Step ("Skipped permissions this tenant does not offer: " + ($skipped -join ', ') + ". The app asks for them at sign-in instead.")
+}
+if ($graphAccess.Count -eq 0) { throw "None of the requested Microsoft Graph permissions were found ($($known.Count) known in this tenant)." }
+$armScope = @($armSp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user_impersonation' } | Select-Object -First 1
+if (-not $armScope) { throw 'Could not find the Azure Service Management user_impersonation permission in this tenant.' }
+
+$body = @{
+    displayName            = 'E7 Lab Hydrator'
+    signInAudience         = 'AzureADMyOrg'
+    isFallbackPublicClient = $true
+    tags                   = @($tag)
+    publicClient           = @{ redirectUris = @('http://localhost') }
+    requiredResourceAccess = @(
+        @{ resourceAppId = '00000003-0000-0000-c000-000000000000'; resourceAccess = $graphAccess },
+        @{ resourceAppId = $armAppId; resourceAccess = @(@{ id = $armScope.id; type = 'Scope' }) }
+    )
+}
+
+$existing = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=id,appId").value | Select-Object -First 1
+if ($existing) {
+    Write-Step 'Updating the existing lab app registration...'
+    Invoke-MgGraphRequest -Method PATCH -Uri "v1.0/applications/$($existing.id)" -Body ($body | ConvertTo-Json -Depth 8) | Out-Null
+    $appId = $existing.appId
+} else {
+    Write-Step 'Creating the lab app registration...'
+    $created = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/applications' -Body ($body | ConvertTo-Json -Depth 8)
+    $appId = $created.appId
+}
+
+$sp = Get-Sp $appId
+for ($i = 0; -not $sp -and $i -lt 10; $i++) {
+    if ($i -eq 0) { Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $appId; tags = @($tag) } | ConvertTo-Json) | Out-Null }
+    Start-Sleep -Seconds 3
+    $sp = Get-Sp $appId
+}
+if (-not $sp) { throw 'The service principal for the lab app did not appear. Run setup again.' }
+
+function Set-Grant([string]$ResourceId, [string]$Scope) {
+    $filter = "clientId eq '$($sp.id)' and resourceId eq '$ResourceId' and principalId eq '$($me.id)'"
+    $grant = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/oauth2PermissionGrants?`$filter=$filter").value | Select-Object -First 1
+    if ($grant) {
+        Invoke-MgGraphRequest -Method PATCH -Uri "v1.0/oauth2PermissionGrants/$($grant.id)" -Body (@{ scope = $Scope } | ConvertTo-Json) | Out-Null
+    } else {
+        Invoke-MgGraphRequest -Method POST -Uri 'v1.0/oauth2PermissionGrants' -Body (@{
+            clientId = $sp.id; consentType = 'Principal'; principalId = $me.id; resourceId = $ResourceId; scope = $Scope
+        } | ConvertTo-Json) | Out-Null
+    }
+}
+Write-Step "Granting permissions to $($me.userPrincipalName) only..."
+$grantScopes = @($wanted | Where-Object { $known.ContainsKey($_) }) + @('offline_access', 'openid', 'profile' | Where-Object { $known.ContainsKey($_) })
+Set-Grant $graphSp.id (($grantScopes | Select-Object -Unique) -join ' ')
+Set-Grant $armSp.id 'user_impersonation'
+
+$org = (Invoke-MgGraphRequest -Method GET -Uri 'v1.0/organization?$select=id,displayName').value | Select-Object -First 1
+Disconnect-MgGraph | Out-Null
+Write-Output ('E7LAB-RESULT:' + (@{ appId = $appId; tenantId = $org.id; tenantName = $org.displayName } | ConvertTo-Json -Compress))
