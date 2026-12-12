@@ -926,7 +926,7 @@ async fn a_soft_deleted_foundry_resource_is_purged_before_it_is_created_again() 
 fn both_desktop_types_deploy_the_matching_image_and_session_limit() {
     let journal = Journal::in_memory().unwrap();
     let api = FakeApi::new();
-    let size = steps::VmSize { name: "Standard_D4s_v5".into(), disk_controller: "SCSI".into() };
+    let size = steps::VmSize { name: "Standard_D4s_v5".into(), disk_controller: "SCSI" };
     let mut multi = lab();
     multi.options.include_vm = true;
     let ctx = StepCtx { lab: &multi, api: &api, journal: &journal, step_id: "session-host" };

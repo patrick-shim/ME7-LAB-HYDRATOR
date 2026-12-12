@@ -66,7 +66,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 `.github/workflows/release.yml` builds all three installers and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
-1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
+1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, then tag and push: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab).
 3. Check the draft release, then publish it.
 
