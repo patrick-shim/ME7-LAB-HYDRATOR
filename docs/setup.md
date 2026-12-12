@@ -25,7 +25,7 @@ Azure Service Management (delegated): user_impersonation.
 
 ## 3. Sign in and pick the subscription
 
-**Sign in with Microsoft** opens your browser on this computer. After sign-in, choose the subscription. The lab's Azure resources go into a new resource group `rg-e7lab-<id>` in it.
+**Sign in with Microsoft** opens your browser on this computer. On Windows, sign-ins and portal pages open in the Microsoft Edge profile already signed in to the lab tenant (picked automatically by its domain; change it under **Open sign-ins and portals in**), so they never land in your work profile. After sign-in, choose the subscription. The lab's Azure resources go into a new resource group `rg-e7lab-<id>` in it.
 
 ## 4. Options
 

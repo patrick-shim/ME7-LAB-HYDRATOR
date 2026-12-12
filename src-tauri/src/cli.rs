@@ -164,7 +164,7 @@ async fn run(args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "forget-sign-in" | "options" | "status" | "remove-setup" | "billable"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "remove-setup" | "billable"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -191,11 +191,26 @@ async fn run(args: Args) -> Result<(), String> {
             }
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
         }
+        "browser-profile" => {
+            let id = lab_id()?;
+            if let Some(wanted) = args.value("browser-profile") {
+                set_browser_profile(&state, &id, wanted)?;
+            }
+            state.profiles.get(&id)?;
+            print(&serde_json::json!({ "profiles": crate::browser::edge_profiles(), "using": crate::browser::current() }));
+        }
         "sign-in" => {
             let id = lab_id()?;
+            if let Some(wanted) = args.value("browser-profile") {
+                set_browser_profile(&state, &id, wanted)?;
+            }
+            state.profiles.get(&id)?;
+            if let Some(dir) = crate::browser::current() {
+                eprintln!("Using Edge profile {dir}.");
+            }
             eprintln!("Opening the browser for sign-in (5 minute limit)...");
             let auth = auth::sign_in(auth_config(&state, &id)?, CancellationToken::new(), |url| {
-                webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".into())
+                crate::browser::open(url)
             })
             .await?;
             print(&connect(&state, &id, auth, args.flag("remember")).await?);
@@ -354,7 +369,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, dehydrate --yes, remove-setup. All but labs/add-lab take --lab <id>.");
+            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, dehydrate --yes, remove-setup. All but labs/add-lab take --lab <id>.");
             return 2;
         }
     };
@@ -373,6 +388,24 @@ pub fn main(args: Vec<String>) -> i32 {
         }
     }
 }
+
+/// Save the lab's Edge profile, given by Edge's display name, folder or "default".
+fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(), String> {
+    let directory = if wanted.eq_ignore_ascii_case(crate::browser::DEFAULT_BROWSER) {
+        crate::browser::DEFAULT_BROWSER.to_owned()
+    } else {
+        crate::browser::edge_profiles()
+            .into_iter()
+            .find(|p| p.directory == wanted || p.name == wanted || p.user_name.eq_ignore_ascii_case(wanted))
+            .map(|p| p.directory)
+            .ok_or_else(|| format!("No Edge profile named {wanted}. Run: cli browser-profile --lab <id> to list them."))?
+    };
+    let mut profile = state.profiles.get(lab_id)?;
+    profile.browser_profile = Some(directory);
+    state.profiles.upsert(profile)?;
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {

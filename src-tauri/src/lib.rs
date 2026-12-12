@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod bootstrap;
+mod browser;
 pub mod cli;
 mod portal;
 pub mod engine;
@@ -227,7 +228,7 @@ async fn sign_in(lab_id: String, state: State<'_, AppState>) -> Result<SessionIn
     *state.session.lock().await = None;
     let result: Result<SessionInfo, String> = async {
         let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
-            webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".into())
+            browser::open(url)
         })
         .await?;
         let graph_token = authenticated.access_token(Resource::Graph).await?;
@@ -749,10 +750,25 @@ fn validate_external_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Edge profiles on this PC, and the one this lab uses (None = default browser).
+#[tauri::command]
+fn browser_profiles(lab_id: String, state: State<'_, AppState>) -> Result<(Vec<browser::EdgeProfile>, Option<String>), String> {
+    state.profiles.get(&lab_id)?;
+    Ok((browser::edge_profiles(), browser::current()))
+}
+
+/// Pick the Edge profile for a lab's sign-ins and portal pages ("default" = system browser).
+#[tauri::command]
+fn set_browser_profile(lab_id: String, directory: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let mut profile = state.profiles.get(&lab_id)?;
+    profile.browser_profile = Some(directory);
+    state.profiles.upsert(profile)
+}
+
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     let url = validate_external_url(&url)?;
-    webbrowser::open(url.as_str()).map(|_| ()).map_err(|_| "Could not open the default browser.".into())
+    browser::open(url.as_str())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -768,6 +784,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            browser_profiles,
+            set_browser_profile,
             vm_access,
             get_session, current_operation, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,

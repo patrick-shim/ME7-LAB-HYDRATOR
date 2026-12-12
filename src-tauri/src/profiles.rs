@@ -26,6 +26,10 @@ pub struct LabProfile {
     pub subscription_name: String,
     #[serde(default)]
     pub options: Option<LabOptions>,
+    /// Edge profile folder for this lab's sign-ins and portal pages
+    /// ("default" = system browser; unset = the profile signed in to the tenant).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile: Option<String>,
     pub created_at: String,
 }
 
@@ -63,6 +67,7 @@ impl ProfileStore {
         self.load()?
             .into_iter()
             .find(|l| l.lab_id == lab_id)
+            .inspect(crate::browser::use_for_lab)
             .ok_or_else(|| "That lab is not saved on this machine.".into())
     }
 
@@ -73,6 +78,7 @@ impl ProfileStore {
             None => labs.push(profile.clone()),
         }
         self.save(&labs)?;
+        crate::browser::use_for_lab(&profile);
         Ok(profile)
     }
 
@@ -98,6 +104,7 @@ impl ProfileStore {
             subscription_id: String::new(),
             subscription_name: String::new(),
             options: None,
+            browser_profile: None,
             created_at: chrono::Utc::now().to_rfc3339(),
         })
     }

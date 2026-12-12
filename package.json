@@ -1,7 +1,7 @@
 {
   "name": "e7-lab-hydrator",
   "private": true,
-  "version": "0.3.13",
+  "version": "0.3.14",
   "description": "Build, learn, tear down: hydrate and dehydrate a Microsoft 365 E7 security lab in your own tenant",
   "author": "Patrick Shim <patrickshim@microsoft.com>",
   "license": "MIT",

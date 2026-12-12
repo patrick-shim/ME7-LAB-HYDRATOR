@@ -5,7 +5,7 @@ import { HydratePage } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { labLabel, optionProblems, reachablePages, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
-import type {
+import type { EdgeProfile,
   DesktopAccess, BillablePreview,
   LogLine,
   Operation,
@@ -193,6 +193,30 @@ function LabsPage({ labs, selected, onChoose, onCreated, onForget, onError }: {
 
 // ------------------------------------------------------------------ connect
 
+/** Which Edge profile opens this lab's sign-ins and portal pages (Windows only). */
+function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
+  const [profiles, setProfiles] = useState<EdgeProfile[]>([]);
+  const [using, setUsing] = useState<string | null>(null);
+  useEffect(() => {
+    if (!desktop) return;
+    invoke<[EdgeProfile[], string | null]>("browser_profiles", { labId: lab.labId })
+      .then(([list, current]) => { setProfiles(list); setUsing(current); })
+      .catch(() => setProfiles([]));
+  }, [lab.labId, lab.browserProfile, lab.defaultDomain]);
+  if (profiles.length === 0) return null;
+  async function choose(directory: string) {
+    try { onLab(await invoke<LabProfile>("set_browser_profile", { labId: lab.labId, directory })); } catch (value) { onError(value); }
+  }
+  const label = (p: EdgeProfile) => p.userName ? `${p.name} (${p.userName})` : p.name;
+  return <label className="field browser-field">Open sign-ins and portals in
+    <select value={using ?? "default"} onChange={event => choose(event.target.value)}>
+      <option value="default">Default browser</option>
+      {profiles.map(p => <option key={p.directory} value={p.directory}>Edge: {label(p)}</option>)}
+    </select>
+    <span className="field-hint">Pick the Edge profile signed in to this lab tenant, so pages never open in your work profile.</span>
+  </label>;
+}
+
 function ConnectPage({ lab, session, onLab, onSession, onNext, onReadiness, onError }: {
   lab: LabProfile; session: ActiveSession | null; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
@@ -263,6 +287,7 @@ function ConnectPage({ lab, session, onLab, onSession, onNext, onReadiness, onEr
     <section className={`panel step-panel ${session ? "complete" : ""} ${!ready ? "locked" : ""}`}>
       <div className="step-panel-head"><span className={`step-number ${session ? "done" : ""}`}>{session ? <Icon name="check" size={16} /> : 2}</span><div><h2>Sign in</h2>
         <p>Your browser opens the Microsoft sign-in for this tenant. Tokens stay in this app's memory and are cleared on sign-out or exit.</p></div></div>
+      <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true"><Icon name="user" size={18} /></div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName} · {session.info.tenantId}</div></div></div>
         : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in with Microsoft"}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>Cancel</button>}</div>}

@@ -92,7 +92,7 @@ where
 
     progress("Sign in as a Global Administrator of the lab tenant in the browser window...".into());
     let token = crate::auth::admin_setup_token(tenant, |url| {
-        webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".into())
+        crate::browser::open(url)
     })
     .await?;
     let mut last_error = String::from(if cfg!(windows) {

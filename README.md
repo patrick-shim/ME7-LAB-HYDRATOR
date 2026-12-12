@@ -169,6 +169,8 @@ npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 
 The engine also runs without the window: `e7-lab-hydrator cli plan|hydrate|status|billable|remove-billable --lab <id>`.
 
+On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page / with `cli sign-in --browser-profile <name>`).
+
 More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md). Next recipes: Global Secure Access, Purview, Foundry and Agent 365.
 
 ## Author

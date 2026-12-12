@@ -196,7 +196,7 @@ impl AuthSession {
                 let interactive = tokio::time::timeout(
                     SIGN_IN_TIMEOUT,
                     sign_in_inner(config, &scopes, |url| {
-                        webbrowser::open(url).map(|_| ()).map_err(|_| "Could not open your default browser.".to_string())
+                        crate::browser::open(url)
                     }),
                 )
                 .await

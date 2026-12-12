@@ -64,7 +64,14 @@ export interface LabOptions {
   includeVm: boolean;
 }
 
+export interface EdgeProfile {
+  directory: string;
+  name: string;
+  userName: string;
+}
+
 export interface LabProfile {
+  browserProfile?: string;
   labId: string;
   tenant: string;
   tenantId: string;

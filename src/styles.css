@@ -334,3 +334,5 @@ code { padding: 2px 5px; border-radius: 4px; font-size: .93em; background: var(-
 .desktop-status.ok .status-dot { background: #6fd3a6; box-shadow: 0 0 0 4px rgba(111,211,166,.15); }
 .desktop-status.wait .status-dot { background: #e5b75c; animation: beckon 1.6s ease-in-out infinite; }
 .connect-steps { margin: 0 0 14px 18px; padding: 0; display: grid; gap: 6px; line-height: 1.5; }
+
+.browser-field { margin: 4px 0 14px; max-width: 520px; }
