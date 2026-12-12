@@ -223,21 +223,24 @@ async fn mdm_scope_adds_the_group_instead_of_patching_selected() {
 }
 
 #[tokio::test]
-async fn mde_onboarding_creates_and_assigns_the_edr_policy() {
+async fn mde_onboarding_copies_a_connector_policy_and_assigns_it() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "groupId", "g1").unwrap();
     journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
     journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
-    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
-        .expect(Method::Post, "configurationPolicies", 201, json!({"id": "p1"}))
+    let edr = |id: &str, name: &str, group: &str| json!({"id": id, "name": name, "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
+        "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group}}]});
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Post, "configurationPolicies/old/createCopy", 200, json!({"id": "p1"}))
         .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
-        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]}]}));
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("p1", "E7 Lab abc123 EDR onboarding", "g1")]}));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(MdeOnboardingPolicy)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "mde-onboarding").unwrap(), StepState::Done);
-    let body = &api.calls_matching(Method::Post, "configurationPolicies")[0];
-    assert!(body.as_ref().unwrap().to_string().contains("configurationtype_autofromconnector"));
+    let body = &api.calls_matching(Method::Post, "createCopy")[0];
+    assert!(body.as_ref().unwrap().to_string().contains("E7 Lab abc123 EDR onboarding"));
 }
 
 #[tokio::test]

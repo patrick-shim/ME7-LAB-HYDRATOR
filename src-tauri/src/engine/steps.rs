@@ -1560,32 +1560,48 @@ impl Step for MdeOnboardingPolicy {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let group_id = ctx.require_output("groupId")?;
-        let body = edr_policy_body(&ctx.lab.lab_id);
-        match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(body)).await {
-            Ok(policy) => {
-                let id = s(&policy, "id");
-                ctx.record(Change::Created {
-                    label: "Intune EDR onboarding policy".into(),
-                    delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
-                    purge_url: None,
-                })?;
-                ctx.api
-                    .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
-                        "assignments": [{ "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id } }]
-                    })))
-                    .await?;
-                return Ok(format!("Created EDR policy 'E7 Lab {} EDR onboarding' (from connector) for {}.", ctx.lab.lab_id, ctx.lab.group_name()));
-            }
-            Err(ApiError::Permission(_)) => {}
-            Err(e) => return Err(e.to_string()),
+        let name = format!("E7 Lab {} EDR onboarding", ctx.lab.lab_id);
+        // Graph cannot create "Auto from connector" from scratch: the onboarding
+        // package is a secret only the Intune portal fills in. Duplicating an
+        // existing connector-based EDR policy carries that secret over.
+        let policies = ctx
+            .api
+            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference"))
+            .await?;
+        let source = policies.iter().find(|p| {
+            p.pointer("/templateReference/templateFamily")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
+        });
+        if let Some(source) = source {
+            let copy = ctx
+                .api
+                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}/createCopy", s(source, "id")), Some(json!({
+                    "displayName": name,
+                    "description": format!("Onboards {} devices to Defender for Endpoint. Managed by E7 Lab Hydrator.", ctx.lab.group_name())
+                })))
+                .await
+                .map_err(|e| e.to_string())?;
+            let id = s(&copy, "id");
+            ctx.record(Change::Created {
+                label: "Intune EDR onboarding policy".into(),
+                delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
+                purge_url: None,
+            })?;
+            ctx.api
+                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
+                    "assignments": [{ "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id } }]
+                })))
+                .await?;
+            return Ok(format!("Created EDR policy '{name}' (copied from '{}', onboarding from the Defender connector) for {}.", s(source, "name"), ctx.lab.group_name()));
         }
         ctx.record(Change::Manual {
             label: "Intune EDR onboarding policy".into(),
-            undo_hint: "Delete the EDR policy you created for the lab group in Intune > Endpoint security > Endpoint detection and response.".into(),
+            undo_hint: format!("Delete '{name}' in Intune > Endpoint security > Endpoint detection and response."),
             portal_url: "https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr".into(),
         })?;
         Err(format!(
-            "{NEEDS_PORTAL} The lab app lacks DeviceManagementConfiguration.ReadWrite.All (run Set up this tenant again to add it). Or create an Endpoint detection and response policy (Windows, Auto from connector) assigned to {} in Intune, then resume.",
+            "{NEEDS_PORTAL} Intune > Endpoint security > Endpoint detection and response > Create policy: Windows, Endpoint detection and response. Name it '{name}', set Microsoft Defender for Endpoint client configuration package type to Auto from connector, assign it to {}, then choose Verify. Microsoft only lets the portal fill in the connector's onboarding package; later labs copy this policy automatically.",
             ctx.lab.group_name()
         ))
     }
@@ -1602,29 +1618,6 @@ pub fn edr_targets_lab(policy: &Value, group_id: &str) -> bool {
     })
 }
 
-/// Intune EDR template, Windows: onboarding package "Auto from connector".
-pub fn edr_policy_body(lab_id: &str) -> Value {
-    json!({
-        "name": format!("E7 Lab {lab_id} EDR onboarding"),
-        "description": format!("Onboards LAB-E7-{lab_id} devices to Defender for Endpoint. Managed by E7 Lab Hydrator."),
-        "platforms": "windows10",
-        "technologies": "mdm,microsoftSense",
-        "templateReference": { "templateId": "0385b795-0f2f-44ac-8602-9f65bf6adede_1" },
-        "settings": [{
-            "@odata.type": "#microsoft.graph.deviceManagementConfigurationSetting",
-            "settingInstance": {
-                "@odata.type": "#microsoft.graph.deviceManagementConfigurationChoiceSettingInstance",
-                "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
-                "settingInstanceTemplateReference": { "settingInstanceTemplateId": "23ab0ea3-1b12-429a-8ed0-7390cf699160" },
-                "choiceSettingValue": {
-                    "value": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype_autofromconnector",
-                    "settingValueTemplateReference": { "settingValueTemplateId": "e5c7c98c-c854-4140-836e-bd22db59d651" },
-                    "children": []
-                }
-            }
-        }]
-    })
-}
 
 #[cfg(test)]
 mod tests {
