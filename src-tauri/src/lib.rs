@@ -474,6 +474,13 @@ pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabCon
         return Err("Choose an Azure subscription first.".into());
     }
     let options = profile.options.clone().ok_or("Choose the lab options first.")?;
+    let other_labs = state
+        .profiles
+        .load()?
+        .into_iter()
+        .filter(|p| p.lab_id != profile.lab_id && !p.tenant_id.is_empty() && p.tenant_id == info.tenant_id)
+        .map(|p| p.lab_id)
+        .collect();
     if info.default_domain.is_empty() {
         return Err("Could not read the tenant's default domain. Sign in again.".into());
     }
@@ -485,6 +492,7 @@ pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabCon
         operator_upn: info.user_principal_name,
         subscription_id: profile.subscription_id,
         options,
+        other_labs,
     })
 }
 

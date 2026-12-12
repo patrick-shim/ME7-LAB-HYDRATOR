@@ -243,6 +243,13 @@ impl Journal {
     }
 
     /// Removes step and output state after a full dehydration. Entries stay as history.
+    /// Hand a recorded change over to another lab, so that lab's dehydrate
+    /// removes it later instead of this one removing it now.
+    pub fn transfer(&self, entry_id: i64, to_lab: &str) -> Result<(), String> {
+        self.conn.lock().unwrap().execute("UPDATE entries SET lab_id = ?1 WHERE id = ?2", params![to_lab, entry_id]).map_err(db)?;
+        Ok(())
+    }
+
     pub fn reset_lab(&self, lab_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM steps WHERE lab_id = ?1", params![lab_id]).map_err(db)?;

@@ -49,6 +49,9 @@ pub struct LabContext {
     pub operator_upn: String,
     pub subscription_id: String,
     pub options: LabOptions,
+    /// Other labs saved on this machine for the same tenant. Tenant-wide
+    /// objects one of them still uses survive this lab's teardown.
+    pub other_labs: Vec<String>,
 }
 
 impl LabContext {
@@ -506,6 +509,9 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        if still_used_by(lab, journal, &entry)?.is_some() {
+            continue;
+        }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
         match undo(api, &entry.change).await {
@@ -535,7 +541,13 @@ where
         }
     }
     let sku = &lab.options.license_sku_id;
-    if !sku.is_empty() {
+    // Personas are shared by name across labs in a tenant: keep their licenses
+    // while another lab still has them assigned.
+    let licenses_shared = lab.other_labs.iter().any(|o| journal.step_state(o, "licenses").map(|s| s == StepState::Done).unwrap_or(false));
+    if licenses_shared && !persona_user_ids.is_empty() {
+        report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
+    }
+    if !sku.is_empty() && !licenses_shared {
         for id in persona_user_ids {
             notify("Returning persona licenses to the pool…".into());
             match api
@@ -558,6 +570,34 @@ where
     Ok(report)
 }
 
+/// The other lab in this tenant that still uses a tenant-wide object this lab
+/// recorded: one whose same step is done, for a change that is not named after
+/// this lab (personas, connectors, your roles; not rg-e7lab-<id>).
+fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) -> Result<Option<String>, String> {
+    let text = serde_json::to_string(&entry.change).unwrap_or_default();
+    if text.contains(&lab.lab_id) {
+        return Ok(None);
+    }
+    for other in &lab.other_labs {
+        if journal.step_state(other, &entry.step_id)? == StepState::Done {
+            return Ok(Some(other.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// Keep the change if another lab still uses it, handing it to that lab.
+fn keep_for_other_lab(lab: &LabContext, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {
+    let Some(other) = still_used_by(lab, journal, entry)? else { return Ok(false) };
+    journal.transfer(entry.id, &other)?;
+    report.residuals.push(Residual {
+        label: entry.change.label().to_owned(),
+        reason: format!("Kept: still used by lab {other}. It is removed when you dehydrate {other}."),
+        portal_url: None,
+    });
+    Ok(true)
+}
+
 /// Reverse every recorded change, newest first. Failures don't stop the run;
 /// they come back as residuals with the object and the next action.
 pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, mut notify: F) -> Result<DehydrateReport, String>
@@ -566,6 +606,9 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     for entry in dehydrate_preview(journal, &lab.lab_id)? {
+        if keep_for_other_lab(lab, journal, &entry, &mut report)? {
+            continue;
+        }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
         match undo(api, &entry.change).await {
@@ -584,7 +627,7 @@ where
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
     }
-    if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is")) {
+    if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
         journal.reset_lab(&lab.lab_id)?;
     }
     Ok(report)
