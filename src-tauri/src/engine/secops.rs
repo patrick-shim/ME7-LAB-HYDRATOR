@@ -161,7 +161,7 @@ impl Step for DefenderPortalConnect {
                     format!("Sign in as a Security Administrator with Owner on the subscription (you, or lab-secadmin@{})", ctx.lab.default_domain),
                     "Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace".into(),
                     format!("On law-e7lab-{}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.lab_id),
-                    "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Verify alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
+                    "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Check now alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
                 ],
             }
         })
@@ -209,7 +209,7 @@ impl Step for DefenderUrbac {
             Err(e) => return Err(e.to_string()),
         }
         attested(ctx, vec![
-            "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workloads settings".into(),
+            "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings".into(),
             "Activate unified RBAC for at least one workload (Endpoints is a good start)".into(),
             format!("Optional: create a lab role for group LAB-E7-{} with security operations read and respond permissions", ctx.lab.lab_id),
         ])
@@ -218,7 +218,7 @@ impl Step for DefenderUrbac {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         ctx.record(Change::Manual {
             label: "Defender unified RBAC activated".into(),
-            undo_hint: "Tenant-wide. Usually left on. To revert, deactivate the workload in Permissions > Microsoft Defender XDR > Roles > Workloads settings and delete any lab role you created.".into(),
+            undo_hint: "Tenant-wide. Usually left on. To revert, deactivate the workload in Permissions > Microsoft Defender XDR > Roles > Workload settings and delete any lab role you created.".into(),
             portal_url: "https://security.microsoft.com/mtp_roles".into(),
         })?;
         Ok("Waiting for you to confirm.".into())

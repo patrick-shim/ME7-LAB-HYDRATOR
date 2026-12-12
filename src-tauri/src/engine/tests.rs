@@ -232,6 +232,7 @@ async fn mde_onboarding_copies_a_connector_policy_and_assigns_it() {
     let edr = |id: &str, name: &str, group: &str| json!({"id": id, "name": name, "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
         "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group}}]});
     api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
         .expect(Method::Post, "deviceManagement/configurationPolicies", 400, json!({"error": {"message": "rejected"}}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
         .expect(Method::Post, "configurationPolicies/old/createCopy", 200, json!({"id": "p1"}))
@@ -341,7 +342,9 @@ async fn removing_billable_resources_keeps_tenant_configuration() {
     assert!(preview.monthly_usd >= 60, "the VM's saving is shown");
     assert_eq!(preview.items[0].label, "VM e7lab-abc123", "newest first");
 
-    api.expect(Method::Delete, "virtualMachines/vm", 204, json!(null)).expect(Method::Delete, "resourceGroups/rg", 202, json!(null));
+    api.expect(Method::Delete, "virtualMachines/vm", 204, json!(null)).expect(Method::Delete, "resourceGroups/rg", 202, json!(null))
+        // 202 is only accepted: the group counts as removed once a GET returns 404.
+        .expect(Method::Get, "resourceGroups/rg", 404, json!({"error": {"code": "ResourceGroupNotFound"}}));
     let report = remove_billable(&lab(), &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert_eq!(report.residuals.len(), 0, "{:?}", report.residuals);
     assert!(api.calls_matching(Method::Delete, "groups/g1").is_empty(), "the group stays");
@@ -543,6 +546,7 @@ async fn mde_onboarding_creates_the_connector_policy_by_api_first() {
     journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
     journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
     api.expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
         .expect(Method::Post, "deviceManagement/configurationPolicies", 201, json!({"id": "p1"}))
         .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding",
@@ -556,4 +560,82 @@ async fn mde_onboarding_creates_the_connector_policy_by_api_first() {
     assert!(body.contains("configurationtype_autofromconnector"));
     assert!(body.contains("onboarding_fromconnector") && body.contains("notEncrypted"), "the required connector child is sent");
     assert!(!body.contains("telemetryreportingfrequency"));
+}
+
+#[tokio::test]
+async fn a_failed_edr_policy_delete_keeps_the_entry_for_a_retry() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "mde-onboarding", &Change::Manual { label: "Intune EDR onboarding policy".into(), undo_hint: "Delete it".into(), portal_url: "https://intune".into() })
+        .unwrap();
+    for _ in 0..8 {
+        api.expect(Method::Get, "configurationPolicies", 500, json!({"error": {"code": "InternalServerError"}}));
+    }
+    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    assert!(report.removed.is_empty());
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the next dehydrate retries");
+    assert!(report.residuals.iter().all(|r| r.portal_url.is_none()));
+}
+
+#[tokio::test]
+async fn a_pim_policy_rejection_is_not_treated_as_removed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "u1".into(), role_definition_id: "r1".into() })
+        .unwrap();
+    api.expect(Method::Post, "roleAssignmentScheduleRequests", 400, json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed"}}));
+    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    assert!(report.removed.is_empty());
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn verify_keeps_the_steps_own_instruction() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "defender-urbac", StepState::WaitingForUser, "Ask a subscription Owner to grant you Owner.").unwrap();
+    for _ in 0..4 {
+        api.expect(Method::Get, "roleManagement/defender", 403, json!({"error": {"code": "Forbidden"}}));
+    }
+    struct NeverVisible;
+    #[async_trait::async_trait]
+    impl Step for NeverVisible {
+        fn info(&self) -> StepInfo { secops::DefenderUrbac.info() }
+        async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> { Ok(Inspection::Needed { changes: vec![] }) }
+        async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> { Ok(String::new()) }
+    }
+    assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible).await.unwrap());
+    let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
+    assert_eq!(row.message, "Ask a subscription Owner to grant you Owner.");
+}
+
+#[tokio::test]
+async fn mde_onboarding_retry_assigns_the_existing_lab_policy_instead_of_creating_another() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
+    let named = json!({"id": "p1", "name": "E7 Lab abc123 EDR onboarding", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}});
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [named.clone()]}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [named.clone()]}))
+        .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding",
+            "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
+            "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]}]}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(MdeOnboardingPolicy)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "mde-onboarding").unwrap(), StepState::Done);
+    assert!(api.calls_matching(Method::Post, "createCopy").is_empty());
+    assert_eq!(api.calls_matching(Method::Post, "configurationPolicies").len(), 1, "only the assign");
+}
+
+#[test]
+fn engine_strings_name_real_buttons() {
+    for src in [include_str!("mod.rs"), include_str!("steps.rs"), include_str!("secops.rs"), include_str!("gsa.rs"), include_str!("foundry.rs")] {
+        assert!(!src.contains("choose Verify"), "the button is Check now");
+        assert!(!src.contains("Workloads settings"), "the portal label is Workload settings");
+    }
 }

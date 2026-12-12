@@ -65,7 +65,7 @@ impl AppState {
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent("E7LabHydrator/0.2.0")
+                .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .expect("HTTP client initialization failed"),
             profiles: ProfileStore::new(&dir),

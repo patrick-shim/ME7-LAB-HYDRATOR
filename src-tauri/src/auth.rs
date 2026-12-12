@@ -783,4 +783,12 @@ mod tests {
             vec![AZURE_SCOPE.to_owned()]
         );
     }
+
+    #[test]
+    fn setup_guide_lists_every_permission_the_app_requests() {
+        let guide = include_str!("../../docs/setup.md");
+        for scope in GRAPH_SCOPES.iter().chain(GRAPH_WRITE_SCOPES) {
+            assert!(guide.contains(scope), "docs/setup.md does not list {scope}");
+        }
+    }
 }

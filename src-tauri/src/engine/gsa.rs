@@ -46,7 +46,7 @@ impl Step for GsaTenant {
             Ok(_) => {}
             Err(ApiError::Permission(_)) => {
                 return Err(format!(
-                    "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Get started > Activate (needs Global Secure Access Administrator or Security Administrator), then choose Verify."
+                    "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Get started > Activate (needs Global Secure Access Administrator or Security Administrator), then choose Check now."
                 ))
             }
             Err(e) => return Err(e.to_string()),

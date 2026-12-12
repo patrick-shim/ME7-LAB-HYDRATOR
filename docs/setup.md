@@ -49,7 +49,7 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Microsoft Sentinel | Automatic | Nothing. The app registers `Microsoft.SecurityInsights` and onboards `law-e7lab-<id>` (31-day free trial on new workspaces). |
 | Connect to the Defender portal | Guided | **Do it for me**: the app opens the Defender portal in its own window and connects the lab workspace: as the primary workspace in a tenant that has none (a new Diamond tenant), or as a secondary one when a primary already exists, which is left alone. Needs Security Administrator and Owner on the subscription; the app gives your account both. |
-| Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workloads settings > activate at least one workload. |
+| Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workload settings > activate at least one workload. |
 | Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go and, when asked where to bill, pick the lab subscription and `rg-e7lab-<id>`; check RBAC; pick agents. Billed per agent outcome; budgets only notify. |
 
 ### Global Secure Access steps

@@ -1411,15 +1411,20 @@ impl Step for IntuneEnrollment {
         let managed_id = s(&device, "id");
         let entra_object_id = Self::entra_object_id(ctx, &device).await?;
         let already_recorded = ctx.output("managedDeviceId")?.as_deref() == Some(managed_id.as_str());
-        if !already_recorded {
-            // Entra device first in the journal so it is removed after the Intune record.
-            if let Some(id) = entra_object_id.as_ref() {
+        // Entra device first in the journal so it is removed after the Intune record.
+        // Tracked on its own: on a first pass it may not be visible yet.
+        if let Some(id) = entra_object_id.as_ref() {
+            let delete_url = format!("{GRAPH}/v1.0/devices/{id}");
+            let journaled = ctx.journal.open_entries(&ctx.lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Created { delete_url: u, .. } if *u == delete_url));
+            if !journaled {
                 ctx.record(Change::Created {
                     label: format!("Entra device {}", ctx.vm_name()?),
-                    delete_url: format!("{GRAPH}/v1.0/devices/{id}"),
+                    delete_url,
                     purge_url: None,
                 })?;
             }
+        }
+        if !already_recorded {
             ctx.record(Change::Created {
                 label: format!("Intune device record {}", ctx.vm_name()?),
                 delete_url: format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{managed_id}"),
@@ -1578,6 +1583,12 @@ impl Step for MdeOnboardingPolicy {
                 })))
                 .await
         };
+        // 0. A retry after a failed assignment: the lab's policy already exists.
+        let existing = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await?;
+        if let Some(p) = existing.iter().find(|p| s(p, "name") == name) {
+            assign(s(p, "id")).await?;
+            return Ok(format!("Assigned the existing EDR policy '{name}' to {}.", ctx.lab.group_name()));
+        }
         // 1. Create it. Intune swaps the placeholder secret for the connector's
         //    onboarding package once the Defender connector is connected.
         let first_error = match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(edr_policy_body(&name))).await {
@@ -1628,7 +1639,7 @@ impl Step for MdeOnboardingPolicy {
             portal_url: "https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr".into(),
         })?;
         Err(format!(
-            "{NEEDS_PORTAL} Intune > Endpoint security > Endpoint detection and response > Create policy: Windows, Endpoint detection and response. Name it '{name}', set Microsoft Defender for Endpoint client configuration package type to Auto from connector, assign it to {}, then choose Verify. (The API refused: {})",
+            "{NEEDS_PORTAL} Intune > Endpoint security > Endpoint detection and response > Create policy: Windows, Endpoint detection and response. Name it '{name}', set Microsoft Defender for Endpoint client configuration package type to Auto from connector, assign it to {}, then choose Check now. (The API refused: {})",
             ctx.lab.group_name(),
             super::summarize_error(&first_error)
         ))

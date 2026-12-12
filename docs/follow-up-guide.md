@@ -29,7 +29,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 ## Defender unified RBAC
 
-1. Defender portal > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workloads settings**.
+1. Defender portal > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**.
 2. Activate at least **Endpoints**.
 
 **Done when:** the workload shows **Active**.

@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -382,7 +382,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, dehydrate --yes, remove-setup. All but labs/add-lab take --lab <id>.");
+            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, billable, remove-billable, dehydrate --yes, remove-setup, get --url, check-edr-api. All but labs/add-lab take --lab <id>.");
             return 2;
         }
     };
@@ -453,5 +453,11 @@ mod tests {
         assert!(parse_args(&v(&["plan", "--lab"])).is_err());
         assert!(parse_args(&v(&["plan", "--token", "x"])).is_err());
         assert!(parse_args(&v(&["plan", "stray"])).is_err());
+    }
+
+    #[test]
+    fn browser_profile_takes_a_value() {
+        let args: Vec<String> = ["sign-in", "--lab", "l1", "--browser-profile", "Profile 1"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(parse_args(&args).unwrap().value("browser-profile"), Some("Profile 1"));
     }
 }

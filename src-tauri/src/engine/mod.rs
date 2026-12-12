@@ -152,6 +152,13 @@ pub struct StepCtx<'a> {
 
 impl StepCtx<'_> {
     pub fn record(&self, change: Change) -> Result<(), String> {
+        // A portal reminder is recorded once, however often the step is retried.
+        if let Change::Manual { label, .. } = &change {
+            let open = self.journal.open_entries(&self.lab.lab_id)?;
+            if open.iter().any(|e| e.step_id == self.step_id && matches!(&e.change, Change::Manual { label: l, .. } if l == label)) {
+                return Ok(());
+            }
+        }
         self.journal.record(&self.lab.lab_id, self.step_id, &change).map(|_| ())
     }
 
@@ -376,7 +383,7 @@ where
                 // Record once so dehydration can remind the user to reverse it.
                 let _ = step.apply(&ctx).await?;
             }
-            update(StepState::WaitingForUser, "Finish this step in the portal, then choose Verify.".into())?;
+            update(StepState::WaitingForUser, "Finish this step in the portal, then choose Check now.".into())?;
             return Ok(());
         }
         update(StepState::Running, "Applying…".into())?;
@@ -429,7 +436,12 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
     if ok {
         journal.set_step(&lab.lab_id, info.id, StepState::Done, if step.self_attested() { "Confirmed by you." } else { "Verified." })?;
     } else {
-        journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Check the portal step and verify again in a few minutes.")?;
+        // Keep the step's own instruction: it is what the user must do.
+        let current = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id);
+        let keep = current.as_ref().is_some_and(|r| r.state == StepState::WaitingForUser && !r.message.is_empty());
+        if !keep {
+            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Check the portal step and verify again in a few minutes.")?;
+        }
     }
     Ok(ok)
 }
@@ -620,7 +632,8 @@ where
             (Change::Manual { undo_hint, portal_url, .. }, "mde-onboarding") => match delete_named_edr_policy(api, &lab.lab_id).await {
                 Ok(true) => Ok(UndoOutcome::Removed),
                 Ok(false) => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
-                Err(e) => Ok(UndoOutcome::Manual(format!("Could not delete it automatically ({e}). {undo_hint}"), portal_url.clone())),
+                // Keep the entry open so the next dehydrate retries the delete.
+                Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", format_args!("E7 Lab {} EDR onboarding", lab.lab_id))),
             },
             _ => undo(api, &entry.change).await,
         };
@@ -668,18 +681,52 @@ enum UndoOutcome {
     Manual(String, String),
 }
 
+fn is_resource_group(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or_default();
+    path.starts_with(crate::api::ARM) && !path.contains("/providers/") && path.split('/').rev().nth(1) == Some("resourceGroups")
+}
+
+async fn wait_until_gone(api: &dyn Api, url: &str) -> Result<(), String> {
+    for _ in 0..90 {
+        if api.get_opt(url).await?.is_none() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Err("Azure accepted the delete but the resource group still exists after 15 minutes. Check it in the Azure portal, then dehydrate again.".into())
+}
+
 async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
             api.delete(delete_url).await?;
+            if is_resource_group(delete_url) {
+                // ARM accepts the delete (202) and removes the group in the
+                // background; only a 404 proves it is gone.
+                wait_until_gone(api, delete_url).await?;
+            }
             if let Some(purge) = purge_url {
                 // The recycle bin can lag a few seconds behind the delete.
-                for attempt in 0..5 {
-                    match api.delete(purge).await {
-                        Ok(()) => break,
-                        Err(_) if attempt < 4 => tokio::time::sleep(Duration::from_secs(3)).await,
+                // The recycle bin can lag behind the delete: a 404 means "not
+                // listed yet", so only a 2xx proves the purge.
+                let mut purged = false;
+                for attempt in 0..10 {
+                    match api.send(crate::api::Method::Delete, purge, None).await {
+                        Ok(r) if r.ok() => {
+                            purged = true;
+                            break;
+                        }
+                        Ok(r) if r.status == 404 || attempt < 9 => {
+                            let _ = r;
+                            tokio::time::sleep(Duration::from_secs(3)).await
+                        }
+                        Ok(r) => return Err(format!("Deleted, but could not purge from the recycle bin (HTTP {}).", r.status)),
+                        Err(_) if attempt < 9 => tokio::time::sleep(Duration::from_secs(3)).await,
                         Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
                     }
+                }
+                if !purged && api.get_opt(purge).await?.is_some() {
+                    return Err("Deleted, but it is still in the recycle bin. Dehydrate again to purge it.".into());
                 }
             }
             Ok(UndoOutcome::Removed)
@@ -712,7 +759,7 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 Ok(_) => Ok(UndoOutcome::Removed),
                 // Already gone, e.g. the user was deleted first or the grant expired.
                 Err(ApiError::NotFound(_)) => Ok(UndoOutcome::Removed),
-                Err(ApiError::Failed(m)) if m.contains("RoleAssignmentDoesNotExist") || m.contains("400") => Ok(UndoOutcome::Removed),
+                Err(ApiError::Failed(m)) if ["RoleAssignmentDoesNotExist", "RoleAssignmentScheduleDoesNotExist", "\"code\":\"NotFound\"", "ResourceNotFound"].iter().any(|code| m.contains(code)) => Ok(UndoOutcome::Removed),
                 Err(e) => Err(e.to_string()),
             }
         }
