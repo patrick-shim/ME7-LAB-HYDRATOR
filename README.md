@@ -64,13 +64,15 @@ Everything the lab creates carries the lab id (for example `bdc805`) in its name
 | **Azure roles** | VM login, AVD user and Sentinel roles for the personas and for you, on the resource group only | free |
 | **Budget alert** | E-mails you when the monthly spend reaches your budget (default US$300) | free |
 
+Everything above is created in **the tenant and Azure subscription you pick on Connect**, for example your Diamond tenant and its subscription. Nothing is borrowed from another tenant or subscription: a brand-new tenant gets its own Log Analytics workspace and Sentinel, connected to the Defender portal as the primary workspace. Where a tenant already has its own Sentinel primary workspace or Perception billing, the app reuses it and connects the lab workspace next to it.
+
 ### Endpoint and security operations
 
 | Where | What the lab configures |
 | --- | --- |
 | **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy targets the lab group |
 | **Defender for Endpoint** | The VM onboards through that policy and reports in |
-| **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (as a secondary workspace if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go |
+| **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (primary in a new tenant; secondary if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go billed to the lab subscription |
 
 ---
 
@@ -127,6 +129,24 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 | **Use the lab** | *Lab overview* shows whether the desktop is ready, gives one-time access passes for the personas, starts and stops the VM, and opens the Windows App. Sign in there with your admin account or a persona |
 | **Save cost** | Deletes the billable Azure resources and returns the licenses. Identities, policies and portal settings stay, so the next Hydrate only rebuilds what was removed |
 | **Dehydrate** | Undoes everything the journal recorded, newest first. A setting you changed by hand after the lab set it is left alone and listed |
+
+## Verified so far
+
+As of 0.3.10 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC and Perception pay-as-you-go before the first run. So:
+
+| Step | Status |
+| --- | --- |
+| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live |
+| Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona Azure roles | Created by the app live |
+| Microsoft Sentinel on the lab workspace | Created by the app live (new workspace in the lab subscription) |
+| Windows 11 VM, Intune enrollment, Defender ↔ Intune, EDR onboarding | Created by the app live (as a personal desktop) |
+| Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
+| Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
+| Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
+| Shared desktop (0.3.9) and your admin account's Azure roles | Not yet run live |
+| Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
+
+Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
 
 ## Safety
 

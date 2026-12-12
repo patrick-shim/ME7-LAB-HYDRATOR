@@ -97,6 +97,6 @@ jobs:
           - **macOS:** drag the app to Applications, then **right-click it → Open → Open** the first time. Or in Terminal: \`xattr -d com.apple.quarantine "/Applications/E7 Lab Hydrator.app"\`.
           - Tenant setup needs PowerShell 7 (Windows: \`winget install Microsoft.PowerShell\`; macOS: \`brew install powershell/tap/powershell\`).
 
-          See README.md for what the app does and docs/build.md to build it yourself.
+          See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES
           gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"

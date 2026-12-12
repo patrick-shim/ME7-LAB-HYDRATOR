@@ -48,11 +48,29 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | Step | Mode | What you do |
 | --- | --- | --- |
 | Turn on Microsoft Sentinel | Automatic | Nothing. The app registers `Microsoft.SecurityInsights` and onboards `law-e7lab-<id>` (31-day free trial on new workspaces). |
-| Connect to the Defender portal | Guided | Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace > pick the lab workspace as primary. Needs Security Administrator and Owner on the subscription. The app verifies it by finding the Defender XDR connector this turns on. |
+| Connect to the Defender portal | Guided | **Do it for me**: the app opens the Defender portal in its own window and connects the lab workspace: as the primary workspace in a tenant that has none (a new Diamond tenant), or as a secondary one when a primary already exists, which is left alone. Needs Security Administrator and Owner on the subscription; the app gives your account both. |
 | Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workloads settings > activate at least one workload. |
-| Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go, check RBAC, pick agents. Billed per agent outcome; budgets only notify. |
+| Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go and, when asked where to bill, pick the lab subscription and `rg-e7lab-<id>`; check RBAC; pick agents. Billed per agent outcome; budgets only notify. |
 
-If your tenant already has a primary Sentinel workspace in the Defender portal, keep it: only one can be primary. Mark the step done yourself only if you are happy using that workspace instead.
+Everything is created in the tenant and Azure subscription you chose on **Connect**: the Log Analytics workspace, Microsoft Sentinel, the Defender portal connection and Perception's pay-as-you-go billing. Nothing is taken from another tenant or subscription. If the tenant already has Sentinel or Perception set up elsewhere (for example in another subscription), the app detects it and leaves it as it is.
+
+### Verified so far
+
+As of 0.3.10 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC and Perception pay-as-you-go before the first run. So:
+
+| Step | Status |
+| --- | --- |
+| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live |
+| Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona Azure roles | Created by the app live |
+| Microsoft Sentinel on the lab workspace | Created by the app live (new workspace in the lab subscription) |
+| Windows 11 VM, Intune enrollment, Defender ↔ Intune, EDR onboarding | Created by the app live (as a personal desktop) |
+| Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
+| Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
+| Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
+| Shared desktop (0.3.9) and your admin account's Azure roles | Not yet run live |
+| Windows ARM64 and macOS installers | Built and tested by CI; not yet installed and run on those machines |
+
+Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
 
 ## 6. Use the lab
 

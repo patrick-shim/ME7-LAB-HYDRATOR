@@ -272,7 +272,7 @@ impl Step for Perception {
         }
         attested(ctx, vec![
             "Defender portal > Perception > Set up Perception (needs Security Administrator)".into(),
-            "Step 1: review Estimate costs, then Enable pay as you go. Billed per agent outcome; budgets only notify, so pick few agents for a lab".into(),
+            format!("Step 1: review Estimate costs, then Enable pay as you go. When it asks where to bill, pick this lab's subscription and resource group rg-e7lab-{}. Billed per agent outcome; budgets only notify, so pick few agents for a lab", ctx.lab.lab_id),
             "Step 2: confirm Defender RBAC shows Active".into(),
             "Step 3: pick the agents, set run/view access (lab-analyst for run/view), Set up agents > Start Perception".into(),
             "Do not let Conditional Access or lifecycle policies disable the agent identities Perception creates".into(),
@@ -282,7 +282,7 @@ impl Step for Perception {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         ctx.record(Change::Manual {
             label: "Microsoft Perception set up with pay-as-you-go".into(),
-            undo_hint: "Defender portal > Perception > Agents: pause or remove each agent, then turn off pay as you go in Perception settings. Check Entra ID > Agent identities for leftovers. Charges continue while agents run.".into(),
+            undo_hint: "Defender portal > Perception > Agents: pause or remove each agent, then turn off pay as you go in Perception settings (billing placed in the lab resource group also ends when that group is deleted). Check Entra ID > Agent identities for leftovers. Charges continue while agents run.".into(),
             portal_url: "https://security.microsoft.com/".into(),
         })?;
         Ok("Waiting for you to confirm.".into())
