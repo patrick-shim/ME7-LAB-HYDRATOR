@@ -200,14 +200,15 @@ impl Step for DefenderUrbac {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        // Unified RBAC role definitions are readable only once it is active.
-        // Needs RoleManagement.Read.Defender; without it, fall back to the user's confirmation.
-        match ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
-            Ok(page) if page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()) => {
-                return Ok(Inspection::Done { evidence: "Defender unified RBAC is active (role definitions are readable).".into() });
+        // Graph shows unified RBAC role definitions, but not whether a
+        // workload is activated: only your confirmation proves that. A
+        // readable list is shown as a hint, never taken as done.
+        if ctx.output(&attested_key(ctx.step_id))?.is_none() {
+            if let Ok(page) = ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
+                if page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()) {
+                    ctx.note("Unified RBAC roles are readable; confirm the workload shows Active.");
+                }
             }
-            Ok(_) | Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => {}
-            Err(e) => return Err(e.to_string()),
         }
         attested(ctx, vec![
             "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings".into(),

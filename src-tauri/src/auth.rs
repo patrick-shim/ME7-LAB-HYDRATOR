@@ -194,7 +194,9 @@ impl AuthSession {
         // Never format token endpoint errors: they may contain response bodies.
         let refreshed = exchange.request_async(&self.http).await;
         if resource == Resource::GraphWrite {
-            if let Err(error) = &refreshed {
+            // Only a refusal from Microsoft is worth a browser sign-in; a
+            // network error is reported as it is.
+            if let Err(error @ oauth2::RequestTokenError::ServerResponse(_)) = &refreshed {
                 // The silent exchange can be refused (Conditional Access, a
                 // consent the refresh token predates, a policy change). One
                 // interactive browser sign-in for the write permissions fixes
@@ -202,9 +204,11 @@ impl AuthSession {
                 let silent_reason = token_error_reason(error);
                 let config = self.config.clone();
                 let scopes = resource_scopes(Resource::GraphWrite);
+                let current = self.graph.value.secret().to_owned();
+                let hint = token_claim(&current, "upn").or_else(|| token_claim(&current, "preferred_username"));
                 let interactive = tokio::time::timeout(
                     SIGN_IN_TIMEOUT,
-                    sign_in_inner(config, &scopes, |url| {
+                    sign_in_as(config, &scopes, hint.as_deref(), |url| {
                         crate::browser::open(url)
                     }),
                 )
@@ -212,6 +216,10 @@ impl AuthSession {
                 .map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())
                 .and_then(|r| r);
                 return match interactive {
+                    // The same person must come back: never swap accounts mid-run.
+                    Ok(session) if token_claim(session.graph.value.secret(), "oid") != token_claim(&current, "oid") => Err(
+                        "The browser signed in with a different account. Sign in again with the account you started with.".into(),
+                    ),
                     Ok(session) => {
                         let value = session.graph.value.secret().to_owned();
                         if session.refresh_token.is_some() {
@@ -300,6 +308,23 @@ async fn sign_in_inner<F>(config: AuthConfig, scopes: &[String], open_browser: F
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
+    sign_in_as(config, scopes, None, open_browser).await
+}
+
+/// One claim from a token Microsoft issued to this app. Used only to compare
+/// two of its own tokens (same user?), never to grant anything.
+pub(crate) fn token_claim(token: &str, claim: &str) -> Option<String> {
+    use base64::Engine;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get(claim)?.as_str().map(str::to_owned)
+}
+
+async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .map_err(|_| {
@@ -319,6 +344,9 @@ where
         .add_scope(Scope::new("offline_access".into()))
         .add_extra_param("response_mode", "query")
         .add_extra_param("prompt", "select_account");
+    if let Some(hint) = login_hint {
+        request = request.add_extra_param("login_hint", hint.to_owned());
+    }
     for scope in scopes {
         request = request.add_scope(Scope::new(scope.clone()));
     }
@@ -782,5 +810,20 @@ mod tests {
         for scope in GRAPH_SCOPES.iter().chain(GRAPH_WRITE_SCOPES) {
             assert!(guide.contains(scope), "docs/setup.md does not list {scope}");
         }
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::token_claim;
+    use base64::Engine;
+
+    #[test]
+    fn reads_a_claim_to_compare_accounts() {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"oid":"u1","upn":"admin@contoso.com"}"#);
+        let token = format!("h.{payload}.s");
+        assert_eq!(token_claim(&token, "oid").as_deref(), Some("u1"));
+        assert_eq!(token_claim(&token, "upn").as_deref(), Some("admin@contoso.com"));
+        assert!(token_claim("not-a-token", "oid").is_none());
     }
 }

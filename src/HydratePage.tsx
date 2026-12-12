@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, groupByStage, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, stepStatus, typicalMinutes, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, groupByStage, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, stepStatus, typicalMinutes, type CommandResult, type RunStatus, type StepStatus, keepNewer } from "./lab-view";
 import { Icon, openLink } from "./ui";
 import type { LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
@@ -33,12 +33,22 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError,
   const rows = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
-  useEvent<StepUpdate>("lab-progress", useCallback(update => setLive(previous => ({ ...previous, [update.stepId]: { state: update.state, message: update.message } })), []));
+  // When each live update arrived, so a plan read keeps updates newer than itself.
+  const liveAt = useRef<Record<string, number>>({});
+  useEvent<StepUpdate>("lab-progress", useCallback(update => {
+    liveAt.current[update.stepId] = Date.now();
+    setLive(previous => ({ ...previous, [update.stepId]: { state: update.state, message: update.message } }));
+  }, []));
   useEvent<PlanProgress>("plan-progress", useCallback(update => setProgress(update), []));
 
   const loadPlan = useCallback(async () => {
     setReading(true); setProgress(null); setPlanError(null);
-    try { setPlan(await invoke<PlannedStep[]>("plan_lab", { labId: lab.labId })); setLive({}); }
+    const started = Date.now();
+    try {
+      setPlan(await invoke<PlannedStep[]>("plan_lab", { labId: lab.labId }));
+      // Keep what a running operation reported while the plan was being read.
+      setLive(previous => keepNewer(previous, liveAt.current, started));
+    }
     catch (value) { setPlanError(String(value)); onError(value); }
     finally { setReading(false); }
   }, [lab.labId, onError]);

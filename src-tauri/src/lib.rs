@@ -606,7 +606,22 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         let _ = app.emit("lab-progress", update);
     })
     .await?;
-    Ok(outcome.message)
+    portal_result(&state.journal, &lab_id, &step_id, outcome.message)
+}
+
+/// The portal did its part; the step decides whether it is done. A step still
+/// waiting for you is reported as such, never as a success.
+fn portal_result(journal: &engine::journal::Journal, lab_id: &str, step_id: &str, portal_message: String) -> Result<String, String> {
+    match journal.step_state(lab_id, step_id)? {
+        engine::journal::StepState::Done => Ok(portal_message),
+        _ => Err(journal
+            .steps(lab_id)?
+            .into_iter()
+            .find(|s| s.step_id == step_id)
+            .map(|s| s.message)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "The portal change is not visible yet. Choose Check now in a few minutes.".into())),
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -832,6 +847,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_portal_step_still_waiting_is_not_reported_as_done() {
+        let journal = crate::engine::journal::Journal::in_memory().unwrap();
+        journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::WaitingForUser, "Turn on the switch in Defender.").unwrap();
+        assert_eq!(super::portal_result(&journal, "l1", "defender-intune", "was already on".into()).unwrap_err(), "Turn on the switch in Defender.");
+        journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::Done, "").unwrap();
+        assert!(super::portal_result(&journal, "l1", "defender-intune", "on".into()).is_ok());
+    }
+
     use super::*;
 
     #[test]

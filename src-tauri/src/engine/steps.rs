@@ -1408,12 +1408,41 @@ impl IntuneEnrollment {
         Ok(members.iter().any(|m| s(m, "id") == object_id))
     }
 
+    /// The Intune record of the VM. A rebuilt VM can leave a stale record
+    /// with the same name: prefer one whose Entra device still exists, then
+    /// the most recent check-in.
     async fn find_device(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         let url = format!(
             "{GRAPH}/v1.0/deviceManagement/managedDevices?$filter=deviceName%20eq%20'{}'&$select=id,deviceName,azureADDeviceId,complianceState,lastSyncDateTime",
             enc(&ctx.vm_name()?)
         );
-        find_one(ctx.api, &url).await
+        let mut devices = ctx.api.list(&url).await?;
+        if devices.len() <= 1 {
+            return Ok(devices.pop());
+        }
+        devices.sort_by_key(|d| std::cmp::Reverse(s(d, "lastSyncDateTime")));
+        for device in &devices {
+            if Self::entra_object_id(ctx, device).await?.is_some() {
+                return Ok(Some(device.clone()));
+            }
+        }
+        Ok(devices.into_iter().next())
+    }
+
+    /// Journal the VM's Entra device as soon as Entra lists it, so a teardown
+    /// before Intune enrollment still removes it.
+    async fn journal_entra_device(ctx: &StepCtx<'_>, object_id: &str) -> Result<(), String> {
+        let delete_url = format!("{GRAPH}/v1.0/devices/{object_id}");
+        let journaled = ctx.journal.open_entries(&ctx.lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Created { delete_url: u, .. } if *u == delete_url));
+        if !journaled {
+            ctx.record(Change::Created { label: format!("Entra device {}", ctx.vm_name()?), delete_url, purge_url: None })?;
+        }
+        Ok(())
+    }
+
+    async fn entra_device_by_name(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+        let url = format!("{GRAPH}/v1.0/devices?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&ctx.vm_name()?));
+        Ok(find_one(ctx.api, &url).await?.map(|d| s(&d, "id")))
     }
 }
 
@@ -1451,6 +1480,9 @@ impl Step for IntuneEnrollment {
             if let Some(device) = Self::find_device(ctx).await? {
                 break device;
             }
+            if let Some(object_id) = Self::entra_device_by_name(ctx).await? {
+                Self::journal_entra_device(ctx, &object_id).await?;
+            }
             if tokio::time::Instant::now() > deadline {
                 return Err("The VM has not appeared in Intune after 30 minutes. Sign in to it once as lab-user1, then resume.".into());
             }
@@ -1462,15 +1494,13 @@ impl Step for IntuneEnrollment {
         let already_recorded = ctx.output("managedDeviceId")?.as_deref() == Some(managed_id.as_str());
         // Entra device first in the journal so it is removed after the Intune record.
         // Tracked on its own: on a first pass it may not be visible yet.
-        if let Some(id) = entra_object_id.as_ref() {
-            let delete_url = format!("{GRAPH}/v1.0/devices/{id}");
-            let journaled = ctx.journal.open_entries(&ctx.lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Created { delete_url: u, .. } if *u == delete_url));
-            if !journaled {
-                ctx.record(Change::Created {
-                    label: format!("Entra device {}", ctx.vm_name()?),
-                    delete_url,
-                    purge_url: None,
-                })?;
+        match entra_object_id.as_ref() {
+            Some(id) => Self::journal_entra_device(ctx, id).await?,
+            // Not linked yet: the device may still be listed by name.
+            None => {
+                if let Some(id) = Self::entra_device_by_name(ctx).await? {
+                    Self::journal_entra_device(ctx, &id).await?;
+                }
             }
         }
         if !already_recorded {

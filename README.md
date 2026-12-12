@@ -164,7 +164,7 @@ Anything Microsoft only allows in a portal is listed, with exact clicks and how 
 - **Only lab objects.** Everything is created under lab names and recorded; nothing else in the tenant is changed or deleted.
 - **Drift check.** A setting is restored only if it still holds the value the lab applied.
 - **No purchases.** The app never buys licenses. Pay-as-you-go is turned on only after it shows the cost and you agree in the app.
-- **No passwords.** Personas use Temporary Access Passes, valid 8 hours, shown once and never stored by the app. A pass copied to the clipboard can stay in Windows clipboard history.
+- **No passwords.** Personas use Temporary Access Passes, valid 8 hours, shown once and never stored by the app. The app clears a copied pass from the clipboard after a minute; Windows clipboard history may still keep it.
 
 ---
 

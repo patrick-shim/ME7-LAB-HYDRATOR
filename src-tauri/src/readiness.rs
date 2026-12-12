@@ -233,8 +233,25 @@ async fn memberships(client: &Client, token: &str, user_id: &str) -> Result<Vec<
 
 async fn directory_roles(client: &Client, token: &str, principals: &Result<Vec<String>, ProbeError>) -> Result<Vec<Value>, ProbeError> {
     let principals = principals.as_ref().map_err(Clone::clone)?;
-    // Fetch one complete list rather than issuing a request per group.
-    let roles = collection(client, token, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$expand=roleDefinition"), GRAPH).await?;
+    // Ask only for these principals (one request each; Graph refuses "in"
+    // here), so a large tenant does not exhaust the page cap. Many groups, or
+    // a refused filter, fall back to the full list.
+    let mut filtered = Vec::new();
+    let mut refused = principals.len() > 40;
+    for principal in if refused { &principals[..0] } else { &principals[..] } {
+        match collection(client, token, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{principal}'&$expand=roleDefinition"), GRAPH).await {
+            Ok(mut roles) => filtered.append(&mut roles),
+            Err(_) => {
+                refused = true;
+                break;
+            }
+        }
+    }
+    let roles = if refused {
+        collection(client, token, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$expand=roleDefinition"), GRAPH).await?
+    } else {
+        filtered
+    };
     Ok(roles.into_iter().filter(|role| principals.iter().any(|p| p.eq_ignore_ascii_case(field(role, "principalId")))).collect())
 }
 

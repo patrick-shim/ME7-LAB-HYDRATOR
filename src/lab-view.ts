@@ -249,3 +249,9 @@ export function notificationTitle(tone: EndTone): string {
 export function monthlyUsdText(usd: number): string {
   return `about US$${usd} a month`;
 }
+
+/** Live step updates that arrived after a plan read started; older ones are
+ *  replaced by what the plan read. */
+export function keepNewer<T>(live: Record<string, T>, arrivedAt: Record<string, number>, started: number): Record<string, T> {
+  return Object.fromEntries(Object.entries(live).filter(([id]) => (arrivedAt[id] ?? 0) >= started));
+}

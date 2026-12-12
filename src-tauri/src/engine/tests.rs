@@ -182,13 +182,15 @@ async fn self_attested_step_waits_then_is_done_after_confirmation() {
 }
 
 #[tokio::test]
-async fn defender_urbac_is_verified_when_role_definitions_are_readable() {
+async fn readable_rbac_roles_do_not_prove_unified_rbac_is_active() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
-    api.expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}));
+    // Readable role definitions: a hint only. The step waits for you.
+    api.expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
+        .expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
-    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::WaitingForUser);
 }
 
 #[tokio::test]
@@ -306,13 +308,14 @@ async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "workspaceId", "/subscriptions/x/ws").unwrap();
+    // Unified RBAC was confirmed earlier: only a confirmation proves it.
+    journal.set_output("abc123", "attested:defender-urbac", "2026-12-01").unwrap();
     for step in ["lab-group", "sentinel"] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     api.expect(Method::Get, "mobileThreatDefenseConnectors", 200, json!({"partnerState": "enabled", "windowsEnabled": true}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "theirs", "name": "Company EDR", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"}}]}]}))
         .expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}))
-        .expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg"}]}));
     let steps: Vec<Box<dyn Step>> = vec![
         Box::new(DefenderIntuneConnection),
@@ -658,8 +661,10 @@ async fn mde_onboarding_retry_assigns_the_existing_lab_policy_instead_of_creatin
 
 #[test]
 fn engine_strings_name_real_buttons() {
-    for src in [include_str!("mod.rs"), include_str!("steps.rs"), include_str!("secops.rs"), include_str!("gsa.rs"), include_str!("foundry.rs")] {
+    for src in [include_str!("mod.rs"), include_str!("steps.rs"), include_str!("secops.rs"), include_str!("gsa.rs"), include_str!("foundry.rs"), include_str!("ai_agents.rs"), include_str!("guides.rs"), include_str!("../lib.rs"), include_str!("../cli.rs")] {
         assert!(!src.contains("choose Verify"), "the button is Check now");
+        assert!(!src.contains("verify again"), "the button is Check now");
+        assert!(!src.contains("I've done it, verify"), "the button is I've done it");
         assert!(!src.contains("Workloads settings"), "the portal label is Workload settings");
     }
 }
@@ -980,4 +985,47 @@ async fn switching_the_desktop_type_rebuilds_the_vm() {
     let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "session-host" };
     let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
     assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].starts_with("Rebuild") && changes[1].contains("single-session")), "{inspection:?}");
+}
+
+#[tokio::test]
+async fn the_entra_device_is_journaled_even_before_intune_links_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    api.expect(Method::Get, "managedDevices", 200, json!({"value": [{"id": "m1", "deviceName": "e7lab-abc123", "azureADDeviceId": ""}]}))
+        .expect(Method::Get, "devices?$filter=displayName", 200, json!({"value": [{"id": "d1", "displayName": "e7lab-abc123"}]}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "intune-enrollment" };
+    let err = steps::IntuneEnrollment.apply(&ctx).await.unwrap_err();
+    assert!(err.contains("not visible yet"));
+    let urls: Vec<String> = journal.open_entries("abc123").unwrap().into_iter().filter_map(|e| match e.change { Change::Created { delete_url, .. } => Some(delete_url), _ => None }).collect();
+    assert!(urls.iter().any(|u| u.ends_with("/devices/d1")), "{urls:?}");
+}
+
+#[tokio::test]
+async fn a_stale_intune_record_with_the_same_name_does_not_shadow_the_rebuilt_vm() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    api.expect(Method::Get, "managedDevices", 200, json!({"value": [
+            {"id": "old", "deviceName": "e7lab-abc123", "azureADDeviceId": "gone", "lastSyncDateTime": "2026-12-12T00:00:00Z"},
+            {"id": "new", "deviceName": "e7lab-abc123", "azureADDeviceId": "live", "lastSyncDateTime": "2026-12-01T00:00:00Z"}]}))
+        .expect(Method::Get, "deviceId%20eq%20'gone'", 200, json!({"value": []}))
+        .expect(Method::Get, "deviceId%20eq%20'live'", 200, json!({"value": [{"id": "d2"}]}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "intune-enrollment" };
+    let inspection = steps::IntuneEnrollment.inspect(&ctx).await.unwrap();
+    assert!(matches!(inspection, Inspection::Needed { .. }), "the recorded id is not yet set: {inspection:?}");
+    assert_eq!(api.calls_matching(Method::Get, "deviceId%20eq%20'live'").len(), 1, "the live record was preferred");
+}
+
+#[test]
+fn uninstalling_with_delete_app_data_removes_the_labs_folder() {
+    let nsi = include_str!("../../installer/installer.nsi");
+    let folder = crate::profiles::data_dir();
+    let name = folder.file_name().unwrap().to_string_lossy().to_string();
+    assert!(nsi.contains(&format!("RmDir /r \"$LOCALAPPDATA\\{name}\"")), "installer.nsi must remove {name}");
 }

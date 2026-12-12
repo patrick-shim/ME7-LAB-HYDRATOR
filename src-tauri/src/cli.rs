@@ -68,6 +68,30 @@ fn keyring_entry(lab_id: &str, part: usize) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:{part}")).map_err(|e| format!("System credential store: {e}"))
 }
 
+/// Two sets of chunks ("generations") and a manifest naming the complete
+/// one: an interrupted save leaves the previous token whole.
+fn generation_entry(lab_id: &str, generation: u8, part: usize) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:g{generation}:{part}")).map_err(|e| format!("System credential store: {e}"))
+}
+
+fn manifest_entry(lab_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:manifest")).map_err(|e| format!("System credential store: {e}"))
+}
+
+/// FNV-1a: detects a token assembled from mixed or missing chunks.
+pub(crate) fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3))
+}
+
+/// "generation:count:checksum"
+pub(crate) fn parse_manifest(text: &str) -> Option<(u8, usize, u64)> {
+    let mut parts = text.split(':');
+    let generation = parts.next()?.parse().ok()?;
+    let count = parts.next()?.parse().ok()?;
+    let sum = parts.next()?.parse().ok()?;
+    (generation <= 1 && count > 0 && count < MAX_CHUNKS).then_some((generation, count, sum))
+}
+
 pub(crate) fn split_secret(secret: &str) -> Vec<&[u8]> {
     secret.as_bytes().chunks(CHUNK).collect()
 }
@@ -78,16 +102,34 @@ fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
     if parts.len() >= MAX_CHUNKS {
         return Err("The sign-in token is too large to store.".into());
     }
+    let current = manifest_entry(lab_id)?.get_password().ok().as_deref().and_then(parse_manifest).map(|(g, _, _)| g);
+    let next = match current { Some(0) => 1, _ => 0 };
     for (i, part) in parts.iter().enumerate() {
-        keyring_entry(lab_id, i)?.set_secret(part).map_err(|e| format!("System credential store: {e}"))?;
+        generation_entry(lab_id, next, i)?.set_secret(part).map_err(|e| format!("System credential store: {e}"))?;
+    }
+    // The switch: only now does the new token count.
+    manifest_entry(lab_id)?
+        .set_password(&format!("{next}:{}:{}", parts.len(), checksum(token.as_bytes())))
+        .map_err(|e| format!("System credential store: {e}"))?;
+    for i in 0..MAX_CHUNKS {
+        let _ = generation_entry(lab_id, 1 - next, i)?.delete_credential();
+        let _ = keyring_entry(lab_id, i)?.delete_credential();
     }
     for i in parts.len()..MAX_CHUNKS {
-        let _ = keyring_entry(lab_id, i)?.delete_credential();
+        let _ = generation_entry(lab_id, next, i)?.delete_credential();
     }
     Ok(())
 }
 
 fn load_refresh(lab_id: &str) -> Option<String> {
+    if let Some((generation, count, sum)) = manifest_entry(lab_id).ok()?.get_password().ok().as_deref().and_then(parse_manifest) {
+        let mut bytes = Vec::new();
+        for i in 0..count {
+            bytes.extend(generation_entry(lab_id, generation, i).ok()?.get_secret().ok()?);
+        }
+        return (checksum(&bytes) == sum).then(|| String::from_utf8(bytes).ok()).flatten().filter(|t| !t.is_empty());
+    }
+    // Stored before 0.3.18: one set of chunks.
     let mut bytes = Vec::new();
     for i in 0..MAX_CHUNKS {
         match keyring_entry(lab_id, i).ok()?.get_secret() {
@@ -99,8 +141,11 @@ fn load_refresh(lab_id: &str) -> Option<String> {
 }
 
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
+    let _ = manifest_entry(lab_id)?.delete_credential();
     for i in 0..MAX_CHUNKS {
         let _ = keyring_entry(lab_id, i)?.delete_credential();
+        let _ = generation_entry(lab_id, 0, i)?.delete_credential();
+        let _ = generation_entry(lab_id, 1, i)?.delete_credential();
     }
     Ok(())
 }
@@ -456,6 +501,16 @@ mod tests {
         assert_eq!(args.value("personas"), Some("lab-user1,lab-user2"));
         assert!(args.flag("no-vm"));
         assert!(!args.flag("yes"));
+    }
+
+    #[test]
+    fn a_token_from_mixed_chunks_is_refused() {
+        let token = "a".repeat(2500);
+        let sum = checksum(token.as_bytes());
+        assert_eq!(parse_manifest(&format!("1:2:{sum}")), Some((1, 2, sum)));
+        let mixed = format!("{}{}", "a".repeat(2000), "b".repeat(500));
+        assert_ne!(checksum(mixed.as_bytes()), sum, "an interrupted save is detected");
+        assert!(parse_manifest("2:2:1").is_none() && parse_manifest("0:0:1").is_none() && parse_manifest("junk").is_none());
     }
 
     #[test]

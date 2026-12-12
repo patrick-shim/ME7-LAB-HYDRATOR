@@ -39,6 +39,14 @@ const stateLabels: Record<StepState, string> = {
   pending: "Pending", running: "Running", done: "Done", waiting_for_user: "Your turn", failed: "Failed", skipped: "Skipped", undone: "Undone",
 };
 
+/** Copies a pass and clears the clipboard after a minute if it still holds it,
+ *  so it does not linger (Windows clipboard history may still keep a copy). */
+function copySecret(value: string) {
+  navigator.clipboard?.writeText(value).then(() => window.setTimeout(async () => {
+    try { if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText(""); } catch { /* clipboard not readable: leave it */ }
+  }, 60_000)).catch(() => undefined);
+}
+
 export default function App() {
   const [labs, setLabs] = useState<LabProfile[]>([]);
   const [labId, setLabId] = useState<string | null>(null);
@@ -516,7 +524,7 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
         <div className="panel-title"><Icon name="user" size={19} /><h2>Personas</h2></div>
         <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona for 8 hours without a password. It is shown once here and never stored.</p>
         {pass && <div className="tap-box" role="status"><div><span>Access pass for {pass.alias}</span><code>{pass.value}</code></div>
-          <button className="button small" onClick={() => navigator.clipboard?.writeText(pass.value)}>Copy</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
+          <button className="button small" onClick={() => copySecret(pass.value)}>Copy</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
         <table className="persona-table"><thead><tr><th>Persona</th><th>Sign-in name</th><th>Used for</th><th></th></tr></thead><tbody>
           {operator && <tr><td><strong>You (lab operator)</strong></td><td><code>{operator}</code></td><td>Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin sign-in and Sentinel Contributor on the lab</td><td><span className="field-hint">Your own sign-in</span></td></tr>}
           {status.personas.map(persona => <tr key={persona.alias}><td><strong>{persona.displayName}</strong></td><td><code>{persona.upn}</code></td><td>{persona.purpose}</td>

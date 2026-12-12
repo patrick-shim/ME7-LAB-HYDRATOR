@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -163,5 +163,12 @@ describe("operation outcome", () => {
   it("finishes cleanly or asks for the user from the steps", () => {
     expect(operationOutcome("Saving cost", [], { ok: true, value: { removed: [], residuals: [] } })).toMatchObject({ tone: "done", text: "Saving cost finished." });
     expect(operationOutcome("Hydrating", [{ stepId: "p", state: "waiting_for_user", message: "" }], null).tone).toBe("turn");
+  });
+});
+
+describe("plan reload during a run", () => {
+  it("keeps the updates that arrived while the plan was read", () => {
+    const live = { a: "old", b: "new" };
+    expect(keepNewer(live, { a: 100, b: 300 }, 200)).toEqual({ b: "new" });
   });
 });

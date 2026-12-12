@@ -458,7 +458,7 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
         let current = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id);
         let keep = current.as_ref().is_some_and(|r| r.state == StepState::WaitingForUser && !r.message.is_empty());
         if !keep {
-            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Check the portal step and verify again in a few minutes.")?;
+            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Finish the portal step, then choose Check now in a few minutes.")?;
         }
     }
     Ok(ok)

@@ -668,6 +668,8 @@ Section Uninstall
     SetShellVarContext current
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ; Labs and their journal live here (profiles.rs data_dir)
+    RmDir /r "$LOCALAPPDATA\E7LabHydrator"
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
