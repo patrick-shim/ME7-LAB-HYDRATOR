@@ -232,7 +232,7 @@ async fn mde_onboarding_creates_and_assigns_the_edr_policy() {
     api.expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
         .expect(Method::Post, "configurationPolicies", 201, json!({"id": "p1"}))
         .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
-        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}}]}));
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]}]}));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(MdeOnboardingPolicy)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "mde-onboarding").unwrap(), StepState::Done);
@@ -298,7 +298,7 @@ async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     api.expect(Method::Get, "mobileThreatDefenseConnectors", 200, json!({"partnerState": "enabled", "windowsEnabled": true}))
-        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "theirs", "name": "Company EDR", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}}]}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "theirs", "name": "Company EDR", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"}}]}]}))
         .expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}))
         .expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg"}]}));
@@ -502,4 +502,14 @@ async fn saving_cost_keeps_licenses_another_lab_uses() {
     let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Post, "assignLicense").is_empty());
     assert!(report.residuals.iter().any(|r| r.label == "Persona licenses"));
+}
+
+#[test]
+fn an_edr_policy_from_another_lab_does_not_onboard_this_one() {
+    let theirs = json!({"assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "old-lab-group"}}]});
+    let ours = json!({"assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]});
+    let unassigned = json!({"assignments": []});
+    assert!(!steps::edr_targets_lab(&theirs, "g1"));
+    assert!(steps::edr_targets_lab(&ours, "g1"));
+    assert!(!steps::edr_targets_lab(&unassigned, "g1"));
 }

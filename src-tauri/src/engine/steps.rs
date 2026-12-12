@@ -1535,15 +1535,20 @@ impl Step for MdeOnboardingPolicy {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let policies = ctx
             .api
-            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference"))
+            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference&$expand=assignments"))
             .await?;
+        // A policy only onboards the lab VM if it targets the lab group or all
+        // devices; an EDR policy left from another lab does not count.
+        let group_id = ctx.output("groupId")?.unwrap_or_default();
         let edr = policies.iter().find(|p| {
-            p.pointer("/templateReference/templateFamily")
+            let is_edr = p
+                .pointer("/templateReference/templateFamily")
                 .and_then(Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
+                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"));
+            is_edr && edr_targets_lab(p, &group_id)
         });
         Ok(match edr {
-            Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' exists.", s(policy, "name")) },
+            Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' is assigned to the lab VM.", s(policy, "name")) },
             None => Inspection::Needed {
                 changes: vec![format!(
                     "Create an Endpoint detection and response policy (Windows), onboarding from connector, assigned to {}",
@@ -1584,6 +1589,17 @@ impl Step for MdeOnboardingPolicy {
             ctx.lab.group_name()
         ))
     }
+}
+
+/// True when an EDR policy's assignments reach the lab group's devices.
+pub fn edr_targets_lab(policy: &Value, group_id: &str) -> bool {
+    policy.get("assignments").and_then(Value::as_array).is_some_and(|list| {
+        list.iter().any(|a| {
+            let kind = a.pointer("/target/@odata.type").and_then(Value::as_str).unwrap_or_default();
+            kind.ends_with("allDevicesAssignmentTarget")
+                || (kind.ends_with("groupAssignmentTarget") && !group_id.is_empty() && a.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id))
+        })
+    })
 }
 
 /// Intune EDR template, Windows: onboarding package "Auto from connector".
