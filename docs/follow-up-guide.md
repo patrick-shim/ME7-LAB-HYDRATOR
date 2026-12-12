@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For each one, this guide gives the exact clicks, what you should see when it's done, and how the app checks it. In the app these steps show as **Your turn**, with the clicks and a link to the right portal page.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. The last sections (Agent 365, Frontier, Purview DSPM) are manual: no step in the app checks them yet.
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
@@ -21,13 +21,15 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 **Do it for me** does this in the app's Defender window. If you prefer the portal:
 
-1. Defender portal > **System** > **Settings** > **Microsoft Sentinel** > **Connect a workspace**.
-2. Pick `law-e7lab-<id>`.
-3. Choose **Connect and set as primary** only if the tenant has no primary workspace yet.
+1. Open https://security.microsoft.com/sentinelsettings/siem-workspaces (Defender > **System** > **Settings** > **Microsoft Sentinel** > **SIEM workspaces**).
+2. Find `law-e7lab-<id>`, click **⋮** next to it, then **Connect**.
+3. Choose **Connect and set as primary** instead only if no workspace in the list says Primary.
 
 **Done when:** the workspace shows **Connected**. The Defender XDR connector appears on the workspace a few minutes later, and that is what **Check now** checks.
 
 ## Defender unified RBAC
+
+Open https://security.microsoft.com/mtp_roles.
 
 1. Defender portal > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**.
 2. Activate at least **Endpoints**.
@@ -35,6 +37,8 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 **Done when:** the workload shows **Active**.
 
 ## Microsoft Perception
+
+Open https://security.microsoft.com/ (Perception is on the home page).
 
 1. Defender portal > **Perception** > **Set up Perception**.
 2. Review the cost estimate, then **Enable pay as you go**. Bill it to the lab subscription and `rg-e7lab-<id>`.
@@ -47,12 +51,14 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine, so it is not installed on the lab's multi-session desktop; install it on a single-session Windows device (an Azure VM or a single-session desktop) from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
 
-1. **Global Secure Access** > **Get started** > **Activate**.
+1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.
 
-**Done when:** on the VM, the Global Secure Access client icon in the system tray shows **Connected**. The app checks the Intune script's run status for the VM.
+**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as skipped on the lab's multi-session desktop.
 
 ## Agent 365: activate and accept the terms (Global Administrator)
+
+Manual: the app does not check this yet. The Foundry agent step is done whether or not Agent 365 is activated.
 
 Agent 365 must be activated once per tenant. Until it is, published Foundry agents don't appear in the Agent 365 registry, and Defender's Security for AI isn't turned on.
 
@@ -62,6 +68,8 @@ Agent 365 must be activated once per tenant. Until it is, published Foundry agen
 **Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `e7lab-<id>-helpdesk` shows there after it is published.
 
 ## Frontier preview (Global Administrator)
+
+Manual: the app does not check this yet.
 
 The **Shadow AI** page, which lists unmanaged agents such as OpenClaw found on devices, is part of the Frontier preview.
 
@@ -73,6 +81,8 @@ The **Shadow AI** page, which lists unmanaged agents such as OpenClaw found on d
 Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Block OpenClaw". That policy also blocks other Node.js-based agents.
 
 ## Purview Data Security Posture Management
+
+Manual: the app does not check this yet. Start at https://purview.microsoft.com/dspm.
 
 DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
 

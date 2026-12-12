@@ -19,7 +19,7 @@ Already have a registration? Choose **I already have an app registration** and p
 
 ### Permissions
 
-Microsoft Graph (delegated): User.Read, Organization.Read.All, LicenseAssignment.Read.All, RoleManagement.Read.Directory, Directory.Read.All, DeviceManagementServiceConfig.Read.All, DeviceManagementManagedDevices.Read.All, Policy.Read.All, NetworkAccess.Read.All, DeviceManagementConfiguration.Read.All, User.ReadWrite.All, Group.ReadWrite.All, LicenseAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, RoleAssignmentSchedule.ReadWrite.Directory, Policy.ReadWrite.AuthenticationMethod, Policy.ReadWrite.MobilityManagement, UserAuthenticationMethod.ReadWrite.All, User.DeleteRestore.All, Device.ReadWrite.All, DeviceManagementManagedDevices.ReadWrite.All, DeviceManagementConfiguration.ReadWrite.All, DeviceManagementServiceConfig.ReadWrite.All, RoleManagement.Read.Defender, NetworkAccess.ReadWrite.All, DeviceManagementScripts.ReadWrite.All, ThreatHunting.Read.All, NetworkAccessPolicy.Read.All, Policy.ReadWrite.ConditionalAccess, AgentIdentityBlueprint.Create, AgentIdentityBlueprint.AddRemoveCreds.All, AgentIdentityBlueprint.UpdateAuthProperties.All, AgentIdentityBlueprintPrincipal.Create, AgentIdentity.Create.All, CopilotPackages.Read.All. Azure Service Management: user_impersonation. Azure Machine Learning Services (Microsoft Foundry agents): user_impersonation. Permissions a tenant does not offer yet are skipped and listed during setup.
+Microsoft Graph (delegated): User.Read, Organization.Read.All, LicenseAssignment.Read.All, RoleManagement.Read.Directory, Directory.Read.All, DeviceManagementServiceConfig.Read.All, DeviceManagementManagedDevices.Read.All, Policy.Read.All, NetworkAccess.Read.All, DeviceManagementConfiguration.Read.All, User.ReadWrite.All, Group.ReadWrite.All, LicenseAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory, RoleAssignmentSchedule.ReadWrite.Directory, Policy.ReadWrite.AuthenticationMethod, Policy.ReadWrite.MobilityManagement, UserAuthenticationMethod.ReadWrite.All, User.DeleteRestore.All, Device.ReadWrite.All, DeviceManagementManagedDevices.ReadWrite.All, DeviceManagementConfiguration.ReadWrite.All, DeviceManagementServiceConfig.ReadWrite.All, RoleManagement.Read.Defender, NetworkAccess.ReadWrite.All, DeviceManagementScripts.ReadWrite.All, ThreatHunting.Read.All. Azure Service Management: user_impersonation. Azure Machine Learning Services (Microsoft Foundry agents): user_impersonation. Permissions a tenant does not offer yet are skipped and listed during setup.
 
 Azure Service Management (delegated): user_impersonation.
 
@@ -38,7 +38,7 @@ The plan is read from the tenant without changing anything. **Hydrate lab** runs
 | Mode | Meaning |
 | --- | --- |
 | Automatic | The app makes the change and verifies it. |
-| Waits | The app makes the change and waits for Azure or Intune (the VM deploy can take 20 to 40 minutes). |
+| Waits | The app makes the change and waits for Azure or Intune (the VM deploy usually takes 10 to 15 minutes, sometimes up to 40). |
 | Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **Check now**, or **I've done it** for steps only you can confirm. |
 
 You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that the journal did not create blocks the step instead of being taken over.
@@ -58,18 +58,18 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Global Secure Access | Automatic | Nothing. Activates Global Secure Access in the tenant (one-way; Microsoft has no deactivation). |
 | Enable the traffic profiles | Automatic | Nothing. Turns on the Microsoft and Internet traffic forwarding profiles; dehydrate restores their previous state. |
-| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine, so the step is held on the lab's multi-session desktop. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
+| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine, so on the lab's multi-session desktop the step is marked skipped and the run carries on. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
 
 ### AI agents and Microsoft Foundry steps
 
 | Step | Mode | What you do |
 | --- | --- | --- |
 | Turn on Defender protection for AI agents | Automatic | Nothing. Intune policy `E7 Lab <id> AI agent protection` for the lab group: prompt and network protection in audit mode, prompt evidence on. |
-| Check that Defender sees the AI agents on the lab VM | Waits on Microsoft | Run an agent such as OpenClaw on the VM. Defender discovery can take hours. |
+| Check that Defender sees the AI agents on the lab VM | Your turn (last step) | Run an agent such as OpenClaw on the VM, then choose **Check now** later; discovery can take hours. The app first checks the VM has Defender platform 4.18.26090.9 or later with real-time protection on, and tells you to update it (KB4052623) if not. It counts only agents on the lab VM that are still installed. |
 | Create the Foundry resource and project | Automatic | Nothing. `aif-e7lab-<id>` and project `lab-<id>` in the lab resource group; a new resource can take 10 to 15 minutes. No standing charge. |
 | Deploy a small model | Automatic | Nothing. gpt-5.4-mini, Global Standard, billed per token only. |
-| Give the lab access | Automatic | Nothing. Foundry User on the project for the lab group and you. |
-| Create a sample agent | Automatic | Nothing. `e7lab-<id>-helpdesk`; Foundry gives it an Entra agent identity. Dehydrate deletes the agent and its identity. |
+| Give the lab access | Automatic | Nothing. Foundry User on the project for the lab group and you, and Reader on the Foundry resource for the lab group so lab users can find the project. Publishing agents needs Foundry Project Manager, which the lab does not grant. |
+| Create a sample agent | Automatic | Nothing. `e7lab-<id>-helpdesk`; Foundry gives it an Entra agent identity. If the Foundry User role is still taking effect, the step waits for it (up to 10 minutes). Dehydrate deletes the agent and then checks its identity is gone too. It appears in Agent 365 only after Agent 365 is activated (follow-up guide). |
 
 For anything that stays manual, see the [follow-up guide](follow-up-guide.md).
 
@@ -77,7 +77,7 @@ Everything is created in the tenant and Azure subscription you chose on **Connec
 
 ### Verified so far
 
-As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
+As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
 
 | Step | Status |
 | --- | --- |
@@ -90,7 +90,7 @@ As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Held: the lab desktop is multi-session, which the client does not support |
+| Global Secure Access client on the VM | Skipped by design: the lab desktop is multi-session, which the client does not support |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
@@ -103,7 +103,7 @@ Everything is designed for a brand-new Diamond tenant, and the first run in one 
 
 ## 7. Dehydrate
 
-Before you dehydrate, disconnect the lab workspace in Defender portal > Settings > Microsoft Sentinel > Workspaces and pause or remove Perception agents and pay-as-you-go. The app lists these as portal steps because Microsoft offers no API for them.
+Before you dehydrate, disconnect the lab workspace in Defender portal > Settings > Microsoft Sentinel > SIEM workspaces and pause or remove Perception agents and pay-as-you-go. The app lists these as portal steps: it connects the workspace for you, but does not disconnect it or change Perception billing. **Save cost** shows the disconnect reminder before it deletes the workspace.
 
 Type the lab ID to confirm. The app deletes what it created (users and groups are also purged from the recycle bin), removes PIM role assignments, and restores settings it changed. Anything you changed by hand since is left alone and listed with a portal link. Guided steps are listed with what to undo in the portal. When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab.
 

@@ -18,7 +18,7 @@ Clone the repository, then run the bootstrap script for your platform from the r
 
 ```powershell
 git clone <repository URL>
-cd me7-hydrated-labs
+cd ME7-LAB-HYDRATOR
 powershell -ExecutionPolicy Bypass -File scripts\bootstrap-dev.ps1
 ```
 
@@ -28,7 +28,7 @@ It installs with `winget`: Git, Node.js LTS, PowerShell 7, the WebView2 runtime,
 
 ```bash
 git clone <repository URL>
-cd me7-hydrated-labs
+cd ME7-LAB-HYDRATOR
 bash scripts/bootstrap-dev.sh
 ```
 

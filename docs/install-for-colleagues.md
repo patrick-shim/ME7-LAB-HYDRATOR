@@ -2,13 +2,13 @@
 
 You don't need any developer tools. You need:
 
-- A Windows 10 or 11 PC (Intel/AMD, or ARM; ARM runs it through Windows' built-in emulation).
+- A Windows 10 or 11 PC (Intel/AMD or ARM; each has its own installer), or a Mac with Apple silicon.
 - Your lab ("diamond") tenant, where you are Global Administrator.
 - An Azure subscription in that same tenant, where you are Owner.
 
 ## Install
 
-1. Run **E7 Lab Hydrator_0.3.0_x64-setup.exe**.
+1. Download the installer for your PC from the latest release (https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest): **E7-Lab-Hydrator-<version>-windows-x64-setup.exe**, **…-windows-arm64-setup.exe**, or the **.dmg** for a Mac. Run it.
 2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet.
 3. Click through the installer. It installs for your user only, with no admin prompt. If your PC lacks the Microsoft Edge WebView2 runtime (rare on Windows 11), the installer fetches it.
 4. Start **E7 Lab Hydrator** from the Start menu.
@@ -19,8 +19,8 @@ You don't need any developer tools. You need:
 2. **Connect → Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. The first time, it also downloads a small Microsoft Graph module. This happens once per tenant.
 3. **Sign in with Microsoft**, then pick your Azure subscription.
 4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget.
-5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Guided** pause and tell you exactly what to click in the Microsoft portal. Come back and press the button on the step when done.
-6. **Lab overview**: connect to the VM with the Windows App as **your own admin account** (Hydrate gives it VM admin sign-in, desktop access, Security Administrator and Sentinel Contributor), or get a one-time access pass to sign in as a lab persona. Start or stop the VM there too.
+5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. Come back and choose **Check now** (or **I've done it** where only you can confirm).
+6. **Lab overview**: connect to the VM with the Windows App as **your own admin account** (Hydrate gives it VM admin sign-in, desktop access, Security Administrator and Sentinel Contributor), or get a Temporary Access Pass (valid 8 hours) to sign in as a lab persona. Start or stop the VM there too.
 
 When you're finished with the lab, use **Dehydrate**. It removes everything the app created and tells you about the few portal settings you undo yourself.
 

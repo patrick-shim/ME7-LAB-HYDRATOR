@@ -8,7 +8,7 @@ E7 brings together identity, endpoint, security operations and AI governance. To
 | --- | --- |
 | **Who it's for** | Anyone with a lab ("diamond") tenant and Global Administrator who wants a ready-made E7 environment to learn, demo or test in. |
 | **What you get** | 8 role-based personas, a shared Entra-joined and Intune-managed Windows 11 desktop onboarded to Defender that you and the lab users sign in to, a Sentinel workspace connected to the Defender portal, and the admin roles and switches the E7 scenarios need. |
-| **What it costs** | About **US$82 a month** in Azure while the lab is up. **Save cost** removes the billable parts in one click; licenses are never bought by the app. |
+| **What it costs** | About **US$83 a month** in Azure while the lab is up. **Save cost** removes the billable parts in one click; licenses are never bought by the app. |
 | **Where it runs** | Your PC. The app talks only to Microsoft's own sign-in and APIs. Nothing is sent anywhere else. |
 
 ## Download
@@ -62,6 +62,8 @@ Everything the lab creates carries the lab id (for example `bdc805`) in its name
 | **Microsoft Sentinel** | Turned on for the lab workspace (31-day free trial on a new workspace) | ~US$10 |
 | **Azure Virtual Desktop** | Shared (pooled) host pool, AVD workspace and a Windows 11 Enterprise multi-session VM `e7lab-<id>` (4 vCPU, 16 GB). Entra-joined, no public IP, shuts down daily at 19:00. You and the lab users sign in with the Windows App, up to four at once | ~US$60 |
 | **Azure roles** | VM login, AVD user and Sentinel roles for the personas and for you, on the resource group only | free |
+| **Microsoft Foundry** `aif-e7lab-<id>` | Foundry resource and project `lab-<id>`, with a sample agent | free (no standing charge) |
+| **Model deployment** gpt-5.4-mini | Global Standard, billed per token used | ~US$1 |
 | **Budget alert** | E-mails you when the monthly spend reaches your budget (default US$300) | free |
 
 Everything above is created in **the tenant and Azure subscription you pick on Connect**, for example your Diamond tenant and its subscription. Nothing is borrowed from another tenant or subscription: a brand-new tenant gets its own Log Analytics workspace and Sentinel, connected to the Defender portal as the primary workspace. Where a tenant already has its own Sentinel primary workspace or Perception billing, the app reuses it and connects the lab workspace next to it.
@@ -70,9 +72,9 @@ Everything above is created in **the tenant and Azure subscription you pick on C
 
 | Where | What the lab configures |
 | --- | --- |
-| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy ("Auto from connector", created by the app) targets the lab group; a platform script installs the Global Secure Access client |
+| **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy ("Auto from connector", created by the app) targets the lab group; the AI agent protection policy targets the lab group |
 | **Defender for Endpoint** | The VM onboards through that policy and reports in |
-| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on. The client install is held while the lab desktop is multi-session, which the client does not support |
+| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on. The client is not installed on the lab desktop: it is multi-session, which the client does not support. The step shows as skipped; install the client on a single-session Windows device ([follow-up guide](docs/follow-up-guide.md)) |
 | **Microsoft Foundry** | A Foundry resource and project in the lab resource group, a small pay-per-token model (gpt-5.4-mini), Foundry User for the lab group and you, and a sample agent with its own Entra agent identity. Agents appear in Agent 365 once a Global Administrator activates Agent 365 |
 | **Defender for AI agents** | An Intune policy turns on Defender's runtime protection for AI agents on the lab devices (prompt and network inspection in audit mode, prompt evidence), and the app checks that Defender discovers local agents such as OpenClaw |
 | **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (primary in a new tenant; secondary if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go billed to the lab subscription |
@@ -95,7 +97,7 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 | --- | --- | --- |
 | ⏱ | **Waits on Microsoft.** The app checks every 30–60 s and tells you what Azure is doing | VM build (10–15 min), Intune enrollment (5–20 min) |
 | ◐ | **"Do it for me."** Microsoft offers this switch only in the portal; the app opens the Defender portal in its own window, makes the change and checks it. You sign in there once | Defender ↔ Intune connection, Sentinel to Defender portal |
-| ✋ | **Your turn, guided.** The app shows click-by-click steps, opens the right page and confirms the result by itself | Unified RBAC, Microsoft Perception (it shows the cost first and asks before turning on pay-as-you-go) |
+| ✋ | **Your turn, guided.** The app shows click-by-click steps and opens the right page. It checks the result itself where an API shows it; for unified RBAC and Perception you choose **I've done it** | Unified RBAC, Microsoft Perception (review its cost in the Defender wizard before you turn on pay-as-you-go; the app does not price it), AI agents on the VM (run an agent such as OpenClaw; last step, discovery can take hours) |
 
 ### What you see while it runs
 
@@ -135,7 +137,7 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 
 ## Verified so far
 
-As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
+As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
 
 | Step | Status |
 | --- | --- |
@@ -148,7 +150,7 @@ As of 0.3.16 (December 2026) the app has run end to end in **one** tenant, which
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC, Microsoft Perception | Checked live; both were already on, so the guided setup has not been walked through in a new tenant |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Held: the lab desktop is multi-session, which the client does not support |
+| Global Secure Access client on the VM | Skipped by design: the lab desktop is multi-session, which the client does not support |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
@@ -180,7 +182,7 @@ The engine also runs without the window: `e7-lab-hydrator cli plan|hydrate|statu
 
 On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page / with `cli sign-in --browser-profile <name>`).
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md). Next recipes: Purview Data Security Posture Management and Agent 365 activation checks. [authentication](docs/authentication.md) describes the first version and is kept for history.
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md). Next recipes: Purview Data Security Posture Management and Agent 365 activation checks.
 
 ## Author
 
