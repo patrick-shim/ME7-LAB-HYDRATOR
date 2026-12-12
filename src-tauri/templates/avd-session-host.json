@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "E7 Lab Hydrator: personal Azure Virtual Desktop host pool with one Entra-joined, Intune-enrolled Windows 11 Enterprise session host. No public IP."
+    "description": "E7 Lab Hydrator: pooled (multi-session, up to 4 users) Azure Virtual Desktop host pool with one Entra-joined, Intune-enrolled Windows 11 Enterprise session host. No public IP."
   },
   "parameters": {
     "location": { "type": "string" },

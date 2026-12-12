@@ -99,6 +99,25 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Select members"), value: Some("{you}"), ..item("Add your admin account, then Review + assign") },
             item("Come back here. The app checks it by itself."),
         ],
+        "gsa-tenant" => vec![
+            GuideItem {
+                url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView"),
+                expect: Some("The Global Secure Access Get started page opens."),
+                ..item("Open Entra admin center > Global Secure Access > Get started")
+            },
+            GuideItem { control: Some("Activate"), expect: Some("The page says Global Secure Access is activated."), ..item("Click (needs Global Secure Access Administrator or Security Administrator)") },
+            item("Come back here. The app checks it by itself."),
+        ],
+        "local-agents" => vec![
+            GuideItem {
+                url: Some("https://security.microsoft.com/v2/advanced-hunting"),
+                expect: Some("Advanced hunting opens."),
+                ..item("Optional: open Defender advanced hunting to watch for it yourself")
+            },
+            item("Connect to the lab VM with the Windows App (Lab overview > Open Windows App)"),
+            GuideItem { control: Some("OpenClaw"), expect: Some("The agent is running in the tray."), ..item("Start an AI agent on the VM and leave it running") },
+            item("Come back later. Defender can take a few hours to discover it; choose Check now."),
+        ],
         _ => vec![],
     }
 }

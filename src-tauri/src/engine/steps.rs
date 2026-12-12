@@ -73,12 +73,13 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::gsa::GsaProfiles),
         Box::new(super::gsa::GsaClient),
         Box::new(super::ai_agents::DefenderAiProtection),
-        Box::new(super::ai_agents::LocalAgents),
         Box::new(super::foundry::FoundryAccount),
         Box::new(super::foundry::FoundryProject),
         Box::new(super::foundry::FoundryModel),
         Box::new(super::foundry::FoundryAccess),
         Box::new(super::foundry::FoundryAgent),
+        // Last: it waits for you to run an agent on the VM.
+        Box::new(super::ai_agents::LocalAgents),
     ]
 }
 
@@ -181,12 +182,19 @@ impl Step for Personas {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut missing = Vec::new();
+        let members: Option<Vec<String>> = match ctx.output("groupId")? {
+            Some(group) => Some(ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group}/members?$select=id")).await?.iter().map(|m| s(m, "id")).collect()),
+            None => None,
+        };
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
             match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await? {
                 Some(user) => {
                     if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&s(&user, "id")) {
                         return Ok(Inspection::Blocked { reason: format!("{upn} already exists but was not created by this lab. Remove it or deselect that persona.") });
+                    }
+                    if members.as_ref().is_some_and(|m| !m.contains(&s(&user, "id"))) {
+                        missing.push(format!("Add {upn} to {}", ctx.lab.group_name()));
                     }
                 }
                 None => missing.push(format!("Create {upn} ({})", persona.purpose)),
@@ -206,7 +214,9 @@ impl Step for Personas {
         let mut created = 0;
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
-            if ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await?.is_some() {
+            if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await? {
+                // Created by an earlier run whose group add failed: add it now.
+                add_member(ctx, &group_id, &s(&user, "id")).await?;
                 continue;
             }
             let user = ctx
@@ -227,11 +237,7 @@ impl Step for Personas {
                 purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{id}")),
             })?;
             ctx.set_output(&format!("user:{}", persona.alias), &id)?;
-            ctx.api
-                .call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(json!({
-                    "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{id}")
-                })))
-                .await?;
+            add_member(ctx, &group_id, &id).await?;
             created += 1;
         }
         Ok(format!("Created {created} persona(s) in {}.", ctx.lab.group_name()))
@@ -349,8 +355,8 @@ impl Step for TapPolicy {
         // A disabled policy carries Microsoft's default all_users target. Turning
         // it on as is would allow passes for everyone: target the lab group only.
         let disabled = s(&policy, "state") != "enabled";
-        if disabled && targets.iter().all(|t| s(t, "id") == "all_users") {
-            targets.clear();
+        if disabled {
+            targets.retain(|t| s(t, "id") != "all_users");
         }
         if !targets.iter().any(|t| s(t, "id") == group_id) {
             targets.push(json!({ "targetType": "group", "id": group_id, "isRegistrationRequired": false }));
@@ -375,6 +381,19 @@ impl Step for TapPolicy {
             compare_keys: vec!["state".into()],
         })?;
         Ok("Temporary Access Pass enabled for the lab group.".into())
+    }
+}
+
+/// Adds a user to the lab group; already a member is fine.
+async fn add_member(ctx: &StepCtx<'_>, group_id: &str, user_id: &str) -> Result<(), String> {
+    match ctx
+        .api
+        .call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(json!({ "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{user_id}") })))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(ApiError::Failed(m)) if m.contains("already exist") => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -443,7 +462,7 @@ impl Step for DirectoryRoles {
                 if has_active_role(ctx.api, &principal, &role_id).await? {
                     continue;
                 }
-                let body = json!({
+                let body = |duration: &str| json!({
                     "action": "adminAssign",
                     "principalId": principal,
                     "roleDefinitionId": role_id,
@@ -451,18 +470,24 @@ impl Step for DirectoryRoles {
                     "justification": format!("E7 lab {} persona", ctx.lab.lab_id),
                     "scheduleInfo": {
                         "startDateTime": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        "expiration": { "type": "afterDuration", "duration": "P30D" }
+                        "expiration": { "type": "afterDuration", "duration": duration }
                     }
                 });
-                // New users can take a moment to replicate to PIM.
+                // New users can take a moment to replicate to PIM; a PIM
+                // policy may cap active assignments below 30 days.
                 let url = format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests");
+                let durations = ["P30D", "P15D", "P7D", "P1D"];
+                let mut duration = 0;
                 let mut attempt = 0;
                 loop {
                     attempt += 1;
-                    match ctx.api.call(Method::Post, &url, Some(body.clone())).await {
+                    match ctx.api.call(Method::Post, &url, Some(body(durations[duration]))).await {
                         Ok(_) => break,
                         Err(ApiError::Failed(m)) if attempt < 6 && (m.contains("does not exist") || m.contains("NotFound") || m.contains("404")) => {
                             tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
+                        }
+                        Err(ApiError::Failed(m)) if duration + 1 < durations.len() && (m.contains("PolicyValidationFailed") || m.contains("ExpirationRule")) => {
+                            duration += 1;
                         }
                         Err(e) => return Err(format!("{role} for {}: {e}", upn(ctx, persona))),
                     }
@@ -505,14 +530,19 @@ impl OperatorRoles {
         Ok(s(&me, "id"))
     }
 
-    async fn owns_subscription(ctx: &StepCtx<'_>, me: &str) -> Result<bool, String> {
+    pub(super) async fn owns_subscription(ctx: &StepCtx<'_>, me: &str) -> Result<bool, String> {
         let url = format!(
             "{ARM}/subscriptions/{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=assignedTo('{me}')",
             ctx.lab.subscription_id
         );
         let assignments = ctx.api.list(&url).await?;
+        // Owner on the subscription itself or above it; Owner on one
+        // resource group does not count.
+        let subscription = format!("/subscriptions/{}", ctx.lab.subscription_id).to_ascii_lowercase();
         Ok(assignments.iter().any(|a| {
-            a.pointer("/properties/roleDefinitionId").and_then(Value::as_str).is_some_and(|d| d.to_ascii_lowercase().ends_with(azure_role::OWNER))
+            let scope = a.pointer("/properties/scope").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
+            let covers = scope == subscription || scope == "/" || scope.starts_with("/providers/microsoft.management/managementgroups/");
+            covers && a.pointer("/properties/roleDefinitionId").and_then(Value::as_str).is_some_and(|d| d.to_ascii_lowercase().ends_with(azure_role::OWNER))
         }))
     }
 }
@@ -691,7 +721,8 @@ impl Step for MdmScope {
                 url: base.clone(),
                 restore_method: "PATCH".into(),
                 prior: json!({ "appliesTo": applies_to }),
-                applied: json!({ "appliesTo": "selected" }),
+                // labGroupId tells dehydrate which included group is the lab's.
+                applied: json!({ "appliesTo": "selected", "labGroupId": group_id }),
                 compare_keys: vec!["appliesTo".into()],
             })?;
         }

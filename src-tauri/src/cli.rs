@@ -1,6 +1,6 @@
 //! Headless mode for end-to-end testing: `e7-lab-hydrator cli <command> ...`.
 //!
-//! `sign-in --remember` keeps the refresh token in Windows Credential Manager
+//! `sign-in --remember` keeps the refresh token in the system keychain (Windows Credential Manager, macOS Keychain)
 //! (target "E7LabHydrator", user "refresh:<lab>") so later commands run without
 //! a browser. `forget-sign-in` deletes it. Tokens are never printed.
 
@@ -98,7 +98,7 @@ fn load_refresh(lab_id: &str) -> Option<String> {
     String::from_utf8(bytes).ok().filter(|t| !t.is_empty())
 }
 
-fn forget_refresh(lab_id: &str) -> Result<(), String> {
+pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
     for i in 0..MAX_CHUNKS {
         let _ = keyring_entry(lab_id, i)?.delete_credential();
     }
@@ -229,6 +229,10 @@ async fn run(args: Args) -> Result<(), String> {
                 .find(|s| s.id.eq_ignore_ascii_case(wanted) && s.state.eq_ignore_ascii_case("Enabled"))
                 .ok_or("That subscription is not an enabled subscription in the signed-in tenant.")?;
             let mut profile = state.profiles.get(&id)?;
+            // Same guard as the window: a lab's resources live in one subscription.
+            if !state.journal.open_entries(&id)?.is_empty() && !profile.subscription_id.is_empty() && !profile.subscription_id.eq_ignore_ascii_case(&sub.id) {
+                return Err("This lab already has resources in another subscription. Dehydrate it before switching.".into());
+            }
             profile.subscription_id = sub.id;
             profile.subscription_name = sub.display_name;
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
@@ -268,6 +272,16 @@ async fn run(args: Args) -> Result<(), String> {
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            // Same rule as the window: show what starts billing and ask first.
+            let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
+            let costed = engine::remaining_cost(&plan, &only);
+            if !costed.is_empty() && !args.flag("yes") {
+                let total: u32 = costed.iter().map(|(_, usd)| usd).sum();
+                for (title, usd) in &costed {
+                    println!("COST {title}: about US${usd} a month");
+                }
+                return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
+            }
             let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
                 println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
             })

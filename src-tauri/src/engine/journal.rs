@@ -226,6 +226,11 @@ impl Journal {
         Ok(())
     }
 
+    pub fn delete_output(&self, lab_id: &str, key: &str) -> Result<(), String> {
+        self.conn.lock().unwrap().execute("DELETE FROM outputs WHERE lab_id = ?1 AND key = ?2", params![lab_id, key]).map_err(db)?;
+        Ok(())
+    }
+
     pub fn output(&self, lab_id: &str, key: &str) -> Result<Option<String>, String> {
         self.conn
             .lock()

@@ -4,7 +4,7 @@ import { isPermissionGranted, requestPermission, sendNotification } from "@tauri
 import { useEvent } from "./events";
 import { HydratePage } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
-import { labLabel, optionProblems, reachablePages, type Page } from "./lab-view";
+import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import type { EdgeProfile,
   DesktopAccess, BillablePreview,
@@ -63,7 +63,33 @@ export default function App() {
   // What each step ended as during the current operation, so its outcome can be told on any page.
   const outcomes = useRef<Record<string, StepUpdate>>({});
   const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
-  const [ended, setEnded] = useState<{ tone: "turn" | "error" | "done"; text: string; labId: string } | null>(null);
+  const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"] } | null>(null);
+  // The command behind the current operation, when this window started it, and what it returned.
+  const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
+  // The operation that just ended, until its outcome is known.
+  const pendingEnd = useRef<Operation | null>(null);
+  const [settled, setSettled] = useState(0);
+  // The last Dehydrate or Save cost report, kept here so it survives page changes.
+  const [cleanupReport, setCleanupReport] = useState<{ labId: string; report: DehydrateReport } | null>(null);
+
+  const runOperation = useCallback(async (labId: string, kind: Operation["kind"], call: () => Promise<unknown>): Promise<CommandResult> => {
+    const tracked = { labId, kind, started: false, result: null as CommandResult | null };
+    command.current = tracked;
+    if (kind === "dehydrate" || kind === "remove-billable") setCleanupReport(null);
+    let result: CommandResult;
+    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: errorText(value) }; }
+    if (result.ok && (kind === "dehydrate" || kind === "remove-billable")) setCleanupReport({ labId, report: result.value as DehydrateReport });
+    if (command.current === tracked) {
+      tracked.result = result;
+      if (tracked.started) setSettled(count => count + 1);
+      else {
+        // The operation never started (refused up front): say why right away.
+        command.current = null;
+        if (!result.ok) fail(result.error);
+      }
+    } else if (!result.ok) fail(result.error);
+    return result;
+  }, [fail]);
   useEvent<StepUpdate>("lab-progress", useCallback(update => {
     const title = titles[update.stepId] ?? update.stepId;
     outcomes.current[update.stepId] = update;
@@ -75,27 +101,44 @@ export default function App() {
   useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
   const lastOperation = useRef<Operation | null>(null);
   useEffect(() => {
-    if (operation && !lastOperation.current) { addLog("info", `${operation.label} started.`); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setEnded(null); }
+    if (operation && !lastOperation.current) {
+      addLog("info", `${operation.label} started.`); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setEnded(null);
+      const tracked = command.current;
+      if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
+    }
     if (!operation && lastOperation.current) {
-      const was = lastOperation.current;
-      addLog("info", `${was.label} ended.`);
-      const list = Object.values(outcomes.current);
-      const failed = list.find(item => item.state === "failed");
-      const waiting = list.find(item => item.state === "waiting_for_user");
-      const name = (item: StepUpdate) => titles[item.stepId] ?? item.stepId;
-      const next = failed ? { tone: "error" as const, text: `${was.label} stopped at ${name(failed)}: ${failed.message}` }
-        : waiting ? { tone: "turn" as const, text: `${was.label} needs you: ${name(waiting)}` }
-        : { tone: "done" as const, text: `${was.label} finished.` };
-      setEnded({ ...next, labId: was.labId });
+      addLog("info", `${lastOperation.current.label} ended.`);
+      pendingEnd.current = lastOperation.current;
       setCurrentStep(null);
+      setSettled(count => count + 1);
+    }
+    lastOperation.current = operation;
+  }, [operation, addLog]);
+
+  // Tell how the operation ended once both the end event and (for a command started here) its result are in.
+  useEffect(() => {
+    const was = pendingEnd.current;
+    if (!was || operation) return;
+    const tracked = command.current;
+    const mine = tracked && tracked.started && tracked.labId === was.labId && tracked.kind === was.kind ? tracked : null;
+    const finish = () => {
+      if (pendingEnd.current !== was) return;
+      pendingEnd.current = null;
+      if (command.current === mine) command.current = null;
+      const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id);
+      setEnded({ ...next, labId: was.labId, kind: was.kind });
       if (desktop) (async () => {
         let granted = await isPermissionGranted();
         if (!granted) granted = (await requestPermission()) === "granted";
-        if (granted) sendNotification({ title: `E7 Lab Hydrator · ${next.tone === "error" ? "Stopped" : next.tone === "turn" ? "Your turn" : "Finished"}`, body: next.text });
+        const body = next.items.length ? `${next.text} ${next.items.join("; ")}` : next.text;
+        if (granted) sendNotification({ title: `E7 Lab Hydrator · ${notificationTitle(next.tone)}`, body });
       })().catch(() => {});
-    }
-    lastOperation.current = operation;
-  }, [operation, addLog, titles]);
+    };
+    if (!mine || mine.result) { finish(); return; }
+    // Wait for the command's result, but never leave the end untold.
+    const timer = window.setTimeout(finish, 10000);
+    return () => window.clearTimeout(timer);
+  }, [settled, operation, titles]);
 
   const refreshLabs = useCallback(async () => {
     const list = await invoke<LabProfile[]>("list_labs");
@@ -149,9 +192,14 @@ export default function App() {
       <main>
         {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>Desktop runtime required.</strong> This browser preview cannot reach a tenant. Start the app with <code>npm run desktop</code>.</div></div>}
         {operation && page !== "hydrate" && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
-        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "turn" ? "" : "success"}`} role="status">
+        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : ""}`} role="status">
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : "info"} size={17} />
-          <div>{ended.text}{page !== "hydrate" && ended.tone !== "done" && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go("hydrate"); }}>Open Hydrate</button></>}</div>
+          <div>{ended.text}
+            {ended.items.length > 0 && <ul>{ended.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
+            {ended.tone !== "done" && (() => {
+              const target: Page = ended.kind === "dehydrate" || ended.kind === "remove-billable" ? "dehydrate" : "hydrate";
+              return page !== target && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go(target); }}>{target === "dehydrate" ? "Open Dehydrate" : "Open Hydrate"}</button></>;
+            })()}</div>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button>
         </div>}
         {error && <div className="notice error" role="alert"><Icon name="info" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
@@ -166,9 +214,9 @@ export default function App() {
           <div className="form-actions end"><button className="button primary" disabled={!lab.subscriptionId} onClick={() => go("options")}>Continue to lab options<Icon name="arrow" size={15} /></button></div>
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
-        {page === "hydrate" && lab && (signedIn ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} onDone={() => go("overview")} onError={fail} /> : <><Heading eyebrow="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn /></>)}
+        {page === "hydrate" && lab && (signedIn ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} onDone={() => go("overview")} onError={fail} runOperation={runOperation} /> : <><Heading eyebrow="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} onError={fail} />}
-        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} />}
+        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} />}
 
         <footer className="scope-footer"><Icon name="shield" size={13} /><span>Each step shows what it changes before it runs. Guided steps open the Microsoft portal for the parts Microsoft does not expose to automation.</span></footer>
       </main>
@@ -512,7 +560,11 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
 
 // ------------------------------------------------------------------ dehydrate
 
-function DehydratePage({ lab, signedIn, operation, onRemoved, onError }: { lab: LabProfile; signedIn: boolean; operation: Operation | null; onRemoved: () => void; onError: (value: unknown) => void }) {
+function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemoved, onError }: {
+  lab: LabProfile; signedIn: boolean; operation: Operation | null; report: DehydrateReport | null;
+  runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  onRemoved: () => void; onError: (value: unknown) => void;
+}) {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState<"dehydrate" | "remove" | "billable" | null>(null);
@@ -520,7 +572,6 @@ function DehydratePage({ lab, signedIn, operation, onRemoved, onError }: { lab: 
   const [removeLicenses, setRemoveLicenses] = useState(true);
   const [confirmBillable, setConfirmBillable] = useState(false);
   const [log, setLog] = useState<string[]>([]);
-  const [report, setReport] = useState<DehydrateReport | null>(null);
 
   useEvent<string>("dehydrate-progress", useCallback(message => setLog(previous => [...previous, message]), []));
   useEvent<string>("setup-progress", useCallback(message => setLog(previous => [...previous, message]), []));
@@ -532,15 +583,15 @@ function DehydratePage({ lab, signedIn, operation, onRemoved, onError }: { lab: 
   useEffect(() => { load(); }, [load]);
 
   async function dehydrate() {
-    setBusy("dehydrate"); setLog([]); setReport(null);
-    try { setReport(await invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId })); } catch (value) { onError(value); }
+    setBusy("dehydrate"); setLog([]);
+    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId }));
     setBusy(null); setConfirm("");
     await load();
   }
 
   async function removeBillable() {
-    setBusy("billable"); setLog([]); setReport(null);
-    try { setReport(await invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses })); } catch (value) { onError(value); }
+    setBusy("billable"); setLog([]);
+    await runOperation(lab.labId, "remove-billable", () => invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses }));
     setBusy(null); setConfirmBillable(false);
     await load();
   }

@@ -57,14 +57,6 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     "NetworkAccess.ReadWrite.All",
     "DeviceManagementScripts.ReadWrite.All",
     "ThreatHunting.Read.All",
-    "NetworkAccessPolicy.Read.All",
-    "Policy.ReadWrite.ConditionalAccess",
-    "AgentIdentityBlueprint.Create",
-    "AgentIdentityBlueprint.AddRemoveCreds.All",
-    "AgentIdentityBlueprint.UpdateAuthProperties.All",
-    "AgentIdentityBlueprintPrincipal.Create",
-    "AgentIdentity.Create.All",
-    "CopilotPackages.Read.All",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
@@ -358,7 +350,7 @@ fn token_http_client() -> Result<reqwest::Client, String> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(REQUEST_TIMEOUT)
-        .user_agent("E7LabHydrator/0.1")
+        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "Could not initialize the secure authentication client.".to_string())
 }

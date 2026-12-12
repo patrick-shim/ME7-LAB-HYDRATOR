@@ -1,4 +1,4 @@
-import type { LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
+import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "dehydrate";
 
@@ -119,11 +119,29 @@ export interface RunStatus {
   remaining: [number, number];
 }
 
+/** A block that only waits for an earlier step; the run itself clears it. */
+export function isDependencyBlock(step: PlannedStep): boolean {
+  return step.inspection.status === "blocked" && step.inspection.reason.startsWith("Waits for");
+}
+
+export const INTERRUPTED_MESSAGE = "Interrupted. Try again.";
+
+/**
+ * With no operation running, a step the journal still calls running was cut off (the app
+ * closed mid-run). Show it as failed so the user can try again instead of a spinner forever.
+ */
+export function settleInterrupted(plan: PlannedStep[], live: Record<string, StepState>): { plan: PlannedStep[]; live: Record<string, StepState> } {
+  const settledLive: Record<string, StepState> = Object.fromEntries(Object.entries(live).map(([id, state]) => [id, state === "running" ? "failed" : state]));
+  const settledPlan = plan.map(step => (live[step.info.id] ?? step.state) === "running" ? { ...step, state: "failed" as const, message: INTERRUPTED_MESSAGE } : step);
+  return { plan: settledPlan, live: settledLive };
+}
+
 export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepState>, operation: Operation | null, planError: string | null = null): RunStatus {
   const empty = { step: null, done: 0, total: 0, remaining: [0, 0] as [number, number] };
   // Dehydrate and Save cost are not about a hydrate step.
   if (operation && (operation.kind === "dehydrate" || operation.kind === "remove-billable")) return { ...empty, kind: "cleanup" };
   if (!plan) return { ...empty, kind: operation ? "running" : planError ? "error" : "reading" };
+  if (!operation) ({ plan, live } = settleInterrupted(plan, live));
   const statuses = plan.map(step => ({ step, status: stepStatus(step, live) }));
   const done = statuses.filter(item => item.status === "done").length;
   const left = statuses.filter(item => item.status !== "done");
@@ -145,18 +163,42 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   if (find("failed")) return { ...base, kind: "failed", step: find("failed") };
   if (find("waiting")) return { ...base, kind: "turn", step: find("waiting") };
   if (left.length === 0) return { ...base, kind: "done", step: null };
+  // A step blocked for its own reason (a role, a license, a read error) needs the user first;
+  // one that only waits for an earlier step is cleared by the run itself.
+  const ownBlock = statuses.find(item => item.status === "blocked" && !isDependencyBlock(item.step));
+  if (ownBlock) return { ...base, kind: "blocked", step: ownBlock.step };
   const todo = statuses.find(item => item.status === "todo");
   // Only blocked steps left: say what blocks them instead of offering to continue.
-  if (!todo) {
-    return { ...base, kind: "blocked", step: find("blocked") };
-  }
+  if (!todo) return { ...base, kind: "blocked", step: find("blocked") };
   return { ...base, kind: "ready", step: todo.step };
+}
+
+/** The deck headline. Never ends in an empty step title. */
+export function runHeadline(run: RunStatus, operationLabel: string | null = null, liveMessage = ""): string {
+  const title = run.step?.info.title ?? "";
+  const about = (prefix: string) => title ? `${prefix}: ${title}` : prefix;
+  switch (run.kind) {
+    case "reading": return "Reading your tenant";
+    case "error": return "Could not read the tenant";
+    case "ready": return run.done === 0 ? "Ready to build your lab" : "Ready to continue";
+    case "blocked": return about("Blocked");
+    // After sign-in the step reports what it is doing; until then the user has to sign in.
+    case "portal": return liveMessage ? about("Working in Defender") : "Sign in to the Defender window the app opened";
+    case "cleanup": return operationLabel || "Cleaning up";
+    case "running": return title || operationLabel || "Working";
+    case "microsoft": return about("Waiting on Microsoft");
+    case "turn": return about("Your turn");
+    case "failed": return title ? `Stopped at: ${title}` : "Stopped";
+    case "done": return "Your lab is ready";
+  }
 }
 
 /** Recurring monthly cost of the steps a hydrate run would still build. */
 export function remainingCost(plan: PlannedStep[], live: Record<string, StepState> = {}): { steps: { title: string; usd: number }[]; total: number } {
   const steps = plan
-    .filter(step => !["done", "blocked"].includes(stepStatus(step, live)) && step.info.estMonthlyUsd > 0)
+    // A step blocked for its own reason (say, a read error) may still be built; one that
+    // waits for another step is not started until that one is.
+    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step))
     .map(step => ({ title: step.info.title, usd: step.info.estMonthlyUsd }));
   return { steps, total: steps.reduce((sum, step) => sum + step.usd, 0) };
 }
@@ -170,4 +212,40 @@ export function minutesText([low, high]: [number, number]): string {
 export function clock(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** What a command returned: its value, or the error it was rejected with. */
+export type CommandResult = { ok: true; value: unknown } | { ok: false; error: string };
+export type EndTone = "done" | "turn" | "warning" | "error";
+export interface EndNotice { tone: EndTone; text: string; items: string[] }
+
+function isReport(value: unknown): value is DehydrateReport {
+  return !!value && typeof value === "object" && Array.isArray((value as DehydrateReport).residuals);
+}
+
+/** How an operation ended: from a failed step, then from the command's own result, then from the steps. */
+export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id): EndNotice {
+  const failed = steps.find(item => item.state === "failed");
+  if (failed) return { tone: "error", text: `${label} stopped at ${name(failed.stepId)}: ${failed.message}`, items: [] };
+  if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
+  if (result && isReport(result.value) && result.value.residuals.length > 0) {
+    const count = result.value.residuals.length;
+    return {
+      tone: "warning",
+      text: `${label} finished, but ${count} ${count === 1 ? "item was" : "items were"} left in place:`,
+      items: result.value.residuals.map(residual => residual.reason ? `${residual.label}: ${residual.reason}` : residual.label),
+    };
+  }
+  const waiting = steps.find(item => item.state === "waiting_for_user");
+  if (waiting) return { tone: "turn", text: `${label} needs you: ${name(waiting.stepId)}`, items: [] };
+  return { tone: "done", text: `${label} finished.`, items: [] };
+}
+
+export function notificationTitle(tone: EndTone): string {
+  return tone === "error" ? "Stopped" : tone === "turn" ? "Your turn" : tone === "warning" ? "Finished, items left" : "Finished";
+}
+
+/** "about US$83 a month" */
+export function monthlyUsdText(usd: number): string {
+  return `about US$${usd} a month`;
 }

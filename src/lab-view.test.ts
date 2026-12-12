@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -66,15 +66,67 @@ describe("run status", () => {
 
   it("says what blocks the run instead of offering to continue", () => {
     const blocked = [step("a", "s", "done"), step("b", "s", "blocked"), step("c", "s", "needed")];
-    expect(runStatus(blocked, {}, null)).toMatchObject({ kind: "ready" });
-    expect(runStatus(blocked, { c: "done" }, null)).toMatchObject({ kind: "blocked" });
+    // A step blocked for its own reason wins over continuing, and is named in the headline.
+    const status = runStatus(blocked, {}, null);
+    expect(status).toMatchObject({ kind: "blocked" });
+    expect(status.step?.info.id).toBe("b");
+    expect(runHeadline(status)).toBe("Blocked: b");
     expect(runStatus(blocked, { c: "done" }, null).step?.info.id).toBe("b");
+  });
+
+  it("offers to continue past a step that only waits for another", () => {
+    const waits = [step("a", "s", "done"), step("b", "s", "blocked"), step("c", "s", "needed")];
+    waits[1].inspection = { status: "blocked", reason: "Waits for c." };
+    expect(runStatus(waits, {}, null)).toMatchObject({ kind: "ready" });
+    expect(runStatus(waits, {}, null).step?.info.id).toBe("c");
+    expect(runStatus(waits, { c: "done" }, null)).toMatchObject({ kind: "blocked" });
+  });
+
+  it("treats a step left running with nothing running as interrupted", () => {
+    const stale = [step("a", "s", "done"), step("b", "s", "needed"), step("c", "s", "needed")];
+    stale[1].state = "running";
+    const status = runStatus(stale, {}, null);
+    expect(status.kind).toBe("failed");
+    expect(status.step?.info.id).toBe("b");
+    expect(status.step?.message).toBe("Interrupted. Try again.");
+    expect(runHeadline(status)).toBe("Stopped at: b");
+    expect(runStatus(stale, { c: "running" }, null).kind).toBe("failed");
+    expect(runStatus(stale, {}, op).kind).toBe("running");
+    const settled = settleInterrupted(stale, { c: "running" });
+    expect(settled.live.c).toBe("failed");
+    expect(settled.plan[1].state).toBe("failed");
+  });
+
+  it("never gives a headline with an empty step title", () => {
+    const kinds = ["blocked", "microsoft", "turn", "failed", "portal", "running"] as const;
+    for (const kind of kinds) {
+      const headline = runHeadline({ kind, step: null, done: 0, total: 0, remaining: [0, 0] });
+      expect(headline).not.toMatch(/:\s*$/);
+      expect(headline.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("tells what the portal step is doing once it reports", () => {
+    const status = runStatus(plan, {}, { ...op, kind: "portal" });
+    expect(runHeadline(status)).toBe("Sign in to the Defender window the app opened");
+    expect(runHeadline(status, null, "Turning on the connector")).toBe("Working in Defender: session-host");
   });
 
   it("shows a cleanup, a portal sign-in or a read error rather than a hydrate step", () => {
     expect(runStatus(plan, {}, { ...op, kind: "dehydrate" }).kind).toBe("cleanup");
     expect(runStatus(plan, {}, { ...op, kind: "portal" }).kind).toBe("portal");
     expect(runStatus(null, {}, null, "Sign in again.").kind).toBe("error");
+  });
+
+  it("counts a step blocked by a read error but not one that waits for another", () => {
+    const costly = [step("a", "s", "blocked", 40), step("b", "s", "blocked", 30), step("c", "s", "done", 20)];
+    costly[0].inspection = { status: "blocked", reason: "Could not read the workspace: 403" };
+    costly[1].inspection = { status: "blocked", reason: "Waits for a." };
+    expect(remainingCost(costly)).toMatchObject({ total: 40, steps: [{ title: "a", usd: 40 }] });
+  });
+
+  it("writes the monthly cost with the dollar sign", () => {
+    expect(monthlyUsdText(83)).toBe("about US$83 a month");
   });
 
   it("lists the recurring cost still to be started", () => {
@@ -85,5 +137,31 @@ describe("run status", () => {
 
   it("is done when every step is in place", () => {
     expect(runStatus(plan, { "session-host": "done", c: "done" }, null)).toMatchObject({ kind: "done", done: 3 });
+  });
+});
+
+describe("operation outcome", () => {
+  it("is an error when the command was rejected, even with no failed step", () => {
+    const notice = operationOutcome("Hydrating", [{ stepId: "a", state: "done", message: "ok" }], { ok: false, error: "Token expired." });
+    expect(notice).toMatchObject({ tone: "error", text: "Hydrating stopped: Token expired." });
+    expect(notificationTitle(notice.tone)).toBe("Stopped");
+  });
+
+  it("names a failed step first", () => {
+    const notice = operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "Quota" }], { ok: false, error: "x" }, id => id.toUpperCase());
+    expect(notice.text).toBe("Hydrating stopped at VM: Quota");
+  });
+
+  it("warns about what a cleanup left in place", () => {
+    const report = { removed: ["rg"], residuals: [{ label: "Group", reason: "in use", portalUrl: null }, { label: "Role", reason: "", portalUrl: null }] };
+    const notice = operationOutcome("Dehydrating", [], { ok: true, value: report });
+    expect(notice).toMatchObject({ tone: "warning", items: ["Group: in use", "Role"] });
+    expect(notice.text).toContain("2 items were left");
+    expect(notificationTitle(notice.tone)).not.toBe("Finished");
+  });
+
+  it("finishes cleanly or asks for the user from the steps", () => {
+    expect(operationOutcome("Saving cost", [], { ok: true, value: { removed: [], residuals: [] } })).toMatchObject({ tone: "done", text: "Saving cost finished." });
+    expect(operationOutcome("Hydrating", [{ stepId: "p", state: "waiting_for_user", message: "" }], null).tone).toBe("turn");
   });
 });

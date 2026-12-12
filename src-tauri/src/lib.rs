@@ -187,9 +187,12 @@ fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, S
 
 #[tauri::command]
 fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
     if !state.journal.open_entries(&lab_id)?.is_empty() {
         return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
     }
+    // A stored sign-in for this lab goes with it.
+    let _ = cli::forget_refresh(&lab_id);
     state.profiles.remove(&lab_id)
 }
 
@@ -214,6 +217,7 @@ async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, Ap
 /// Optional, user-supplied client ID for tenants that already have a registration.
 #[tauri::command]
 fn set_client_id(lab_id: String, client_id: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    ensure_idle(&state)?;
     let mut profile = state.profiles.get(&lab_id)?;
     let checked = AuthConfig { tenant: profile.tenant.clone(), client_id }.validate()?;
     profile.client_id = checked.client_id;
@@ -275,8 +279,9 @@ async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn sign_out(state: State<'_, AppState>) -> Result<(), String> {
+async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
+    portal::close(&app);
     cancel_sign_in(state).await
 }
 
@@ -321,6 +326,7 @@ async fn list_subscriptions(state: State<'_, AppState>) -> Result<SubscriptionLi
 
 #[tauri::command]
 async fn select_subscription(lab_id: String, subscription_id: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    ensure_idle(&state)?;
     let info = signed_in(&state, &lab_id).await?;
     uuid::Uuid::parse_str(&subscription_id).map_err(|_| "Select a valid Azure subscription.")?;
     let list = list_subscriptions(state.clone()).await?;
@@ -578,10 +584,19 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
         portal::Action::IntuneConnection => None,
     };
-    let outcome = portal::run(&app, &tenant, action).await?;
-    if !outcome.ok {
-        return Err(outcome.message);
-    }
+    let outcome = match portal::run(&app, &tenant, action).await {
+        Ok(outcome) if outcome.ok => outcome,
+        Ok(outcome) => {
+            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
+            return Err(outcome.message);
+        }
+        Err(e) => {
+            // Sign-in timeout or a closed window: the step is still the user's.
+            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &e);
+            let _ = app.emit("lab-progress", StepUpdate { step_id: step_id.clone(), state: engine::journal::StepState::WaitingForUser, message: e.clone() });
+            return Err(e);
+        }
+    };
     if let Some(customer_id) = connected_workspace {
         // The portal listed it as connected; keep that for the step's check.
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
@@ -731,6 +746,7 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
 /// Last step of a full teardown: delete the tenant's lab app registration.
 #[tauri::command]
 async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
     if !state.journal.open_entries(&lab_id)?.is_empty() {
         return Err("Dehydrate the lab first; its resources are still recorded.".into());
     }
@@ -742,6 +758,8 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
         .await?;
     }
     cancel_sign_in(state.clone()).await?;
+    let _ = cli::forget_refresh(&lab_id);
+    portal::close(&app);
     state.profiles.remove(&lab_id)
 }
 

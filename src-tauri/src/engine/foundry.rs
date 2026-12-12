@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 const API: &str = "api-version=2025-06-01";
 /// Foundry User, the documented role for building and running agents in a project.
 pub const FOUNDRY_USER: &str = "53ca6127-db72-4b80-b1b0-d745d6d5456d";
+pub const READER: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
 pub const MODEL: &str = "gpt-5.4-mini";
 pub const MODEL_VERSION: &str = "2026-03-17";
 const FOUNDRY_PORTAL: &str = "https://ai.azure.com/";
@@ -35,6 +36,13 @@ pub fn project_name(lab_id: &str) -> String {
 
 fn account_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.CognitiveServices/accounts/{}", ctx.lab.rg_url(), account_name(&ctx.lab.lab_id))
+}
+
+pub fn deleted_account_url(ctx: &StepCtx<'_>) -> String {
+    format!(
+        "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/rg-e7lab-{}/deletedAccounts/{}?{API}",
+        ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.lab_id, account_name(&ctx.lab.lab_id)
+    )
 }
 
 fn project_url(ctx: &StepCtx<'_>) -> String {
@@ -114,15 +122,25 @@ impl Step for FoundryAccount {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{}?{API}", account_url(ctx));
+        // A Foundry resource deleted earlier stays soft-deleted for 48 hours
+        // and blocks the name (409 FlagMustBeSetForRestore): purge it first.
+        let deleted = deleted_account_url(ctx);
+        if ctx.api.get_opt(&deleted).await?.is_some() {
+            ctx.note(format!("Purging the earlier, soft-deleted {} first…", account_name(&ctx.lab.lab_id)));
+            ctx.api.delete(&deleted).await?;
+            for _ in 0..60 {
+                if ctx.api.get_opt(&deleted).await?.is_none() {
+                    break;
+                }
+                tokio::time::sleep(super::POLL).await;
+            }
+        }
         ctx.api.call(Method::Put, &url, Some(account_body(&ctx.lab.lab_id, &ctx.lab.options.region))).await?;
         ctx.record(Change::Created {
             label: format!("Foundry resource {}", account_name(&ctx.lab.lab_id)),
             delete_url: url.clone(),
             // Deleted Foundry resources stay soft-deleted for 48 hours; purge frees the name.
-            purge_url: Some(format!(
-                "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/rg-e7lab-{}/deletedAccounts/{}?{API}",
-                ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.lab_id, account_name(&ctx.lab.lab_id)
-            )),
+            purge_url: Some(deleted),
         })?;
         wait_succeeded(ctx, &url, "The Foundry resource").await?;
         Ok(format!("Created Foundry resource {}.", account_name(&ctx.lab.lab_id)))
@@ -212,18 +230,20 @@ impl Step for FoundryModel {
 pub struct FoundryAccess;
 
 impl FoundryAccess {
-    fn url(ctx: &StepCtx<'_>, principal: &str) -> String {
+    fn url(ctx: &StepCtx<'_>, scope: &str, principal: &str, role: &str) -> String {
         format!(
-            "{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
-            project_url(ctx),
-            super::steps::role_assignment_name(&ctx.lab.lab_id, principal, FOUNDRY_USER)
+            "{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+            super::steps::role_assignment_name(&ctx.lab.lab_id, principal, role)
         )
     }
 
-    async fn principals(ctx: &StepCtx<'_>) -> Result<Vec<(String, &'static str, String)>, String> {
+    /// (principal, type, label, role, role name, scope)
+    async fn grants(ctx: &StepCtx<'_>) -> Result<Vec<(String, &'static str, String, &'static str, &'static str, String)>, String> {
+        let group = ctx.require_output("groupId")?;
         Ok(vec![
-            (ctx.require_output("groupId")?, "Group", ctx.lab.group_name()),
-            (super::steps::operator_id(ctx).await?, "User", "you (operator)".into()),
+            (group.clone(), "Group", ctx.lab.group_name(), FOUNDRY_USER, "Foundry User", project_url(ctx)),
+            (group, "Group", ctx.lab.group_name(), READER, "Reader on the Foundry resource", account_url(ctx)),
+            (super::steps::operator_id(ctx).await?, "User", "you (operator)".into(), FOUNDRY_USER, "Foundry User", project_url(ctx)),
         ])
     }
 }
@@ -233,7 +253,7 @@ impl Step for FoundryAccess {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "foundry-access", stage: "Microsoft Foundry", title: "Give the lab access to the Foundry project",
-            why: "Foundry User on the project lets lab users and you build, run and publish agents there, and nothing else in the subscription.",
+            why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. Publishing an agent needs Foundry Project Manager, which the lab does not grant.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/concepts/rbac-azure-ai-foundry",
             portal_url: None,
@@ -243,28 +263,32 @@ impl Step for FoundryAccess {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut needed = Vec::new();
-        for (id, _, label) in Self::principals(ctx).await? {
-            if ctx.api.get_opt(&Self::url(ctx, &id)).await?.is_none() {
-                needed.push(format!("Foundry User → {label}"));
+        for (id, _, label, role, role_name, scope) in Self::grants(ctx).await? {
+            if ctx.api.get_opt(&Self::url(ctx, &scope, &id, role)).await?.is_none() {
+                needed.push(format!("{role_name} → {label}"));
             }
         }
-        Ok(if needed.is_empty() { Inspection::Done { evidence: "Lab group and you have Foundry User on the project.".into() } } else { Inspection::Needed { changes: needed } })
+        Ok(if needed.is_empty() {
+            Inspection::Done { evidence: "Lab group and you have Foundry User on the project; the lab group can see the Foundry resource.".into() }
+        } else {
+            Inspection::Needed { changes: needed }
+        })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut count = 0;
-        for (id, kind, label) in Self::principals(ctx).await? {
-            let url = Self::url(ctx, &id);
+        for (id, kind, label, role, role_name, scope) in Self::grants(ctx).await? {
+            let url = Self::url(ctx, &scope, &id, role);
             if ctx.api.get_opt(&url).await?.is_some() {
                 continue;
             }
             ctx.api
                 .call(Method::Put, &url, Some(json!({ "properties": {
-                    "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{FOUNDRY_USER}", ctx.lab.subscription_id),
+                    "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{role}", ctx.lab.subscription_id),
                     "principalId": id, "principalType": kind
                 }})))
                 .await?;
-            ctx.record(Change::Created { label: format!("Foundry User for {label}"), delete_url: url, purge_url: None })?;
+            ctx.record(Change::Created { label: format!("{role_name} for {label}"), delete_url: url, purge_url: None })?;
             count += 1;
         }
         Ok(format!("Created {count} Foundry role assignment(s)."))
@@ -300,6 +324,13 @@ pub fn agent_body(lab_id: &str) -> Value {
 }
 
 const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.";
+const ROLE_PROPAGATING: &str = "Waiting for the Foundry User role on the project to take effect (Azure can take up to 10 minutes). The app checks again by itself.";
+
+/// 401 means the token lacks the Foundry consent; 403 means the Foundry User
+/// role on the project has not reached the data plane yet.
+fn is_unauthorized(e: &ApiError) -> bool {
+    matches!(e, ApiError::Permission(m) if m.contains(" 401"))
+}
 
 pub struct FoundryAgent;
 
@@ -308,6 +339,24 @@ impl FoundryAgent {
     async fn identity(ctx: &StepCtx<'_>, agent: &Value) -> Result<Option<String>, String> {
         let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) else { return Ok(None) };
         Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| s(&sp, "displayName")))
+    }
+
+    /// GET the agent, retrying while the data-plane role propagates.
+    async fn read(ctx: &StepCtx<'_>, wait: bool) -> Result<Option<Value>, String> {
+        let polls = if wait { 60 } else { 1 };
+        for poll in 0..polls {
+            match ctx.api.get_opt(&agent_url(ctx)).await {
+                Ok(agent) => return Ok(agent),
+                Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                Err(ApiError::Permission(_)) if poll + 1 < polls => {
+                    ctx.note(ROLE_PROPAGATING);
+                    tokio::time::sleep(super::POLL).await;
+                }
+                Err(ApiError::Permission(m)) => return Err(format!("{ROLE_PROPAGATING} Still refused: {m}")),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        unreachable!("the loop returns")
     }
 }
 
@@ -324,33 +373,49 @@ impl Step for FoundryAgent {
         }
     }
 
+    fn verify_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(300)
+    }
+
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         match ctx.api.get_opt(&agent_url(ctx)).await {
             Ok(Some(agent)) => Ok(match Self::identity(ctx, &agent).await? {
-                Some(name) => Inspection::Done { evidence: format!("Agent {} exists; its Entra agent identity is '{name}'.", agent_name(&ctx.lab.lab_id)) },
+                Some(name) => Inspection::Done { evidence: format!("Agent {} exists; its Entra agent identity is '{name}'. It appears in Agent 365 once Agent 365 is activated in the tenant.", agent_name(&ctx.lab.lab_id)) },
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
             }),
             Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity", agent_name(&ctx.lab.lab_id))] }),
-            Err(ApiError::Permission(_)) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
+            Err(e) if is_unauthorized(&e) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
+            // 403: the role is still propagating; apply waits for it.
+            Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: vec![ROLE_PROPAGATING.into()] }),
             Err(e) => Err(e.to_string()),
         }
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = agent_url(ctx);
-        let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
-        let agent = match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
-            Ok(agent) => agent,
-            Err(ApiError::Permission(_)) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
-            Err(e) => return Err(e.to_string()),
-        };
-        // Deleting the agent also removes its agent identity and blueprint.
-        ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;
-        for _ in 0..12 {
-            if let Some(name) = Self::identity(ctx, &agent).await? {
-                return Ok(format!("Created agent {} with Entra agent identity '{name}'.", agent_name(&ctx.lab.lab_id)));
+        // An agent from an earlier try is reused: never POST it twice.
+        if Self::read(ctx, true).await?.is_none() {
+            let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
+            match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
+                Ok(_) => {}
+                Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                Err(e) => return Err(e.to_string()),
             }
-            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            // Dehydrate deletes the agent, then checks its agent identity went too.
+            ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;
+        }
+        for _ in 0..30 {
+            if let Some(agent) = Self::read(ctx, false).await? {
+                if let Some(name) = Self::identity(ctx, &agent).await? {
+                    // Kept so dehydrate can check the identity went with the agent.
+                    if let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) {
+                        ctx.set_output("agentIdentityId", id)?;
+                    }
+                    return Ok(format!("Agent {} has Entra agent identity '{name}'.", agent_name(&ctx.lab.lab_id)));
+                }
+            }
+            ctx.note("Waiting for Foundry to create the agent's Entra agent identity…");
+            tokio::time::sleep(super::POLL).await;
         }
         Ok(format!("Created agent {}; its Entra agent identity is still being created.", agent_name(&ctx.lab.lab_id)))
     }

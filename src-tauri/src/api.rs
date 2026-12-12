@@ -212,7 +212,7 @@ pub fn audience_for(url: &str) -> Option<Audience> {
 }
 
 /// A Foundry project endpoint on a lab resource: https://<name>.services.ai.azure.com/...
-fn is_foundry_url(url: &str) -> bool {
+pub(crate) fn is_foundry_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
     let host = rest.split('/').next().unwrap_or_default();
     host.strip_suffix(".services.ai.azure.com")

@@ -16,7 +16,7 @@ fn s(value: &Value, key: &str) -> String {
 }
 
 /// The Global Secure Access client supports one interactive session per machine.
-pub const MULTI_SESSION_REASON: &str = "The lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Use a single-session desktop for the client; see the follow-up guide.";
+pub const MULTI_SESSION_REASON: &str = "Skipped: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Install the client on a single-session Windows device; see the follow-up guide.";
 
 // ------------------------------------------------------------ tenant
 
@@ -45,6 +45,11 @@ impl Step for GsaTenant {
             },
             other => Inspection::Needed { changes: vec![format!("Activate Global Secure Access (now: {})", if other.is_empty() { "not activated" } else { other })] },
         })
+    }
+
+    /// Activation can take several minutes.
+    fn verify_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(15 * 60)
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -167,7 +172,8 @@ impl Step for GsaClient {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
         if super::steps::DESKTOP_IS_MULTI_SESSION {
-            return Ok(Inspection::Blocked { reason: MULTI_SESSION_REASON.into() });
+            // Not fatal: the run carries on to the AI agent and Foundry steps.
+            return Ok(Inspection::Done { evidence: MULTI_SESSION_REASON.into() });
         }
         let name = script_name(&ctx.lab.lab_id);
         let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {

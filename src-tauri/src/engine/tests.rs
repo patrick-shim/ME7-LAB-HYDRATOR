@@ -272,7 +272,13 @@ async fn defender_intune_turns_on_windows_when_the_partner_is_on() {
 
 #[test]
 fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
-    for id in ["defender-intune", "mde-onboarding", "defender-portal", "defender-urbac", "perception"] {
+    // Every step that can hand over to the user: Guided ones, and those whose
+    // source sends NEEDS_PORTAL.
+    let sources = [include_str!("steps.rs"), include_str!("secops.rs"), include_str!("gsa.rs"), include_str!("ai_agents.rs"), include_str!("foundry.rs")].concat();
+    let mut ids: Vec<&str> = steps::catalog().iter().filter(|s| s.info().mode == StepMode::Guided).map(|s| s.info().id).collect();
+    ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles"]);
+    assert!(sources.matches("{NEEDS_PORTAL}").count() <= ids.len() + 2, "a new NEEDS_PORTAL emitter needs its id listed here and a guide");
+    for id in ids {
         let guide = guides::for_step(id);
         assert!(guide.len() >= 3, "{id} needs a guide");
         assert!(guide[0].url.is_some(), "{id}: the first item opens the page");
@@ -332,8 +338,11 @@ async fn removing_billable_resources_keeps_tenant_configuration() {
     let journal = Journal::in_memory().unwrap();
     let created = |label: &str, url: &str| Change::Created { label: label.into(), delete_url: url.into(), purge_url: None };
     journal.record("abc123", "lab-group", &created("Group LAB-E7-abc123", "https://graph.microsoft.com/v1.0/groups/g1")).unwrap();
-    journal.record("abc123", "resource-group", &created("Resource group rg-e7lab-abc123", "https://management.azure.com/subscriptions/s/resourceGroups/rg")).unwrap();
-    journal.record("abc123", "session-host", &created("VM e7lab-abc123", "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm")).unwrap();
+    // The URLs the steps really record (rg_url writes "resourcegroups").
+    let rg = format!("{}?api-version=2021-04-01", lab().rg_url());
+    let vm = format!("{}/providers/Microsoft.Compute/virtualMachines/vm?api-version=2024-07-01", lab().rg_url());
+    journal.record("abc123", "resource-group", &created("Resource group rg-e7lab-abc123", &rg)).unwrap();
+    journal.record("abc123", "session-host", &created("VM e7lab-abc123", &vm)).unwrap();
     journal.set_step("abc123", "session-host", StepState::Done, "").unwrap();
     journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
 
@@ -342,9 +351,13 @@ async fn removing_billable_resources_keeps_tenant_configuration() {
     assert!(preview.monthly_usd >= 60, "the VM's saving is shown");
     assert_eq!(preview.items[0].label, "VM e7lab-abc123", "newest first");
 
-    api.expect(Method::Delete, "virtualMachines/vm", 204, json!(null)).expect(Method::Delete, "resourceGroups/rg", 202, json!(null))
+    api.expect(Method::Delete, "virtualMachines/vm", 202, json!(null))
+        .expect(Method::Get, "virtualMachines/vm", 200, json!({"properties": {"provisioningState": "Deleting"}}))
+        .expect(Method::Get, "virtualMachines/vm", 404, json!(null))
+        .expect(Method::Delete, "resourcegroups/rg-e7lab-abc123?", 202, json!(null))
         // 202 is only accepted: the group counts as removed once a GET returns 404.
-        .expect(Method::Get, "resourceGroups/rg", 404, json!({"error": {"code": "ResourceGroupNotFound"}}));
+        .expect(Method::Get, "resourcegroups/rg-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Deleting"}}))
+        .expect(Method::Get, "resourcegroups/rg-e7lab-abc123?", 404, json!({"error": {"code": "ResourceGroupNotFound"}}));
     let report = remove_billable(&lab(), &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert_eq!(report.residuals.len(), 0, "{:?}", report.residuals);
     assert!(api.calls_matching(Method::Delete, "groups/g1").is_empty(), "the group stays");
@@ -368,7 +381,7 @@ async fn operator_roles_keep_what_you_hold_and_record_only_what_the_app_adds() {
         .expect(Method::Get, "'AI+Administrator", 200, none.clone())
         .expect(Method::Get, "Agent+ID+Administrator", 200, role("agent"))
         .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
-        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
     // apply
     api.expect(Method::Get, "/me", 200, json!({"id": "me1"}))
         .expect(Method::Get, "Billing+Administrator", 200, role("billing"))
@@ -379,7 +392,7 @@ async fn operator_roles_keep_what_you_hold_and_record_only_what_the_app_adds() {
         .expect(Method::Get, "'AI+Administrator", 200, none.clone())
         .expect(Method::Get, "Agent+ID+Administrator", 200, role("agent"))
         .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
-        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
     let needed = OperatorRoles.inspect(&ctx).await.unwrap();
     assert!(matches!(&needed, Inspection::Needed { changes } if changes == &vec!["Assign Security Administrator to you".to_string()]), "{needed:?}");
@@ -651,7 +664,7 @@ fn engine_strings_name_real_buttons() {
 }
 
 #[tokio::test]
-async fn gsa_client_is_blocked_on_a_multi_session_desktop() {
+async fn gsa_client_is_skipped_not_fatal_on_a_multi_session_desktop() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     journal.set_step("abc123", "gsa-profiles", StepState::Done, "").unwrap();
@@ -660,7 +673,17 @@ async fn gsa_client_is_blocked_on_a_multi_session_desktop() {
     let mut with_vm = lab();
     with_vm.options.include_vm = true;
     let planned = plan(&with_vm, &api, &journal, &steps).await.unwrap();
-    assert!(matches!(&planned[0].inspection, Inspection::Blocked { reason } if reason.contains("multi-session")), "{:?}", planned[0].inspection);
+    assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Skipped") && evidence.contains("multi-session")), "{:?}", planned[0].inspection);
+    // A full run passes over it and reaches the steps after it.
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient), Box::new(super::ai_agents::DefenderAiProtection)];
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 AI agent protection", "assignments": [{"target": {"groupId": "g1"}}]}]}));
+    journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
+    let _ = hydrate(&with_vm, &api, &journal, &steps, &[], |_| {}).await;
+    assert_eq!(journal.step_state("abc123", "gsa-client").unwrap(), StepState::Done);
+    assert_eq!(journal.step_state("abc123", "defender-ai-protection").unwrap(), StepState::Done, "the run went past gsa-client");
+    assert!(!api.calls_matching(Method::Get, "configurationPolicies").is_empty(), "defender-ai-protection was inspected");
 }
 
 #[tokio::test]
@@ -708,4 +731,192 @@ async fn tap_undo_puts_the_prior_policy_back_when_nothing_else_was_added() {
     dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
     let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
     assert!(body.contains("disabled") && body.contains("all_users"), "{body}");
+}
+
+#[tokio::test]
+async fn owner_on_one_resource_group_is_not_owner_of_the_subscription() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let owner = "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-other", "roleDefinitionId": owner}}]}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/providers/Microsoft.Management/managementGroups/root", "roleDefinitionId": owner}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    assert!(!steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap(), "a management group above counts");
+}
+
+fn tap_entry(journal: &Journal) {
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled", "includeTargets": [{"id": "all_users"}]}),
+        applied: json!({"state": "enabled", "includeTargets": [{"id": "g1"}]}),
+        compare_keys: vec!["state".into()],
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn tap_undo_keeps_a_policy_an_admin_later_enabled_for_all_users() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    tap_entry(&journal);
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}, {"id": "all_users"}]}))
+        .expect(Method::Patch, "policies/tap", 204, json!(null));
+    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
+    assert!(body.contains("all_users") && !body.contains("\"g1\"") && !body.contains("disabled"), "the admin's all-users policy stays on: {body}");
+}
+
+#[tokio::test]
+async fn tap_handed_to_another_lab_loses_this_labs_group() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    tap_entry(&journal);
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_step("xyz789", "tap-policy", StepState::Done, "").unwrap();
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}, {"id": "g2"}]}))
+        .expect(Method::Patch, "policies/tap", 204, json!(null));
+    let mut ctx = lab();
+    ctx.other_labs = vec!["xyz789".into()];
+    dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
+    assert!(body.contains("g2") && !body.contains("\"g1\""), "{body}");
+    assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_labs_portal_made_edr_policy_is_never_handed_to_another_lab() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "mde-onboarding", &Change::Manual { label: "EDR policy".into(), undo_hint: "Delete it".into(), portal_url: "https://intune.microsoft.com".into() }).unwrap();
+    journal.set_step("xyz789", "mde-onboarding", StepState::Done, "").unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding"}]}))
+        .expect(Method::Delete, "configurationPolicies/p1", 204, json!(null));
+    let mut ctx = lab();
+    ctx.other_labs = vec!["xyz789".into()];
+    let report = dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+    assert!(journal.open_entries("xyz789").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_operators_subscription_owner_stays_while_another_lab_uses_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleAssignments/ra1?api-version=2022-04-01";
+    journal.record("abc123", "operator-roles", &Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    journal.set_step("xyz789", "operator-roles", StepState::Done, "").unwrap();
+    let mut ctx = lab();
+    ctx.other_labs = vec!["xyz789".into()];
+    dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "roleAssignments").is_empty());
+}
+
+#[tokio::test]
+async fn mdm_scope_undo_reads_groups_by_expand_and_keeps_an_admin_group() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://graph.microsoft.com/beta/policies/mobileDeviceManagementPolicies/0000000a-0000-0000-c000-000000000000";
+    journal.record("abc123", "mdm-scope", &Change::Patched {
+        label: "Intune automatic enrollment scope".into(), url: url.into(), restore_method: "PATCH".into(),
+        prior: json!({"appliesTo": "none"}), applied: json!({"appliesTo": "selected", "labGroupId": "g1"}), compare_keys: vec!["appliesTo".into()],
+    }).unwrap();
+    // The lab group is already gone; one admin group remains: leave it on.
+    api.expect(Method::Get, "mobileDeviceManagementPolicies", 200, json!({"appliesTo": "selected"}))
+        .expect(Method::Get, "$expand=includedGroups", 200, json!({"appliesTo": "selected", "includedGroups": [{"id": "admins"}]}));
+    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Patch, "mobileDeviceManagementPolicies").is_empty());
+    assert!(report.residuals[0].reason.starts_with("Left as is"));
+}
+
+#[tokio::test]
+async fn a_foundry_agent_whose_account_is_gone_counts_as_removed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 403, json!({"error": {"code": "Forbidden"}}));
+    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn saving_cost_removes_foundry_and_rechecks_perception() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let rg = lab().rg_url();
+    let account = format!("{rg}/providers/Microsoft.CognitiveServices/accounts/aif-e7lab-abc123?api-version=2025-06-01");
+    let deleted = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.CognitiveServices/locations/eastus2/resourceGroups/rg-e7lab-abc123/deletedAccounts/aif-e7lab-abc123?api-version=2025-06-01";
+    journal.record("abc123", "foundry-account", &Change::Created { label: "Foundry resource aif-e7lab-abc123".into(), delete_url: account.clone(), purge_url: Some(deleted.into()) }).unwrap();
+    journal.record("abc123", "defender-portal", &Change::Manual { label: "Workspace in the Defender portal".into(), undo_hint: "Disconnect workspace first".into(), portal_url: "https://security.microsoft.com".into() }).unwrap();
+    journal.set_step("abc123", "foundry-account", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "perception", StepState::Done, "").unwrap();
+    journal.set_output("abc123", "attested:perception", "2026-12-01").unwrap();
+    let preview = billable_preview(&journal, "abc123", &steps::catalog(), 0).unwrap();
+    assert!(preview.items.iter().any(|i| i.step_id == "foundry-account"));
+    api.expect(Method::Delete, "accounts/aif-e7lab-abc123", 202, json!(null))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Delete, "deletedAccounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Delete, "deletedAccounts/aif-e7lab-abc123", 202, json!(null));
+    let report = remove_billable(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.reason.contains("Disconnect")), "the portal reminder is shown: {report:?}");
+    assert!(report.removed.iter().any(|r| r.contains("Foundry resource")), "{report:?}");
+    assert_eq!(journal.step_state("abc123", "foundry-account").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "perception").unwrap(), StepState::Pending);
+    assert!(journal.output("abc123", "attested:perception").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cli_and_window_count_the_same_remaining_cost() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    let mut ctx = lab();
+    ctx.options.include_vm = true;
+    let plan = plan(&ctx, &api, &journal, &steps::catalog()).await.unwrap();
+    let cost = remaining_cost(&plan, &[]);
+    assert!(cost.iter().any(|(t, usd)| *usd == 1 && t.contains("model")), "the Foundry model is priced: {cost:?}");
+    assert!(remaining_cost(&plan, &["lab-group".to_string()]).is_empty());
+}
+
+#[tokio::test]
+async fn a_foundry_agent_from_an_earlier_try_is_reused_not_posted_again() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent.clone())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "agents").is_empty(), "no second POST");
+    assert!(message.contains("helpdesk identity"));
+    assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().as_deref(), Some("sp1"));
+}
+
+#[tokio::test]
+async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
+    use super::foundry::FoundryAgent;
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    api.expect(Method::Get, "agents/", 403, json!({"error": {"code": "PermissionDenied"}}))
+        .expect(Method::Get, "agents/", 401, json!({"error": {"code": "Unauthorized"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("take effect")));
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Blocked { reason } if reason.contains("Set up this tenant again")));
+}
+
+#[tokio::test]
+async fn a_soft_deleted_foundry_resource_is_purged_before_it_is_created_again() {
+    use super::foundry::FoundryAccount;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 200, json!({"id": "x"}))
+        .expect(Method::Delete, "deletedAccounts/aif-e7lab-abc123", 202, json!(null))
+        .expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Put, "accounts/aif-e7lab-abc123", 201, json!({}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
+    FoundryAccount.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "deletedAccounts").len(), 1);
 }

@@ -110,7 +110,7 @@ impl ProfileStore {
     }
 }
 
-/// Six lowercase alphanumerics: short enough for VM names, random enough not to collide.
+/// Six lowercase letters and digits: short enough for VM names, random enough not to collide.
 pub fn new_lab_id() -> String {
     let raw = uuid::Uuid::new_v4().simple().to_string();
     let mut id: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).take(6).collect();

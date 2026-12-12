@@ -468,11 +468,29 @@ pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal:
     Ok(entries)
 }
 
+/// Steps still to build that cost money every month, as (title, US$):
+/// everything not done, except steps only waiting for another step.
+pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32)> {
+    plan.iter()
+        .filter(|p| only.is_empty() || only.iter().any(|o| o == p.info.id))
+        .filter(|p| p.info.est_monthly_usd > 0)
+        .filter(|p| match &p.inspection {
+            Inspection::Done { .. } => false,
+            Inspection::Blocked { reason } => !reason.starts_with("Waits for"),
+            Inspection::Needed { .. } => true,
+        })
+        .map(|p| (p.info.title.to_owned(), p.info.est_monthly_usd))
+        .collect()
+}
+
 /// Steps whose resources cost money every month. "Remove billable resources
 /// only" undoes just these, keeps everything else (identities, groups,
 /// policies, Defender and Intune configuration) so the lab can be rebuilt
 /// later by hydrating again.
-pub const BILLABLE_STEPS: &[&str] = &["session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget", "resource-group"];
+pub const BILLABLE_STEPS: &[&str] = &[
+    "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
+    "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
+];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -523,6 +541,14 @@ where
     F: FnMut(String) + Send,
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    // The workspace goes with the resource group: the portal reminders that
+    // belong to it (disconnect it from the Defender portal) are shown now.
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
+        if let Change::Manual { label, undo_hint, portal_url } = &entry.change {
+            journal.mark_undone(entry.id)?;
+            report.residuals.push(Residual { label: label.clone(), reason: undo_hint.clone(), portal_url: Some(portal_url.clone()) });
+        }
+    }
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
         if still_used_by(lab, journal, &entry)?.is_some() {
             continue;
@@ -544,11 +570,11 @@ where
             }
             // A stale Entra device record costs nothing; deleting it needs a
             // device admin role. Point to it and move on.
+            // Kept open: the next run retries once you hold the role.
             Err(e) if e.contains("/devices/") && e.contains("403") => {
-                journal.mark_undone(entry.id)?;
                 report.residuals.push(Residual {
                     label,
-                    reason: "Free to keep. Deleting device records needs Cloud Device Administrator; delete it in Entra > Devices if you want it gone.".into(),
+                    reason: "Costs nothing, but kept on the list: deleting device records needs Cloud Device Administrator. Delete it in Entra > Devices, or get the role and run this again.".into(),
                     portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices".into()),
                 });
             }
@@ -589,6 +615,12 @@ where
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Hydrate again to rebuild.")?;
         }
     }
+    // Perception may have billed the lab subscription: read it again on the
+    // next hydrate instead of trusting an earlier confirmation.
+    journal.delete_output(&lab.lab_id, &secops::attested_key("perception"))?;
+    if journal.step_state(&lab.lab_id, "perception")? == StepState::Done {
+        journal.set_step(&lab.lab_id, "perception", StepState::Pending, "Check Perception billing again after saving cost.")?;
+    }
     Ok(report)
 }
 
@@ -599,10 +631,13 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     // Only tenant-wide settings can be shared: patches of tenant policies,
     // portal changes, and roles held by the operator. Objects a lab created
     // (users, groups, resources) are always its own.
+    // Shared by step, not by kind of change: a portal-made EDR policy or the
+    // workspace connection belong to one lab even though they are Manual.
     let tenant_wide = match &entry.change {
-        Change::Patched { .. } | Change::Manual { .. } => true,
+        Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
         Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
-        Change::Created { .. } => false,
+        // The operator's subscription Owner serves every lab in that subscription.
+        Change::Created { delete_url, .. } => entry.step_id == "operator-roles" && delete_url.contains("/Microsoft.Authorization/roleAssignments/"),
     };
     if !tenant_wide {
         return Ok(None);
@@ -615,9 +650,29 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     Ok(None)
 }
 
+/// Steps whose changes are tenant settings every lab relies on.
+const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "gsa-tenant", "gsa-profiles", "operator-roles"];
+
 /// Keep the change if another lab still uses it, handing it to that lab.
-fn keep_for_other_lab(lab: &LabContext, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {
+async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {
     let Some(other) = still_used_by(lab, journal, entry)? else { return Ok(false) };
+    // The policy stays on for the other lab, but this lab's group leaves it.
+    if let Change::Patched { url, applied, .. } = &entry.change {
+        if let (Some(_), Some(group)) = (applied.get("includeTargets"), journal.output(&lab.lab_id, "groupId")?) {
+            let current = api.get(url).await?;
+            let targets: Vec<serde_json::Value> = current
+                .get("includeTargets")
+                .and_then(serde_json::Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| t.get("id").and_then(serde_json::Value::as_str) != Some(group.as_str()))
+                .collect();
+            if !targets.is_empty() {
+                api.call(Method::Patch, url, Some(serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": targets }))).await?;
+            }
+        }
+    }
     journal.transfer(entry.id, &other)?;
     report.residuals.push(Residual {
         label: entry.change.label().to_owned(),
@@ -635,7 +690,7 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     for entry in dehydrate_preview(journal, &lab.lab_id)? {
-        if keep_for_other_lab(lab, journal, &entry, &mut report)? {
+        if keep_for_other_lab(lab, api, journal, &entry, &mut report).await? {
             continue;
         }
         let label = entry.change.label().to_owned();
@@ -667,10 +722,27 @@ where
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
     }
+    check_agent_identity_gone(lab, api, journal, &mut report).await;
     if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
         journal.reset_lab(&lab.lab_id)?;
     }
     Ok(report)
+}
+
+/// Foundry removes an agent's Entra agent identity with the agent. Check it,
+/// and point to Entra Agent ID if it is still there.
+async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
+    let Ok(Some(id)) = journal.output(&lab.lab_id, "agentIdentityId") else { return };
+    if !report.removed.iter().any(|r| r.starts_with("Foundry agent")) {
+        return;
+    }
+    if let Ok(Some(_)) = api.get_opt(&format!("{}/beta/servicePrincipals/{id}?$select=id", crate::api::GRAPH)).await {
+        report.residuals.push(Residual {
+            label: format!("Entra agent identity of {}", foundry::agent_name(&lab.lab_id)),
+            reason: "The agent is deleted but its Entra agent identity is still listed. Delete it in Entra > Agent ID if it does not go within an hour.".into(),
+            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AgentIdentitiesBlade".into()),
+        });
+    }
 }
 
 /// Delete Intune EDR policies named for this lab. True when one was deleted.
@@ -710,6 +782,8 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
     if applied.get("includeTargets").is_some() {
         let prior_ids = target_ids(prior);
         let added: Vec<String> = target_ids(applied).into_iter().filter(|id| !prior_ids.contains(id)).collect();
+        let mut kept: Vec<String> = target_ids(applied).into_iter().filter(|id| !added.contains(id)).collect();
+        kept.sort();
         let remaining: Vec<serde_json::Value> = current
             .get("includeTargets")
             .and_then(serde_json::Value::as_array)
@@ -718,67 +792,123 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
             .into_iter()
             .filter(|t| !added.iter().any(|id| t.get("id").and_then(serde_json::Value::as_str) == Some(id.as_str())))
             .collect();
-        let mut body = serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": remaining.clone() });
-        if remaining.is_empty() || target_ids(&serde_json::json!({ "includeTargets": remaining })) == prior_ids {
-            // Nothing but what was there before: put the prior state and targets back.
-            body = prior.clone();
-        }
+        let mut remaining_ids = target_ids(&serde_json::json!({ "includeTargets": remaining.clone() }));
+        remaining_ids.sort();
+        // Unchanged since the lab set it: put the prior state and targets back.
+        // Otherwise an admin changed the targets: keep their targets and the
+        // state, and take out only the lab's own.
+        let body = if remaining.is_empty() || remaining_ids == kept {
+            prior.clone()
+        } else {
+            serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": remaining })
+        };
         api.call(Method::Patch, url, Some(body)).await?;
         return Ok(Some(UndoOutcome::Removed));
     }
     if url.contains("mobileDeviceManagementPolicies") && prior.get("appliesTo").and_then(serde_json::Value::as_str) == Some("none") {
-        let groups = api.list(&format!("{url}/includedGroups")).await?;
-        if groups.len() > 1 {
+        // GET .../includedGroups answers 404; $expand is the readable form.
+        let policy = api.get(&format!("{url}?$expand=includedGroups($select=id)")).await?;
+        let groups: Vec<String> = policy
+            .get("includedGroups")
+            .and_then(serde_json::Value::as_array)
+            .map(|g| g.iter().filter_map(|x| x.get("id").and_then(serde_json::Value::as_str).map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let others = match applied.get("labGroupId").and_then(serde_json::Value::as_str) {
+            Some(lab_group) => groups.iter().filter(|g| g.as_str() != lab_group).count(),
+            // Entries from before 0.3.17 do not name the lab group.
+            None => groups.len().saturating_sub(1),
+        };
+        if others > 0 {
             return Ok(Some(UndoOutcome::Drifted("Left as is: other groups are in the Intune enrollment scope; only the lab group is removed.".into())));
         }
     }
     Ok(None)
 }
 
-fn is_resource_group(url: &str) -> bool {
+/// ARM resources (resource groups, VMs, Foundry accounts, workspaces) are
+/// deleted asynchronously: the 202 only means "accepted".
+fn is_arm_resource(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
-    path.starts_with(crate::api::ARM) && !path.contains("/providers/") && path.split('/').rev().nth(1) == Some("resourceGroups")
+    path.starts_with(crate::api::ARM)
+        && (is_resource_group(url)
+            || ["/Microsoft.Compute/", "/Microsoft.CognitiveServices/", "/Microsoft.OperationalInsights/workspaces/", "/Microsoft.DesktopVirtualization/", "/Microsoft.Network/"]
+                .iter()
+                .any(|p| path.to_ascii_lowercase().contains(&p.to_ascii_lowercase()))
+            // the resource itself, not an extension resource under it
+            && path.matches("/providers/").count() == 1)
 }
 
-async fn wait_until_gone(api: &dyn Api, url: &str) -> Result<(), String> {
-    for _ in 0..90 {
+fn is_resource_group(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or_default();
+    path.starts_with(crate::api::ARM) && !path.contains("/providers/") && path.split('/').rev().nth(1).is_some_and(|s| s.eq_ignore_ascii_case("resourceGroups"))
+}
+
+/// A Foundry data-plane object (agent) lives inside its account: once the
+/// account is gone, so is the object.
+fn is_foundry_data_plane(url: &str) -> bool {
+    crate::api::is_foundry_url(url)
+}
+
+/// Poll the resource until it answers 404. Each poll waits `step`.
+async fn wait_until_gone(api: &dyn Api, url: &str, polls: u32, step: Duration) -> Result<(), String> {
+    for _ in 0..polls {
         if api.get_opt(url).await?.is_none() {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::time::sleep(step).await;
     }
-    Err("Azure accepted the delete but the resource group still exists after 15 minutes. Check it in the Azure portal, then dehydrate again.".into())
+    Err(format!(
+        "Azure accepted the delete but {} still exists. Check it in the Azure portal, then dehydrate again.",
+        url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("the resource")
+    ))
 }
+
+#[cfg(test)]
+const POLL: Duration = Duration::from_millis(1);
+#[cfg(not(test))]
+const POLL: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const PURGE_WAIT: Duration = Duration::from_millis(1);
+#[cfg(not(test))]
+const PURGE_WAIT: Duration = Duration::from_secs(6);
 
 async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
-            api.delete(delete_url).await?;
-            if is_resource_group(delete_url) {
-                // ARM accepts the delete (202) and removes the group in the
-                // background; only a 404 proves it is gone.
-                wait_until_gone(api, delete_url).await?;
+            match api.delete(delete_url).await {
+                Ok(()) => {}
+                // The account that held this agent is already gone (for
+                // example its resource group was deleted): so is the agent.
+                Err(_) if is_foundry_data_plane(delete_url) => return Ok(UndoOutcome::Removed),
+                Err(e) => return Err(e.to_string()),
+            }
+            if is_arm_resource(delete_url) {
+                // ARM accepts the delete (202) and removes it in the
+                // background; only a 404 proves it is gone. 15 minutes.
+                wait_until_gone(api, delete_url, 90, POLL).await?;
             }
             if let Some(purge) = purge_url {
                 // The recycle bin can lag a few seconds behind the delete.
                 // The recycle bin can lag behind the delete: a 404 means "not
                 // listed yet", so only a 2xx proves the purge.
                 let mut purged = false;
-                for attempt in 0..10 {
+                for attempt in 0..20 {
                     match api.send(crate::api::Method::Delete, purge, None).await {
                         Ok(r) if r.ok() => {
                             purged = true;
                             break;
                         }
-                        Ok(r) if r.status == 404 || attempt < 9 => {
-                            let _ = r;
-                            tokio::time::sleep(Duration::from_secs(3)).await
-                        }
-                        Ok(r) => return Err(format!("Deleted, but could not purge from the recycle bin (HTTP {}).", r.status)),
-                        Err(_) if attempt < 9 => tokio::time::sleep(Duration::from_secs(3)).await,
+                        // Not listed yet: the soft delete is still settling.
+                        Ok(r) if r.status == 404 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
+                        Ok(r) if r.status == 404 => {}
+                        Ok(r) if (r.status == 429 || r.status >= 500) && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
+                        Ok(r) => return Err(format!("Deleted, but could not purge it (HTTP {}). Dehydrate again to purge it.", r.status)),
+                        Err(_) if attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
                         Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
                     }
                 }
+                // Two minutes of 404s: nothing left to purge (already purged
+                // by an earlier run, or Azure purged it itself).
                 if !purged && api.get_opt(purge).await?.is_some() {
                     return Err("Deleted, but it is still in the recycle bin. Dehydrate again to purge it.".into());
                 }

@@ -100,15 +100,34 @@ pub fn script(id: &str, action: &Action) -> String {
     )
 }
 
+/// The tenant the open Defender window was signed in to.
+static WINDOW_TENANT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Close the Defender window (sign-out, removed setup, another tenant). It is
+/// private (no stored cookies), so its sign-in ends with it.
+pub fn close(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window(WINDOW) {
+        let _ = window.destroy();
+    }
+    WINDOW_TENANT.lock().unwrap().clear();
+}
+
 /// Run one action in the app's Defender window, signing in first if needed.
 pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result<Outcome, String> {
+    // Never act in a window signed in to another lab's tenant.
+    if *WINDOW_TENANT.lock().unwrap() != tenant {
+        close(app);
+    }
     let window = match app.get_webview_window(WINDOW) {
         Some(window) => window,
         None => {
+            *WINDOW_TENANT.lock().unwrap() = tenant.to_owned();
             let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(tenant));
             WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
                 .title("Microsoft Defender — sign in once; E7 Lab Hydrator does the rest")
                 .inner_size(1100.0, 780.0)
+                // No cookies kept on disk: the sign-in ends with the window.
+                .incognito(true)
                 .build()
                 .map_err(|e| format!("Could not open the Defender window: {e}"))?
         }

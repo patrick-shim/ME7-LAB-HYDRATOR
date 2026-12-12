@@ -109,7 +109,26 @@ impl Step for DefenderAiProtection {
 
 // ------------------------------------------------------------ discovery
 
-pub const LOCAL_AGENTS_QUERY: &str = "AgentsInfo | where Platform == \"LocalAgents\" | summarize arg_max(Timestamp, *) by AgentId | take 50";
+/// Agents Defender found on the lab VM and still installed there. The device
+/// is in RawAgentInfo.localAgentMetadata (AgentsInfo has no DeviceName column).
+pub fn local_agents_query(vm: &str) -> String {
+    let vm: String = vm.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    format!(
+        "AgentsInfo | where Platform == \"LocalAgents\" | summarize arg_max(Timestamp, *) by AgentId \
+         | where tostring(LifecycleStatus) !in~ (\"Deleted\", \"Uninstalled\") \
+         | extend Device = tostring(RawAgentInfo.localAgentMetadata.deviceName) \
+         | where Device =~ \"{vm}\" or Device startswith \"{vm}.\" | take 50"
+    )
+}
+
+/// Agent discovery needs this Defender platform version or later.
+pub const MIN_PLATFORM: &str = "4.18.26090.9";
+
+/// True when `version` (a.b.c.d) is at least `min`.
+pub fn version_at_least(version: &str, min: &str) -> bool {
+    let parse = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    parse(version) >= parse(min)
+}
 
 /// Agent names from a runHuntingQuery result, whatever the exact column is called.
 pub fn agent_names(result: &Value) -> Vec<String> {
@@ -118,7 +137,7 @@ pub fn agent_names(result: &Value) -> Vec<String> {
         .iter()
         .map(|r| {
             let name = ["AgentName", "Name", "DisplayName", "AgentId"].iter().map(|k| s(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
-            let device = s(r, "DeviceName");
+            let device = ["Device", "DeviceName"].iter().map(|k| s(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
             if device.is_empty() { name } else { format!("{name} on {device}") }
         })
         .filter(|n| !n.is_empty())
@@ -131,8 +150,30 @@ pub fn agent_names(result: &Value) -> Vec<String> {
 pub struct LocalAgents;
 
 impl LocalAgents {
+    /// Why discovery cannot work on the VM yet, read from Intune.
+    async fn prerequisite_gap(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+        let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
+        let vm = ctx.output("vmName")?.unwrap_or_default();
+        let state = match ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await {
+            Ok(Some(state)) => state,
+            // Not readable: don't guess, let the query speak.
+            Ok(None) | Err(_) => return Ok(None),
+        };
+        let version = s(&state, "antiMalwareVersion");
+        if !version.is_empty() && !version_at_least(&version, MIN_PLATFORM) {
+            return Ok(Some(format!(
+                "Update the Defender platform on {vm}: it has {version} and agent discovery needs {MIN_PLATFORM} or later. On the VM run Windows Update (Microsoft Defender Antivirus platform update, KB4052623), then choose Check now."
+            )));
+        }
+        if state.get("realTimeProtectionEnabled").and_then(Value::as_bool) == Some(false) {
+            return Ok(Some(format!("Turn on Defender real-time protection on {vm}; agent discovery needs it. Then choose Check now.")));
+        }
+        Ok(None)
+    }
+
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {
-        match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": LOCAL_AGENTS_QUERY }))).await {
+        let vm = ctx.output("vmName")?.unwrap_or_default();
+        match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": local_agents_query(&vm) }))).await {
             Ok(result) => Ok(Ok(agent_names(&result))),
             Err(ApiError::Permission(_)) => Ok(Err(
                 "The lab app needs Defender hunting read (ThreatHunting.Read.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
@@ -148,7 +189,8 @@ impl Step for LocalAgents {
         StepInfo {
             id: "local-agents", stage: "AI agents", title: "Check that Defender sees the AI agents on the lab VM",
             why: "Defender for Endpoint discovers AI agents running on onboarded devices, such as OpenClaw, and lists them under Assets > AI agents. That inventory feeds Agent 365 and Purview. Installing an agent does not register it anywhere; discovery does.",
-            mode: StepMode::Wait, reversibility: Reversibility::Reversible,
+            // Your turn: the app installs no agent, so someone has to run one.
+            mode: StepMode::Guided, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-discovery",
             portal_url: Some("https://security.microsoft.com/v2/advanced-hunting"),
             depends_on: &["mde-onboarding"], est_monthly_usd: 0,
@@ -156,35 +198,51 @@ impl Step for LocalAgents {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+        }
+        let vm = ctx.output("vmName")?.unwrap_or_else(|| "the lab VM".into());
         Ok(match Self::query(ctx).await? {
-            Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered: {}.", names.join(", ")) },
-            Ok(_) => Inspection::Needed { changes: vec![
-                "Run an AI agent on the lab VM (for example OpenClaw), then wait for Defender to discover it; this can take a few hours after the VM onboards".into(),
-            ] },
+            Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered on {vm}: {}.", names.join(", ")) },
+            Ok(_) => match Self::prerequisite_gap(ctx).await? {
+                Some(gap) => Inspection::Needed { changes: vec![gap] },
+                None => Inspection::Needed { changes: vec![format!(
+                    "Run an AI agent on {vm} (for example OpenClaw) and leave it running. Defender can take a few hours to discover it; choose Check now later."
+                )] },
+            },
             Err(reason) => Inspection::Blocked { reason },
         })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20 * 60);
-        loop {
-            match Self::query(ctx).await? {
-                Ok(names) if !names.is_empty() => return Ok(format!("Defender discovered: {}.", names.join(", "))),
-                Err(reason) => return Err(reason),
-                Ok(_) => {}
-            }
-            if tokio::time::Instant::now() > deadline {
-                return Err("No AI agents discovered yet. Discovery can take a few hours after the VM onboards: keep an agent such as OpenClaw running on the VM, then resume.".into());
-            }
-            ctx.note("Checked Defender advanced hunting: no local agents yet. Next check in 2 min.");
-            tokio::time::sleep(Duration::from_secs(120)).await;
-        }
+        // Nothing to create: the instruction is on the step until Defender reports an agent.
+        let _ = Duration::ZERO;
+        Ok(match Self::prerequisite_gap(ctx).await? {
+            Some(gap) => gap,
+            None => "Run an AI agent such as OpenClaw on the lab VM, then choose Check now.".into(),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_reads_only_the_lab_vm_and_installed_agents() {
+        let q = local_agents_query("e7lab-abc123\" or 1==1");
+        assert!(q.contains("=~ \"e7lab-abc1231==1\"") || q.contains("e7lab-abc123"), "{q}");
+        assert!(!q.contains("or 1==1\""), "the VM name is sanitised");
+        assert!(q.contains("Uninstalled") && q.contains("localAgentMetadata.deviceName"));
+    }
+
+    #[test]
+    fn platform_versions_compare_numerically() {
+        assert!(!version_at_least("4.18.25080.5", MIN_PLATFORM));
+        assert!(version_at_least("4.18.26090.9", MIN_PLATFORM));
+        assert!(version_at_least("4.18.26100.1", MIN_PLATFORM));
+        assert!(version_at_least("4.19.1.0", MIN_PLATFORM));
+    }
 
     #[test]
     fn protection_policy_uses_audit_mode() {
@@ -195,7 +253,7 @@ mod tests {
 
     #[test]
     fn agent_names_reads_any_name_column() {
-        let result = json!({"results": [{"AgentName": "OpenClaw", "DeviceName": "e7lab-x"}, {"Name": "Copilot CLI"}, {"AgentName": "OpenClaw", "DeviceName": "e7lab-x"}]});
+        let result = json!({"results": [{"AgentName": "OpenClaw", "Device": "e7lab-x"}, {"Name": "Copilot CLI"}, {"AgentName": "OpenClaw", "DeviceName": "e7lab-x"}]});
         assert_eq!(agent_names(&result), vec!["Copilot CLI".to_owned(), "OpenClaw on e7lab-x".to_owned()]);
     }
 }

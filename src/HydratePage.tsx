@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, groupByStage, minutesText, remainingCost, runStatus, stepStatus, typicalMinutes, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, groupByStage, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, stepStatus, typicalMinutes, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { Icon, openLink } from "./ui";
 import type { LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
@@ -14,11 +14,13 @@ interface Props {
   stepStarted: Record<string, number>;
   onDone: () => void;
   onError: (value: unknown) => void;
+  /** Runs a long operation so the app can tell its outcome from the command result. */
+  runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
 }
 
 /** Hydrate: one status deck that always says what is happening, a live log, and a compact timeline. */
-export function HydratePage({ lab, operation, log, stepStarted, onDone, onError }: Props) {
-  const [plan, setPlan] = useState<PlannedStep[] | null>(null);
+export function HydratePage({ lab, operation, log, stepStarted, onDone, onError, runOperation }: Props) {
+  const [rawPlan, setPlan] = useState<PlannedStep[] | null>(null);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
@@ -53,14 +55,15 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError 
 
   async function hydrate() {
     setBusy("hydrate"); setNote(null);
-    try { await invoke("hydrate_lab", { labId: lab.labId }); } catch (value) { onError(value); }
+    await runOperation(lab.labId, "hydrate", () => invoke("hydrate_lab", { labId: lab.labId }));
     setBusy(null);
     await loadPlan();
   }
 
   async function runInPortal(stepId: string) {
     setBusy(stepId); setNote(null);
-    try { setNote(await invoke<string>("run_in_portal", { labId: lab.labId, stepId })); } catch (value) { onError(value); }
+    const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
+    if (result.ok && typeof result.value === "string") setNote(result.value);
     setBusy(null);
     await loadPlan();
   }
@@ -75,8 +78,26 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError 
     await loadPlan();
   }
 
-  const states = useMemo(() => Object.fromEntries(Object.entries(live).map(([id, value]) => [id, value.state])), [live]);
+  // With nothing running, a step the journal left "running" was interrupted: show it as failed.
+  const active = !!running || !!busy;
+  const { plan, states } = useMemo(() => {
+    const liveStates: Record<string, StepState> = Object.fromEntries(Object.entries(live).map(([id, value]) => [id, value.state]));
+    if (!rawPlan || active) return { plan: rawPlan, states: liveStates };
+    const settled = settleInterrupted(rawPlan, liveStates);
+    return { plan: settled.plan, states: settled.live };
+  }, [rawPlan, live, active]);
   const run = runStatus(plan, states, running, planError);
+
+  // Every way to start a hydrate goes through this gate: recurring Azure billing starts only after the user has seen the amount.
+  const [confirmCost, setConfirmCost] = useState(false);
+  const deck = useRef<HTMLElement | null>(null);
+  const cost = plan ? remainingCost(plan, states) : { steps: [], total: 0 };
+  const startHydrate = () => {
+    // Only the confirmation's own Start button goes past the gate; a second click elsewhere just shows it again.
+    if (cost.total > 0) { setConfirmCost(true); deck.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
+    hydrate();
+  };
+  const confirmHydrate = () => { setConfirmCost(false); hydrate(); };
 
   // Portal steps the app can observe are checked every 20 seconds.
   const watched = (plan ?? []).filter(step => !step.selfAttested && stepStatus(step, states) === "waiting").map(step => step.info.id).join(",");
@@ -103,13 +124,13 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError 
   const jump = (id: string) => rows.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
 
   return <>
-    <RunDeck run={run} plan={plan} states={states} live={live} operation={running} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
+    <RunDeck deckRef={deck} cost={cost} confirmCost={confirmCost} onCancelCost={() => setConfirmCost(false)} onConfirmCost={confirmHydrate} run={run} plan={plan} states={states} live={live} operation={running} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0}
-      onHydrate={hydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} />
+      onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} />
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note}</div></div>}
     <ActivityLog lines={log} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} stepStarted={stepStarted} now={now}
-      busy={busy} locked={locked} onHydrate={hydrate} onPortal={runInPortal} onVerify={verify} onError={onError} />}
+      busy={busy} locked={locked} reading={reading} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} />}
     <div className="run-footer"><button className="button small ghost" onClick={loadPlan} disabled={reading || locked}><Icon name="refresh" size={13} spin={reading} />{reading ? "Reading…" : "Re-check the tenant"}</button></div>
   </>;
 }
@@ -134,66 +155,53 @@ export function RunDeck(props: {
   run: RunStatus; plan: PlannedStep[] | null; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>;
   operation: Operation | null; progress: PlanProgress | null; reading: boolean; log: LogLine[]; stepStarted: Record<string, number>; now: number;
   busy: string | null; locked: boolean; nextCheck: number; planError: string | null; onRecheck: () => void;
+  deckRef: MutableRefObject<HTMLElement | null>; cost: { steps: { title: string; usd: number }[]; total: number }; confirmCost: boolean; onCancelCost: () => void; onConfirmCost: () => void;
+  /** Starts a hydrate through the cost gate. */
   onHydrate: () => void; onPortal: (stepId: string) => void; onJump: (stepId: string) => void; onDone: () => void;
 }) {
-  const { run, plan, states, live, operation, progress, log, stepStarted, now, busy, locked, nextCheck } = props;
+  const { run, plan, states, live, operation, progress, log, stepStarted, now, busy, locked, nextCheck, cost, confirmCost } = props;
   const step = run.step;
   const title = step?.info.title ?? "";
   const lastLine = [...log].reverse().find(line => line.level === "wait" || line.level === "info")?.text;
   const stepSeconds = step && stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
   const runSeconds = operation ? (now - Date.parse(operation.startedAt)) / 1000 : 0;
   const usual = step ? typicalMinutes(step.info.id) : [0, 0] as [number, number];
-  const [confirmCost, setConfirmCost] = useState(false);
-  const cost = plan ? remainingCost(plan, states) : { steps: [], total: 0 };
-  const startHydrate = () => {
-    // Recurring Azure billing starts only after the user has seen the amount.
-    if (cost.total > 0 && !confirmCost) { setConfirmCost(true); return; }
-    setConfirmCost(false);
-    props.onHydrate();
-  };
+  const startHydrate = props.onHydrate;
+  const stepMessage = live[step?.info.id ?? ""]?.message ?? "";
 
-  let headline = "";
+  const headline = runHeadline(run, operation?.label ?? null, stepMessage);
   let detail = "";
   let action: ReactNode = null;
   switch (run.kind) {
     case "reading":
-      headline = "Reading your tenant";
       detail = progress ? `${progress.checked} of ${progress.total} steps checked. Nothing changes while the app reads.` : "Nothing changes while the app reads.";
       break;
     case "ready":
-      headline = run.done === 0 ? "Ready to build your lab" : "Ready to continue";
       detail = `${run.total - run.done} of ${run.total} steps left, usually ${minutesText(run.remaining)}. First: ${title}.`;
-      if (cost.total > 0) detail += ` Adds about US${cost.total} a month in Azure charges.`;
+      if (cost.total > 0) detail += ` Adds ${monthlyUsdText(cost.total)} in Azure charges.`;
       action = <button className="button primary" onClick={startHydrate} disabled={locked || confirmCost}><Icon name="play" size={15} />{run.done === 0 ? "Hydrate lab" : "Continue hydrating"}</button>;
       break;
     case "error":
-      headline = "Could not read the tenant";
       detail = props.planError ?? "";
       action = <button className="button primary" onClick={props.onRecheck}><Icon name="refresh" size={15} />Re-check</button>;
       break;
     case "blocked":
-      headline = `Blocked: ${title}`;
       detail = step?.inspection.status === "blocked" ? step.inspection.reason : step?.message ?? "";
       action = <button className="button primary" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={15} />Re-check</button>;
       break;
     case "portal":
-      headline = "Sign in to the Defender window the app opened";
-      detail = `The app is waiting for you to sign in there${title ? ` to finish: ${title}` : ""}. It gives up after 5 minutes.`;
+      detail = stepMessage || `The app is waiting for you to sign in there${title ? ` to finish: ${title}` : ""}. It gives up after 5 minutes.`;
       break;
     case "cleanup":
-      headline = operation?.label ?? "Cleaning up";
       detail = lastLine ?? "Removing what the lab created.";
       break;
     case "running":
-      headline = step ? title : operation?.label ?? "Working";
-      detail = live[step?.info.id ?? ""]?.message || lastLine || "Working…";
+      detail = stepMessage || lastLine || "Working…";
       break;
     case "microsoft":
-      headline = `Waiting on Microsoft: ${title}`;
       detail = lastLine ?? "Microsoft is working on it.";
       break;
     case "turn":
-      headline = `Your turn: ${title}`;
       detail = step && IN_APP_PORTAL_STEPS.includes(step.info.id)
         ? "The app can do this in its own Defender window. Sign in there once."
         : `One change in the Microsoft portal; the steps are below.${nextCheck ? ` The app checks again in ${Math.max(0, Math.ceil((nextCheck - now) / 1000))} s.` : ""}`;
@@ -202,19 +210,17 @@ export function RunDeck(props: {
         : <button className="button primary" onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />Show me what to do</button>;
       break;
     case "failed":
-      headline = `Stopped at: ${title}`;
       detail = step?.message || live[step?.info.id ?? ""]?.message || "This step failed.";
       action = <button className="button primary" onClick={startHydrate} disabled={locked || confirmCost}><Icon name="refresh" size={15} />Try again</button>;
       break;
     case "done":
-      headline = "Your lab is ready";
       detail = `All ${run.total} steps are in place.`;
       action = <button className="button primary" onClick={props.onDone}><Icon name="arrow" size={15} />Open lab overview</button>;
       break;
   }
 
   const counts = plan ? countByStatus(plan, states) : null;
-  return <section className={`run-deck run-${run.kind}`} aria-live="polite">
+  return <section ref={props.deckRef} className={`run-deck run-${run.kind}`} aria-live="polite">
     <div className="run-head">
       <span className="run-glyph"><Icon name={GLYPH[run.kind].icon} size={22} spin={GLYPH[run.kind].spin} /></span>
       <div className="run-text"><h2>{headline}</h2><p>{detail}</p></div>
@@ -225,8 +231,8 @@ export function RunDeck(props: {
         <strong>This run starts about US${cost.total} a month in Azure charges</strong> until you dehydrate or save cost:
         <ul>{cost.steps.map(item => <li key={item.title}>{item.title}: about US${item.usd} a month</li>)}</ul>
         <div className="row">
-          <button className="button primary small" onClick={startHydrate}>Start, about US${cost.total} a month</button>
-          <button className="button small ghost" onClick={() => setConfirmCost(false)}>Cancel</button>
+          <button className="button primary small" onClick={props.onConfirmCost} disabled={locked}>Start, {monthlyUsdText(cost.total)}</button>
+          <button className="button small ghost" onClick={props.onCancelCost}>Cancel</button>
         </div>
       </div>
     </div>}
@@ -298,8 +304,9 @@ const STATUS_TEXT: Record<StepStatus, string> = { done: "Done", running: "Workin
 export function Timeline(props: {
   plan: PlannedStep[]; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>; lab: LabProfile; run: RunStatus;
   rows: MutableRefObject<Record<string, HTMLDivElement | null>>; stepStarted: Record<string, number>; now: number;
-  busy: string | null; locked: boolean;
-  onHydrate: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
+  busy: string | null; locked: boolean; reading: boolean;
+  /** Starts a hydrate through the same cost gate as the deck. */
+  onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
 }) {
   const { plan, states, live, lab, run, rows, stepStarted, now, busy, locked } = props;
   const [openStages, setOpenStages] = useState<Record<string, boolean>>({});
@@ -322,7 +329,7 @@ export function Timeline(props: {
         const status = stepStatus(step, states);
         const isActive = step.info.id === activeId && (run.kind === "running" || run.kind === "microsoft");
         const shown: StepStatus = isActive ? "running" : status;
-        const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed");
+        const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked");
         const inspection = step.inspection;
         const message = live[step.info.id]?.message || step.message
           || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "");
@@ -337,6 +344,8 @@ export function Timeline(props: {
           {expanded && <div className="tl-body">
             {shown === "failed" && <div className="tl-failed"><Icon name="info" size={15} /><div><strong>Why it stopped</strong><p>{message}</p>
               <button className="button primary small" onClick={props.onHydrate} disabled={locked}><Icon name="refresh" size={13} />Try again</button></div></div>}
+            {shown === "blocked" && <div className="tl-failed"><Icon name="info" size={15} /><div><strong>Why it is blocked</strong><p>{message}</p>
+              <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
             {shown === "waiting" && <TurnBox step={step} lab={lab} busy={busy} locked={locked} onPortal={props.onPortal} onVerify={props.onVerify} onError={props.onError} />}
             <p className="tl-why">{step.info.why}</p>
             {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{change}</li>)}</ul>}

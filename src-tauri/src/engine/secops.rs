@@ -135,9 +135,10 @@ impl Step for DefenderPortalConnect {
             "{}/providers/Microsoft.SecurityInsights/dataConnectors?api-version={DATA_CONNECTORS_API}",
             workspace_url(ctx)
         );
-        let connectors = match ctx.api.get_opt(&url).await {
-            Ok(Some(page)) => page.get("value").and_then(Value::as_array).cloned().unwrap_or_default(),
-            Ok(None) => vec![],
+        // Every page: a workspace with many connectors lists XDR later.
+        let connectors = match ctx.api.list(&url).await {
+            Ok(all) => all,
+            Err(ApiError::NotFound(_)) => vec![],
             // Sentinel is not on yet (the Sentinel step runs first).
             Err(e) if e.to_string().contains("not onboarded to Microsoft Sentinel") => {
                 return Ok(Inspection::Needed { changes: vec!["Connect the workspace after Sentinel is on".into()] })
