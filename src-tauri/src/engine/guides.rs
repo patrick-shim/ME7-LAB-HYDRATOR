@@ -88,6 +88,22 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Set up agents > Start Perception"), ..item("Pick the agents and give lab-analyst run and view access, then click") },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "agent365" => vec![
+            GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
+            GuideItem { control: Some("Activate"), ..item("Follow the Agent 365 activation prompt, accept the terms, then click") },
+            GuideItem { control: Some("Agents > All agents"), expect: Some("The lab agent e7lab-{lab}-helpdesk is listed."), ..item("Open") },
+            item("Come back here and choose \"I've done it\"."),
+        ],
+        "purview-dspm" => vec![
+            GuideItem { url: Some("https://purview.microsoft.com/dspm"), control: Some("Data Security Posture Management"), ..item("Open the Purview portal at") },
+            item("If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear"),
+            GuideItem { control: Some("AI observability > Recommendations"), ..item("Open") },
+            GuideItem { value: Some("DSPM for AI - Capture interactions for Copilot experiences"), ..item("Turn on the recommendation") },
+            GuideItem { value: Some("DSPM for AI: Detect sensitive info added to AI sites"), ..item("Turn on the recommendation") },
+            item("If the portal offers pay-as-you-go billing for non-Microsoft AI apps, leave it off. It is a separate cost decision"),
+            GuideItem { control: Some("Policies"), expect: Some("Both policies show as On."), ..item("Check under") },
+            item("Come back here and choose \"I've done it\"."),
+        ],
         "operator-roles" => vec![
             GuideItem {
                 url: Some("https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2"),

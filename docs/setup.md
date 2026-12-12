@@ -69,7 +69,9 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | Create the Foundry resource and project | Automatic | Nothing. `aif-e7lab-<id>` and project `lab-<id>` in the lab resource group; a new resource can take 10 to 15 minutes. No standing charge. |
 | Deploy a small model | Automatic | Nothing. gpt-5.4-mini, Global Standard, billed per token only. |
 | Give the lab access | Automatic | Nothing. Foundry User on the project for the lab group and you, and Reader on the Foundry resource for the lab group so lab users can find the project. Publishing agents needs Foundry Project Manager, which the lab does not grant. |
-| Create a sample agent | Automatic | Nothing. `e7lab-<id>-helpdesk`; Foundry gives it an Entra agent identity. If the Foundry User role is still taking effect, the step waits for it (up to 10 minutes). Dehydrate deletes the agent and then checks its identity is gone too. It appears in Agent 365 only after Agent 365 is activated (follow-up guide). |
+| Create a sample agent | Automatic | Nothing. `e7lab-<id>-helpdesk`; Foundry gives it an Entra agent identity. If the Foundry User role is still taking effect, the step waits for it (up to 10 minutes). Dehydrate deletes the agent and then checks its identity is gone too. It appears in Agent 365 only after Agent 365 is activated (next step). |
+| Activate Agent 365 for the tenant | Your turn | Microsoft 365 admin center > **Agents**: accept the Agent 365 terms as a Global Administrator, check the lab agent shows under **All agents**, then choose **I've done it**. No API reads this yet. No added charge. |
+| Turn on Purview DSPM for AI policies | Your turn | Purview > **Data Security Posture Management** > **AI observability** > **Recommendations**: turn on the Copilot interactions and AI sites policies, then choose **I've done it**. Leave pay-as-you-go for non-Microsoft AI apps off; the app never turns it on. |
 
 For anything that stays manual, see the [follow-up guide](follow-up-guide.md).
 

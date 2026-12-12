@@ -786,7 +786,7 @@ fn validate_external_url(value: &str) -> Result<Url, String> {
         "learn.microsoft.com", "portal.azure.com", "entra.microsoft.com",
         "intune.microsoft.com", "admin.microsoft.com", "security.microsoft.com",
         "purview.microsoft.com", "ai.azure.com", "aifoundry.microsoft.com",
-        "myaccount.microsoft.com", "windows.cloud.microsoft", "aka.ms",
+        "myaccount.microsoft.com", "windows.cloud.microsoft", "admin.cloud.microsoft", "aka.ms",
     ];
     let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()

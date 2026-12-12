@@ -27,6 +27,7 @@ pub mod activity {
 pub mod journal;
 pub mod ai_agents;
 pub mod foundry;
+pub mod governance;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
@@ -669,7 +670,7 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
-const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "gsa-tenant", "gsa-profiles", "operator-roles"];
+const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "purview-dspm"];
 
 /// Keep the change if another lab still uses it, handing it to that lab.
 async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {

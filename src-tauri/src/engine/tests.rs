@@ -1029,3 +1029,22 @@ fn uninstalling_with_delete_app_data_removes_the_labs_folder() {
     let name = folder.file_name().unwrap().to_string_lossy().to_string();
     assert!(nsi.contains(&format!("RmDir /r \"$LOCALAPPDATA\\{name}\"")), "installer.nsi must remove {name}");
 }
+
+#[tokio::test]
+async fn agent365_and_dspm_wait_for_you_and_are_kept_for_other_labs() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "foundry-agent", StepState::Done, "").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(governance::Agent365), Box::new(governance::PurviewDspm)];
+    for id in ["agent365", "purview-dspm"] {
+        hydrate(&lab(), &api, &journal, &steps, &[id.to_string()], |_| {}).await.unwrap();
+        assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::WaitingForUser, "{id}");
+        assert!(!guides::for_step(id).is_empty(), "{id} has a guide");
+    }
+    assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get), "no writes and no billing");
+    let catalog = steps::catalog();
+    let ids: Vec<&str> = catalog.iter().map(|s| s.info().id).collect();
+    let at = |id: &str| ids.iter().position(|x| *x == id).unwrap();
+    assert!(at("foundry-agent") < at("agent365") && at("agent365") < at("local-agents"));
+    assert!(catalog.iter().filter(|s| ["agent365", "purview-dspm"].contains(&s.info().id)).all(|s| s.info().est_monthly_usd == 0));
+}

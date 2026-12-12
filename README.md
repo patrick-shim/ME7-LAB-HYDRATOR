@@ -85,7 +85,7 @@ Everything above is created in **the tenant and Azure subscription you pick on C
 
 ![The hydrate steps (earlier version, 20 steps)](docs/img/steps.png)
 
-**Hydrate** runs 30 steps in eight stages: preflight, identity, Azure, endpoint, security operations, Global Secure Access, AI agents and Microsoft Foundry. Each step does the same three things:
+**Hydrate** runs 32 steps in eight stages: preflight, identity, Azure, endpoint, security operations, Global Secure Access, AI agents and Microsoft Foundry. Each step does the same three things:
 
 1. **Inspect.** It reads the tenant first. Anything already in place, from an earlier run or set up by hand, is reused. Tenant-wide settings the lab needs (for example Temporary Access Pass for the lab group) are changed, recorded and restored on dehydrate; an object with a lab name that the lab did not create stops the step instead of being taken over. This is why the app works the same in a brand-new tenant and in one that already has configuration.
 2. **Apply.** It makes only the change that is missing and records it in a local journal, with how to undo it.
@@ -97,7 +97,7 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 | --- | --- | --- |
 | ⏱ | **Waits on Microsoft.** The app checks every 30–60 s and tells you what Azure is doing | VM build (10–15 min), Intune enrollment (5–20 min) |
 | ◐ | **"Do it for me."** Microsoft offers this switch only in the portal; the app opens the Defender portal in its own window, makes the change and checks it. You sign in there once | Defender ↔ Intune connection, Sentinel to Defender portal |
-| ✋ | **Your turn, guided.** The app shows click-by-click steps and opens the right page. It checks the result itself where an API shows it; for unified RBAC and Perception you choose **I've done it** | Unified RBAC, Microsoft Perception (review its cost in the Defender wizard before you turn on pay-as-you-go; the app does not price it), AI agents on the VM (run an agent such as OpenClaw; last step, discovery can take hours) |
+| ✋ | **Your turn, guided.** The app shows click-by-click steps and opens the right page. It checks the result itself where an API shows it; for unified RBAC and Perception you choose **I've done it** | Unified RBAC, Microsoft Perception (review its cost in the Defender wizard before you turn on pay-as-you-go; the app does not price it), Agent 365 activation and Purview DSPM for AI policies (no Microsoft API reads either setting yet; the app adds no billing), AI agents on the VM (run an agent such as OpenClaw; last step, discovery can take hours) |
 
 ### What you see while it runs
 

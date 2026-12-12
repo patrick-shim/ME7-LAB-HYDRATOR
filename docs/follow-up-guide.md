@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. The last sections (Agent 365, Frontier, Purview DSPM) are manual: no step in the app checks them yet.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too: no Microsoft API reads those settings yet, so they count as done when you choose **I've done it**. The Frontier preview is manual: no step in the app covers it.
 
 Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
 
@@ -34,7 +34,7 @@ Open https://security.microsoft.com/mtp_roles.
 1. Defender portal > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**.
 2. Activate at least **Endpoints**.
 
-**Done when:** the workload shows **Active**.
+**Done when:** the workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active, so this step counts as done when you choose **I've done it**.
 
 ## Microsoft Perception
 
@@ -58,14 +58,14 @@ The app activates Global Secure Access and enables the Microsoft and Internet tr
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 
-Manual: the app does not check this yet. The Foundry agent step is done whether or not Agent 365 is activated.
+In the app: the **Activate Agent 365 for the tenant** step, after the Foundry agent. No API reads the activation, so choose **I've done it** when the end state below is true. Agent 365 is part of E7: activating it adds no charge.
 
 Agent 365 must be activated once per tenant. Until it is, published Foundry agents don't appear in the Agent 365 registry, and Defender's Security for AI isn't turned on.
 
 1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents**.
 2. Follow the Agent 365 activation prompt and accept the terms.
 
-**Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `e7lab-<id>-helpdesk` shows there after it is published.
+**Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `e7lab-<id>-helpdesk` shows there.
 
 ## Frontier preview (Global Administrator)
 
@@ -82,15 +82,16 @@ Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Bloc
 
 ## Purview Data Security Posture Management
 
-Manual: the app does not check this yet. Start at https://purview.microsoft.com/dspm.
+In the app: the **Turn on Purview DSPM for AI policies** step. No API reads these policies, so choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
 
 DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
 
-1. Purview portal > **Data Security Posture Management** > **AI observability** > **Recommendations**.
-2. Turn on the policies you want, for example "DSPM for AI: Detect sensitive info added to AI sites" and "DSPM for AI - Capture interactions for Copilot experiences".
-3. Pay-as-you-go billing for non-Microsoft AI apps is set in the portal. Check the price shown before you turn it on.
+1. If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear.
+2. Purview portal > **Data Security Posture Management** > **AI observability** > **Recommendations**.
+3. Turn on "DSPM for AI: Detect sensitive info added to AI sites" and "DSPM for AI - Capture interactions for Copilot experiences".
+4. Leave pay-as-you-go billing for non-Microsoft AI apps off unless you have decided on that cost; the app never turns it on.
 
-**Done when:** the policies show as on under **Policies**.
+**Done when:** both policies show as **On** under **Policies**.
 
 ## Not automated yet
 

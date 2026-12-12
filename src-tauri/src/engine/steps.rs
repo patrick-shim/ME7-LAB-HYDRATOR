@@ -78,6 +78,8 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::foundry::FoundryModel),
         Box::new(super::foundry::FoundryAccess),
         Box::new(super::foundry::FoundryAgent),
+        Box::new(super::governance::Agent365),
+        Box::new(super::governance::PurviewDspm),
         // Last: it waits for you to run an agent on the VM.
         Box::new(super::ai_agents::LocalAgents),
     ]
