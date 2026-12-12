@@ -4,7 +4,7 @@
   "version": "0.3.9",
   "description": "Build, learn, tear down: hydrate and dehydrate a Microsoft 365 E7 security lab in your own tenant",
   "author": "Patrick Shim <patrickshim@microsoft.com>",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/patrick-shim/ME7-LAB-HYDRATOR.git"

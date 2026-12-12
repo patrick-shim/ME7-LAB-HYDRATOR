@@ -155,4 +155,4 @@ More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) 
 
 **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com))
 
-Copyright © 2026 Patrick Shim. All rights reserved.
+Copyright © 2026 Patrick Shim. Released under the [MIT License](LICENSE).
