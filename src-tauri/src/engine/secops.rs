@@ -161,6 +161,7 @@ impl Step for DefenderPortalConnect {
                     format!("Sign in as a Security Administrator with Owner on the subscription (you, or lab-secadmin@{})", ctx.lab.default_domain),
                     "Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace".into(),
                     format!("On law-e7lab-{}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.lab_id),
+                    "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Verify alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
                 ],
             }
         })
