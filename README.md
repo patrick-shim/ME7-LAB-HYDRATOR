@@ -10,6 +10,12 @@ A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, 
 
 Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
 
+> [!IMPORTANT]
+> **ATTENTION: you need all three of these before you start.**
+> - **A Microsoft Diamond tenant or a CDX tenant**, where you are Global Administrator. Never use a production tenant: the app changes tenant-wide settings.
+> - **An Azure subscription in that same tenant**, where you are Owner. The lab's desktop, logs and AI resources run there, at about US$83 a month while the lab is up.
+> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses.
+
 <sub>Microsoft product icons are Microsoft's, used under Microsoft's icon terms; see [docs/img/brand/LICENSE.md](docs/img/brand/LICENSE.md).</sub>
 
 | Journey | In one line | What the app sets up |
@@ -48,12 +54,12 @@ Get the installer for your computer from the **[latest release](https://github.c
 
 Each release also carries the same files with the version in their names, installers for one Windows chip only ([Intel or AMD](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe), [ARM](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe)), and `SHA256SUMS` to check a download.
 
-**On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and two optional PowerShell modules, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. Windows asks for administrator approval for PowerShell 7 only. If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
+**On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). One installer covers Intel, AMD and ARM PCs: it checks the PC's processor and installs the matching version. After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and two optional PowerShell modules, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. The modules come from the package feed your PC is set up with, your organisation's own feed first and the public PowerShell Gallery only when there is no other; the app works without them. Windows asks for administrator approval for PowerShell 7 only. If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
 
 **On a Mac** (the app is not yet signed with an Apple Developer ID or notarized, so macOS blocks it the first time):
 1. Open the `.dmg`. Its window shows the app and the Applications folder side by side: drag **E7 Lab Hydrator** onto **Applications**.
 2. In **Terminal**, run `xattr -cr "/Applications/E7 Lab Hydrator.app"`, then open the app. Or open it once, then choose **System Settings > Privacy & Security > Open Anyway**.
-3. On first start the app checks for PowerShell 7, which tenant setup needs, and two optional PowerShell modules. If PowerShell 7 is missing it opens **Get this computer ready**: choose **Fix everything** and macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first).
+3. On first start the app checks for PowerShell 7, which tenant setup needs, and two optional PowerShell modules (installed from your Mac's own package feed first, and not needed by tenant setup). If PowerShell 7 is missing it opens **Get this computer ready**: choose **Fix everything** and macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first).
 
 If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and run the Terminal line in step 2. Step by step: [install guide](docs/install-for-colleagues.md#on-a-mac). To build it yourself instead, see [docs/build.md](docs/build.md).
 
@@ -63,6 +69,7 @@ This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](d
 
 ## Quickstart
 
+0. **Check the ATTENTION box** at the top: a Diamond or CDX tenant, an Azure subscription in it, and free E7 licenses.
 1. **Install** the app for your computer and open it. Choose **Add lab**.
 2. **Connect**: enter your lab tenant, run the one-time tenant setup (sign in as Global Administrator), sign in, and pick the Azure subscription.
 3. **Lab options**: keep the defaults or choose region, VM size, personas, shutdown time and budget.
@@ -207,7 +214,7 @@ The app is one straight path of seven pages: **Labs → Connect → Readiness �
 - **A live activity log**, for example *"Azure is joining the VM to Entra (4 min so far). Next check in 30 s."*
 - **A failed step** says why in one sentence; **Try again** on the step, or **Continue hydrating** in the status bar, re-checks it and carries on.
 - **A desktop notification** when it needs you, stops or finishes, so you can leave it in the background.
-- **This computer**, at the bottom of the sidebar, says whether PowerShell 7, the two optional Microsoft PowerShell modules and the way through to Microsoft and GitHub are in place. **Get this computer ready** shows each as a live row, **Fix everything** installs what is missing (three tries each), and a row that still fails says why and has **Try again**. It opens by itself on start when something is missing.
+- **This computer**, at the bottom of the sidebar, says whether PowerShell 7, the two optional Microsoft PowerShell modules and the way through to Microsoft and GitHub are in place. Modules come from the PC's own package feed first; tenant setup needs none, and the Purview step reads its settings directly when the Exchange Online module is missing. **Get this computer ready** shows each as a live row, **Fix everything** installs what is missing (three tries each), and a row that still fails says why and has **Try again**. It opens by itself on start when something is missing.
 
 ---
 

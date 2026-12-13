@@ -1,10 +1,12 @@
 # E7 Lab Hydrator: install and first run
 
-You don't need any developer tools. You need:
+> [!IMPORTANT]
+> **ATTENTION: you need all three of these before you start.**
+> - **A Microsoft Diamond tenant or a CDX tenant**, where you are Global Administrator. Never use a production tenant: the app changes tenant-wide settings.
+> - **An Azure subscription in that same tenant**, where you are Owner. The lab's desktop, logs and AI resources run there, at about US$83 a month while the lab is up.
+> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses.
 
-- A Windows 10 or 11 PC (Intel/AMD or ARM; each has its own installer), or a Mac with Apple silicon.
-- Your lab ("diamond") tenant, where you are Global Administrator.
-- An Azure subscription in that same tenant, where you are Owner.
+You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, AMD or ARM; one installer covers them all), or a Mac with Apple silicon.
 
 ## Install
 
