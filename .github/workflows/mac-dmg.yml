@@ -49,9 +49,14 @@ jobs:
           hdiutil attach -readonly "out/E7 Lab Hydrator.dmg"
           open "/Volumes/E7 Lab Hydrator"
           sleep 8
-          screencapture -x out/window.png
+          screencapture -x out/screen.png
+          # The window's area (it opens at 200,140, 660 x 428), with a margin.
+          screencapture -x -R 170,110,720,490 out/window.png
           defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light appearance"
           hdiutil detach "/Volumes/E7 Lab Hydrator" || true
+          # Also in the log, for reviewers who cannot download artifacts.
+          sips -Z 1000 out/window.png --out out/window-small.png >/dev/null
+          base64 -i out/window-small.png | fold -w 2000 | sed 's/^/WINDOWPNG:/'
       - uses: actions/upload-artifact@v4
         with:
           name: mac-dmg-preview
