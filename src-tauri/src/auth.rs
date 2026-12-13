@@ -400,7 +400,9 @@ where
     F: FnOnce(&str) -> Result<(), String>,
 {
     let config = AuthConfig { tenant: tenant.into(), client_id: GRAPH_POWERSHELL_CLIENT.into() }.validate()?;
-    let scopes: Vec<String> = ["Application.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All"]
+    // User.Read: the tenant's name. Without it a tenant where this sign-in was
+    // never consented before answers 403 to /me and /organization.
+    let scopes: Vec<String> = ["User.Read", "Application.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All"]
         .iter()
         .map(|s| format!("https://graph.microsoft.com/{s}"))
         .collect();

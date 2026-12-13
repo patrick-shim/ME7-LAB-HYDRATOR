@@ -389,6 +389,9 @@ $redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @
             assert!(made.contains(r#"E7LAB-RESULT:{"appId":"new-app""#) || made.contains(r#""appId":"new-app""#), "{shell}: {made}");
             assert!(made.contains("ENV LEFT: []"), "{shell}: the token leaves the environment: {made}");
             assert!(!made.contains("Installing the Microsoft.Graph"), "{shell}: {made}");
+            let unnamed = run(shell, "noorg");
+            assert!(unnamed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: a refused /organization only loses the name: {unnamed}");
+            assert!(unnamed.contains(r#""tenantName":"""#), "{shell}: {unnamed}");
             let removed = run(shell, "remove");
             assert!(removed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: the tenant comes from the token: {removed}");
             let refused = run(shell, "error");

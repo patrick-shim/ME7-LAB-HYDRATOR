@@ -66,10 +66,12 @@ if ($env:E7LAB_GRAPH_TOKEN) {
         }
     }
     function Disconnect-MgGraph { $script:GraphToken = $null }
-    # The tenant the token was issued for (its tid claim).
-    $claims = $script:GraphToken.Split('.')[1].Replace('-', '+').Replace('_', '/')
-    $claims += '=' * ((4 - $claims.Length % 4) % 4)
-    $context = [pscustomobject]@{ TenantId = [string](ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($claims)))).tid }
+    # Who signed in, and the tenant the token was issued for (its claims), so
+    # no Graph call is needed for either.
+    $payload = $script:GraphToken.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    $payload += '=' * ((4 - $payload.Length % 4) % 4)
+    $script:Claims = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)))
+    $context = [pscustomobject]@{ TenantId = [string]$script:Claims.tid }
 } else {
     # Run by hand, without the app: the Microsoft Graph PowerShell module signs in.
     if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) {
@@ -114,7 +116,12 @@ if ($RemoveAppId) {
     exit 0
 }
 
-$me = Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id,userPrincipalName'
+if ($script:Claims -and $script:Claims.oid) {
+    $upn = if ($script:Claims.upn) { [string]$script:Claims.upn } else { [string]$script:Claims.preferred_username }
+    $me = [pscustomobject]@{ id = [string]$script:Claims.oid; userPrincipalName = $upn }
+} else {
+    $me = Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id,userPrincipalName'
+}
 $graphSp = Get-Sp '00000003-0000-0000-c000-000000000000'
 $armAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'
 $armSp = Get-Sp $armAppId
@@ -250,6 +257,14 @@ Set-Grant $armSp.id 'user_impersonation'
 if ($foundryScope) { Set-Grant $foundrySp.id 'user_impersonation' }
 if ($exchangeScope) { Set-Grant $exchangeSp.id 'Exchange.Manage' }
 
-$org = (Invoke-MgGraphRequest -Method GET -Uri 'v1.0/organization?$select=id,displayName').value | Select-Object -First 1
+# The tenant's name is only shown; without it the tenant ID from the sign-in does.
+$org = $null
+try {
+    $org = (Invoke-MgGraphRequest -Method GET -Uri 'v1.0/organization?$select=id,displayName').value | Select-Object -First 1
+} catch {
+    if (-not $context.TenantId) { throw }
+}
+$tenantId = if ($org) { [string]$org.id } else { [string]$context.TenantId }
+$tenantName = if ($org) { [string]$org.displayName } else { '' }
 Disconnect-MgGraph | Out-Null
-Write-Output ('E7LAB-RESULT:' + (@{ appId = $appId; tenantId = $org.id; tenantName = $org.displayName } | ConvertTo-Json -Compress))
+Write-Output ('E7LAB-RESULT:' + (@{ appId = $appId; tenantId = $tenantId; tenantName = $tenantName } | ConvertTo-Json -Compress))
