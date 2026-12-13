@@ -33,8 +33,8 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action", "undo-tenant-wide"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -217,6 +217,7 @@ fn app_command(args: &Args) -> Option<&'static str> {
         "remove-billable" | "save-cost" => "remove-billable",
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
+        "tenant-wide" => "tenant-wide",
         "diagnostics" => "diagnostics",
         "sweep" => "sweep",
         "operation" => "operation",
@@ -242,6 +243,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),
+    ("tenant_wide_preview", "tenant-wide"),
     ("sweep_lab", "sweep [--remove --yes]"),
     ("list_labs", "labs"),
     ("start_lab", "add-lab --tenant <domain>"),
@@ -276,8 +278,36 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
 
 /// Runs a command through the open app, printing the lab's activity log
 /// while it works.
+/// Which tenant-wide changes to undo: --undo-tenant-wide a,b, --keep-all or
+/// --undo-all. With tenant-wide changes and no choice, lists them and stops:
+/// they are never undone or kept without the user saying so.
+fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]) -> Result<Vec<String>, String> {
+    if items.is_empty() || args.flag("keep-all") {
+        return Ok(vec![]);
+    }
+    if args.flag("undo-all") {
+        return Ok(items.iter().map(|i| i.step_id.clone()).collect());
+    }
+    if let Some(list) = args.value("undo-tenant-wide") {
+        let chosen: Vec<String> = list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+        if let Some(unknown) = chosen.iter().find(|s| !items.iter().any(|i| &i.step_id == *s)) {
+            return Err(format!("'{unknown}' is not one of this lab's tenant-wide changes: {}.", items.iter().map(|i| i.step_id.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+        return Ok(chosen);
+    }
+    for item in items {
+        println!("TENANT-WIDE {} ({}){}: {}", item.step_id, item.title, if item.billing { ", costs money" } else { "" }, item.affects);
+    }
+    Err("These changes affect the whole tenant. Choose: --undo-tenant-wide <step,step> (undo those, keep the rest), --keep-all or --undo-all.".into())
+}
+
 async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
     let lab = args.value("lab").map(str::to_owned);
+    let mut undo = Value::Null;
+    if command == "dehydrate" {
+        let items: Vec<crate::engine::TenantWideItem> = serde_json::from_value(crate::control::send(endpoint, "tenant-wide", json!({ "lab": lab })).await?).map_err(|e| e.to_string())?;
+        undo = json!(tenant_choice(args, &items)?);
+    }
     if matches!(command, "hydrate") && !args.flag("yes") {
         let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab })).await?;
         let items = cost.as_array().cloned().unwrap_or_default();
@@ -305,6 +335,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         "remove": args.flag("remove"),
         // confirm = I've done it; check = Check now (or check --done).
         "done": args.command == "confirm" || args.flag("done"),
+        "undo": undo,
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -453,7 +484,7 @@ async fn run(mut args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -684,6 +715,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("Run again with --remove --yes to delete them.");
             }
         }
+        "tenant-wide" => print(&serde_json::to_value(engine::tenant_wide_items(&state.journal, &lab_id()?, &engine::steps::catalog())?).unwrap_or_default()),
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         "open" => crate::open_external(args.require("url")?.to_owned())?,
@@ -719,10 +751,12 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
             }
             let id = lab_id()?;
+            let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
+            let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let report = engine::dehydrate(&ctx, &api, &state.journal, |m| {
+            let report = engine::dehydrate(&ctx, &api, &state.journal, &keep, |m| {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
             }).await;

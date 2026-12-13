@@ -70,7 +70,7 @@ async fn hydrate_records_changes_then_dehydrate_reverses_newest_first() {
         .expect(Method::Patch, "TemporaryAccessPass", 204, json!(null))
         .expect(Method::Delete, "/groups/g1", 204, json!(null))
         .expect(Method::Delete, "/deletedItems/g1", 204, json!(null));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(api.remaining(), 0);
     assert_eq!(report.removed.len(), 2);
     assert!(report.residuals.is_empty());
@@ -117,7 +117,7 @@ async fn drifted_setting_is_left_alone_and_reported() {
         })
         .unwrap();
     api.expect(Method::Get, "/v1.0/x", 200, json!({"state": "disabled_by_someone"}));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(report.removed.is_empty());
     assert!(report.residuals[0].reason.starts_with("Left as is"));
     assert!(api.calls_matching(Method::Patch, "").is_empty());
@@ -132,7 +132,7 @@ async fn failed_undo_keeps_the_entry_for_a_retry() {
         .unwrap();
     api.expect(Method::Delete, "/groups/g", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
     api.expect(Method::Get, "/groups/g", 200, json!({"id": "g"}));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.residuals.len(), 1);
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
@@ -157,7 +157,7 @@ async fn sentinel_registers_provider_onboards_and_undoes() {
     assert_eq!(put.len(), 1);
 
     api.expect(Method::Delete, "onboardingStates/default", 200, json!(null));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.removed.len(), 1);
 }
 
@@ -179,7 +179,7 @@ async fn self_attested_step_waits_then_is_done_after_confirmation() {
     let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
     assert!(matches!(planned[0].inspection, Inspection::Done { .. }));
     // The portal change can only be undone by the user, so dehydrate lists it.
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.residuals.len(), 1);
     assert!(api.calls.lock().unwrap().iter().all(|(_, u, _)| u.contains("roleManagement/defender")));
 }
@@ -370,7 +370,7 @@ async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
     for method in [Method::Post, Method::Patch, Method::Put, Method::Delete] {
         assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m != method || u.contains("ResourceGraph")), "no writes for reused config");
     }
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(report.residuals.is_empty());
 }
 
@@ -548,7 +548,7 @@ async fn dehydrate_hands_tenant_wide_settings_to_another_lab_but_deletes_its_own
     let mut ctx = lab();
     ctx.other_labs = vec!["xyz789".into()];
 
-    let report = dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, "users/u1").len(), 1, "this lab's persona is its own, whatever the other lab did");
     assert!(api.calls_matching(Method::Patch, "policies/tap").is_empty(), "the shared tenant setting stays");
     assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept: still used by lab xyz789")));
@@ -598,7 +598,7 @@ async fn dehydrate_deletes_the_edr_policy_named_for_the_lab_even_when_made_in_th
             {"id": "p2", "name": "Company EDR"}
         ]}))
         .expect(Method::Delete, "configurationPolicies/p1", 204, json!(null));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.removed, vec!["Intune EDR onboarding policy".to_string()]);
     assert!(api.calls_matching(Method::Delete, "configurationPolicies/p2").is_empty(), "never someone else's policy");
 }
@@ -637,7 +637,7 @@ async fn a_failed_edr_policy_delete_keeps_the_entry_for_a_retry() {
     for _ in 0..8 {
         api.expect(Method::Get, "configurationPolicies", 500, json!({"error": {"code": "InternalServerError"}}));
     }
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(report.removed.is_empty());
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the next dehydrate retries");
     assert!(report.residuals.iter().all(|r| r.portal_url.is_none()));
@@ -651,7 +651,7 @@ async fn a_pim_policy_rejection_is_not_treated_as_removed() {
         .record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "u1".into(), role_definition_id: "r1".into() })
         .unwrap();
     api.expect(Method::Post, "roleAssignmentScheduleRequests", 400, json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed"}}));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(report.removed.is_empty());
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
@@ -755,7 +755,7 @@ async fn tap_undo_removes_only_the_lab_target_and_keeps_what_an_admin_added() {
     }).unwrap();
     api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}, {"id": "helpdesk"}]}))
         .expect(Method::Patch, "policies/tap", 204, json!(null));
-    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
     assert!(body.contains("helpdesk") && !body.contains("\"g1\"") && !body.contains("all_users"), "{body}");
 }
@@ -772,7 +772,7 @@ async fn tap_undo_puts_the_prior_policy_back_when_nothing_else_was_added() {
     }).unwrap();
     api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}]}))
         .expect(Method::Patch, "policies/tap", 204, json!(null));
-    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
     assert!(body.contains("disabled") && body.contains("all_users"), "{body}");
 }
@@ -805,7 +805,7 @@ async fn tap_undo_keeps_a_policy_an_admin_later_enabled_for_all_users() {
     tap_entry(&journal);
     api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled", "includeTargets": [{"id": "g1"}, {"id": "all_users"}]}))
         .expect(Method::Patch, "policies/tap", 204, json!(null));
-    dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
     assert!(body.contains("all_users") && !body.contains("\"g1\"") && !body.contains("disabled"), "the admin's all-users policy stays on: {body}");
 }
@@ -821,7 +821,7 @@ async fn tap_handed_to_another_lab_loses_this_labs_group() {
         .expect(Method::Patch, "policies/tap", 204, json!(null));
     let mut ctx = lab();
     ctx.other_labs = vec!["xyz789".into()];
-    dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
     let body = api.calls_matching(Method::Patch, "policies/tap")[0].clone().unwrap().to_string();
     assert!(body.contains("g2") && !body.contains("\"g1\""), "{body}");
     assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1);
@@ -837,7 +837,7 @@ async fn a_labs_portal_made_edr_policy_is_never_handed_to_another_lab() {
         .expect(Method::Delete, "configurationPolicies/p1", 204, json!(null));
     let mut ctx = lab();
     ctx.other_labs = vec!["xyz789".into()];
-    let report = dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.removed.len(), 1, "{report:?}");
     assert!(journal.open_entries("xyz789").unwrap().is_empty());
 }
@@ -851,7 +851,7 @@ async fn the_operators_subscription_owner_stays_while_another_lab_uses_it() {
     journal.set_step("xyz789", "operator-roles", StepState::Done, "").unwrap();
     let mut ctx = lab();
     ctx.other_labs = vec!["xyz789".into()];
-    dehydrate(&ctx, &api, &journal, |_| {}).await.unwrap();
+    dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, "roleAssignments").is_empty());
 }
 
@@ -867,7 +867,7 @@ async fn mdm_scope_undo_reads_groups_by_expand_and_keeps_an_admin_group() {
     // The lab group is already gone; one admin group remains: leave it on.
     api.expect(Method::Get, "mobileDeviceManagementPolicies", 200, json!({"appliesTo": "selected"}))
         .expect(Method::Get, "$expand=includedGroups", 200, json!({"appliesTo": "selected", "includedGroups": [{"id": "admins"}]}));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "mobileDeviceManagementPolicies").is_empty());
     assert!(report.residuals[0].reason.starts_with("Left as is"));
 }
@@ -879,7 +879,7 @@ async fn a_foundry_agent_whose_account_is_gone_counts_as_removed() {
     let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
     journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
     api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 403, json!({"error": {"code": "Forbidden"}}));
-    let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.removed.len(), 1, "{report:?}");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
 }
@@ -1283,4 +1283,32 @@ async fn i_have_done_it_is_refused_on_automatic_steps_and_steps_not_waiting() {
     assert!(confirm_guided(&lab(), &api, &journal, &guided, true).await.is_err(), "never asked of the user yet");
     assert!(journal.output("abc123", "attested:guided").unwrap().is_none());
     assert!(api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "lab-group", &Change::Created { label: "Group LAB-E7-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None }).unwrap();
+    journal
+        .record("abc123", "tap-policy", &Change::Patched {
+            label: "TAP policy".into(), url: "https://graph.microsoft.com/beta/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass".into(),
+            restore_method: "PATCH".into(), prior: json!({"state": "disabled"}), applied: json!({"state": "enabled"}), compare_keys: vec!["state".into()],
+        })
+        .unwrap();
+    journal.record("abc123", "perception", &Change::Manual { label: "Perception billing".into(), undo_hint: "Turn it off.".into(), portal_url: "https://x".into() }).unwrap();
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert_eq!(items.iter().map(|i| i.step_id.as_str()).collect::<Vec<_>>(), ["tap-policy", "perception"]);
+    assert!(items.iter().all(|i| !i.affects.is_empty()));
+    // Defaults: billing is undone, the rest kept; an explicit choice wins.
+    assert_eq!(kept_steps(&items, None), ["tap-policy"]);
+    assert_eq!(kept_steps(&items, Some(&["tap-policy".to_owned()])), ["perception"]);
+
+    // Keep the TAP policy: no call touches it; the group is still deleted.
+    api.expect(Method::Delete, "/groups/g1", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
+    assert!(api.calls_matching(Method::Get, "TemporaryAccessPass").is_empty());
+    assert!(report.residuals.iter().any(|r| r.label == "TAP policy" && r.reason.starts_with("Kept: you chose")));
+    assert!(report.removed.iter().any(|r| r.contains("LAB-E7")));
 }

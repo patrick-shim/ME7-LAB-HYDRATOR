@@ -820,15 +820,24 @@ fn dehydrate_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<E
 }
 
 #[tauri::command]
-async fn dehydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
     let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
-    engine::dehydrate(&lab, &api, &state.journal, |message| {
+    let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
+    let keep = engine::kept_steps(&items, undo.as_deref());
+    activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
+    engine::dehydrate(&lab, &api, &state.journal, &keep, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
     .await
+}
+
+/// The tenant-wide changes Dehydrate asks about (undo or leave each).
+#[tauri::command]
+fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::TenantWideItem>, String> {
+    engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())
 }
 
 fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
@@ -962,7 +971,13 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         }
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
-        "dehydrate" => value(dehydrate_lab(lab()?, app.clone(), state()).await),
+        "tenant-wide" => value(tenant_wide_preview(lab()?, state())),
+        "dehydrate" => {
+            // The caller must have chosen for every tenant-wide change: never undone or kept silently.
+            let undo: Vec<String> = serde_json::from_value(args.get("undo").cloned().ok_or("Choose what to do with the tenant-wide changes (undo).")?)
+                .map_err(|_| "undo must be a list of step ids.".to_string())?;
+            value(dehydrate_lab(lab()?, Some(undo), app.clone(), state()).await)
+        }
         "diagnostics" => value(save_diagnostics(lab()?, state())),
         "sweep" => {
             let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
@@ -997,7 +1012,7 @@ pub fn run() {
             browser_profiles,
             set_browser_profile,
             vm_access,
-            get_session, current_operation, save_diagnostics, sweep_lab, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
+            get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,

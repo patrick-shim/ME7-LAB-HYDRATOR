@@ -214,6 +214,14 @@ code { padding: 2px 5px; border-radius: 4px; font-size: .93em; background: var(-
 .persona-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .persona-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--border); }
 .persona-table td { padding: 8px; border-bottom: 1px solid var(--border); }
+.tenant-wide { display: grid; gap: 8px; margin: 4px 0 14px; }
+.tenant-wide-row { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.tenant-wide-row p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+.tenant-wide-row .badge { margin-left: 8px; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex: none; }
+.segmented button { background: transparent; color: inherit; border: 0; padding: 6px 12px; cursor: pointer; font: inherit; font-size: 13px; }
+.segmented button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.segmented button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .history-row { display: grid; grid-template-columns: auto auto 1fr auto; gap: 10px; align-items: center; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 4px; font-size: 12px; }
 @media (max-width: 650px) { .field-row { grid-template-columns: 1fr; } .step-row summary { grid-template-columns: 22px 1fr; } .badges, .step-row .status-label { display: none; } .history-row { grid-template-columns: 1fr; } }
 .step-why { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }

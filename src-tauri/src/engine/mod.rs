@@ -684,13 +684,7 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     // (users, groups, resources) are always its own.
     // Shared by step, not by kind of change: a portal-made EDR policy or the
     // workspace connection belong to one lab even though they are Manual.
-    let tenant_wide = match &entry.change {
-        Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
-        Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
-        // The operator's subscription Owner serves every lab in that subscription.
-        Change::Created { delete_url, .. } => entry.step_id == "operator-roles" && delete_url.contains("/Microsoft.Authorization/roleAssignments/"),
-    };
-    if !tenant_wide {
+    if !is_tenant_wide(entry) {
         return Ok(None);
     }
     for other in &lab.other_labs {
@@ -699,6 +693,76 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
         }
     }
     Ok(None)
+}
+
+/// A change to a tenant setting (or your own roles) rather than an object
+/// named for this lab.
+pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
+    match &entry.change {
+        Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
+        Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
+        // The operator's subscription Owner serves every lab in that subscription.
+        Change::Created { delete_url, .. } => entry.step_id == "operator-roles" && delete_url.contains("/Microsoft.Authorization/roleAssignments/"),
+    }
+}
+
+/// One tenant-wide change Dehydrate asks about: undo it, or leave it as is.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantWideItem {
+    pub step_id: String,
+    pub title: String,
+    /// What else in the tenant it affects.
+    pub affects: String,
+    /// Whether it can cost money while it stays.
+    pub billing: bool,
+    /// What Dehydrate does if nobody chooses: undo billing, keep the rest.
+    pub default_undo: bool,
+    /// The recorded changes it covers.
+    pub changes: Vec<String>,
+}
+
+fn affects(step_id: &str) -> (&'static str, bool) {
+    match step_id {
+        "operator-roles" => ("Your own admin roles and subscription Owner. You may need them for other work.", false),
+        "tap-policy" => ("The Temporary Access Pass sign-in method for the tenant: who may sign in with a one-time pass.", false),
+        "mdm-scope" => ("Intune automatic enrollment: whose Windows devices enroll in Intune when they join Entra.", false),
+        "defender-intune" => ("The Defender for Endpoint connection in Intune, used by every device Intune manages.", false),
+        "defender-urbac" => ("Unified RBAC for Defender for Endpoint: the Defender permissions of every admin. Turning it off is done in the Defender portal.", false),
+        "perception" => ("Perception pay-as-you-go billing on your Azure subscription: charges for use anywhere in the tenant.", true),
+        "gsa-tenant" => ("Global Secure Access for the whole tenant.", false),
+        "gsa-profiles" => ("Microsoft and Internet traffic forwarding: the traffic of every user who runs the Global Secure Access client.", false),
+        "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
+        "purview-dspm" => ("Purview DSPM for AI policies: capture of every user's AI interactions.", false),
+        _ => ("A tenant setting other work may rely on.", false),
+    }
+}
+
+/// The tenant-wide changes of this lab that Dehydrate asks about, one per step.
+pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step>]) -> Result<Vec<TenantWideItem>, String> {
+    let mut items: Vec<TenantWideItem> = Vec::new();
+    for entry in journal.open_entries(lab_id)?.iter().filter(|e| is_tenant_wide(e)) {
+        if let Some(item) = items.iter_mut().find(|i| i.step_id == entry.step_id) {
+            item.changes.push(entry.change.label().to_owned());
+            continue;
+        }
+        let (affects, billing) = affects(&entry.step_id);
+        let title = catalog.iter().map(|s| s.info()).find(|i| i.id == entry.step_id).map(|i| i.title.to_owned()).unwrap_or_else(|| entry.step_id.clone());
+        items.push(TenantWideItem { step_id: entry.step_id.clone(), title, affects: affects.into(), billing, default_undo: billing, changes: vec![entry.change.label().to_owned()] });
+    }
+    Ok(items)
+}
+
+/// Which tenant-wide changes to leave in place. `None` takes each item's default.
+pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<String> {
+    items
+        .iter()
+        .filter(|i| match undo {
+            Some(chosen) => !chosen.iter().any(|s| s == &i.step_id),
+            None => !i.default_undo,
+        })
+        .map(|i| i.step_id.clone())
+        .collect()
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
@@ -735,13 +799,20 @@ async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, 
 
 /// Reverse every recorded change, newest first. Failures don't stop the run;
 /// they come back as residuals with the object and the next action.
-pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, mut notify: F) -> Result<DehydrateReport, String>
+/// Undoes the lab, newest change first. Tenant-wide changes whose step is in
+/// `keep` are left as they are (the user chose so) and closed in the record.
+pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], mut notify: F) -> Result<DehydrateReport, String>
 where
     F: FnMut(String) + Send,
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     for entry in dehydrate_preview(journal, &lab.lab_id)? {
         if keep_for_other_lab(lab, api, journal, &entry, &mut report).await? {
+            continue;
+        }
+        if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
+            journal.mark_undone(entry.id)?;
+            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {}", affects(&entry.step_id).0), portal_url: None });
             continue;
         }
         let label = entry.change.label().to_owned();

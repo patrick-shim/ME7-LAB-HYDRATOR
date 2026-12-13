@@ -7,7 +7,7 @@ import { ReadinessPanel } from "./ReadinessPanel";
 import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import type { EdgeProfile,
-  DesktopAccess, BillablePreview,
+  DesktopAccess, BillablePreview, TenantWideItem,
   LogLine,
   Operation,
   ActiveSession,
@@ -601,6 +601,9 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
   const [removeLicenses, setRemoveLicenses] = useState(true);
   const [confirmBillable, setConfirmBillable] = useState(false);
   const [log, setLog] = useState<string[]>([]);
+  const [tenantWide, setTenantWide] = useState<TenantWideItem[]>([]);
+  // Step id -> undo (true) or leave as is (false); starts at each item's default.
+  const [undo, setUndo] = useState<Record<string, boolean>>({});
 
   useEvent<string>("dehydrate-progress", useCallback(message => setLog(previous => [...previous, message]), []));
   useEvent<string>("setup-progress", useCallback(message => setLog(previous => [...previous, message]), []));
@@ -608,12 +611,16 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
   const load = useCallback(() => Promise.all([
     invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId }).then(setEntries),
     invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(setBillable),
+    invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
+      setTenantWide(items);
+      setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
+    }),
   ]).catch(onError), [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
 
   async function dehydrate() {
     setBusy("dehydrate"); setLog([]);
-    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId }));
+    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId) }));
     setBusy(null); setConfirm("");
     await load();
   }
@@ -652,6 +659,16 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
     {entries && entries.length > 0 && <section className="panel form-panel danger">
       <div className="panel-title"><Icon name="trash" size={19} /><h2>Dehydrate this lab</h2></div>
       <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused.</p>
+      {tenantWide.length > 0 && <div className="tenant-wide">
+        <div className="mini-head">Tenant-wide changes: these can affect more than the lab. Choose for each.</div>
+        {tenantWide.map(item => <div key={item.stepId} className="tenant-wide-row">
+          <div><strong>{item.title}</strong>{item.billing && <span className="badge">Costs money</span>}<p>{item.affects}</p></div>
+          <div className="segmented" role="radiogroup" aria-label={item.title}>
+            <button type="button" role="radio" aria-checked={undo[item.stepId] === true} className={undo[item.stepId] ? "on" : ""} onClick={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))}>Undo</button>
+            <button type="button" role="radio" aria-checked={undo[item.stepId] === false} className={undo[item.stepId] === false ? "on" : ""} onClick={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))}>Leave as is</button>
+          </div>
+        </div>)}
+      </div>}
       <label className="field">Type the lab ID <code>{lab.labId}</code> to confirm<input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
       <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={!signedIn || !!busy || !!operation || confirm !== lab.labId}><Icon name={busy === "dehydrate" ? "refresh" : "trash"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? "Dehydrating…" : "Dehydrate lab"}</button></div>
     </section>}

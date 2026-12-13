@@ -202,6 +202,15 @@ export interface Residual {
   portalUrl: string | null;
 }
 
+export interface TenantWideItem {
+  stepId: string;
+  title: string;
+  affects: string;
+  billing: boolean;
+  defaultUndo: boolean;
+  changes: string[];
+}
+
 export interface DehydrateReport {
   removed: string[];
   residuals: Residual[];
