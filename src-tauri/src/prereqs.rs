@@ -100,6 +100,16 @@ pub(crate) fn summary(result: &Value, windows: bool) -> (bool, String) {
     let powershell = result["powershell"].as_str().unwrap_or("");
     let mut ready = windows || powershell != "missing";
     let mut parts = vec![format!("PowerShell 7: {}", if powershell.is_empty() { "not checked" } else { powershell })];
+    // The window needs WebView2 on Windows.
+    if windows {
+        let webview2 = result["webview2"].as_str().unwrap_or("");
+        if matches!(webview2, "missing" | "failed") {
+            ready = false;
+        }
+        if !webview2.is_empty() {
+            parts.push(format!("WebView2: {webview2}"));
+        }
+    }
     // The modules are optional: tenant setup and the Purview check work
     // without them, so they are reported but do not decide readiness.
     match result["modules"].as_object() {
@@ -155,6 +165,8 @@ mod tests {
         let no_pwsh = serde_json::json!({"powershell": "missing", "modules": {"A": "present"}});
         assert!(summary(&no_pwsh, true).0, "Windows PowerShell runs setup on Windows");
         assert!(!summary(&no_pwsh, false).0, "a Mac needs PowerShell 7");
+        let no_webview = serde_json::json!({"powershell": "", "webview2": "missing", "modules": {}});
+        assert!(!summary(&no_webview, true).0, "the window cannot open without WebView2");
     }
 
     /// Runs the real script with -CheckOnly: it reports and installs nothing.

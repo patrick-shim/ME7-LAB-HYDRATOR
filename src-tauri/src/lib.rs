@@ -1237,13 +1237,16 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
             return;
         }
     };
-    // Still on the record (its undo failed): Dehydrate has reported it already.
+    // Still on the record (its undo or its purge failed): Dehydrate has
+    // reported it already, and the next Dehydrate retries it.
     let recorded: std::collections::HashSet<String> = match journal.open_entries(&lab.lab_id) {
         Ok(entries) => entries
             .into_iter()
-            .filter_map(|e| match e.change {
-                engine::journal::Change::Created { delete_url, .. } | engine::journal::Change::Pending { delete_url, .. } => Some(engine::sweep::key(&delete_url)),
-                _ => None,
+            .flat_map(|e| match e.change {
+                engine::journal::Change::Created { delete_url, purge_url, .. } | engine::journal::Change::Pending { delete_url, purge_url, .. } => {
+                    std::iter::once(delete_url).chain(purge_url).map(|u| engine::sweep::key(&u)).collect::<Vec<_>>()
+                }
+                _ => vec![],
             })
             .collect(),
         Err(_) => Default::default(),
@@ -1304,7 +1307,7 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
                     continue;
                 }
-                let reason = if item.delete_url.is_some() { "Still costs money. Run sweep --remove --yes (or Dehydrate again) to delete it." } else { "Still costs money. Turn it off or delete it in the portal." };
+                let reason = if item.delete_url.is_some() { "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again." } else { "Still costs money. Turn it off or delete it in the portal." };
                 report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
                 lines.push(format!("Still costs money: {label}"));
             }
