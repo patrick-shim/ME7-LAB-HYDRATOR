@@ -187,6 +187,27 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
     Ok(BusyGuard { slot: &state.busy, app: app.clone(), _lab: lab })
 }
 
+/// Leftovers: what carries this lab's name or tag but is not in its record.
+/// Lists them; removes them only when `remove` is true.
+#[tauri::command]
+async fn sweep_lab(lab_id: String, remove: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Looking for leftovers of lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let found = engine::sweep::find(&lab, &api, &state.journal).await?;
+    activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| format!("{} {}", l.kind, l.name)).collect::<Vec<_>>().join("; ")));
+    if !remove {
+        return Ok(json!({ "leftovers": found }));
+    }
+    let report = engine::sweep::remove(&api, &found, |message| {
+        activitylog::write(&lab_id, "sweep", "", &message);
+        let _ = app.emit("dehydrate-progress", message);
+    })
+    .await;
+    activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}", report.removed.len(), report.left.len()));
+    Ok(json!({ "leftovers": found, "report": report }))
+}
+
 /// Writes a diagnostics zip (step states, activity log, settings; no
 /// tokens) to the Desktop and returns where it went.
 #[tauri::command]
@@ -635,7 +656,11 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
             .map_err(|e| e.to_string())?;
         portal::Action::ConnectWorkspace(portal::workspace_from_arm(&record.body).ok_or("Could not read the lab workspace.")?)
     };
-    let tenant = state.profiles.get(&lab_id)?.tenant;
+    // The verified tenant id of the lab, never the typed tenant name: the portal must report this one.
+    let tenant = lab.tenant_id.clone();
+    if tenant.is_empty() {
+        return Err("The lab's tenant id is not known yet. Sign in again, then try again.".into());
+    }
     let connected_workspace = match &action {
         portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
         portal::Action::IntuneConnection | portal::Action::UnifiedRbac => None,
@@ -657,13 +682,17 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         }
     };
     activitylog::write(&lab_id, "portal", &step_id, &outcome.message);
+    if !portal::same_tenant(&outcome.tenant, &lab.tenant_id) {
+        return Err("The Defender window's tenant changed during the action; nothing was recorded.".into());
+    }
     if let Some(customer_id) = connected_workspace {
         // The portal listed it as connected; keep that for the step's check.
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
     }
     if urbac {
         // The portal showed Endpoints as active; the step's check reads this.
-        state.journal.set_output(&lab_id, "defenderUrbacActive", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        // Recorded with the tenant it was seen in, so it never counts for another tenant.
+        state.journal.set_output(&lab_id, "defenderUrbacActive", &format!("{} {}", outcome.tenant, chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
     }
     engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
@@ -920,6 +949,13 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
         "dehydrate" => value(dehydrate_lab(lab()?, app.clone(), state()).await),
         "diagnostics" => value(save_diagnostics(lab()?, state())),
+        "sweep" => {
+            let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+            if remove && args.get("yes").and_then(Value::as_bool) != Some(true) {
+                return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
+            }
+            sweep_lab(lab()?, remove, app.clone(), state()).await
+        }
         "licenses" => value(list_license_skus(lab()?, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
         "forget-lab" => value(forget_lab(lab()?, state())),
@@ -946,7 +982,7 @@ pub fn run() {
             browser_profiles,
             set_browser_profile,
             vm_access,
-            get_session, current_operation, save_diagnostics, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
+            get_session, current_operation, save_diagnostics, sweep_lab, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,

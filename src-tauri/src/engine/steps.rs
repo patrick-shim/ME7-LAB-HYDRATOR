@@ -228,6 +228,8 @@ impl Step for Personas {
                     "displayName": persona.display_name,
                     "mailNickname": persona.alias,
                     "userPrincipalName": upn,
+                    // Lets a leftover sweep tell the lab's users from anyone else's.
+                    "employeeType": super::sweep::user_marker(&ctx.lab.lab_id),
                     "usageLocation": usage_location,
                     "passwordProfile": { "forceChangePasswordNextSignIn": true, "password": random_password() }
                 })))

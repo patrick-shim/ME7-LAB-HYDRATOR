@@ -32,6 +32,7 @@ pub mod governance;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
+pub mod sweep;
 
 use crate::api::{Api, ApiError, Method};
 use async_trait::async_trait;
@@ -374,13 +375,19 @@ where
             notify(StepUpdate { step_id: info.id.into(), state, message });
             Ok(())
         };
-        if let Some(dep) = info
-            .depends_on
-            .iter()
-            .find(|dep| journal.step_state(&lab.lab_id, dep).is_ok_and(|s| s != StepState::Done) && (selected.is_empty() || selected.iter().any(|s| s == *dep)))
-        {
+        let mut waiting_on = None;
+        for dep in info.depends_on {
+            if (selected.is_empty() || selected.iter().any(|s| s == dep)) && journal.step_state(&lab.lab_id, dep)? != StepState::Done {
+                waiting_on = Some(*dep);
+                break;
+            }
+        }
+        if let Some(dep) = waiting_on {
             // Its prerequisite needs the user (or is not built yet): skip it, go on with the rest.
-            update(StepState::Pending, format!("Waiting for '{dep}'."))?;
+            // A step already built stays Done: it is not undone because something before it now waits.
+            if journal.step_state(&lab.lab_id, info.id)? != StepState::Done {
+                update(StepState::Pending, format!("Waiting for '{dep}'."))?;
+            }
             continue;
         }
         update(StepState::Running, "Checking current state…".into())?;
@@ -406,7 +413,10 @@ where
         if info.mode == StepMode::Guided {
             if journal.step_state(&lab.lab_id, info.id)? != StepState::WaitingForUser {
                 // Record once so dehydration can remind the user to reverse it.
-                let _ = step.apply(&ctx).await?;
+                if let Err(e) = step.apply(&ctx).await {
+                    update(StepState::Failed, e.clone())?;
+                    return Err(e);
+                }
             }
             update(StepState::WaitingForUser, "Finish this step in the portal, then choose Check now.".into())?;
             continue;
@@ -424,7 +434,14 @@ where
             }
         };
         update(StepState::Running, format!("{applied} Verifying…"))?;
-        if verify_with_retry(step.as_ref(), &ctx).await? {
+        let verified = match verify_with_retry(step.as_ref(), &ctx).await {
+            Ok(v) => v,
+            Err(e) => {
+                update(StepState::Failed, e.clone())?;
+                return Err(e);
+            }
+        };
+        if verified {
             update(StepState::Done, applied)?;
         } else {
             let message = format!("{applied} The change was submitted but is not visible yet. Resume later to check again.");

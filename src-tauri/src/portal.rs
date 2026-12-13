@@ -48,6 +48,29 @@ pub struct Outcome {
     pub ok: bool,
     #[serde(default)]
     pub message: String,
+    /// The tenant the window was checked to be signed in to (set by the app, never by the page).
+    #[serde(skip)]
+    pub tenant: String,
+}
+
+/// Reads the signed-in portal's own tenant id: the portal's tenant context,
+/// then the unified RBAC tenant info. Sets the title to `<probe>:<tenant id>`
+/// (empty when neither answers with a GUID) once the portal accepts calls.
+fn readiness_probe(probe: &str) -> String {
+    format!(
+        r#"(async()=>{{try{{
+const h={{'X-XSRF-TOKEN':decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/)||[])[1]||''),'Accept':'application/json'}};
+const r=await fetch('/apiproxy/mtp/responseApiPortal/onboarding/intune/status',{{credentials:'include',headers:h}});if(!r.ok)return;
+const guid=/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i;let tid='';
+const find=v=>{{if(tid||v===null||typeof v!=='object')return;for(const[k,x]of Object.entries(v)){{if(/^(tenantid|tid|aadtenantid)$/i.test(k)&&typeof x==='string'&&guid.test(x)){{tid=x;return;}}find(x);}}}};
+for(const p of['/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true','/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/?api-version=1.0']){{try{{const x=await fetch(p,{{credentials:'include',headers:h}});if(x.ok)find(await x.json());}}catch(_){{}}if(tid)break;}}
+document.title={probe:?}+':'+tid;}}catch(_){{}}}})();"#
+    )
+}
+
+/// Whether the portal's own tenant id is the lab's. A missing id is not a match.
+pub fn same_tenant(seen: &str, lab_tenant: &str) -> bool {
+    !seen.is_empty() && seen.trim().eq_ignore_ascii_case(lab_tenant.trim())
 }
 
 /// Shared helpers for every script: a same-origin call with the portal's
@@ -95,8 +118,11 @@ const URBAC_SCRIPT: &str = r#"
   const collect = v => { if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") { if (v.originalRoleId || v.originalId) items.push(v); else Object.values(v).forEach(collect); } };
   collect(pending);
   const ids = items.filter(i => !on(i.isImported) && !on(i.imported)).map(i => String(i.originalRoleId || i.originalId));
-  const listed = Array.isArray(pending) ? pending.length : Array.isArray(pending && pending.value) ? pending.value.length : 0;
-  if (listed > 0 && items.length === 0) return { ok: false, message: "Defender lists Endpoint roles to import in a form the app does not recognise, so it changed nothing. Use the steps below (Workload settings > Microsoft Defender for Endpoint > Activate)." };
+  // Activate only after an explicit empty list or recognised roles: anything else could take access away.
+  const meta = k => k === "value" || k.startsWith("@odata");
+  const empty = p => p === null || p === undefined || p === "" || (Array.isArray(p) && p.length === 0)
+    || (typeof p === "object" && !Array.isArray(p) && Object.keys(p).every(meta) && (p.value === undefined || (Array.isArray(p.value) && p.value.length === 0)));
+  if (!empty(pending) && items.length === 0) return { ok: false, message: "Defender lists Endpoint roles to import in a form the app does not recognise, so it changed nothing. Use the steps below (Workload settings > Microsoft Defender for Endpoint > Activate)." };
   if (ids.length) await __call("POST", BASE + "/migration/importedRoleDefinitions/", { originalRoleIdsPerWorkload: { Mde: ids } }, { "api-version": "1.0" });
   await __call("POST", BASE + "/enablement/?workload=Mde", undefined, { "api-version": "2.0" });
   for (let i = 0; i < 12; i++) {
@@ -159,6 +185,8 @@ pub fn close(app: &tauri::AppHandle) {
 }
 
 /// Run one action in the app's Defender window, signing in first if needed.
+/// `tenant` is the lab's tenant id (a GUID); the action runs only after the
+/// portal itself reports that same tenant.
 pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result<Outcome, String> {
     // Never act in a window signed in to another lab's tenant.
     if *WINDOW_TENANT.lock().unwrap() != tenant {
@@ -183,15 +211,15 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
 
     // Wait until the portal itself is loaded (not the Microsoft sign-in page).
     let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
+    let signed_in_to;
     loop {
         let on_portal = window.url().ok().is_some_and(|u| u.origin().ascii_serialization() == ORIGIN && !u.path().starts_with("/login"));
         if on_portal {
             let probe = format!("E7READY-{}", uuid::Uuid::new_v4().simple());
-            let _ = window.eval(format!(
-                "(async()=>{{try{{const r=await fetch('/apiproxy/mtp/responseApiPortal/onboarding/intune/status',{{credentials:'include',headers:{{'X-XSRF-TOKEN':decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/)||[])[1]||''),'Accept':'application/json'}}}});if(r.ok)document.title={probe:?};}}catch(_){{}}}})();"
-            ));
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if window.title().ok().as_deref() == Some(probe.as_str()) {
+            let _ = window.eval(readiness_probe(&probe));
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            if let Some(seen) = window.title().ok().and_then(|t| t.strip_prefix(&format!("{probe}:")).map(str::to_owned)) {
+                signed_in_to = seen;
                 break;
             }
         }
@@ -201,13 +229,22 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
 
+    if !same_tenant(&signed_in_to, tenant) {
+        close(app);
+        return Err(if signed_in_to.is_empty() {
+            format!("The Defender window could not confirm which tenant it is signed in to, so the app changed nothing. The lab is in tenant {tenant}; do this step by hand with the steps below.")
+        } else {
+            format!("The Defender window is signed in to tenant {signed_in_to}, but the lab is in tenant {tenant}. The app changed nothing and closed the window; choose Do it for me again and sign in with an account of the lab's tenant.")
+        });
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     window.eval(script(&id, &action)).map_err(|e| format!("Could not run the portal action: {e}"))?;
     let marker = format!("{RESULT_PREFIX}{id}:");
     let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
     loop {
         if let Some(raw) = window.title().ok().and_then(|t| t.strip_prefix(&marker).map(str::to_owned)) {
-            let outcome: Outcome = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
+            let mut outcome: Outcome = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
+            outcome.tenant = signed_in_to;
             let _ = window.hide();
             return Ok(outcome);
         }
@@ -239,6 +276,16 @@ pub fn workspace_from_arm(record: &Value) -> Option<Workspace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_portal_must_report_the_labs_own_tenant() {
+        let lab = "11111111-1111-1111-1111-111111111111";
+        assert!(same_tenant("11111111-1111-1111-1111-111111111111", lab));
+        assert!(same_tenant("11111111-1111-1111-1111-111111111111".to_uppercase().as_str(), lab));
+        assert!(!same_tenant("", lab), "an unknown tenant is never assumed");
+        assert!(!same_tenant("22222222-2222-2222-2222-222222222222", lab));
+        assert!(readiness_probe("E7READY-x").contains("TenantContext"));
+    }
 
     #[test]
     fn workspace_details_come_from_the_arm_record() {
@@ -279,6 +326,40 @@ mod tests {
         let s = script("id", &Action::ConnectWorkspace(Workspace { name: "w".into(), customer_id: "c".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "x".into() }));
         assert!(s.contains(r#"before.some(w => w.workspaceType === "Primary") ? "Secondary" : "Primary""#));
         assert!(s.contains("workspacesToDisconnect: []"));
+    }
+}
+
+#[cfg(test)]
+mod urbac_behaviour {
+    use super::URBAC_SCRIPT;
+
+    /// Runs the script in node against a fake portal. None when node is not installed.
+    fn run(pending: &str) -> Option<String> {
+        let harness = format!(r#"
+const calls = []; let enabled = false;
+const __call = async (m, p, b) => {{ calls.push(m + " " + p.split("?")[0] + (b ? " " + JSON.stringify(b) : "")); if (p.includes("/enablement/")) enabled = true;
+  if (p.includes("tenantinfo")) return {{ workloads: [{{ workload: "Mde", isEnabled: enabled }}] }};
+  if (m === "GET" && p.includes("importedRoleDefinitions")) return {pending}; return {{}}; }};
+(async () => {{ {URBAC_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls }})));
+"#);
+        let out = std::process::Command::new("node").arg("-e").arg(harness).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn an_unrecognised_role_list_changes_nothing() {
+        let Some(out) = run(r#"{ Mde: { roles: [{ id: "1", name: "Tier 1" }] } }"#) else { return };
+        assert!(out.contains(r#""ok":false"#), "{out}");
+        assert!(!out.contains("enablement"), "must not activate: {out}");
+    }
+
+    #[test]
+    fn recognised_roles_are_imported_before_activation_and_an_empty_list_just_activates() {
+        let Some(out) = run(r#"{ value: [{ originalRoleId: "r1" }] }"#) else { return };
+        let import = out.find("originalRoleIdsPerWorkload").expect(&out);
+        assert!(import < out.find("enablement").expect(&out) && out.contains("r1"));
+        let Some(out) = run("[]") else { return };
+        assert!(out.contains("enablement") && !out.contains("originalRoleIdsPerWorkload"), "{out}");
     }
 }
 

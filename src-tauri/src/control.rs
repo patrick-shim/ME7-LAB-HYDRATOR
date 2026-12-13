@@ -48,6 +48,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("dehydrate-preview", "What Dehydrate would remove"),
     ("dehydrate", "Dehydrate"),
     ("diagnostics", "Save diagnostics"),
+    ("sweep", "Find leftovers of the lab (--remove --yes deletes them)"),
     ("licenses", "License choices for the lab users"),
     ("readiness", "The readiness scan (optional --subscription)"),
     ("forget-lab", "Remove a dehydrated lab from this PC"),

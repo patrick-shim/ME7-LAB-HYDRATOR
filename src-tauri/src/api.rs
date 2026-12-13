@@ -397,10 +397,12 @@ impl Default for FakeApi {
 impl Api for FakeApi {
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         self.calls.lock().unwrap().push((method, url.to_owned(), body));
-        if self.lenient {
-            return Ok(ApiResponse { status: 404, body: Value::Null });
-        }
         let mut script = self.script.lock().unwrap();
+        if self.lenient {
+            // Answers a scripted call by its URL, in any order; anything else is not there (404).
+            let position = script.iter().position(|(m, fragment, _)| *m == method && url.contains(fragment.as_str()));
+            return Ok(position.and_then(|i| script.remove(i)).map(|(_, _, r)| r).unwrap_or(ApiResponse { status: 404, body: Value::Null }));
+        }
         let Some((expected_method, fragment, response)) = script.pop_front() else {
             panic!("unexpected call: {} {url}", method.as_str());
         };

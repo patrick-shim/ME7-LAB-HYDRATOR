@@ -220,8 +220,8 @@ export function RunDeck(props: {
         : <button className="button primary" onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />Show me what to do</button>;
       break;
     case "failed":
-      detail = step?.message || live[step?.info.id ?? ""]?.message || "This step failed.";
-      action = <button className="button primary" onClick={startHydrate} disabled={locked || confirmCost}><Icon name="refresh" size={15} />Try again</button>;
+      detail = `${step?.message || live[step?.info.id ?? ""]?.message || "This step failed."} Continue hydrating re-checks it and carries on with the rest.`;
+      action = <button className="button primary" onClick={startHydrate} disabled={locked || confirmCost} title="Runs the lab from where it stopped: re-checks every step and carries on past this one"><Icon name="play" size={15} />Continue hydrating</button>;
       break;
     case "done":
       detail = `All ${run.total} steps are in place.`;

@@ -44,6 +44,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Remove tenant setup | `remove-setup` |
 | Forget a dehydrated lab | `forget-lab` |
 | Save diagnostics | `diagnostics` |
+| Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes them |
 | Open a Microsoft page | `open --url <https://…>` |
 | Activity log | `log [--since 30m] [--follow]` |
 

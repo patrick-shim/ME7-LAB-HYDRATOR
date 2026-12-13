@@ -34,7 +34,7 @@ impl Args {
 }
 
 const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -218,6 +218,7 @@ fn app_command(args: &Args) -> Option<&'static str> {
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
         "diagnostics" => "diagnostics",
+        "sweep" => "sweep",
         "operation" => "operation",
         "session" => "session",
         "licenses" => "licenses",
@@ -241,6 +242,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),
+    ("sweep_lab", "sweep [--remove --yes]"),
     ("list_labs", "labs"),
     ("start_lab", "add-lab --tenant <domain>"),
     ("forget_lab", "forget-lab"),
@@ -300,6 +302,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         "action": args.value("action"),
         "keepLicenses": args.flag("keep-licenses"),
         "yes": args.flag("yes"),
+        "remove": args.flag("remove"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -346,41 +349,60 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
     let lab = args.require("lab")?.to_owned();
     const PAUSES: [u64; 2] = [30, 90];
     let mut attempt = 0;
+    let mut last_error: Option<String>;
     loop {
         attempt += 1;
         println!("RUN attempt {attempt} of {}", PAUSES.len() + 1);
         let outcome = Box::pin(run(args.clone())).await;
-        if let Err(e) = &outcome {
+        last_error = outcome.as_ref().err().cloned();
+        if let Some(e) = &last_error {
             println!("RUN ended: {e}");
-            // A refusal before the run (cost not agreed, another run going) is not retried.
-            if e.contains("--yes") || e.contains("already running") || e.contains("still running") {
+            if is_refusal(e) {
+                // Cost not agreed, or another run going: nothing ran, nothing to retry.
                 return outcome;
             }
         }
         let (_, _, failed) = summary(&lab)?;
-        if failed.is_empty() || attempt > PAUSES.len() {
+        // A run error that left no failed step (sign-in, network, app did not answer) is a failed attempt too.
+        let retry = !failed.is_empty() || last_error.is_some();
+        if !retry || attempt > PAUSES.len() {
             break;
         }
         let pause = PAUSES[attempt - 1];
-        println!("RETRY in {pause} s: {}", failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
+        let what = if failed.is_empty() { "the run".to_owned() } else { failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ") };
+        println!("RETRY in {pause} s: {what}");
         tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
     }
     let (done, waiting, failed) = summary(&lab)?;
-    println!("SUMMARY {done} steps done, {} waiting for you, {} failed", waiting.len(), failed.len());
+    let total = crate::engine::steps::catalog().len();
+    println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len(), failed.len());
     for (id, message) in &waiting {
         println!("YOUR TURN {id}: {message}");
     }
     for (id, message) in &failed {
         println!("FAILED {id}: {message}");
     }
-    if failed.is_empty() && waiting.is_empty() {
+    if !failed.is_empty() {
+        Err(format!("Failed after {attempt} attempts: {}", failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
+    } else if let Some(e) = last_error {
+        Err(format!("The run did not finish after {attempt} attempts: {e}"))
+    } else if !waiting.is_empty() {
+        Err(format!("Waiting for you on: {}", waiting.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
+    } else if done < total {
+        Err(format!("{} step(s) are not built yet (waiting on an earlier step or not reached).", total - done))
+    } else {
         println!("READY Your lab is ready.");
         Ok(())
-    } else if failed.is_empty() {
-        Err(format!("Waiting for you on: {}", waiting.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
-    } else {
-        Err(format!("Failed after {attempt} attempts: {}", failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
     }
+}
+
+/// Refusals before anything ran: the exact wordings of the cost gate and
+/// the one-run-per-lab lock. Anything else is a run error and is retried.
+fn is_refusal(e: &str) -> bool {
+    e.ends_with("Run again with --yes to go ahead.")
+        || e.contains(" is already running on lab ")
+        || e.ends_with(" is still running. Wait for it to finish, then try again.")
+        || e.ends_with("It continues on its own; this page shows its progress.")
 }
 
 async fn run(mut args: Args) -> Result<(), String> {
@@ -434,6 +456,13 @@ async fn run(mut args: Args) -> Result<(), String> {
         "setup" => {
             let id = lab_id()?;
             let mut profile = state.profiles.get(&id)?;
+            if let Some(client_id) = args.value("id") {
+                // An existing app registration: check the ids and store it. No browser, no admin consent.
+                let checked = auth::AuthConfig { tenant: profile.tenant.clone(), client_id: client_id.to_owned() }.validate()?;
+                profile.client_id = checked.client_id;
+                print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+                return Ok(());
+            }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
             let result = bootstrap::run(&profile.tenant, &scopes, None, |step| eprintln!("SETUP: {step}")).await?;
             profile.client_id = result.app_id;
@@ -607,6 +636,36 @@ async fn run(mut args: Args) -> Result<(), String> {
                 "outputs": outputs,
             }));
         }
+        "sweep" => {
+            let id = lab_id()?;
+            let remove = args.flag("remove");
+            if remove && !args.flag("yes") {
+                return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
+            }
+            let _lock = crate::lablock::acquire(&id, &format!("Looking for leftovers of lab {id}"))?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let found = crate::engine::sweep::find(&ctx, &api, &state.journal).await?;
+            for item in &found {
+                println!("LEFTOVER {}{}: {}", item.kind, if item.billable { " (costs money)" } else { "" }, item.name);
+            }
+            crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", found.len()));
+            if found.is_empty() {
+                println!("CLEAN Nothing of lab {id} is left outside its record.");
+            } else if remove {
+                let report = crate::engine::sweep::remove(&api, &found, |m| {
+                    crate::activitylog::write(&id, "sweep", "", &m);
+                    println!("UNDO {m}");
+                })
+                .await;
+                for (name, why) in &report.left {
+                    println!("LEFT {name}: {why}");
+                }
+                print(&serde_json::to_value(&report).unwrap_or_default());
+            } else {
+                println!("Run again with --remove --yes to delete them.");
+            }
+        }
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         "open" => crate::open_external(args.require("url")?.to_owned())?,
@@ -746,6 +805,15 @@ fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
+        assert!(super::is_refusal("This run starts about US$90 a month in Azure charges. Run again with --yes to go ahead."));
+        assert!(super::is_refusal(&crate::lablock::acquire("refusal-test", "Hydrate").and_then(|_l| crate::lablock::acquire("refusal-test", "Hydrate").map(|_| ())).unwrap_err()));
+        assert!(!super::is_refusal("VM deployment is still running after 50 minutes. Resume later to check again."));
+        assert!(!super::is_refusal("Sign in first."));
+        assert!(!super::is_refusal("The app did not answer."));
+    }
+
     use super::*;
 
     /// Every window action has a command-line command, and every command

@@ -200,10 +200,20 @@ async fn readable_rbac_roles_do_not_prove_unified_rbac_is_active() {
 async fn unified_rbac_is_done_when_the_defender_window_saw_it_active() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
-    journal.set_output("abc123", "defenderUrbacActive", "2026-12-13 11:40").unwrap();
+    journal.set_output("abc123", "defenderUrbacActive", "11111111-1111-1111-1111-111111111111 2026-12-13 11:40").unwrap();
     let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
+async fn unified_rbac_seen_in_another_tenant_does_not_count() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "defenderUrbacActive", "99999999-9999-9999-9999-999999999999 2026-12-13 11:40").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_ne!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
 }
 
 #[tokio::test]
@@ -1175,4 +1185,88 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
     assert!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "Seoul Tourist DLP", "enabled": true}], "featureError": "FeatureScenario is required"})).is_none());
     assert!(crate::purview::SCRIPT.contains("Get-FeatureConfiguration -FeatureScenario KnowYourData"));
     assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+}
+
+#[tokio::test]
+async fn the_sweep_lists_only_unrecorded_lab_objects_and_never_others_accounts() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // The lab's record knows group g1, so it is not a leftover.
+    journal
+        .record("abc123", "lab-group", &Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None })
+        .unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+            {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123"},
+            {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123/providers/Microsoft.Compute/virtualMachines/vm", "name": "vm", "type": "microsoft.compute/virtualmachines", "resourceGroup": "rg-e7lab-abc123"}
+        ]}))
+        .expect(Method::Get, "deletedAccounts", 200, json!({"value": [{"id": "/subscriptions/s/providers/Microsoft.CognitiveServices/locations/eastus2/resourceGroups/rg/deletedAccounts/aif-e7lab-abc123", "name": "aif-e7lab-abc123"}]}))
+        .expect(Method::Get, "groups?$filter", 200, json!({"value": [{"id": "g1", "displayName": "LAB-E7-abc123"}]}))
+        // Someone else's lab-user1 (no marker) is never touched.
+        .expect(Method::Get, "users/lab-user1@", 200, json!({"id": "u-other", "employeeType": ""}))
+        .expect(Method::Get, "users/lab-user2@", 200, json!({"id": "u2", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "x"}]}))
+        .expect(Method::Get, "deviceManagementScripts", 200, json!({"value": [{"id": "sc1", "displayName": "E7 Lab abc123 Global Secure Access client"}, {"id": "sc2", "displayName": "Company script"}]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap();
+    let names: Vec<&str> = found.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"rg-e7lab-abc123"));
+    assert!(!names.contains(&"vm"), "inside the group, removed with it");
+    assert!(names.contains(&"aif-e7lab-abc123"));
+    assert!(!names.contains(&"LAB-E7-abc123"), "recorded, so Dehydrate handles it");
+    assert!(names.contains(&"lab-user2@contoso.onmicrosoft.com"));
+    assert!(!names.contains(&"lab-user1@contoso.onmicrosoft.com"), "not marked as the lab's");
+    assert!(names.contains(&"E7 Lab abc123 Global Secure Access client"));
+    assert!(!names.contains(&"Company script"));
+    assert!(found.iter().any(|l| l.billable && l.name.starts_with("lab-user2")), "a licensed user costs money");
+    // Finding only reads.
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")));
+}
+
+/// A test step: fixed id and dependencies, a fixed inspection, and an
+/// optional verify error.
+struct Probe {
+    id: &'static str,
+    deps: &'static [&'static str],
+    mode: StepMode,
+    done: bool,
+    verify_error: bool,
+}
+
+#[async_trait::async_trait]
+impl Step for Probe {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, mode: self.mode, depends_on: self.deps, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(if self.done { Inspection::Done { evidence: "built".into() } } else { Inspection::Needed { changes: vec![] } })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        if self.verify_error { Err("verify blew up".into()) } else { Ok(true) }
+    }
+}
+
+#[tokio::test]
+async fn a_done_dependent_of_a_waiting_step_stays_done() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "later", StepState::Done, "built earlier").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Probe { id: "first", deps: &[], mode: StepMode::Guided, done: false, verify_error: false }),
+        Box::new(Probe { id: "later", deps: &["first"], mode: StepMode::Auto, done: true, verify_error: false }),
+        Box::new(Probe { id: "fresh", deps: &["first"], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "first").unwrap(), StepState::WaitingForUser);
+    assert_eq!(journal.step_state("abc123", "later").unwrap(), StepState::Done, "a built step is never downgraded");
+    assert_eq!(journal.step_state("abc123", "fresh").unwrap(), StepState::Pending);
+}
+
+#[tokio::test]
+async fn a_verify_error_marks_the_step_failed_not_left_running() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "x", deps: &[], mode: StepMode::Auto, done: false, verify_error: true })];
+    assert!(hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.is_err());
+    assert_eq!(journal.step_state("abc123", "x").unwrap(), StepState::Failed);
 }
