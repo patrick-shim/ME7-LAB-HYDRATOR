@@ -581,7 +581,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-            let result = bootstrap::run(&profile.tenant, &scopes, None, |step| eprintln!("SETUP: {step}")).await?;
+            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
                 profile.tenant_id = result.tenant_id;
@@ -920,7 +920,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             crate::refuse_if_billing(&state, &id, "removing the tenant setup").await?;
             let profile = state.profiles.get(&id)?;
             if !profile.client_id.is_empty() {
-                bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
+                bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| eprintln!("SETUP: {step}")).await?;
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.

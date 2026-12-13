@@ -81,7 +81,9 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
 }
 
 /// Runs the script. `progress` receives the script's step messages.
-pub async fn run<F>(tenant: &str, graph_scopes: &[&str], remove_app_id: Option<&str>, mut progress: F) -> Result<BootstrapResult, String>
+/// `known_app_id`: the app this lab set up before (its profile's client ID),
+/// the only registration reused without the safety checks in the script.
+pub async fn run<F>(tenant: &str, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, mut progress: F) -> Result<BootstrapResult, String>
 where
     F: FnMut(String) + Send,
 {
@@ -122,6 +124,9 @@ where
         if let Some(app_id) = remove_app_id {
             command.arg("-RemoveAppId").arg(app_id);
         }
+        if let Some(app_id) = known_app_id.filter(|id| !id.is_empty()) {
+            command.arg("-KnownAppId").arg(app_id);
+        }
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => continue,
@@ -160,6 +165,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs the script's own Test-LabAppSafe with sample apps (C1: a tagged
+    /// app made by someone else is never adopted). Skipped without PowerShell.
+    #[test]
+    fn a_tagged_app_is_reused_only_when_it_is_safe() {
+        let start = SCRIPT.find("# BEGIN Select-LabApp").expect("marker");
+        let end = SCRIPT.find("# END Select-LabApp").expect("marker");
+        let function = &SCRIPT[start..end];
+        let cases = r#"
+$me = 'me'
+$ok = @{ publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
+$secret = @{ publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(@{ keyId = 'x' }); keyCredentials = @() }
+$redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @{ redirectUris = @('https://evil.example/cb') }; passwordCredentials = @(); keyCredentials = @() }
+@(
+  (Test-LabAppSafe $ok @('me') 0 $me),
+  (Test-LabAppSafe $ok @('someone') 0 $me),
+  (Test-LabAppSafe $secret @('me') 0 $me),
+  (Test-LabAppSafe $ok @('me') 1 $me),
+  (Test-LabAppSafe $redirect @('me') 0 $me)
+) | ForEach-Object { "R:[$_]" }
+"#;
+        let code = format!("{function}
+{cases}");
+        let shell = if cfg!(windows) { "powershell.exe" } else { "pwsh" };
+        let Ok(out) = std::process::Command::new(shell).args(["-NoProfile", "-NonInteractive", "-Command", &code]).output() else {
+            eprintln!("PowerShell not found; skipped");
+            return;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        let results: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("R:")).collect();
+        assert_eq!(
+            results,
+            ["[]", "[you are not an owner]", "[it has secrets or certificates]", "[it has federated credentials]", "[it has other redirect addresses]"],
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_script_adopts_the_known_app_before_any_tagged_one() {
+        let known = SCRIPT.find("if ($KnownAppId)").expect("known app lookup");
+        let tagged = SCRIPT.find("tags/any(t:t eq '$tag')").expect("tagged lookup");
+        assert!(known < tagged);
+        assert!(SCRIPT.contains("$why = Test-LabAppSafe"));
+    }
 
     #[test]
     fn failure_detail_prefers_script_error_and_strips_colour() {

@@ -1,7 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$TenantId,
     [string]$GraphScopes = '',
-    [string]$RemoveAppId = ''
+    [string]$RemoveAppId = '',
+    # The app this lab set up before (its profile's client ID): the only one
+    # adopted without further checks.
+    [string]$KnownAppId = ''
 )
 # E7 Lab Hydrator per-tenant bootstrap.
 #
@@ -135,7 +138,41 @@ if ($foundryScope) {
     $body.requiredResourceAccess += @{ resourceAppId = $foundryAppId; resourceAccess = @(@{ id = $foundryScope.id; type = 'Scope' }) }
 }
 
-$existing = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=id,appId").value | Select-Object -First 1
+# BEGIN Select-LabApp
+# Which existing app registration may be reused. The tag is public: anyone who
+# can register apps can carry it. So an app is reused only when it is the one
+# this lab set up before, or when the signed-in admin owns it, it has no
+# secrets, certificates or federated credentials, and its only redirect is the
+# public-client http://localhost. Anything else is left alone and a new app is
+# created.
+function Test-LabAppSafe($App, [string[]]$OwnerIds, [int]$FederatedCount, [string]$MeId) {
+    if (-not ($OwnerIds -contains $MeId)) { return 'you are not an owner' }
+    if (@($App.passwordCredentials).Count -gt 0 -or @($App.keyCredentials).Count -gt 0) { return 'it has secrets or certificates' }
+    if ($FederatedCount -gt 0) { return 'it has federated credentials' }
+    $redirects = @($App.publicClient.redirectUris) + @($App.web.redirectUris) + @($App.spa.redirectUris) | Where-Object { $_ }
+    if (@($redirects | Where-Object { $_ -ne 'http://localhost' }).Count -gt 0) { return 'it has other redirect addresses' }
+    return ''
+}
+# END Select-LabApp
+
+$select = 'id,appId,displayName,passwordCredentials,keyCredentials,publicClient,web,spa'
+$existing = $null
+if ($KnownAppId) {
+    $existing = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$KnownAppId'&`$select=$select").value | Select-Object -First 1
+}
+if (-not $existing) {
+    foreach ($candidate in @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=$select").value)) {
+        $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($candidate.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
+        $federated = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($candidate.id)/federatedIdentityCredentials").value).Count
+        $why = Test-LabAppSafe $candidate $owners $federated ([string]$me.id)
+        if ($why) {
+            Write-Step "Not reusing the app registration $($candidate.appId) ($($candidate.displayName)): $why. A new one is created."
+        } else {
+            $existing = $candidate
+            break
+        }
+    }
+}
 if ($existing) {
     Write-Step 'Updating the existing lab app registration...'
     Invoke-MgGraphRequest -Method PATCH -Uri "v1.0/applications/$($existing.id)" -Body ($body | ConvertTo-Json -Depth 8) | Out-Null

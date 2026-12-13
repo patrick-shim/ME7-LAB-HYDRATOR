@@ -304,7 +304,7 @@ async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), St
 async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
     let mut profile = state.profiles.get(&lab_id)?;
     let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-    let result = bootstrap::run(&profile.tenant, &scopes, None, |step| {
+    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), |step| {
         let _ = app.emit("setup-progress", step);
     })
     .await?;
@@ -992,7 +992,7 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
     refuse_if_billing(&state, &lab_id, "removing the tenant setup").await?;
     let profile = state.profiles.get(&lab_id)?;
     if !profile.client_id.is_empty() {
-        bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| {
+        bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| {
             let _ = app.emit("setup-progress", step);
         })
         .await?;
