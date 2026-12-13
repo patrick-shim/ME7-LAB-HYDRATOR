@@ -305,6 +305,11 @@ impl Api for HttpApi {
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok());
+            let request_id = ["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]
+                .iter()
+                .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()))
+                .unwrap_or("")
+                .to_owned();
             let text = response.text().await.unwrap_or_default();
             if app_not_authorized(status, &text) {
                 // A cached token can predate a newly granted permission:
@@ -314,6 +319,7 @@ impl Api for HttpApi {
                     token = self.tokens.renew(audience).await?;
                     continue;
                 }
+                crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
             }
             if (status == 429 || status == 503 || status == 504) && attempt < 5 {
@@ -326,6 +332,10 @@ impl Api for HttpApi {
             } else {
                 serde_json::from_str(&text).unwrap_or(Value::Null)
             };
+            // 404 on a GET is how "not there yet" is read: not a failure.
+            if status >= 400 && !(status == 404 && method == Method::Get) {
+                crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&body));
+            }
             return Ok(ApiResponse { status, body });
         }
     }

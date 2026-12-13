@@ -33,8 +33,8 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -206,10 +206,13 @@ async fn run(args: Args) -> Result<(), String> {
     let state = AppState::new();
     crate::engine::activity::set_sink(Box::new(|step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
+    if let Some(l) = &lab {
+        crate::activitylog::set_current(l);
+    }
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "remove-setup" | "billable"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "remove-setup" | "billable"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -335,6 +338,7 @@ async fn run(args: Args) -> Result<(), String> {
                 return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
             }
             let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
+                crate::activitylog::write(&id, "step", &u.step_id, &format!("{:?}: {}", u.state, u.message));
                 println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
             })
             .await;
@@ -389,11 +393,40 @@ async fn run(args: Args) -> Result<(), String> {
             let id = lab_id()?;
             let outputs: serde_json::Map<String, Value> = state.journal.outputs(&id)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
             print(&json!({
+                "appVersion": env!("CARGO_PKG_VERSION"),
+                "running": crate::lablock::holder(&id),
                 "profile": state.profiles.get(&id)?,
                 "steps": steps_json(&state, &id)?,
                 "openEntries": state.journal.open_entries(&id)?,
                 "outputs": outputs,
             }));
+        }
+        "diagnostics" => {
+            let id = lab_id()?;
+            let path = crate::diagnostics::save(&state.journal, &state.profiles, &id, None)?;
+            println!("Saved {}", path.display());
+        }
+        "log" => {
+            // The lab's activity log, as the app window shows it; --follow
+            // keeps printing new lines until stopped.
+            let id = lab_id()?;
+            let since: Option<i64> = args.value("since").map(|m| m.trim_end_matches('m').parse().map_err(|_| "--since takes minutes, such as 30m.")).transpose()?;
+            let print_line = |v: &Value| println!("{} {:<9} {:<22} {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+            let lines = crate::activitylog::read(&id, since);
+            lines.iter().for_each(print_line);
+            if args.flag("follow") {
+                let mut seen = crate::activitylog::read(&id, None).len();
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    let all = crate::activitylog::read(&id, None);
+                    // A rotated file starts again from zero.
+                    if all.len() < seen {
+                        seen = 0;
+                    }
+                    all.iter().skip(seen).for_each(print_line);
+                    seen = all.len();
+                }
+            }
         }
         "dehydrate" => {
             if !args.flag("yes") {
@@ -403,7 +436,10 @@ async fn run(args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let report = engine::dehydrate(&ctx, &api, &state.journal, |m| println!("UNDO {m}")).await;
+            let report = engine::dehydrate(&ctx, &api, &state.journal, |m| {
+                crate::activitylog::write(&id, "undo", "", &m);
+                println!("UNDO {m}")
+            }).await;
             save_rotated(&state, &id).await?;
             print(&serde_json::to_value(report?).unwrap_or_default());
         }
@@ -425,7 +461,10 @@ async fn run(args: Args) -> Result<(), String> {
             } else {
                 state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect()
             };
-            let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| println!("UNDO {m}")).await;
+            let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| {
+                crate::activitylog::write(&id, "undo", "", &m);
+                println!("UNDO {m}")
+            }).await;
             save_rotated(&state, &id).await?;
             print(&serde_json::to_value(report?).unwrap_or_default());
         }
@@ -453,7 +492,7 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, billable, remove-billable, dehydrate --yes, remove-setup, get --url, check-edr-api. All but labs/add-lab take --lab <id>.");
+            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, log [--since 30m] [--follow], diagnostics, billable, remove-billable, dehydrate --yes, remove-setup, get --url, check-edr-api. All but labs/add-lab take --lab <id>.");
             return 2;
         }
     };

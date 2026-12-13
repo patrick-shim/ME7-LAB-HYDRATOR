@@ -70,6 +70,13 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 2. Commit, then tag and push: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab).
 3. Check the draft release, then publish it.
 
+Before tagging, check:
+
+- [ ] `npm test`, `npm run test:rust` and clippy pass (they include the check that a log line never carries a token).
+- [ ] The three version fields and `Cargo.lock` show the new version.
+- [ ] README, setup.md and support.md describe what changed.
+- [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
+
 Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. They are not code-signed; the release notes tell people how to open them.
 
 `.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.

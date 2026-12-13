@@ -1,0 +1,31 @@
+# Getting help with a lab run
+
+When a run stops or something looks wrong, send whoever helps you the lab's diagnostics instead of screenshots. They show every step, every note the app wrote and every Microsoft call that failed, with times.
+
+## Send diagnostics
+
+1. Open **Lab overview**.
+2. Under **Something went wrong?**, choose **Save diagnostics**.
+3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop and shows the path. Send that file.
+
+From a terminal the same zip is: `e7-lab-hydrator.exe cli diagnostics --lab <lab>`.
+
+The zip holds:
+
+| File | What it is |
+|---|---|
+| `status.json` | App version, operating system, what is running now, each step's state and last message, what the lab recorded, and the lab's settings (tenant, app registration ID, options). Recorded values whose names suggest something private (secret, password, token, key, access pass) are left out |
+| `<lab>.jsonl` | The activity log: one line per note, step change, removal and failed Microsoft call |
+
+It never holds passwords, access passes, tokens or cookies. For a failed Microsoft call the log keeps the method, host and path, the status, Microsoft's request ID and the names of the claims the token carried (for example `aud`, `tid`, `scp`), never their values or the token itself. Anything that looks like a token in a message is replaced with `[redacted]` before it is written.
+
+## Follow a run as it happens
+
+The activity log is kept at `%LOCALAPPDATA%\E7LabHydrator\logs\<lab>.jsonl` on Windows (`~/Library/Application Support/E7LabHydrator/logs/` on macOS), written by the app window and the command line alike. Past 20 MB it moves to `<lab>.1.jsonl` and a new file starts.
+
+- `cli log --lab <lab>`: the whole log, one line each.
+- `cli log --lab <lab> --since 30m`: the last 30 minutes.
+- `cli log --lab <lab> --follow`: keeps printing new lines while a run goes on, in the app or elsewhere. Stop with Ctrl+C.
+- `cli status --lab <lab>`: the app version, what is running on the lab now, and each step's state.
+
+Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line; `cli status` names it.

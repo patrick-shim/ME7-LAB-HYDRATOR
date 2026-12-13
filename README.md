@@ -161,6 +161,10 @@ Everything is designed for a brand-new Diamond tenant, and the first run in one 
 
 Anything Microsoft only allows in a portal is listed, with exact clicks and how to check it, in the [follow-up guide](docs/follow-up-guide.md).
 
+## When something goes wrong
+
+**Lab overview > Save diagnostics** writes one zip to your Desktop: every step's state, the lab's activity log (each note, step change and failed Microsoft call, with times) and its settings, with no passwords or tokens. Send that instead of screenshots. The same log can be followed live with `cli log --lab <lab> --follow`. See [docs/support.md](docs/support.md).
+
 ## Safety
 
 - **Only lab objects.** Everything is created under lab names and recorded; nothing else in the tenant is changed or deleted.

@@ -17,6 +17,7 @@ pub mod activity {
     }
 
     pub fn note(step_id: &str, message: &str) {
+        crate::activitylog::note(step_id, message);
         if let Some(Ok(slot)) = SINK.get().map(|s| s.lock()) {
             if let Some(sink) = slot.as_ref() {
                 sink(step_id, message);

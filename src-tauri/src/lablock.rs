@@ -61,6 +61,20 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
     }
 }
 
+/// What holds the lab now, if anything ("Hydrating lab abc123 (started 10:24)").
+pub fn holder(lab_id: &str) -> Option<String> {
+    if !valid_lab(lab_id) {
+        return None;
+    }
+    let dir = crate::profiles::data_dir().join("locks");
+    let file = OpenOptions::new().read(true).write(true).open(dir.join(format!("{lab_id}.lock"))).ok()?;
+    match file.try_lock() {
+        // Free: nothing runs (the lock is released when `file` drops).
+        Ok(()) => None,
+        Err(_) => Some(std::fs::read_to_string(dir.join(format!("{lab_id}.running"))).unwrap_or_else(|_| "An operation".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -505,6 +505,12 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
     try { setPass({ alias, value: await invoke<string>("issue_access_pass", { labId: lab.labId, alias }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
+  const [saved, setSaved] = useState<string | null>(null);
+  async function saveDiagnostics() {
+    setBusy("diagnostics"); setSaved(null);
+    try { setSaved(await invoke<string>("save_diagnostics", { labId: lab.labId })); } catch (value) { onError(value); } finally { setBusy(null); }
+  }
+
   async function power(action: "start" | "deallocate") {
     setBusy(action);
     try { setNote(await invoke<string>("vm_power", { labId: lab.labId, action })); } catch (value) { onError(value); } finally { setBusy(null); }
@@ -569,6 +575,15 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
         {status.steps.map(step => <div key={step.stepId} className="history-row"><span className={`badge state-${step.state}`}>{stateLabels[step.state]}</span><strong>{step.stepId}</strong><span>{step.message}</span><span className="timestamp">{readableDate(step.updatedAt)}</span></div>)}
       </section>
     </>}
+
+    <section className="panel form-panel">
+      <div className="panel-title"><Icon name="info" size={19} /><h2>Something went wrong?</h2></div>
+      <p className="panel-copy">Save diagnostics writes one zip to your Desktop with this lab's step states, its activity log and its settings. It holds no passwords or tokens. Send it to whoever helps you.</p>
+      <div className="form-actions">
+        <button className="button" onClick={saveDiagnostics} disabled={busy === "diagnostics"}><Icon name={busy === "diagnostics" ? "refresh" : "help"} size={14} spin={busy === "diagnostics"} />Save diagnostics</button>
+      </div>
+      {saved && <div className="field-hint" role="status">Saved to <code>{saved}</code></div>}
+    </section>
   </>;
 }
 

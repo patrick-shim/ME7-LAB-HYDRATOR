@@ -7,6 +7,8 @@ mod portal;
 pub mod engine;
 pub mod models;
 pub(crate) mod profiles;
+pub mod activitylog;
+mod diagnostics;
 mod lablock;
 mod purview;
 mod readiness;
@@ -145,6 +147,9 @@ struct BusyGuard<'a> {
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.slot.lock() {
+            if let Some(op) = slot.as_ref() {
+                activitylog::write(&op.lab_id, "operation", "", &format!("{}: ended", op.label));
+            }
             *slot = None;
         }
         let _ = self.app.emit("operation", Option::<Operation>::None);
@@ -172,11 +177,20 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
     }
     // Another app window or a command may be working on this lab.
     let lab = lablock::acquire(lab_id, &label)?;
+    activitylog::set_current(lab_id);
+    activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
     let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now() };
     *slot = Some(op.clone());
     drop(slot);
     let _ = app.emit("operation", Some(op));
     Ok(BusyGuard { slot: &state.busy, app: app.clone(), _lab: lab })
+}
+
+/// Writes a diagnostics zip (step states, activity log, settings; no
+/// tokens) to the Desktop and returns where it went.
+#[tauri::command]
+fn save_diagnostics(lab_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    diagnostics::save(&state.journal, &state.profiles, &lab_id, None).map(|p| p.display().to_string())
 }
 
 /// The lab operation running now, if any; pages call this when they open.
@@ -557,6 +571,7 @@ fn step_catalog() -> Vec<StepInfo> {
 #[tauri::command]
 async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<PlannedStep>, String> {
     let lab = lab_context(&state, &lab_id).await?;
+    activitylog::set_current(&lab_id);
     // Read with the write token: inspections touch the same objects apply will.
     let api = engine_api(&state, &lab_id, true);
     engine::plan_with_progress(&lab, &api, &state.journal, &engine::steps::catalog(), |checked, total, title| {
@@ -571,9 +586,13 @@ async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, App
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
+        activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         let _ = app.emit("lab-progress", update);
     })
     .await;
+    if let Err(e) = &result {
+        activitylog::write(&lab_id, "error", "", e);
+    }
     let steps = state.journal.steps(&lab_id)?;
     result.map(|_| steps)
 }
@@ -636,6 +655,7 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
     }
     engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
+        activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         let _ = app.emit("lab-progress", update);
     })
     .await?;
@@ -762,6 +782,7 @@ async fn dehydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, A
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     engine::dehydrate(&lab, &api, &state.journal, |message| {
+        activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
     .await
@@ -787,6 +808,7 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
     engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
+        activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
     .await
@@ -867,7 +889,7 @@ pub fn run() {
             browser_profiles,
             set_browser_profile,
             vm_access,
-            get_session, current_operation, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
+            get_session, current_operation, save_diagnostics, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
