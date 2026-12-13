@@ -289,12 +289,13 @@ fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, S
 }
 
 #[tauri::command]
-fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
+async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing lab {lab_id} from this PC"))?;
     if !engine::only_kept_left(&state.journal, &lab_id)? {
         return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
     }
+    refuse_if_billing(&state, &lab_id, "removing the lab from this PC").await?;
     // A stored sign-in for this lab goes with it.
     let _ = cli::forget_refresh(&lab_id);
     state.profiles.remove(&lab_id)
@@ -601,6 +602,24 @@ async fn scan_readiness(subscription_id: Option<String>, state: State<'_, AppSta
 
 // ------------------------------------------------------------ hydrate / dehydrate
 
+/// Before the app forgets a lab: read the tenant once more, and refuse while
+/// anything of the lab still bills or a place could not be read. Once the
+/// lab is forgotten, nothing on this PC would remind you of it.
+pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str, action: &str) -> Result<(), String> {
+    let lab = lab_context(state, lab_id).await.map_err(|e| format!("Sign in to the lab first: before {action} the app checks that nothing of it still costs money ({e})."))?;
+    let api = engine_api(state, lab_id, false);
+    let findings = engine::sweep::still_billing(&lab, &api, &state.journal).await?;
+    activitylog::write(lab_id, "check", "", &format!("Billing check before {action}: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
+    if !findings.leftovers.is_empty() {
+        let names: Vec<String> = findings.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
+        return Err(format!("Not done: still costs money: {}. Remove it (Dehydrate, or sweep --remove --yes) before {action}.", names.join("; ")));
+    }
+    if !findings.unchecked.is_empty() {
+        return Err(format!("Not done: could not check {}. Try again when it can be read, before {action}.", findings.unchecked.join("; ")));
+    }
+    Ok(())
+}
+
 pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabContext, String> {
     let info = signed_in(state, lab_id).await?;
     let profile = state.profiles.get(lab_id)?;
@@ -648,8 +667,13 @@ async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppSta
 }
 
 #[tauri::command]
-async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    // The operator's decision, kept with the lab's log.
+    match cost_accepted_usd {
+        Some(usd) => activitylog::write(&lab_id, "decision", "", &format!("Hydrate started; monthly cost accepted in the window: about US${usd:.0}.")),
+        None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
+    }
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state).await?;
     let api = engine_api(&state, &lab_id, true);
@@ -666,7 +690,7 @@ async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, App
 }
 
 #[tauri::command]
-async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, state: State<'_, AppState>) -> Result<bool, String> {
+async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, state: State<'_, AppState>) -> Result<bool, String> {
     if let Some(running) = running_operation(&state) {
         // The running operation re-checks this step itself.
         return Err(format!("{} is running; it checks this step itself.", running.label));
@@ -679,7 +703,7 @@ async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, stat
     let done = done.unwrap_or(false);
     let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
     // Every check and confirmation is in the lab's log, whoever asked for it.
-    let what = if done { "I've done it" } else { "Check now" };
+    let what = if done { "I've done it" } else if automatic == Some(true) { "Automatic check" } else { "Check now" };
     let line = match &result {
         Ok(true) => format!("{what}: done."),
         Ok(false) => format!("{what}: not visible yet."),
@@ -967,6 +991,7 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
     if !engine::only_kept_left(&state.journal, &lab_id)? {
         return Err("Dehydrate the lab first; its resources are still recorded.".into());
     }
+    refuse_if_billing(&state, &lab_id, "removing the tenant setup").await?;
     let profile = state.profiles.get(&lab_id)?;
     if !profile.client_id.is_empty() {
         bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| {
@@ -1050,9 +1075,9 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
                     return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
                 }
             }
-            value(hydrate_lab(lab()?, app.clone(), state()).await)
+            value(hydrate_lab(lab()?, None, app.clone(), state()).await)
         }
-        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), state()).await),
+        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, state()).await),
         "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
         "status" => value(lab_status(lab()?, state())),
         "access-pass" => value(issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await),
@@ -1081,7 +1106,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         }
         "licenses" => value(list_license_skus(lab()?, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
-        "forget-lab" => value(forget_lab(lab()?, state())),
+        "forget-lab" => value(forget_lab(lab()?, state()).await),
         "sign-out" => value(sign_out(app.clone(), state()).await),
         other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),
     }

@@ -792,6 +792,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             if !engine::only_kept_left(&state.journal, &id)? {
                 return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
             }
+            resume(&state, &id).await?;
+            crate::refuse_if_billing(&state, &id, "removing the lab from this PC").await?;
             let _ = forget_refresh(&id);
             state.profiles.remove(&id)?;
             println!("FORGOTTEN {id}");
@@ -917,6 +919,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             if !engine::only_kept_left(&state.journal, &id)? {
                 return Err("Dehydrate the lab first; its resources are still recorded.".into());
             }
+            resume(&state, &id).await?;
+            crate::refuse_if_billing(&state, &id, "removing the tenant setup").await?;
             let profile = state.profiles.get(&id)?;
             if !profile.client_id.is_empty() {
                 bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
