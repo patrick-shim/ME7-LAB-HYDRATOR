@@ -1579,18 +1579,21 @@ pub fn install_panic_log() {
 fn close_during_run(app: tauri::AppHandle, op: Operation) {
     // Only Hydrate stops part-way; a cleanup finishes what it started.
     let stoppable = op.kind == "hydrate";
+    // Windows shows Yes and No; the Mac dialog shows the buttons named here.
+    let yes_label = if stoppable { "Stop and close" } else { "Close when it finishes" };
+    let (yes, no) = if cfg!(windows) { ("Yes", "No") } else { (yes_label, "Keep open") };
     let question = if stoppable {
         format!(
-            "{} is still running.\n\nYes: stop it safely (after the change under way) and close.\nNo: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
+            "{} is still running.\n\n{yes}: stop it safely (after the change under way) and close.\n{no}: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
             op.label
         )
     } else {
         format!(
-            "{} is still running and cannot be stopped part-way.\n\nYes: close the window by itself as soon as it finishes.\nNo: keep the window open.",
+            "{} is still running and cannot be stopped part-way.\n\n{yes}: close the window by itself as soon as it finishes.\n{no}: keep the window open.",
             op.label
         )
     };
-    if !ask_yes_no(&question) {
+    if !ask_yes_no(&question, yes_label) {
         return;
     }
     if stoppable && engine::stop::request(&op.lab_id).is_err() {
@@ -1615,7 +1618,9 @@ fn close_during_run(app: tauri::AppHandle, op: Operation) {
     }
 }
 
-fn ask_yes_no(question: &str) -> bool {
+/// Yes / No on Windows; on the Mac, "Keep open" and `yes_label`.
+#[cfg_attr(windows, allow(unused_variables))]
+fn ask_yes_no(question: &str, yes_label: &str) -> bool {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -1631,9 +1636,9 @@ fn ask_yes_no(question: &str) -> bool {
     #[cfg(not(windows))]
     {
         std::process::Command::new("osascript")
-            .args(["-e", &format!("display dialog {:?} buttons {{\"Keep open\", \"Stop and close\"}} default button \"Keep open\" with icon caution", question)])
+            .args(["-e", &format!("display dialog {:?} buttons {{\"Keep open\", {:?}}} default button \"Keep open\" with icon caution", question, yes_label)])
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains("Stop and close"))
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(yes_label))
             .unwrap_or(false)
     }
 }

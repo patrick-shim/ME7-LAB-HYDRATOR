@@ -793,8 +793,12 @@ async fn run(mut args: Args) -> Result<(), String> {
         }
         "stop" => {
             let id = lab_id()?;
-            if crate::lablock::holder(&id).is_none() {
+            let Some(held) = crate::lablock::held_in(&crate::profiles::data_dir().join("locks"), &id) else {
                 return Err(format!("Nothing is running on lab {id}."));
+            };
+            // Only Hydrate stops part-way, as in the window: a cleanup finishes what it started.
+            if held.kind != "hydrate" {
+                return Err(format!("{} cannot be stopped part-way: it finishes what it started. Wait for it to end.", held.label));
             }
             crate::engine::stop::request(&id)?;
             crate::activitylog::write(&id, "decision", "", "Stop asked for from the command line; the run stops after the change under way.");
