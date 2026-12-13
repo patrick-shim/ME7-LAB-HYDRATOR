@@ -13,6 +13,7 @@ In PowerShell the app returns at once (it is a window program); to wait for it a
 - **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Only Do it for me (it needs the Defender window), the session, license and readiness checks need the window and say so.
 - **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Commands that need the window (Do it for me, access passes, VM start/stop) say so.
 - `--local` runs a command in the terminal even while the app is open.
+- Exit codes: 0 done or ready, 1 failed, 2 wrong command or option, 3 waiting for you.
 
 The app listens for these on this PC only (127.0.0.1), with a random key in a file only your Windows account can read. Cookies, tokens and the Defender session never leave the app.
 

@@ -439,7 +439,7 @@ fn is_refusal(e: &str) -> bool {
 }
 
 async fn run(mut args: Args) -> Result<(), String> {
-    if args.command == "hydrate" && args.flag("until-ready") {
+    if matches!(args.command.as_str(), "hydrate" | "retry") && args.flag("until-ready") {
         return until_ready(args).await;
     }
     if let Some(command) = app_command(&args) {
@@ -884,8 +884,18 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            1
+            exit_code(&error)
         }
+    }
+}
+
+/// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
+/// check not visible yet, built steps waiting on an earlier one).
+fn exit_code(error: &str) -> i32 {
+    if error.starts_with("Waiting for you on:") || error.starts_with("Not confirmed yet:") || error.contains("are not built yet (waiting on an earlier step") {
+        3
+    } else {
+        1
     }
 }
 
@@ -909,6 +919,13 @@ fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn waiting_for_you_has_its_own_exit_code() {
+        assert_eq!(super::exit_code("Waiting for you on: defender-portal"), 3);
+        assert_eq!(super::exit_code("Not confirmed yet: Finish this step in the portal"), 3);
+        assert_eq!(super::exit_code("Failed after 3 attempts: foundry-account"), 1);
+    }
+
     #[test]
     fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
         assert!(super::is_refusal("This run starts about US$90 a month in Azure charges. Run again with --yes to go ahead."));
