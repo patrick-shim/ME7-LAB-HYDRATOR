@@ -564,9 +564,9 @@ where
     // The workspace goes with the resource group: the portal reminders that
     // belong to it (disconnect it from the Defender portal) are shown now.
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
-        if let Change::Manual { label, undo_hint, portal_url } = &entry.change {
+        if let Change::Manual { label, portal_url, .. } = &entry.change {
             journal.mark_undone(entry.id)?;
-            report.residuals.push(Residual { label: label.clone(), reason: undo_hint.clone(), portal_url: Some(portal_url.clone()) });
+            report.residuals.push(Residual { label: label.clone(), reason: secops::DEFENDER_PORTAL_UNDO.into(), portal_url: Some(portal_url.clone()) });
         }
     }
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
@@ -724,6 +724,8 @@ where
                 // Keep the entry open so the next dehydrate retries the delete.
                 Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", format_args!("E7 Lab {} EDR onboarding", lab.lab_id))),
             },
+            // Labs recorded before 0.3.21 carry an older wording.
+            (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
             _ => undo(api, &entry.change).await,
         };
         match outcome {
@@ -900,7 +902,15 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 // The account that held this agent is already gone (for
                 // example its resource group was deleted): so is the agent.
                 Err(_) if is_foundry_data_plane(delete_url) => return Ok(UndoOutcome::Removed),
-                Err(e) => return Err(e.to_string()),
+                // The delete was refused, but the object may already be gone
+                // (an Entra device goes with its Intune record): only call it
+                // left over if it is still there.
+                Err(e) => {
+                    if matches!(api.get_opt(delete_url).await, Ok(None)) {
+                        return Ok(UndoOutcome::Removed);
+                    }
+                    return Err(e.to_string());
+                }
             }
             if is_arm_resource(delete_url) {
                 // ARM accepts the delete (202) and removes it in the

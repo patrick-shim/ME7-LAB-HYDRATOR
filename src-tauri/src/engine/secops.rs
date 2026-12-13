@@ -45,6 +45,9 @@ pub(super) fn attested(ctx: &StepCtx<'_>, changes: Vec<String>) -> Result<Inspec
 
 // ---------------------------------------------------------------- Sentinel
 
+/// What to do about the Defender portal connection once the lab is gone.
+pub const DEFENDER_PORTAL_UNDO: &str = "After the lab workspace is deleted, check Defender portal > Settings > Microsoft Sentinel > Workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.";
+
 pub struct SentinelOnboard;
 
 #[async_trait]
@@ -171,7 +174,7 @@ impl Step for DefenderPortalConnect {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         ctx.record(Change::Manual {
             label: "Sentinel workspace connected to the Defender portal".into(),
-            undo_hint: "Defender portal > Settings > Microsoft Sentinel > Workspaces > select the lab workspace > Disconnect workspace. Do this before dehydrating; it also turns off the Defender XDR connector.".into(),
+            undo_hint: DEFENDER_PORTAL_UNDO.into(),
             portal_url: "https://security.microsoft.com/securitysettings/sentinel".into(),
         })?;
         Ok("Waiting for the portal step.".into())

@@ -320,6 +320,7 @@ async fn run(args: Args) -> Result<(), String> {
         }
         "hydrate" => {
             let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Hydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
@@ -353,6 +354,7 @@ async fn run(args: Args) -> Result<(), String> {
         }
         "confirm" => {
             let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Confirming a step of lab {id}"))?;
             let step_id = args.require("step")?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
@@ -397,6 +399,7 @@ async fn run(args: Args) -> Result<(), String> {
                 return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
             }
             let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let report = engine::dehydrate(&ctx, &api, &state.journal, |m| println!("UNDO {m}")).await;
@@ -413,6 +416,7 @@ async fn run(args: Args) -> Result<(), String> {
                 return Err("This deletes the lab's billable Azure resources. Pass --yes.".into());
             }
             let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Removing billable resources of lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let users: Vec<String> = if args.flag("keep-licenses") {
@@ -426,6 +430,7 @@ async fn run(args: Args) -> Result<(), String> {
         }
         "remove-setup" => {
             let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Removing the tenant setup of lab {id}"))?;
             if !state.journal.open_entries(&id)?.is_empty() {
                 return Err("Dehydrate the lab first; its resources are still recorded.".into());
             }

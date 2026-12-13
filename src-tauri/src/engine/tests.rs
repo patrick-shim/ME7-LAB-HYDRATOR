@@ -131,6 +131,7 @@ async fn failed_undo_keeps_the_entry_for_a_retry() {
         .record("abc123", "lab-group", &Change::Created { label: "G".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g".into(), purge_url: None })
         .unwrap();
     api.expect(Method::Delete, "/groups/g", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
+    api.expect(Method::Get, "/groups/g", 200, json!({"id": "g"}));
     let report = dehydrate(&lab(), &api, &journal, |_| {}).await.unwrap();
     assert_eq!(report.residuals.len(), 1);
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
@@ -955,6 +956,41 @@ fn labs_saved_before_the_desktop_choice_stay_multi_session() {
     let old = json!({"region": "eastus2", "vmSize": "Standard_D4s_v5", "licenseSkuId": "", "personas": [], "shutdownTime": "1900", "timeZone": "UTC", "budgetUsd": 300, "includeVm": true});
     let options: LabOptions = serde_json::from_value(old).unwrap();
     assert!(!options.single_session);
+}
+
+#[tokio::test]
+async fn a_new_user_not_yet_in_pim_is_waited_for_not_failed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.personas = vec!["lab-secadmin".into()];
+    journal.set_output("abc123", "user:lab-secadmin", "u-sec").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "directory-roles" };
+    let missing = json!({"error": {"code": "RoleAssignmentDoesNotExist", "message": "The Role assignment does not exist."}});
+    api.expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec", "displayName": "Security Administrator"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 404, missing.clone())
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 404, missing)
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({}));
+    let message = steps::DirectoryRoles.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Granted 1 role assignment"), "{message}");
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(matches!(&entries[0].change, Change::RoleAssigned { principal_id, .. } if principal_id == "u-sec"));
+    assert_eq!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").len(), 3);
+}
+
+#[tokio::test]
+async fn a_refused_delete_of_an_object_already_gone_is_not_a_leftover() {
+    let api = FakeApi::new();
+    let change = Change::Created { label: "Entra device e7lab-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/devices/d1".into(), purge_url: None };
+    api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
+    api.expect(Method::Get, "/devices/d1", 404, json!({}));
+    assert!(matches!(super::undo(&api, &change).await, Ok(super::UndoOutcome::Removed)));
+    // Still there: the refusal is reported.
+    api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
+    api.expect(Method::Get, "/devices/d1", 200, json!({"id": "d1"}));
+    assert!(super::undo(&api, &change).await.is_err());
 }
 
 #[test]

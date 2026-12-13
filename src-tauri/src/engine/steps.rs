@@ -485,8 +485,11 @@ impl Step for DirectoryRoles {
                     attempt += 1;
                     match ctx.api.call(Method::Post, &url, Some(body(durations[duration]))).await {
                         Ok(_) => break,
-                        Err(ApiError::Failed(m)) if attempt < 6 && (m.contains("does not exist") || m.contains("NotFound") || m.contains("404")) => {
-                            tokio::time::sleep(Duration::from_secs(5 * attempt)).await;
+                        // PIM answers 404 RoleAssignmentDoesNotExist until a new
+                        // user reaches it, which can take a few minutes.
+                        Err(e) if attempt <= PIM_REPLICATION_WAITS.len() && not_in_pim_yet(&e) => {
+                            ctx.note(format!("Waiting for {} to reach Entra PIM (attempt {attempt} of {})…", upn(ctx, persona), PIM_REPLICATION_WAITS.len()));
+                            tokio::time::sleep(Duration::from_secs(PIM_REPLICATION_WAITS[attempt - 1])).await;
                         }
                         Err(ApiError::Failed(m)) if duration + 1 < durations.len() && (m.contains("PolicyValidationFailed") || m.contains("ExpirationRule")) => {
                             duration += 1;
@@ -507,6 +510,23 @@ impl Step for DirectoryRoles {
             message.push_str(&format!(" Not available in this tenant: {}.", skipped.join(", ")));
         }
         Ok(message)
+    }
+}
+
+/// Seconds to wait between PIM tries while a new user replicates: about four
+/// minutes in all.
+#[cfg(not(test))]
+const PIM_REPLICATION_WAITS: [u64; 6] = [10, 20, 30, 40, 60, 60];
+#[cfg(test)]
+const PIM_REPLICATION_WAITS: [u64; 6] = [0; 6];
+
+/// True when PIM does not know the principal yet. Every HTTP 404 is
+/// [ApiError::NotFound]; older paths carried it in a failure message.
+fn not_in_pim_yet(e: &ApiError) -> bool {
+    match e {
+        ApiError::NotFound(_) => true,
+        ApiError::Failed(m) => m.contains("does not exist") || m.contains("DoesNotExist") || m.contains("NotFound"),
+        _ => false,
     }
 }
 

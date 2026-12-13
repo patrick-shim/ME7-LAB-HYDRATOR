@@ -83,7 +83,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 
 | Step | Status |
 | --- | --- |
-| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live |
+| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live. A new persona can take a few minutes to reach PIM: from 0.3.21 the app waits up to about four minutes and says so in the activity log, instead of stopping |
 | Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona and operator Azure roles | Created by the app live |
 | Microsoft Sentinel on the lab workspace | Created by the app live (new workspace in the lab subscription) |
 | Shared Windows 11 desktop, Intune enrollment, Defender ↔ Intune | Created by the app live; the admin account signs in through Windows App |
@@ -103,13 +103,13 @@ Everything is designed for a brand-new Diamond tenant, and the first run in one 
 
 ## 6. Use the lab
 
-**Lab overview** issues an 8-hour Temporary Access Pass for any persona (shown once) and shows whether the desktop is ready. Connect to the VM through the Windows App (web client: https://windows.cloud.microsoft/) as **your own admin account** (it is a lab identity: VM administrator sign-in, desktop access, Security Administrator and Sentinel Contributor, all assigned by Hydrate) or as `lab-user1`, `lab-user2` or `lab-endpoint`. The desktop is shared, so up to four people can be signed in at once. A lab built before 0.3.9 had a personal desktop that only one lab user could use; run Hydrate once and the app rebuilds it as a shared desktop. Stop and deallocate the VM when you are done; it also shuts down daily.
+**Lab overview** issues an 8-hour Temporary Access Pass for any persona (shown once) and shows whether the desktop is ready. Connect to the VM through the Windows App (web client: https://windows.cloud.microsoft/) as **your own admin account** (it is a lab identity: VM administrator sign-in, desktop access, Security Administrator and Sentinel Contributor, all assigned by Hydrate) or as `lab-user1`, `lab-user2` or `lab-endpoint`. With the default single-session desktop one person is signed in at a time: sign out (not just disconnect) so the next person can connect. A multi-session desktop lets up to four people in at once. A lab built before 0.3.9 had a personal desktop that only one lab user could use; run Hydrate once and the app rebuilds it as a shared desktop. Stop and deallocate the VM when you are done; it also shuts down daily.
 
 ## 7. Dehydrate
 
 Before you dehydrate, disconnect the lab workspace in Defender portal > Settings > Microsoft Sentinel > SIEM workspaces and pause or remove Perception agents and pay-as-you-go. The app lists these as portal steps: it connects the workspace for you, but does not disconnect it or change Perception billing. **Save cost** shows the disconnect reminder before it deletes the workspace.
 
-Type the lab ID to confirm. The app deletes what it created (users and groups are also purged from the recycle bin), removes PIM role assignments, and restores settings it changed. Anything you changed by hand since is left alone and listed with a portal link. Guided steps are listed with what to undo in the portal. When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab.
+Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line: a second one is refused and names what is running. Type the lab ID to confirm. The app deletes what it created (users and groups are also purged from the recycle bin), removes PIM role assignments, and restores settings it changed. Anything you changed by hand since is left alone and listed with a portal link. An object the app could not delete but that is already gone (for example an Entra device removed with its Intune record) is not listed. Guided steps are listed with what to undo in the portal. When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab.
 
 ## Troubleshooting
 

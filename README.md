@@ -141,7 +141,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 
 | Step | Status |
 | --- | --- |
-| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live |
+| Lab group, personas, licenses, Temporary Access Pass, PIM roles, Intune auto-enrollment | Created by the app live. A new persona can take a few minutes to reach PIM: from 0.3.21 the app waits up to about four minutes and says so in the activity log, instead of stopping |
 | Resource group, Log Analytics workspace, Entra diagnostic logs, budget alert, persona and operator Azure roles | Created by the app live |
 | Microsoft Sentinel on the lab workspace | Created by the app live (new workspace in the lab subscription) |
 | Shared Windows 11 desktop, Intune enrollment, Defender ↔ Intune | Created by the app live; the admin account signs in through Windows App |

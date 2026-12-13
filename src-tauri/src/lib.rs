@@ -7,6 +7,7 @@ mod portal;
 pub mod engine;
 pub mod models;
 pub(crate) mod profiles;
+mod lablock;
 mod purview;
 mod readiness;
 
@@ -114,6 +115,8 @@ impl TokenSource for SessionTokens {
 struct BusyGuard<'a> {
     slot: &'a std::sync::Mutex<Option<Operation>>,
     app: tauri::AppHandle,
+    // Held across processes: the command line takes the same lock.
+    _lab: lablock::LabLock,
 }
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
@@ -143,11 +146,13 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
         let minutes = (chrono::Utc::now() - running.started_at).num_minutes();
         return Err(format!("{} is still running ({} min so far). It continues on its own; this page shows its progress.", running.label, minutes));
     }
+    // Another app window or a command may be working on this lab.
+    let lab = lablock::acquire(lab_id, &label)?;
     let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now() };
     *slot = Some(op.clone());
     drop(slot);
     let _ = app.emit("operation", Some(op));
-    Ok(BusyGuard { slot: &state.busy, app: app.clone() })
+    Ok(BusyGuard { slot: &state.busy, app: app.clone(), _lab: lab })
 }
 
 /// The lab operation running now, if any; pages call this when they open.
