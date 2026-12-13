@@ -467,11 +467,20 @@ async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, S
     }
 }
 
-/// Called after the user finishes a guided portal task.
-pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, step: &dyn Step) -> Result<bool, String> {
+/// Check now (`done` false) or I've done it (`done` true) on a step that
+/// waits for the user. Only "I've done it" records the user's word for steps
+/// Microsoft offers no way to check.
+pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, step: &dyn Step, done: bool) -> Result<bool, String> {
     let info = step.info();
     let ctx = StepCtx { lab, api, journal, step_id: info.id };
-    if step.self_attested() {
+    if info.mode != StepMode::Guided {
+        return Err(format!("'{}' is built by the app itself, not by you: Continue hydrating builds it.", info.id));
+    }
+    let state = journal.step_state(&lab.lab_id, info.id)?;
+    if state != StepState::WaitingForUser {
+        return Err(format!("'{}' is not waiting for you (it is {state:?}). Continue hydrating gets it there first.", info.id));
+    }
+    if done && step.self_attested() {
         secops::attest(&ctx)?;
     }
     let ok = step.verify(&ctx).await?;

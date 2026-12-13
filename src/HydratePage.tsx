@@ -81,7 +81,9 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError,
   async function verify(stepId: string) {
     setBusy(stepId);
     try {
-      const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId });
+      // The button reads "I've done it" only on steps Microsoft offers no way to check.
+      const done = plan?.find(step => step.info.id === stepId)?.selfAttested ?? false;
+      const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done });
       if (!ok) onError("Not visible yet. Finish the portal step, wait a minute or two, and check again.");
     } catch (value) { onError(value); }
     setBusy(null);
@@ -118,7 +120,7 @@ export function HydratePage({ lab, operation, log, stepStarted, onDone, onError,
     const timer = window.setInterval(async () => {
       setNextCheck(Date.now() + 20000);
       for (const stepId of watched.split(",")) {
-        const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId }).catch(() => false);
+        const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done: false }).catch(() => false);
         if (ok) { await loadPlan(); return; }
       }
     }, 20000);

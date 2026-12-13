@@ -620,16 +620,17 @@ async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, App
 }
 
 #[tauri::command]
-async fn verify_guided(lab_id: String, step_id: String, state: State<'_, AppState>) -> Result<bool, String> {
-    if running_operation(&state).is_some() {
+async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, state: State<'_, AppState>) -> Result<bool, String> {
+    if let Some(running) = running_operation(&state) {
         // The running operation re-checks this step itself.
-        return Ok(false);
+        return Err(format!("{} is running; it checks this step itself.", running.label));
     }
+    let _lock = lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let catalog = engine::steps::catalog();
     let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
-    engine::confirm_guided(&lab, &api, &state.journal, step.as_ref()).await
+    engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done.unwrap_or(false)).await
 }
 
 /// Steps the app can finish in its own Defender window.
@@ -934,8 +935,19 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
             let plan = plan_lab(lab()?, app.clone(), state()).await?;
             Ok(json!(engine::remaining_cost(&plan, &[]).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
         }
-        "hydrate" => value(hydrate_lab(lab()?, app.clone(), state()).await),
-        "check" => value(verify_guided(lab()?, step()?, state()).await),
+        "hydrate" => {
+            // The cost gate lives here too, not only in the window and the command line.
+            if args.get("yes").and_then(Value::as_bool) != Some(true) {
+                let plan = plan_lab(lab()?, app.clone(), state()).await?;
+                let costed = engine::remaining_cost(&plan, &[]);
+                if !costed.is_empty() {
+                    let total: u32 = costed.iter().map(|(_, usd)| usd).sum();
+                    return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
+                }
+            }
+            value(hydrate_lab(lab()?, app.clone(), state()).await)
+        }
+        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), state()).await),
         "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
         "status" => value(lab_status(lab()?, state())),
         "access-pass" => value(issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await),

@@ -33,7 +33,8 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Hydrate / Continue / Try again | `hydrate --yes` (or `retry`) |
 | Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
 | One step only | `retry --step <step>` |
-| Check now / I've done it | `check --step <step>` |
+| Check now (only checks; exits non-zero while not visible) | `check --step <step>` |
+| I've done it (your word, on steps Microsoft offers no way to check) | `confirm --step <step>` |
 | Do it for me | `portal --step <step>` |
 | What runs now | `operation` |
 | Lab overview | `status` |

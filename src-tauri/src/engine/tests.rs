@@ -172,8 +172,10 @@ async fn self_attested_step_waits_then_is_done_after_confirmation() {
     let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::WaitingForUser);
-    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref()).await.unwrap());
+    assert!(!confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap(), "Check now never takes your word for it");
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.unwrap());
     assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.is_err(), "no longer waiting");
     let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
     assert!(matches!(planned[0].inspection, Inspection::Done { .. }));
     // The portal change can only be undone by the user, so dehydrate lists it.
@@ -669,7 +671,7 @@ async fn verify_keeps_the_steps_own_instruction() {
         async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> { Ok(Inspection::Needed { changes: vec![] }) }
         async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> { Ok(String::new()) }
     }
-    assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible).await.unwrap());
+    assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible, false).await.unwrap());
     let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
     assert_eq!(row.message, "Ask a subscription Owner to grant you Owner.");
 }
@@ -1269,4 +1271,16 @@ async fn a_verify_error_marks_the_step_failed_not_left_running() {
     let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "x", deps: &[], mode: StepMode::Auto, done: false, verify_error: true })];
     assert!(hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.is_err());
     assert_eq!(journal.step_state("abc123", "x").unwrap(), StepState::Failed);
+}
+
+#[tokio::test]
+async fn i_have_done_it_is_refused_on_automatic_steps_and_steps_not_waiting() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let auto = Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: false, verify_error: false };
+    assert!(confirm_guided(&lab(), &api, &journal, &auto, true).await.is_err());
+    let guided = Probe { id: "guided", deps: &[], mode: StepMode::Guided, done: false, verify_error: false };
+    assert!(confirm_guided(&lab(), &api, &journal, &guided, true).await.is_err(), "never asked of the user yet");
+    assert!(journal.output("abc123", "attested:guided").unwrap().is_none());
+    assert!(api.calls.lock().unwrap().is_empty());
 }

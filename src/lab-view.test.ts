@@ -64,12 +64,12 @@ describe("run status", () => {
     expect(runStatus(plan, { "session-host": "failed" }, op).kind).not.toBe("failed");
   });
 
-  it("stops at the first failed or your-turn step in order, not an older failure further on", () => {
-    // c (later) failed in an earlier run; this run stopped at session-host for you.
+  it("shows the failure even when an earlier step waits for you, since the run goes on past it", () => {
     const status = runStatus(plan, { "session-host": "waiting_for_user", c: "failed" }, null);
-    expect(status.kind).toBe("turn");
-    expect(status.step?.info.id).toBe("session-host");
-    expect(runStatus(plan, { "session-host": "failed", c: "waiting_for_user" }, null).kind).toBe("failed");
+    expect(status.kind).toBe("failed");
+    expect(status.step?.info.id).toBe("c");
+    expect(runStatus(plan, { "session-host": "failed", c: "waiting_for_user" }, null).step?.info.id).toBe("session-host");
+    expect(runStatus(plan, { c: "waiting_for_user" }, null).kind).toBe("turn");
   });
 
   it("says what blocks the run instead of offering to continue", () => {

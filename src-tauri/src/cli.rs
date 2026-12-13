@@ -34,7 +34,7 @@ impl Args {
 }
 
 const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -303,6 +303,8 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         "keepLicenses": args.flag("keep-licenses"),
         "yes": args.flag("yes"),
         "remove": args.flag("remove"),
+        // confirm = I've done it; check = Check now (or check --done).
+        "done": args.command == "confirm" || args.flag("done"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -428,7 +430,12 @@ async fn run(mut args: Args) -> Result<(), String> {
             }
         }
         "save-cost" => args.command = "remove-billable".into(),
-        "check" => args.command = "confirm".into(),
+        "check" => {
+            args.command = "confirm".into();
+            if !args.flag("done") {
+                args.flags.push("check-only".into());
+            }
+        }
         _ => {}
     }
     let state = AppState::new();
@@ -599,8 +606,13 @@ async fn run(mut args: Args) -> Result<(), String> {
             let api = crate::engine_api(&state, &id, true);
             let catalog = engine::steps::catalog();
             let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
-            let ok = engine::confirm_guided(&ctx, &api, &state.journal, step.as_ref()).await?;
-            println!("CONFIRMED {step_id}: {ok}");
+            let done = !args.flag("check-only");
+            let ok = engine::confirm_guided(&ctx, &api, &state.journal, step.as_ref(), done).await?;
+            if !ok {
+                let message = state.journal.steps(&id)?.into_iter().find(|r| r.step_id == step_id).map(|r| r.message).unwrap_or_default();
+                return Err(format!("Not confirmed yet: {message}"));
+            }
+            println!("CONFIRMED {step_id}");
         }
         "check-edr-api" => {
             // Creates an unassigned EDR policy by API, reads it back, deletes it.
