@@ -49,12 +49,12 @@ Open https://security.microsoft.com/ (Perception is on the home page).
 
 ## Global Secure Access
 
-The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine. Choose **Lab options > Desktop type > Single-session** and hydrate again to have Intune install it on the lab VM (this rebuilds the VM). With the multi-session desktop, install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
+The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine. New labs get a single-session desktop, and Intune installs the client on it. A lab saved earlier with a multi-session desktop: choose **Lab options > Desktop type > Single-session** and hydrate again (this rebuilds the VM), or install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
 
 1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.
 
-**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as skipped on the lab's multi-session desktop.
+**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as skipped only if the lab uses a multi-session desktop.
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 

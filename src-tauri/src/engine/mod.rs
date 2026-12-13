@@ -98,7 +98,8 @@ pub struct LabOptions {
     pub budget_usd: u32,
     pub include_vm: bool,
     /// Windows 11 Enterprise single-session, one person at a time. Needed for
-    /// the Global Secure Access client. Labs saved before 0.3.18 are multi-session.
+    /// the Global Secure Access client. The default for new labs since 0.3.20;
+    /// labs saved before 0.3.18 keep multi-session.
     #[serde(default)]
     pub single_session: bool,
 }

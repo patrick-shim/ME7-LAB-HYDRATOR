@@ -422,7 +422,8 @@ pub(crate) fn initial_options() -> LabOptions {
         time_zone: "Korea Standard Time".into(),
         budget_usd: 300,
         include_vm: true,
-        single_session: false,
+        // New labs get the desktop that runs every ME7 feature, the GSA client included.
+        single_session: true,
     }
 }
 

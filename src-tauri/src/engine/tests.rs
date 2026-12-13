@@ -957,6 +957,14 @@ fn labs_saved_before_the_desktop_choice_stay_multi_session() {
     assert!(!options.single_session);
 }
 
+#[test]
+fn new_labs_get_the_single_session_desktop() {
+    let options = crate::initial_options();
+    assert!(options.single_session);
+    assert_eq!(options.image_sku(), "win11-24h2-ent");
+    assert_eq!(options.max_sessions(), 1);
+}
+
 #[tokio::test]
 async fn gsa_client_installs_on_a_single_session_desktop() {
     let api = FakeApi::new();

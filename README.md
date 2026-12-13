@@ -60,7 +60,7 @@ Everything the lab creates carries the lab id (for example `bdc805`) in its name
 | --- | --- | --- |
 | **Log Analytics workspace** `law-e7lab-<id>` | 30-day retention; receives Entra sign-in and audit logs | ~US$10 |
 | **Microsoft Sentinel** | Turned on for the lab workspace (31-day free trial on a new workspace) | ~US$10 |
-| **Azure Virtual Desktop** | Shared (pooled) host pool, AVD workspace and a Windows 11 Enterprise VM `e7lab-<id>` (4 vCPU, 16 GB). Entra-joined, no public IP, shuts down daily at 19:00. You and the lab users sign in with the Windows App. **Lab options > Desktop type**: multi-session (up to four people at once) or single-session (one at a time, and the Global Secure Access client is installed); same size and cost | ~US$60 |
+| **Azure Virtual Desktop** | Shared (pooled) host pool, AVD workspace and a Windows 11 Enterprise VM `e7lab-<id>` (4 vCPU, 16 GB). Entra-joined, no public IP, shuts down daily at 19:00. You and the lab users sign in with the Windows App. **Lab options > Desktop type**: single-session by default (one person at a time, and the Global Secure Access client is installed, so every feature works), or multi-session (up to four people at once, but without the Global Secure Access client); same size and cost | ~US$60 |
 | **Azure roles** | VM login, AVD user and Sentinel roles for the personas and for you, on the resource group only | free |
 | **Microsoft Foundry** `aif-e7lab-<id>` | Foundry resource and project `lab-<id>`, with a sample agent | free (no standing charge) |
 | **Model deployment** gpt-5.4-mini | Global Standard, billed per token used | ~US$1 |
@@ -74,7 +74,7 @@ Everything above is created in **the tenant and Azure subscription you pick on C
 | --- | --- |
 | **Intune** | The VM enrolls on Entra join; the Defender for Endpoint connector is on; an EDR onboarding policy ("Auto from connector", created by the app) targets the lab group; the AI agent protection policy targets the lab group |
 | **Defender for Endpoint** | The VM onboards through that policy and reports in |
-| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on. An Intune platform script installs the client on a single-session lab desktop. On a multi-session desktop, which the client does not support, the step shows as skipped |
+| **Global Secure Access** | Activated in the tenant, with the Microsoft and Internet traffic forwarding profiles on. An Intune platform script installs the client on the lab desktop, which is single-session by default. If you choose a multi-session desktop, which the client does not support, the step shows as skipped |
 | **Microsoft Foundry** | A Foundry resource and project in the lab resource group, a small pay-per-token model (gpt-5.4-mini), Foundry User for the lab group and you, and a sample agent with its own Entra agent identity. Agents appear in Agent 365 once a Global Administrator activates Agent 365 |
 | **Defender for AI agents** | An Intune policy turns on Defender's runtime protection for AI agents on the lab devices (prompt and network inspection in audit mode, prompt evidence), and the app checks that Defender discovers local agents such as OpenClaw |
 | **Defender portal** | The lab's Sentinel workspace is connected for unified security operations (primary in a new tenant; secondary if the tenant already has a primary), unified RBAC is activated, and Microsoft Perception is set up with pay-as-you-go billed to the lab subscription |
@@ -152,7 +152,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Microsoft Perception | Checked live by the app (its pay-as-you-go entitlement); it was already on, so the guided setup has not been walked through in a new tenant |
 | Agent 365 activation, Purview DSPM for AI policies | Checked by the app where the read is allowed (Agent 365 package catalog; audit and DLP settings through read-only Exchange and Purview PowerShell), otherwise **confirmed by you**. Not yet run live: the reads need the permissions added in 0.3.19 |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Skipped on the multi-session desktop by design; the single-session desktop option (0.3.18) is built, not yet deployed live |
+| Global Secure Access client on the VM | Single-session is the default from 0.3.20; the first live rebuild of the lab VM as single-session is under way. On a multi-session desktop the step is skipped by design |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |

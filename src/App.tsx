@@ -449,8 +449,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       </div>
       <fieldset className="field" disabled={!options.includeVm}>
         <legend>Desktop type</legend>
-        <label className="check-line"><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />Multi-session: you and up to three lab users at once. The Global Secure Access client can't run on it.</label>
-        <label className="check-line"><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />Single-session: one person at a time, and the Global Secure Access client is installed. Same VM size and cost.</label>
+        <label className="check-line"><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />Single-session (recommended): one person at a time, and the Global Secure Access client is installed, so every lab feature works. Same VM size and cost.</label>
+        <label className="check-line"><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />Multi-session: you and up to three lab users at once, but the Global Secure Access client can't run on it, so that step is skipped.</label>
         <small>Changing this on a built lab rebuilds the VM on the next Hydrate (about 15 minutes); anything installed on the VM is lost.</small>
       </fieldset>
       <div className="field-row">

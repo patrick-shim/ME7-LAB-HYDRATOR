@@ -58,7 +58,7 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Global Secure Access | Automatic | Nothing. Activates Global Secure Access in the tenant (one-way; Microsoft has no deactivation). |
 | Enable the traffic profiles | Automatic | Nothing. Turns on the Microsoft and Internet traffic forwarding profiles; dehydrate restores their previous state. |
-| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine. With **Lab options > Desktop type > Single-session** an Intune platform script installs it. On a multi-session desktop the step is marked skipped and the run carries on. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
+| Install the client on the VM | Automatic, single-session desktops only | The client supports one interactive session per machine. **Lab options > Desktop type** is single-session by default, and an Intune platform script installs the client there. Choose multi-session only if several people must use the VM at once and you can do without the client. On a multi-session desktop the step is marked skipped and the run carries on. On a single-session device an Intune platform script assigned to the lab group installs it at the next check-in, and the step is done when the script run succeeds. |
 
 ### AI agents and Microsoft Foundry steps
 
@@ -94,7 +94,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Microsoft Perception | Checked live by the app (its pay-as-you-go entitlement); it was already on, so the guided setup has not been walked through in a new tenant |
 | Agent 365 activation, Purview DSPM for AI policies | Checked by the app where the read is allowed (Agent 365 package catalog; audit and DLP settings through read-only Exchange and Purview PowerShell), otherwise **confirmed by you**. Not yet run live: the reads need the permissions added in 0.3.19 |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Skipped on the multi-session desktop by design; the single-session desktop option (0.3.18) is built, not yet deployed live |
+| Global Secure Access client on the VM | Single-session is the default from 0.3.20; the first live rebuild of the lab VM as single-session is under way. On a multi-session desktop the step is skipped by design |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
