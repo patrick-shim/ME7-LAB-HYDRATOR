@@ -301,23 +301,39 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     // While the lab's group or VM is recorded, the device records are the
     // running lab's, whatever URL they were recorded under.
     if !known.live_device {
+        // A rebuilt VM may carry another name (base-2 to base-9, see
+        // SessionHost::choose_vm_name): Entra is searched by the name's
+        // start, and only those names count.
         let vm = lab.vm_name();
-        let devices = read(
-            api.list(&format!("{GRAPH}/beta/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(&vm))).await,
-            "Intune devices",
-            &mut unchecked,
-        );
-        for d in devices {
-            add(Leftover {
-                kind: "Intune device record".into(),
-                name: s(&d, "deviceName"),
-                delete_url: Some(format!("{GRAPH}/beta/deviceManagement/managedDevices/{}", s(&d, "id"))),
-                purge_url: None,
-                billable: false,
-            });
+        let base: String = vm.chars().take(12).collect();
+        let mut candidates = vec![vm.clone(), base.clone()];
+        candidates.extend((2..=9).map(|n| format!("{base}-{n}")));
+        let entra = read(api.list(&format!("{GRAPH}/v1.0/devices?$filter=startswith(displayName,'{}')&$select=id,displayName", quote(&base))).await, "Entra devices", &mut unchecked);
+        let entra: Vec<Value> = entra.into_iter().filter(|d| candidates.contains(&s(d, "displayName"))).collect();
+        let mut names = vec![vm.clone()];
+        for d in &entra {
+            let name = s(d, "displayName");
+            if !names.contains(&name) {
+                names.push(name);
+            }
         }
-        let devices = read(api.list(&format!("{GRAPH}/v1.0/devices?$filter=displayName eq '{}'&$select=id,displayName", quote(&vm))).await, "Entra devices", &mut unchecked);
-        for d in devices {
+        for name in &names {
+            let devices = read(
+                api.list(&format!("{GRAPH}/beta/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(name))).await,
+                "Intune devices",
+                &mut unchecked,
+            );
+            for d in devices {
+                add(Leftover {
+                    kind: "Intune device record".into(),
+                    name: s(&d, "deviceName"),
+                    delete_url: Some(format!("{GRAPH}/beta/deviceManagement/managedDevices/{}", s(&d, "id"))),
+                    purge_url: None,
+                    billable: false,
+                });
+            }
+        }
+        for d in entra {
             add(Leftover {
                 kind: "Entra device".into(),
                 name: s(&d, "displayName"),

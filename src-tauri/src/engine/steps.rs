@@ -648,6 +648,8 @@ pub const OPERATOR_ROLES: &[&str] = &["Billing Administrator", "Security Adminis
 
 pub struct OperatorRoles;
 
+const OWNER_LABEL: &str = "Owner on the lab subscription for you (operator)";
+
 /// The operator signs in to the lab VM as an admin and works in Sentinel,
 /// like the security admin persona.
 pub const OPERATOR_AZURE_ROLES: &[&str] = &[azure_role::VM_ADMIN_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER, azure_role::SENTINEL_CONTRIBUTOR];
@@ -672,11 +674,26 @@ impl OperatorRoles {
         // Owner on the subscription itself or above it; Owner on one
         // resource group does not count.
         let subscription = format!("/subscriptions/{}", ctx.lab.subscription_id).to_ascii_lowercase();
-        Ok(assignments.iter().any(|a| {
+        let owns = assignments.iter().any(|a| {
             let scope = a.pointer("/properties/scope").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
             let covers = scope == subscription || scope == "/" || scope.starts_with("/providers/microsoft.management/managementgroups/");
             covers && a.pointer("/properties/roleDefinitionId").and_then(Value::as_str).is_some_and(|d| d.to_ascii_lowercase().ends_with(azure_role::OWNER))
-        }))
+        });
+        // The Owner this lab gave you, made while another computer ran the
+        // lab: recorded here too, so Dehydrate here can offer to undo it.
+        let name = role_assignment_name(&ctx.lab.lab_id, me, azure_role::OWNER);
+        if ctx.step_id == "operator-roles" && assignments.iter().any(|a| a.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
+            ctx.adopt(OWNER_LABEL, &Self::owner_url(ctx, me), None)?;
+        }
+        Ok(owns)
+    }
+
+    fn owner_url(ctx: &StepCtx<'_>, me: &str) -> String {
+        format!(
+            "{ARM}/subscriptions/{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+            ctx.lab.subscription_id,
+            role_assignment_name(&ctx.lab.lab_id, me, azure_role::OWNER)
+        )
     }
 }
 
@@ -764,16 +781,12 @@ impl Step for OperatorRoles {
         if Self::owns_subscription(ctx, &me).await? {
             report.push("Owner on the subscription: already held".into());
         } else {
-            let url = format!(
-                "{ARM}/subscriptions/{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
-                ctx.lab.subscription_id,
-                role_assignment_name(&ctx.lab.lab_id, &me, azure_role::OWNER)
-            );
+            let url = Self::owner_url(ctx, &me);
             let body = json!({ "properties": {
                 "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{}", ctx.lab.subscription_id, azure_role::OWNER),
                 "principalId": me, "principalType": "User"
             }});
-            let entry = ctx.record_first(&Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url.clone(), purge_url: None })?;
+            let entry = ctx.record_first(&Change::Created { label: OWNER_LABEL.into(), delete_url: url.clone(), purge_url: None })?;
             let result = ctx.api.call(Method::Put, &url, Some(body)).await;
             if let Err(e) = &result {
                 ctx.abandon(entry, e)?;

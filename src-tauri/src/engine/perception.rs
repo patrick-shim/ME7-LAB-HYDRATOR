@@ -238,6 +238,15 @@ fn subscription_scope(ctx: &StepCtx<'_>) -> String {
     format!("/subscriptions/{}", ctx.lab.subscription_id)
 }
 
+/// Where the lab's Azure grant to an agent lives (its name is the lab's).
+fn azure_grant_url(ctx: &StepCtx<'_>, id: &str, role: &str) -> String {
+    format!(
+        "{ARM}{}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+        subscription_scope(ctx),
+        super::steps::role_assignment_name(&ctx.lab.lab_id, id, role)
+    )
+}
+
 /// Microsoft Graph's service principal id and its app role ids by name, read once.
 type GraphApp = Option<(String, Vec<(String, String)>)>;
 
@@ -302,7 +311,16 @@ pub async fn missing_grants(ctx: &StepCtx<'_>, agents: &[Agent], graph: &mut Gra
                                     .map_err(|e| format!("Could not read the Azure roles of {}: {e}", agent.agent))?,
                             );
                         }
-                        azure.as_ref().expect("read above").iter().any(|a| covers(a, role, &subscription_scope(ctx)))
+                        let listed = azure.as_ref().expect("read above");
+                        // A grant this lab made while another computer ran it
+                        // (its name is the lab's): recorded here too, so
+                        // Dehydrate here can offer to undo it.
+                        let name = super::steps::role_assignment_name(&ctx.lab.lab_id, &id, role);
+                        if ctx.step_id == "perception-agents" && listed.iter().any(|a| a.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
+                            let label = format!("{} for Perception's {}", grant.name(), agent.agent);
+                            ctx.adopt(&label, &azure_grant_url(ctx, &id, role), None)?;
+                        }
+                        listed.iter().any(|a| covers(a, role, &subscription_scope(ctx)))
                     }
                 };
                 if !has {
@@ -358,10 +376,7 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
         }
         Grant::Azure { role, .. } => {
             let scope = subscription_scope(ctx);
-            let url = format!(
-                "{ARM}{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
-                super::steps::role_assignment_name(&ctx.lab.lab_id, id, role)
-            );
+            let url = azure_grant_url(ctx, id, role);
             let entry = ctx.record_first(&Change::Created { label: label.clone(), delete_url: url.clone(), purge_url: None })?;
             // Microsoft's own script grants these as a service principal;
             // newer API versions also know the agent's own principal type.

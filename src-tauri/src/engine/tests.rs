@@ -2169,3 +2169,46 @@ async fn the_labs_own_deleted_foundry_account_is_purged_after_dehydrate() {
     let other = found.iter().find(|l| l.name == "aif-e7lab-abc123x").unwrap();
     assert!(other.delete_url.is_none(), "not the lab's exact name and group: only listed");
 }
+
+#[tokio::test]
+async fn the_sweep_finds_the_devices_of_a_rebuilt_vm_with_another_name() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "v1.0/devices?$filter=startswith(displayName,'e7lab-abc123')", 200, json!({"value": [
+            {"id": "e1", "displayName": "e7lab-abc123"},
+            {"id": "e2", "displayName": "e7lab-abc123-2"},
+            {"id": "e3", "displayName": "e7lab-abc123-old"}]}))
+        .expect(Method::Get, "deviceName eq 'e7lab-abc123'&", 200, json!({"value": []}))
+        .expect(Method::Get, "deviceName eq 'e7lab-abc123-2'", 200, json!({"value": [{"id": "m2", "deviceName": "e7lab-abc123-2"}]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    let names: Vec<(&str, &str)> = found.iter().map(|l| (l.kind.as_str(), l.name.as_str())).collect();
+    assert!(names.contains(&("Entra device", "e7lab-abc123")), "{names:?}");
+    assert!(names.contains(&("Entra device", "e7lab-abc123-2")), "{names:?}");
+    assert!(names.contains(&("Intune device record", "e7lab-abc123-2")), "{names:?}");
+    assert!(!names.iter().any(|(_, n)| *n == "e7lab-abc123-old"), "a name the app never gives is not the lab's: {names:?}");
+}
+
+#[tokio::test]
+async fn the_owner_this_lab_gave_you_on_another_computer_is_recorded_here_for_dehydrate() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let name = super::steps::role_assignment_name("abc123", "me1", "8e3af657-a8ff-443c-a75c-2fe8c4bcb635");
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": name, "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(matches!(&entries[0].change, Change::Created { delete_url, .. } if delete_url.contains(&name)));
+    // A second read records nothing more, and Dehydrate offers it as a tenant-wide change.
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": name, "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap();
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().any(|i| i.step_id == "operator-roles" && !i.default_undo), "{items:?}");
+    // Owner held some other way is never recorded as the lab's.
+    let other = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": "someone-elses", "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &other, step_id: "operator-roles" };
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    assert!(other.open_entries("abc123").unwrap().is_empty());
+}
