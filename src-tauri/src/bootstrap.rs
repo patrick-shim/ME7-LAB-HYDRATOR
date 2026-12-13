@@ -59,12 +59,35 @@ pub struct BootstrapResult {
 }
 
 /// PowerShell 7 if present, else Windows PowerShell (which also runs the Graph module).
-pub(crate) fn shells() -> Vec<&'static str> {
+/// PowerShell 7 is also looked for where its installer puts it, because an
+/// app started before (or by) that installer, or from the Mac Dock, may not
+/// have it on its PATH.
+pub(crate) fn shells() -> Vec<String> {
+    let mut list = Vec::new();
     if cfg!(windows) {
-        vec!["pwsh.exe", "powershell.exe"]
+        list.push("pwsh.exe".to_owned());
+        for var in ["ProgramW6432", "ProgramFiles"] {
+            if let Ok(root) = std::env::var(var) {
+                list.push(format!(r"{root}\PowerShell\7\pwsh.exe"));
+            }
+        }
     } else {
-        vec!["pwsh"]
+        list.push("pwsh".to_owned());
+        for path in ["/usr/local/bin/pwsh", "/opt/homebrew/bin/pwsh", "/usr/local/microsoft/powershell/7/pwsh"] {
+            list.push(path.to_owned());
+        }
     }
+    let mut found: Vec<String> = Vec::new();
+    for shell in list {
+        let absolute = std::path::Path::new(&shell).is_absolute();
+        if (!absolute || std::path::Path::new(&shell).exists()) && !found.contains(&shell) {
+            found.push(shell);
+        }
+    }
+    if cfg!(windows) {
+        found.push("powershell.exe".to_owned());
+    }
+    found
 }
 
 pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
@@ -165,6 +188,35 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PowerShell 7 comes first, by name and then where its installer puts
+    /// it; Windows PowerShell is the last resort; no path is listed twice.
+    #[test]
+    fn powershell_7_is_tried_first_and_found_off_the_path() {
+        let list = shells();
+        assert_eq!(list.first().map(String::as_str), Some(if cfg!(windows) { "pwsh.exe" } else { "pwsh" }));
+        if cfg!(windows) {
+            assert_eq!(list.last().map(String::as_str), Some("powershell.exe"));
+        }
+        for shell in &list {
+            assert_eq!(list.iter().filter(|s| *s == shell).count(), 1, "{shell} listed twice");
+            let path = std::path::Path::new(shell);
+            assert!(!path.is_absolute() || path.exists(), "{shell} listed but missing");
+        }
+    }
+
+    /// The installer's prerequisites script installs every module the
+    /// app's PowerShell scripts import.
+    #[test]
+    fn the_installer_installs_every_module_the_scripts_use() {
+        let prereqs = include_str!("../installer/prereqs.ps1");
+        for script in [SCRIPT, include_str!("../templates/purview-read.ps1")] {
+            for line in script.lines().filter(|l| l.trim_start().starts_with("Import-Module")) {
+                let module = line.split_whitespace().nth(1).expect("module name");
+                assert!(prereqs.contains(&format!("'{module}'")), "prereqs.ps1 does not install {module}");
+            }
+        }
+    }
 
     /// Runs the script's own Test-LabAppSafe with sample apps (C1: a tagged
     /// app made by someone else is never adopted). Skipped without PowerShell.

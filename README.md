@@ -39,7 +39,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.27.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.28.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -49,7 +49,7 @@ Get the installer for your computer from the **[latest release](https://github.c
 
 Each release also carries the same files with the version in their names, and `SHA256SUMS` to check a download.
 
-The installers are not code-signed. On Windows choose **More info → Run anyway** if SmartScreen warns you. On a Mac, right-click the app and choose **Open** the first time. Tenant setup needs PowerShell 7 on either platform. To build it yourself instead, see [docs/build.md](docs/build.md).
+The installers are not code-signed. On Windows choose **More info → Run anyway** if SmartScreen warns you. On a Mac, right-click the app and choose **Open** the first time. On Windows the installer also installs PowerShell 7 and the PowerShell modules tenant setup needs, if they are missing (Windows asks for administrator approval for PowerShell 7). On a Mac, install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-macos) first. To build it yourself instead, see [docs/build.md](docs/build.md).
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 
@@ -346,7 +346,7 @@ npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 
 On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page or with `cli sign-in --browser-profile <name>`).
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.27.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.28.md).
 
 ---
 

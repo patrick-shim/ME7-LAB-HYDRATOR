@@ -15,13 +15,18 @@ You don't need any developer tools. You need:
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
 2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet.
-3. Click through the installer. It installs for your user only, with no admin prompt. If your PC lacks the Microsoft Edge WebView2 runtime (rare on Windows 11), the installer fetches it.
+3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
+   - **PowerShell 7**, the latest long-term release, if it is missing or older. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
+   - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing.
+   - The Microsoft Edge WebView2 runtime, if your PC lacks it (rare on Windows 11).
+
+   The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`.
 4. Start **E7 Lab Hydrator** from the Start menu.
 
 ## First run (about 10 minutes, plus waiting time for the VM)
 
 1. **Labs**: type your lab tenant's domain, for example `contoso-lab.onmicrosoft.com`, and choose **Add lab**.
-2. **Connect → Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. The first time, it also downloads a small Microsoft Graph module. This happens once per tenant.
+2. **Connect → Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. If the installer could not get the Microsoft Graph module, setup downloads it now. This happens once per tenant.
 3. **Sign in with Microsoft**, then pick your Azure subscription.
 4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget.
 5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. Come back and choose **Check now** (or **I've done it** where only you can confirm).

@@ -36,4 +36,6 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 ## If the app does not start
 
+The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder.
+
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.

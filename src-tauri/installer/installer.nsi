@@ -500,6 +500,23 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
+  ; PowerShell 7 and the PowerShell modules tenant setup needs, installed
+  ; when missing (prereqs.ps1). It never fails the installation. Skip it
+  ; with /NOPREREQS.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/NOPREREQS" $R9
+  ${If} ${Errors}
+  ${AndIf} ${FileExists} "$INSTDIR\prereqs.ps1"
+    DetailPrint "Checking PowerShell 7 and the PowerShell modules tenant setup needs..."
+    ; 64-bit Windows PowerShell where there is one (this installer is 32-bit).
+    StrCpy $R8 "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+    ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+      StrCpy $R8 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    ${EndIf}
+    nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1"'
+    Pop $R7
+  ${EndIf}
+
   !ifmacrodef NSIS_HOOK_POSTINSTALL
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif

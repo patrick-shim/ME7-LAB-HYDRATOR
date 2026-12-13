@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "E7 Lab Hydrator",
-  "version": "0.3.27",
+  "version": "0.3.28",
   "identifier": "com.me7labs.hydrator",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,6 +30,9 @@
     "shortDescription": "From identity to iSOC. One tenant, one run.",
     "longDescription": "A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC. Built by the app, taken down by the app, with nothing left on the bill.",
     "category": "DeveloperTool",
+    "resources": {
+      "installer/prereqs.ps1": "prereqs.ps1"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
