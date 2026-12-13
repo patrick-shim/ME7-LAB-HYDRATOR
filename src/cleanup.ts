@@ -12,16 +12,20 @@ export function residualKind(residual: { label: string; reason: string; portalUr
   return "failed";
 }
 
-/** The one-line result of a cleanup: clean, clean apart from portal reminders, or not clean. */
+/** The one-line result of a cleanup: clean, clean apart from what was kept or only a portal can undo, or not clean. */
 export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "remove-billable" | null): { tone: "ok" | "bad" | "unknown"; headline: string; detail: string } {
   const kinds = report.residuals.map(residualKind);
   const count = (k: ReturnType<typeof residualKind>) => kinds.filter(x => x === k).length;
-  const kept = count("kept");
-  const detail = `${report.removed.length} item(s) removed.${kept ? ` ${kept} kept because you chose to leave them.` : ""}`;
+  const [kept, failed, unknown, portal] = [count("kept"), count("failed"), count("unknown"), count("portal")];
+  const detail = `${report.removed.length} item(s) removed.${kept ? ` ${kept} kept: you chose to leave them, or another lab still uses them.` : ""}`;
   if (count("bad")) return { tone: "bad", headline: "Not clean, and still billing: something the lab made still costs money.", detail };
-  if (count("unknown")) return { tone: "unknown", headline: "Could not confirm the bill is clear. Check the items below.", detail };
-  if (count("failed")) return { tone: "unknown", headline: `Not clean: ${count("failed")} item(s) could not be removed yet. Each line says why; fix it and run this again.`, detail };
+  if (failed) {
+    const unchecked = unknown ? " Whether anything still costs money could not be checked either." : "";
+    return { tone: "unknown", headline: `Not clean: ${failed} item(s) could not be removed yet.${unchecked} Each line says why; fix it and run this again.`, detail };
+  }
+  if (unknown) return { tone: "unknown", headline: "Not confirmed clean: whether anything still costs money could not be checked. Check the items below and run this again.", detail };
   if (kind === "remove-billable") return { tone: "ok", headline: "Nothing billable left. The tenant setup stays for the next Hydrate.", detail };
-  if (count("portal")) return { tone: "ok", headline: `Clean, apart from ${count("portal")} change(s) only you can undo in a Microsoft portal (listed below).`, detail };
+  const apart = [portal ? `${portal} change(s) only you can undo in a Microsoft portal` : "", kept ? `${kept} change(s) kept on purpose` : ""].filter(Boolean);
+  if (apart.length) return { tone: "ok", headline: `Clean, apart from ${apart.join(" and ")} (listed below). Nothing billable is left.`, detail };
   return { tone: "ok", headline: "Clean: everything the lab made is removed, and nothing billable is left.", detail };
 }

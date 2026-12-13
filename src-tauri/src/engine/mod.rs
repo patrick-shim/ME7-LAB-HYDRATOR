@@ -1600,7 +1600,7 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
                 // A user found by name only: never another lab's or anyone else's.
                 if let (Some(lab_id), Some(user)) = (owner, graph_user_id(&delete_url.replace("{id}", id))) {
                     if !persona_is_labs(api, user, lab_id).await? {
-                        return Ok(UndoOutcome::Drifted(format!("{label}: a user with this name exists, but it does not carry this lab's marker, so it was left as it is.")));
+                        return Ok(UndoOutcome::Drifted(format!("Left as is: a user named like {label} exists, but it does not carry this lab's marker, so it is not the lab's.")));
                     }
                 }
                 Box::pin(undo(api, owner, &created)).await?;

@@ -441,10 +441,22 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 .filter(|r| !r.get("portalUrl").is_none_or(Value::is_null) && !refused(r))
                 .filter(|r| !(text(r, "reason").starts_with("Kept:") || text(r, "reason").starts_with("Left as is")))
                 .count();
+            // Kept on purpose: chosen Leave as is, or still used by another lab.
+            let kept: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Kept:")).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
+            for k in &kept {
+                println!("KEPT {k}");
+            }
+            let apart: Vec<String> = [
+                (portal > 0).then(|| format!("{portal} change(s) only you can undo in a Microsoft portal")),
+                (!kept.is_empty()).then(|| format!("{} change(s) kept on purpose", kept.len())),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             if !problems.is_empty() {
-                println!("NOT CLEAN");
-            } else if command == "dehydrate" && portal > 0 {
-                println!("CLEAN apart from {portal} change(s) only you can undo in a Microsoft portal");
+                println!("{}", if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" });
+            } else if command == "dehydrate" && !apart.is_empty() {
+                println!("CLEAN apart from {}", apart.join(" and "));
             } else if command == "dehydrate" {
                 println!("CLEAN");
             }

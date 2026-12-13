@@ -29,8 +29,20 @@ describe("the cleanup result", () => {
 
   it("counts what you chose to keep, and never calls it a failure", () => {
     const v = cleanupVerdict(report([{ label: "Global Secure Access", reason: "Kept: you chose to leave it." }, { label: "TAP", reason: "Left as is: someone changed this setting after the lab did (state)." }]), "dehydrate");
-    expect(v.headline).toMatch(/^Clean/);
-    expect(v.detail).toContain("1 kept because you chose to leave them");
+    expect(v.headline).toMatch(/^Clean, apart from 1 change\(s\) kept on purpose/);
+    expect(v.headline).not.toContain("everything the lab made is removed");
+    expect(v.detail).toContain("1 kept: you chose to leave them");
+  });
+
+  it("is not clean when something failed, even if a billing check could not be read", () => {
+    const v = cleanupVerdict(report([{ label: "Group LAB", reason: "Forbidden (403)" }, { label: "Billing check: could not check (Azure)", reason: "Could not check" }]), "dehydrate");
+    expect(v.headline).toMatch(/^Not clean: 1 item/);
+    expect(v.headline).toContain("could not be checked either");
+  });
+
+  it("never calls an unchecked bill clean", () => {
+    const v = cleanupVerdict(report([{ label: "Billing check: could not check (Azure)", reason: "Could not check" }]), "dehydrate");
+    expect(v.headline).toMatch(/^Not confirmed clean/);
   });
 
   it("after removing billable resources only, does not claim the whole lab is gone", () => {
