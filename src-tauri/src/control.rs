@@ -76,14 +76,26 @@ pub fn find() -> Option<Endpoint> {
 fn app_process_alive(pid: u32) -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     let name = me.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let mut system = std::process::Command::new("tasklist");
-    system.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut system = std::process::Command::new("tasklist");
+        system.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
         system.creation_flags(0x0800_0000); // no console window flashes up
+        system.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{name}\"")))
     }
-    system.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{name}\"")))
+    #[cfg(unix)]
+    {
+        // macOS and Linux: the command name of the process (comm is cut to 15 characters on Linux).
+        std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "comm="])
+            .output()
+            .is_ok_and(|o| {
+                let seen = String::from_utf8_lossy(&o.stdout).trim().to_lowercase();
+                let seen = seen.rsplit('/').next().unwrap_or_default().to_owned();
+                !seen.is_empty() && (seen == name || (seen.len() >= 15 && name.starts_with(&seen)))
+            })
+    }
 }
 
 /// Sends one command to the open app and waits for its answer.
@@ -144,7 +156,12 @@ where
                 }
                 let reply = match serde_json::from_str::<Request>(line.trim()) {
                     Ok(request) if same(&request.key, &key) => {
-                        crate::activitylog::note("", &format!("Command line: {}", request.command));
+                        // Logged to the lab the command is for, not whichever lab the window shows.
+                        let line = format!("Command line: {}", request.command);
+                        match request.args.get("lab").and_then(Value::as_str) {
+                            Some(lab) => crate::activitylog::write(lab, "note", "", &line),
+                            None => crate::activitylog::note("", &line),
+                        }
                         match handle(request.command, request.args).await {
                             Ok(result) => json!({ "ok": true, "result": result }),
                             Err(error) => json!({ "ok": false, "error": error }),

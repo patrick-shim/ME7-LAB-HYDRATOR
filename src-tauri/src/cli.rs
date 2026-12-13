@@ -421,6 +421,12 @@ async fn run(mut args: Args) -> Result<(), String> {
             return Err(format!("{} needs the app window: open E7 Lab Hydrator, then run this again.", args.command));
         }
     }
+    // Settings a running operation reads: never changed under it.
+    if matches!(args.command.as_str(), "setup" | "browser-profile" | "forget-sign-in" | "subscription" | "options") {
+        if let Some(running) = args.value("lab").and_then(crate::lablock::holder) {
+            return Err(format!("{running} is still running. Wait for it to finish, then try again."));
+        }
+    }
     // Same names as the window's buttons, run here without the window.
     match args.command.as_str() {
         "retry" => {

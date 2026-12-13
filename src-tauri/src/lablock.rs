@@ -44,7 +44,18 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("Could not open the lab lock: {e}"))?;
-    match file.try_lock() {
+    // A holder() probe takes the lock for an instant: try a few times before saying another operation runs.
+    let mut tries = 0;
+    let taken = loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            other => break other,
+        }
+    };
+    match taken {
         Ok(()) => {
             if let Ok(mut f) = File::create(&info) {
                 let _ = write!(f, "{label} (started {})", chrono::Local::now().format("%H:%M"));
@@ -92,6 +103,16 @@ mod tests {
         assert!(acquire_in(&dir, "abc123", "Hydrating lab abc123").is_ok());
         drop(other);
         assert!(acquire_in(&dir, "../x", "x").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_momentary_probe_does_not_look_like_a_running_operation() {
+        let dir = std::env::temp_dir().join(format!("e7lab-lock-probe-{}", std::process::id()));
+        let probe = acquire_in(&dir, "abc123", "probe").unwrap();
+        let released = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(30)); drop(probe); });
+        assert!(acquire_in(&dir, "abc123", "Hydrating lab abc123").is_ok(), "held only for an instant");
+        released.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

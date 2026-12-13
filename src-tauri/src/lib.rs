@@ -256,6 +256,7 @@ fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, S
 #[tauri::command]
 fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
+    let _lock = lablock::acquire(&lab_id, &format!("Removing lab {lab_id} from this PC"))?;
     if !state.journal.open_entries(&lab_id)?.is_empty() {
         return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
     }
@@ -787,6 +788,7 @@ async fn issue_access_pass(lab_id: String, alias: String, state: State<'_, AppSt
 #[tauri::command]
 async fn vm_power(lab_id: String, action: String, state: State<'_, AppState>) -> Result<String, String> {
     ensure_idle(&state)?;
+    let _lock = lablock::acquire(&lab_id, &format!("Changing the power of lab {lab_id}'s VM"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let verb = match action.as_str() {
         "start" => "start",
@@ -859,6 +861,7 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
 #[tauri::command]
 async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
+    let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
     if !state.journal.open_entries(&lab_id)?.is_empty() {
         return Err("Dehydrate the lab first; its resources are still recorded.".into());
     }
