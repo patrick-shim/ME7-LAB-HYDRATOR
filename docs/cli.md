@@ -93,4 +93,12 @@ Without `--yes` it lists the monthly cost it would start and stops, as the windo
 
 ## Output
 
-Lines start with what they are: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SUMMARY`, `YOUR TURN`, `FAILED`, `READY`, `COST`. Results are printed as JSON. The exit code is 0 only when the command did what it was asked.
+Lines start with what they are:
+
+- Progress: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SWEEP`, `UNDO`, `NOTE`, `WARN`, `SETUP`, `INSTALLING`, `STOPPING`.
+- Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `FAILED`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
+- Dehydrate and cleanup: `TENANT-WIDE` (a change you choose to undo or leave), `REMOVED`, `NOT REMOVED`, `KEPT`, `STILL BILLING`, `NOTHING BILLABLE LEFT`, `COULD NOT CHECK`, `LEFTOVER`, `LEFT`, `NONE FOUND`, `OTHER LAB`, `NO OTHER`.
+- The verdict, last: `CLEAN`, `CLEAN apart from …` (portal-only changes, changes kept on purpose), `NOT CONFIRMED CLEAN` (the bill could not be checked) or `NOT CLEAN`.
+- Other: `COPIED` and `CLEARED` (access pass), `FORGOTTEN`, `LAB`, `CONFIRMED`, `AUTO UPDATE`, `UP TO DATE`, `ERROR`.
+
+Results are printed as JSON. The exit code is 0 only when the command did what it was asked.

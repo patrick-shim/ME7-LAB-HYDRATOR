@@ -385,7 +385,10 @@ jobs:
       SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && startsWith(github.ref, 'refs/tags/v') }}
       APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
+      # The token of this job can write: it is not kept in the git settings.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       # The installers only (windows-*, macos-*), not the copies handed to SignPath.
       - uses: actions/download-artifact@v4
         with:
