@@ -10,17 +10,19 @@ A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, 
 
 Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
 
+<sub>Microsoft product icons are Microsoft's, used under Microsoft's icon terms; see [docs/img/brand/LICENSE.md](docs/img/brand/LICENSE.md).</sub>
+
 | Journey | In one line | What the app sets up |
 | --- | --- | --- |
-| **Identity** | Who, before what. | Lab group, 8 personas, E7 licenses, access passes, PIM roles, your operator roles |
-| **Devices** | Enrolled, protected, watched. | Windows 11 desktop, Intune enrollment, Defender ↔ Intune, EDR onboarding |
-| **Network** | Private access, no VPN. | Global Secure Access, traffic profiles, client on the desktop |
-| **Data** | Know what your AI knows. | Purview DSPM for AI policies |
-| **Signals** | Every log, one workspace. | Log Analytics, Entra sign-in and audit logs, Microsoft Sentinel |
-| **Defender** | One portal, one set of roles. | Workspace in the Defender portal, unified RBAC |
-| **AI agents** | Agents with an identity, not a secret. | Foundry resource, project, model and access; an agent with its own Entra Agent ID, listed in Agent 365 |
-| **Perception** | Security that reasons. | Microsoft Perception, after you agree to its cost |
-| **iSOC** | The whole SOC in one pane. | Sentinel, Defender XDR and Perception together in the Defender portal, with AI agents on the desktop visible to it |
+| <img src="docs/img/brand/entra-id.svg" width="20" alt=""> **Identity** | Who, before what. | Lab group, 8 personas, E7 licenses, access passes, PIM roles, your operator roles |
+| <img src="docs/img/brand/intune.svg" width="20" alt=""> **Devices** | Enrolled, protected, watched. | Windows 11 desktop, Intune enrollment, Defender ↔ Intune, EDR onboarding |
+| <img src="docs/img/brand/entra-global-secure-access.svg" width="20" alt=""> **Network** | Private access, no VPN. | Global Secure Access, traffic profiles, client on the desktop |
+| <img src="docs/img/brand/azure-information-protection.svg" width="20" alt=""> **Data** | Know what your AI knows. | Purview DSPM for AI policies |
+| <img src="docs/img/brand/log-analytics-workspaces.svg" width="20" alt=""> **Signals** | Every log, one workspace. | Log Analytics, Entra sign-in and audit logs, Microsoft Sentinel |
+| <img src="docs/img/brand/security.svg" width="20" alt=""> **Defender** | One portal, one set of roles. | Workspace in the Defender portal, unified RBAC |
+| <img src="docs/img/brand/foundry-agent-service.svg" width="20" alt=""> **AI agents** | Agents with an identity, not a secret. | Foundry resource, project, model and access; an agent with its own Entra Agent ID, listed in Agent 365 |
+| ✦ **Perception** | Security that reasons. | Microsoft Perception, after you agree to its cost |
+| <img src="docs/img/brand/microsoft-sentinel.svg" width="20" alt=""> **iSOC** | The whole SOC in one pane. | Sentinel, Defender XDR and Perception together in the Defender portal, with AI agents on the desktop visible to it |
 
 E7 brings identity, devices, network access, security operations and AI governance together. Learning it hands-on needs a tenant where all of those are switched on, connected to each other, and populated with users, a managed device, live security data and real AI agents. Done by hand, that is a day or more of work across a dozen admin portals, and just as long to clean up.
 
