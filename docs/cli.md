@@ -43,7 +43,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Lab options (personas, license, VM, budget, region, desktop) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi]` |
 | License choices / persona list / step list | `licenses` / `personas` / `steps` |
 | Hydrate: Re-check | `plan` |
-| Hydrate / Continue / Try again | `hydrate --yes` (or `retry`) |
+| Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
 | Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |
