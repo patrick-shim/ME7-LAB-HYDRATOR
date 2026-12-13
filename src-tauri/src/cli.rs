@@ -634,6 +634,10 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
         Err(format!("Waiting for you on: {}", waiting.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
     } else if done < total {
         Err(format!("{} step(s) are not built yet (waiting on an earlier step or not reached).", total - done))
+    } else if !only.is_empty() {
+        // Only the chosen steps were run: the rest of the lab is not checked.
+        println!("DONE {}", only.join(", "));
+        Ok(())
     } else {
         println!("READY Your lab is ready.");
         Ok(())
@@ -1243,6 +1247,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             let api = crate::engine_api(&state, &id, true);
             // Roles this lab gave on another computer are recorded here before
             // the tenant-wide choice, so they are listed and chosen like the rest.
+            let offered = engine::tenant_wide_entries(&state.journal, &id)?;
             let unchecked = match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
                 Ok(0) => None,
                 Ok(n) => {
@@ -1255,6 +1260,14 @@ async fn run(mut args: Args) -> Result<(), String> {
                 }
             };
             let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
+            // Found only now, so never listed: a choice made before cannot cover it.
+            let unasked = engine::unasked(&state.journal, &id, &offered)?;
+            if !unasked.is_empty() && (args.flag("undo-all") || args.value("undo-tenant-wide").is_some()) {
+                for item in &items {
+                    tenant_wide_line(item);
+                }
+                return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. They are listed above: run dehydrate again with your choice.", unasked.join("; ")));
+            }
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             for gap in crate::lab_app_gaps(&state).await {

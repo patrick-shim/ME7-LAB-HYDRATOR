@@ -176,24 +176,6 @@ impl Journal {
         Ok(entries)
     }
 
-    /// Entries that were undone (not those Microsoft refused), oldest first.
-    pub fn undone_entries(&self, lab_id: &str) -> Result<Vec<Entry>, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt = conn
-            .prepare("SELECT id, step_id, change, created_at FROM entries WHERE lab_id = ?1 AND undone = 1 ORDER BY id")
-            .map_err(db)?;
-        let rows = stmt
-            .query_map(params![lab_id], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?))
-            })
-            .map_err(db)?;
-        let mut entries = Vec::new();
-        for row in rows {
-            let (id, step_id, change, created_at) = row.map_err(db)?;
-            entries.push(Entry { id, step_id, change: serde_json::from_str(&change).map_err(db)?, created_at });
-        }
-        Ok(entries)
-    }
 
     /// Replaces a recorded change, for example a pending create once
     /// Microsoft has answered with the new object's id.

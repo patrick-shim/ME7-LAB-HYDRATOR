@@ -1034,10 +1034,16 @@ pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Ste
     Ok(items)
 }
 
-/// Each recorded change a tenant-wide item covers, with its step: what
-/// Dehydrate offered, so one recorded after the offer is never undone unasked.
-pub fn tenant_wide_changes(items: &[TenantWideItem]) -> Vec<(String, String)> {
-    items.iter().flat_map(|i| i.changes.iter().map(move |c| (i.step_id.clone(), c.clone()))).collect()
+/// The recorded tenant-wide changes by their record id, with their label:
+/// what Dehydrate offered, so one recorded after the offer is never undone
+/// unasked, even when it reads like one offered.
+pub fn tenant_wide_entries(journal: &Journal, lab_id: &str) -> Result<Vec<(i64, String)>, String> {
+    Ok(journal.open_entries(lab_id)?.into_iter().filter(is_tenant_wide).map(|e| (e.id, e.change.label().to_owned())).collect())
+}
+
+/// What was recorded since `offered` was read, by label.
+pub fn unasked(journal: &Journal, lab_id: &str, offered: &[(i64, String)]) -> Result<Vec<String>, String> {
+    Ok(tenant_wide_entries(journal, lab_id)?.into_iter().filter(|(id, _)| !offered.iter().any(|(o, _)| o == id)).map(|(_, label)| label).collect())
 }
 
 /// Which tenant-wide changes to leave in place. `None` takes each item's default.

@@ -57,7 +57,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged). Add `--copy` to copy it instead of showing it: it is cleared from the clipboard after a minute |
 | Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
 | Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |
-| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, `NOT CONFIRMED CLEAN` after `COULD NOT CHECK` lines, or `NOT CLEAN` after the `NOT REMOVED` lines that say why. |
+| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. When it first finds grants this lab gave from another computer that `tenant-wide` has not listed yet, it lists them and stops too, so `--undo-all` or `--undo-tenant-wide` never removes one you have not seen: run it again. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, `NOT CONFIRMED CLEAN` after `COULD NOT CHECK` lines, or `NOT CLEAN` after the `NOT REMOVED` lines that say why. |
 | Dehydrate: the tenant-wide changes and what each affects | `tenant-wide` (with a remembered sign-in it first records the roles and permissions this lab gave from another computer, as the window does, so the list is the one `dehydrate --undo-all` acts on) |
 | Other labs in this tenant: find / remove one | `other-labs` (prints `OTHER LAB <id>: what was seen`, or `NO OTHER LABS`) / `other-labs --remove-lab <id> --yes` (prints `REMOVED`, `NOT REMOVED` and `CLEAN` or `NOT CLEAN`) |
 | Remove tenant setup | `remove-setup` |
@@ -90,7 +90,7 @@ It runs every step. A step that needs you (a portal sign-in, a cost to agree to 
 - `BLOCKED <step>: <why>` for each step blocked by something only you can fix (a missing role or license), and
 - `FAILED <step>: <why>` for each step that still fails.
 
-Each of these lines appears once, at the end. Steps that wait on you or are blocked, with nothing failed, end with exit code 3. A plain `hydrate` prints `WAITING_FOR_USER` with the steps that wait on you and a `BLOCKED` line for each blocked step, of that run only (`--only` and `retry --step` name just their steps), in the window or here.
+Each of these lines appears once, at the end. With `--only` or `retry --step` it sums up only those steps and ends with `DONE <steps>` instead of `READY`, because the rest of the lab is not checked. Steps that wait on you or are blocked, with nothing failed, end with exit code 3. A plain `hydrate` prints `WAITING_FOR_USER` with the steps that wait on you and a `BLOCKED` line for each blocked step, of that run only (`--only` and `retry --step` name just their steps), in the window or here.
 
 Without `--yes` it lists the monthly cost it would start and stops, as the window asks before it starts billing.
 
@@ -99,7 +99,7 @@ Without `--yes` it lists the monthly cost it would start and stops, as the windo
 Lines start with what they are:
 
 - Progress: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SWEEP`, `UNDO`, `NOTE`, `WARN`, `SETUP`, `INSTALLING`, `STOPPING`.
-- Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `BLOCKED`, `WAITING_FOR_USER`, `FAILED`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
+- Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `BLOCKED`, `WAITING_FOR_USER`, `FAILED`, `DONE`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
 - Dehydrate and cleanup: `TENANT-WIDE` (a change you choose to undo or leave, each followed by `UNDO WOULD REMOVE` lines), `REMOVED`, `NOT REMOVED`, `KEPT`, `STILL BILLING`, `NOTHING BILLABLE LEFT`, `COULD NOT CHECK`, `LEFTOVER`, `LEFT`, `NONE FOUND`, `OTHER LAB`, `NO OTHER`.
 - The verdict, last: `CLEAN`, `CLEAN apart from …` (portal-only changes, changes kept on purpose), `NOT CONFIRMED CLEAN` (the bill, or a grant made on another computer, could not be checked) or `NOT CLEAN`.
 - Other: `COPIED` and `CLEARED` (access pass), `FORGOTTEN`, `LAB`, `CONFIRMED`, `AUTO UPDATE`, `UP TO DATE`, `ERROR`.

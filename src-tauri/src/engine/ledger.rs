@@ -20,6 +20,9 @@ pub const EXTENSION: &str = "com.e7labhydrator.grants";
 /// Microsoft keeps at most 2 KB in one extension; the list stays below it.
 const MAX_LEN: usize = 1800;
 
+/// Kept with the grants to check when the list itself could not be read.
+const LIST_UNREAD: &str = "list-unread";
+
 fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
@@ -86,21 +89,19 @@ fn fit(keys: &[String]) -> (String, usize) {
 
 /// Puts the grants on this computer's record on the list in the tenant: at
 /// the start of every run and at the end of every Hydrate. This computer's
-/// grants come first; the others stay after them, except the agents' grants
-/// this computer has undone. A directory role stays: its entry names the
-/// role and the admin, not one assignment, so another computer may have
-/// given it again since (Dehydrate checks each one anyway). Returns a note
-/// when some did not fit.
+/// grants come first; the others stay after them, also those this computer
+/// undid: an entry may name the same role for the same holder given again
+/// on another computer since, and Dehydrate checks each one anyway. Returns
+/// a note when some did not fit.
 pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<Option<String>, String> {
     let mine: Vec<String> = journal.open_entries(lab_id)?.iter().filter_map(key_of).collect();
-    let undone: Vec<String> = journal.undone_entries(lab_id)?.iter().filter_map(key_of).filter(|k| !k.starts_with("o:")).collect();
-    if mine.is_empty() && undone.is_empty() {
+    if mine.is_empty() {
         return Ok(None);
     }
     let Some(group) = group(lab_id, api, journal).await? else { return Ok(None) };
     let listed = read(api, &group).await?;
     let mut list: Vec<String> = Vec::new();
-    for key in mine.iter().chain(listed.iter().filter(|k| !undone.contains(k))) {
+    for key in mine.iter().chain(listed.iter()) {
         if !list.contains(key) {
             list.push(key.clone());
         }
@@ -134,16 +135,40 @@ fn is_id(value: &str) -> bool {
 
 /// Records the grants on the tenant's list that still exist, are of a kind
 /// this lab gives, and are not yet recorded here. A key that cannot be
-/// checked is reported and the rest go on. Keys that could not be checked
-/// for a passing reason (throttling, a refused read) are kept on this
-/// computer and checked again by the next Dehydrate, also once the lab
-/// group, and its list, are gone.
+/// checked is reported and the rest go on. Keys whose check failed (a
+/// refused or failed read) are kept on this computer and checked again by
+/// the next Dehydrate, also once the lab group, and its list, are gone. So
+/// is the fact that the list itself could not be read.
 pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Adopted, String> {
     let saved: Vec<String> = journal.output(&lab.lab_id, GRANTS_TO_CHECK)?.map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
-    let listed = match group(&lab.lab_id, api, journal).await? {
-        Some(group) => read(api, &group).await?,
-        None => vec![],
+    let unread = saved.iter().any(|k| k == LIST_UNREAD);
+    let (group_found, listed) = match group(&lab.lab_id, api, journal).await {
+        Ok(Some(group)) => (true, read(api, &group).await),
+        Ok(None) => (false, Ok(vec![])),
+        Err(e) => (false, Err(e)),
     };
+    let listed = match listed {
+        Ok(listed) => listed,
+        // Dehydrate goes on and removes the lab group, and the list with it:
+        // this computer remembers that the list was never read.
+        Err(e) => {
+            let mut keep = saved.clone();
+            if !unread {
+                keep.push(LIST_UNREAD.into());
+            }
+            journal.set_output(&lab.lab_id, GRANTS_TO_CHECK, &keep.join(" "))?;
+            return Err(e);
+        }
+    };
+    let mut found = Adopted::default();
+    let mut retry: Vec<String> = Vec::new();
+    // The list was not read before the lab group went, and with the group gone
+    // it never can be: say so each time, until a new build of the lab makes
+    // the group again and its list is read.
+    if unread && !group_found {
+        found.unchecked.push("the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again".into());
+        retry.push(LIST_UNREAD.into());
+    }
     let known: Vec<String> = journal.open_entries(&lab.lab_id)?.iter().filter_map(key_of).collect();
     let mut list: Vec<String> = Vec::new();
     for key in listed.into_iter().chain(saved.iter().cloned()) {
@@ -151,8 +176,7 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
             list.push(key);
         }
     }
-    let mut found = Adopted::default();
-    let mut retry: Vec<String> = Vec::new();
+    let list: Vec<String> = list.into_iter().filter(|k| k != LIST_UNREAD).collect();
     check(lab, api, journal, &list, &mut found, &mut retry).await?;
     if retry.is_empty() {
         if !saved.is_empty() {

@@ -747,6 +747,17 @@ async fn a_pim_policy_rejection_is_not_treated_as_removed() {
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
 
+#[test]
+fn a_change_recorded_after_the_offer_is_unasked_even_with_the_same_label() {
+    let journal = Journal::in_memory().unwrap();
+    let owner = |principal: &str| Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: principal.into(), role_definition_id: "r1".into() };
+    journal.record("abc123", "operator-roles", &owner("me1")).unwrap();
+    let offered = super::tenant_wide_entries(&journal, "abc123").unwrap();
+    assert!(super::unasked(&journal, "abc123", &offered).unwrap().is_empty());
+    journal.record("abc123", "operator-roles", &owner("other-admin")).unwrap();
+    assert_eq!(super::unasked(&journal, "abc123", &offered).unwrap(), vec!["Security Administrator for you (operator)"]);
+}
+
 #[tokio::test]
 async fn a_role_someone_else_gave_after_the_labs_ended_is_left_as_is() {
     let change = Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "u1".into(), role_definition_id: "r1".into() };
@@ -2470,9 +2481,8 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     assert_eq!(made["made"], "o:role-sec:me1 a:ara1 d:dra1");
     assert_eq!(made["extensionName"], "com.e7labhydrator.grants");
 
-    // This computer's grants first, then another computer's, except an agent's
-    // grant this computer undid. A directory role this computer undid stays:
-    // another computer may have given it again since.
+    // This computer's grants first, then another computer's, also those this
+    // computer undid: another computer may have given the same again since.
     let undone = journal.record("abc123", "perception-agents", &Change::Created { label: "old".into(), delete_url: format!("{graph}/v1.0/servicePrincipals/sp-old/appRoleAssignments/ara-old"), purge_url: None }).unwrap();
     journal.mark_undone(undone).unwrap();
     let undone = journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "AI Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "role-ai".into() }).unwrap();
@@ -2482,11 +2492,11 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
         .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
     super::ledger::remember("abc123", &api, &journal).await.unwrap();
     let patched = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
-    assert_eq!(patched["made"], "o:role-sec:me1 a:ara1 d:dra1 a:ara9 o:role-ai:me1");
+    assert_eq!(patched["made"], "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1");
 
     // Nothing new: nothing written.
     let api = FakeApi::new();
-    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "o:role-sec:me1 a:ara1 d:dra1 o:role-ai:me1"}));
+    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1"}));
     super::ledger::remember("abc123", &api, &journal).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "").is_empty());
 
@@ -2619,6 +2629,27 @@ async fn a_grant_that_cannot_be_checked_is_reported_and_the_rest_go_on() {
     assert_eq!(found.unchecked.len(), 2, "{found:?}");
     assert!(found.unchecked.iter().any(|u| u.contains("no longer keeps the request")), "{found:?}");
     assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap().as_deref(), Some("a:ara1"));
+
+    // A list that could not be read is remembered: once Dehydrate removed the
+    // group, every later Dehydrate here says it could not check, until a new
+    // build of the lab makes the group and its list is read.
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": [{"id": "g1", "description": super::sweep::group_marker("abc123")}]}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}}));
+    assert!(super::ledger::adopt(&lab(), &api, &journal).await.is_err());
+    journal.reset_lab("abc123").unwrap();
+    for _ in 0..2 {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": []}));
+        let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+        assert!(found.unchecked.iter().any(|u| u.contains("could not be read before Dehydrate removed the lab group")), "{found:?}");
+    }
+    let api = FakeApi::lenient();
+    tenant_with_listed_grants(&api, "");
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert!(found.unchecked.is_empty(), "{found:?}");
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap(), None);
 
     // A tampered entry that is not two ids never reaches a Graph address.
     let journal = Journal::in_memory().unwrap();
