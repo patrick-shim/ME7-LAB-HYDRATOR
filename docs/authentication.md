@@ -11,7 +11,7 @@
 
 ## Where tokens live
 
-- In the window app, tokens stay in memory and are gone at sign-out or exit.
+- In the window app, tokens stay in memory and are gone at sign-out or exit. Signing out also forgets a sign-in remembered with `cli sign-in --remember`.
 - `cli sign-in --remember` keeps the refresh token in the system keychain (Windows Credential Manager, macOS Keychain) so the command line can run without a browser. **Forget lab** and **Remove tenant setup** delete it; so does `cli forget-sign-in --lab <id>`.
 - The Defender window the app opens for portal-only switches is private: it keeps no cookies, and it closes on sign-out, on Remove tenant setup and when you switch to a lab in another tenant.
 

@@ -386,6 +386,13 @@ async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
 async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     portal::close(&app);
+    // Signing out forgets a sign-in remembered for the command line too
+    // (cli sign-in --remember), so nothing of it stays on this PC.
+    let lab = state.session.lock().await.as_ref().map(|s| s.lab_id.clone());
+    if let Some(lab) = lab {
+        cli::forget_refresh(&lab)?;
+        activitylog::write(&lab, "note", "", "Signed out; the remembered sign-in on this PC is forgotten.");
+    }
     cancel_sign_in(state).await
 }
 

@@ -210,7 +210,7 @@ The app is one straight path of seven pages: **Labs → Connect → Readiness �
 | **Journal** (SQLite) | Every change the app made and exactly how to undo it. Dehydrate and Save cost work only from it |
 | **Activity log and diagnostics** | One line per action, wait and Microsoft error, with request ids. Passwords, tokens and cookies are removed before anything is written |
 | **Command line** | Every window action has a command. With the app open, commands drive the window, so you watch them there |
-| **Sign-in** | Tenant setup creates the app's own registration in your tenant once. You sign in in the browser with MFA as usual. Tokens live only in the engine's memory: never shown, gone at sign-out or exit, and never written to disk unless you choose `cli sign-in --remember`, which keeps the refresh token in Windows Credential Manager or the macOS Keychain for command-line runs |
+| **Sign-in** | Tenant setup creates the app's own registration in your tenant once. You sign in in the browser with MFA as usual. Tokens live only in the engine's memory: never shown, gone at sign-out or exit, and never written to disk unless you choose `cli sign-in --remember`, which keeps the refresh token in Windows Credential Manager or the macOS Keychain for command-line runs until you sign out in the window or run `cli forget-sign-in` |
 
 ---
 
