@@ -104,8 +104,9 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
 }
 
 /// Runs the script. `progress` receives the script's step messages.
-/// `known_app_id`: the app this lab set up before (its profile's client ID),
-/// the only registration reused without the safety checks in the script.
+/// `known_app_id`: the app this lab set up before (its profile's client ID).
+/// It is checked like any other; when it carries the lab tag and you own it
+/// but it fails a check, setup stops and names what to undo.
 pub async fn run<F>(tenant: &str, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, mut progress: F) -> Result<BootstrapResult, String>
 where
     F: FnMut(String) + Send,
@@ -439,6 +440,12 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
             assert!(mine.contains(r#""appId":"new-app""#) && !mine.contains("unexpected PATCH"), "{shell}: an app entered by hand is never patched: {mine}");
             let removed = run(shell, "remove");
             assert!(removed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: the tenant comes from the token: {removed}");
+            assert!(removed.contains("Leaving the app registration old-app") && !removed.contains("DELETE") && !removed.contains("unexpected"), "{shell}: a registration you do not own is never deleted: {removed}");
+            let mine = run(shell, "removemine");
+            assert!(mine.contains("Deleting the lab app registration") && !mine.contains("unexpected"), "{shell}: {mine}");
+            let coowned = run(shell, "coowned");
+            assert!(coowned.contains("E7LAB-ERROR: The lab's app registration lab-app") && coowned.contains("other accounts also own it"), "{shell}: {coowned}");
+            assert!(!coowned.contains("POST v1.0/applications") && !coowned.contains("Creating the lab app registration"), "{shell}: no second registration: {coowned}");
             let refused = run(shell, "error");
             assert!(refused.contains("E7LAB-ERROR: Microsoft Graph refused GET v1.0/applications: Insufficient privileges"), "{shell}: {refused}");
             assert!(!refused.contains("eyJhbGciOiJub25lIn0"), "{shell}: the token is never printed");

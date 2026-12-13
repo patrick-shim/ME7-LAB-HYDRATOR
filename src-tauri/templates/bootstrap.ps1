@@ -115,12 +115,21 @@ function Get-Sp([string]$AppId) {
 }
 
 if ($RemoveAppId) {
-    $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,tags").value | Select-Object -First 1
+    $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,appId,displayName,tags").value | Select-Object -First 1
     if ($app -and ($app.tags -contains $tag)) {
-        Write-Step 'Deleting the lab app registration...'
-        Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/applications/$($app.id)" | Out-Null
-        Start-Sleep -Seconds 5
-        try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/directory/deletedItems/$($app.id)" | Out-Null } catch { }
+        # The tag is public: delete only a registration you alone own.
+        $meId = if ($script:Claims -and $script:Claims.oid) { [string]$script:Claims.oid } else { [string](Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id').id }
+        $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($app.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
+        if (-not ($owners -contains $meId)) {
+            Write-Step "Leaving the app registration $($app.appId) ($($app.displayName)) in place: you are not an owner, so another admin set it up and may still use it."
+        } elseif (@($owners | Where-Object { $_ -ne $meId }).Count -gt 0) {
+            Write-Step "Leaving the app registration $($app.appId) ($($app.displayName)) in place: other accounts also own it. Delete it under App registrations in the Entra admin center once nobody uses it."
+        } else {
+            Write-Step 'Deleting the lab app registration...'
+            Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/applications/$($app.id)" | Out-Null
+            Start-Sleep -Seconds 5
+            try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/directory/deletedItems/$($app.id)" | Out-Null } catch { }
+        }
     }
     Disconnect-MgGraph | Out-Null
     Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId } | ConvertTo-Json -Compress))
@@ -230,6 +239,11 @@ if ($KnownAppId) {
     $knownApp = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$KnownAppId'&`$select=$select").value | Select-Object -First 1
     if ($knownApp) {
         $why = Get-ReuseRefusal $knownApp
+        if ($why -and (@($knownApp.tags) -contains $tag) -and $why -ne 'you are not an owner') {
+            # The lab's own registration, changed since: a second one would
+            # leave this one (and your consent to it) behind.
+            throw "The lab's app registration $($knownApp.appId) ($($knownApp.displayName)) was changed after tenant setup made it: $why. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again."
+        }
         if ($why) {
             Write-Step "Leaving the app registration $($knownApp.appId) ($($knownApp.displayName)) unchanged: $why. The lab uses its own app registration instead."
         } else {
