@@ -82,7 +82,7 @@ pub const MODULES: &[&str] = &["Microsoft.Graph.Authentication", "ExchangeOnline
 
 /// Said when a module could not be installed: often the PowerShell Gallery is
 /// blocked by the organisation, which only its IT can change.
-const GALLERY_HINT: &str = "If your organisation blocks the PowerShell Gallery, ask IT for it, or carry on without it.";
+const GALLERY_HINT: &str = "If your organisation blocks the PowerShell Gallery, ask IT for its approved package feed, or carry on without it.";
 
 /// The names installer/prereqs.ps1 shows for the modules.
 fn module_label(module: &str) -> &str {
