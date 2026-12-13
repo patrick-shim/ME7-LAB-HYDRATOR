@@ -16,7 +16,7 @@ import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, PRODUCT_NAME, PRODUCT_SUBLINE,
 import type { EdgeProfile,
   DesktopAccess, BillablePreview, TenantWideItem, Leftover, SweepResult,
   LogLine, Operation, ActiveSession, DehydrateReport, JournalEntry, LabOptions, LabProfile, LabStatus,
-  LicenseSku, PersonaInfo, StepState, StepUpdate, Subscription, SubscriptionList, UpdateStatus,
+  LicenseSku, PersonaInfo, SignedIn, StepState, StepUpdate, Subscription, SubscriptionList, TenantLabNotice, UpdateStatus,
 } from "./types";
 
 const VERSION: string = pkg.version;
@@ -192,6 +192,19 @@ export default function App() {
     setLabs(previous => previous.some(item => item.labId === profile.labId) ? previous.map(item => item.labId === profile.labId ? profile : item) : [...previous, profile]);
   }, []);
 
+  // Sign-in (here or from the command line) found the tenant's lab, made on
+  // another computer: this computer now works on that lab.
+  const [labNotice, setLabNotice] = useState<TenantLabNotice | null>(null);
+  const continueLab = useCallback(async (notice: TenantLabNotice) => {
+    setLabNotice(notice);
+    if (!notice.continued) return;
+    await refreshLabs();
+    setLabId(notice.tenantLab);
+    const active = await invoke<ActiveSession | null>("get_session");
+    if (active) setSession(active);
+  }, [refreshLabs, setLabId]);
+  useEvent<TenantLabNotice>("lab-continued", useCallback(notice => { continueLab(notice).catch(fail); }, [continueLab, fail]));
+
   useEffect(() => {
     if (!desktop) return;
     Promise.all([refreshLabs(), invoke<ActiveSession | null>("get_session")]).then(([list, active]) => {
@@ -278,9 +291,12 @@ export default function App() {
         {error && <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
 
         {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
-          try { await invoke("forget_lab", { labId: id }); if (id === labId) setLabId(null); await refreshLabs(); } catch (value) { fail(value); }
+          const message = await invoke<string>("forget_lab", { labId: id });
+          if (id === labId) { setLabId(null); setSession(null); }
+          await refreshLabs();
+          return message;
         }} onError={fail} />}
-        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} onLab={acceptLab} onSession={setSession} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
         {page === "readiness" && lab && signedIn && <>
           <Heading kicker="Optional" title="See what is already in place." text="A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed." />
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
@@ -324,11 +340,31 @@ function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon:
 // ------------------------------------------------------------------ labs
 
 function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onError }: {
-  labs: LabProfile[]; selected: string | null; busyLab: string | null; onChoose: (id: string) => void; onCreated: (lab: LabProfile) => void; onForget: (id: string) => void; onError: (value: unknown) => void;
+  labs: LabProfile[]; selected: string | null; busyLab: string | null; onChoose: (id: string) => void; onCreated: (lab: LabProfile) => void; onForget: (id: string) => Promise<string>; onError: (value: unknown) => void;
 }) {
   const [tenant, setTenant] = useState("");
   const [busy, setBusy] = useState(false);
-  const [forgetting, setForgetting] = useState<string | null>(null);
+  // The lab being asked about, with what it still has in the tenant.
+  const [forgetting, setForgetting] = useState<{ labId: string; left: number; usd: number } | null>(null);
+  const [forgetResult, setForgetResult] = useState<{ labId: string; text: string; failed: boolean } | null>(null);
+
+  async function askForget(id: string) {
+    setForgetResult(null);
+    let left = 0;
+    let usd = 0;
+    try {
+      const [entries, billable] = await Promise.all([invoke<JournalEntry[]>("dehydrate_preview", { labId: id }), invoke<BillablePreview>("billable_preview", { labId: id })]);
+      left = entries.length;
+      usd = billable.monthlyUsd;
+    } catch { /* the question works without the numbers */ }
+    setForgetting({ labId: id, left, usd });
+  }
+
+  async function forget(id: string) {
+    setForgetting(null);
+    try { setForgetResult({ labId: id, text: await onForget(id), failed: false }); }
+    catch (value) { setForgetResult({ labId: id, text: errorText(value), failed: true }); }
+  }
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -345,6 +381,8 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
       <JourneyRail areas={areaProgress(null, {}, null)} mode="showcase" />
     </section>
 
+    {forgetResult && !forgetResult.failed && !labs.some(item => item.labId === forgetResult.labId) && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{forgetResult.text}</div>
+      <button className="dismiss" onClick={() => setForgetResult(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button></div>}
     {labs.length > 0 && <>
       <h2 className="section-title">Your labs</h2>
       <div className="lab-grid">{labs.map(item => <article key={item.labId} className={`panel lab-card ${item.labId === selected ? "active" : ""}`}>
@@ -354,12 +392,17 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
           <dt>Tenant</dt><dd>{item.tenantId || item.tenant}</dd>
           <dt>Sign-in app</dt><dd>{item.clientId ? "Set up" : "Not set up yet"}</dd>
           <dt>Subscription</dt><dd>{item.subscriptionName || item.subscriptionId || "Not chosen yet"}</dd>
+          {item.continuedFrom && <><dt>Continued from</dt><dd>{item.continuedFrom}</dd></>}
         </dl>
         <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>Open lab<Icon name="arrow" size={13} /></button>
-          {forgetting === item.labId
-            ? <><span className="field-hint">Forget it on this computer? The tenant is not changed.</span><button className="button small danger" onClick={() => { setForgetting(null); onForget(item.labId); }}>Forget</button><button className="button ghost small" onClick={() => setForgetting(null)}>Keep</button></>
-            : <button className="button ghost small" onClick={() => setForgetting(item.labId)} disabled={busyLab === item.labId} title="Removes this lab from the list on this computer only. Nothing in the tenant changes.">Forget</button>}
+          {forgetting?.labId === item.labId
+            ? <><span className="field-hint">{forgetting.left === 0
+                ? "Forget it on this computer? Nothing in the tenant changes."
+                : `Forget it on this computer? Nothing in the tenant changes: the ${forgetting.left} change(s) the lab made stay there${forgetting.usd > 0 ? `, about US$${forgetting.usd} a month` : ""}. Dehydrate first to remove them, or add the tenant again later to continue the lab.`}</span>
+              <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 ? "Forget" : "Forget anyway"}</button><button className="button ghost small" onClick={() => setForgetting(null)}>Keep</button></>
+            : <button className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId} title={busyLab === item.labId ? "The lab is running. Stop it or wait for it to finish first." : "Removes this lab from the list on this computer only. Nothing in the tenant changes."}>Forget</button>}
         </div>
+        {forgetResult?.labId === item.labId && <div className={`notice ${forgetResult.failed ? "error" : ""}`} role="status"><Icon name={forgetResult.failed ? "warning" : "info"} size={17} /><div>{forgetResult.text}</div></div>}
       </article>)}</div>
     </>}
     <form className="panel form-panel add-lab" onSubmit={create}>
@@ -414,8 +457,9 @@ function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n:
   </section>;
 }
 
-function ConnectPage({ lab, session, log, onLab, onSession, onNext, onReadiness, onError }: {
-  lab: LabProfile; session: ActiveSession | null; log: LogLine[]; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
+function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
+  lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
+  onNotice: (notice: TenantLabNotice) => Promise<void>; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
   const [busy, setBusy] = useState<"setup" | "sign-in" | "subs" | "select" | null>(null);
   const [setupFrom, setSetupFrom] = useState<number | null>(null);
@@ -448,9 +492,10 @@ function ConnectPage({ lab, session, log, onLab, onSession, onNext, onReadiness,
   async function signIn() {
     setBusy("sign-in");
     try {
-      const info = await invoke<ActiveSession["info"]>("sign_in", { labId: lab.labId });
-      onSession({ labId: lab.labId, info });
-      onLab((await invoke<LabProfile[]>("list_labs")).find(item => item.labId === lab.labId) ?? lab);
+      const result = await invoke<SignedIn>("sign_in", { labId: lab.labId });
+      if (result.notice) await onNotice(result.notice);
+      onSession({ labId: result.labId, info: result.info });
+      onLab((await invoke<LabProfile[]>("list_labs")).find(item => item.labId === result.labId) ?? lab);
     } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
@@ -483,8 +528,9 @@ function ConnectPage({ lab, session, log, onLab, onSession, onNext, onReadiness,
     </StepPanel>
 
     <StepPanel n={2} done={!!session} locked={!ready} brand="entra-id" icon="user" title="Sign in"
-      text="Your browser opens the Microsoft sign-in for this tenant. The app keeps your sign-in in the system credential store, never in a file.">
+      text="Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in in memory only, so you sign in again after you restart it. If another of your computers already made a lab in this tenant, this computer continues that lab.">
       <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
+      {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{notice.message}</div></div>}
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName}, tenant {session.info.tenantId}</div></div></div>
         : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in with Microsoft"}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>Cancel</button>}</div>}

@@ -1,0 +1,471 @@
+//! One tenant, one lab, any computer.
+//!
+//! A tenant holds one lab, and any computer of its owner can carry it on.
+//! A computer that signs in with nothing recorded for its lab looks for the
+//! lab another computer made (the lab group `LAB-E7-<id>` with the app's
+//! marker for that id) and continues it under the same id.
+//!
+//! While one computer hydrates, dehydrates or saves cost, it keeps a run
+//! mark on the lab group (an open extension), refreshed every few minutes,
+//! so a second computer waits instead of working on the same lab at the same
+//! time. The same extension carries the lab options of the last run, so a
+//! computer that continues the lab starts from the same choices.
+
+use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use crate::engine::{steps::PERSONAS, sweep, LabOptions};
+use crate::profiles::LabProfile;
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+/// The open extension on the lab group.
+pub const EXTENSION: &str = "com.e7labhydrator.lab";
+/// A run mark not refreshed for this long is from a computer that stopped
+/// without clearing it (closed, crashed, lost its network): it no longer
+/// holds the lab.
+pub const STALE_MINUTES: i64 = 15;
+/// How often a running computer refreshes its mark.
+pub const BEAT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+fn s(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// A lab the app made in this tenant, as the tenant shows it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TenantLab {
+    pub lab_id: String,
+    pub group_id: String,
+    pub created: String,
+    /// The options of the last run, when that computer saved them in the tenant.
+    pub options: Option<LabOptions>,
+    /// The computer that ran the lab last, when known.
+    pub last_machine: String,
+    /// The Azure subscription the lab's resources are in, when known.
+    pub subscription_id: String,
+    pub subscription_name: String,
+}
+
+/// The labs in the tenant, newest first: groups named `LAB-E7-<id>` whose
+/// description is the app's marker for that very id. A group that only
+/// has the name is not a lab.
+pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, String> {
+    let groups = api
+        .list(&format!("{GRAPH}/v1.0/groups?$filter=startswith(displayName,'LAB-E7-')&$select=id,displayName,description,createdDateTime"))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut labs = Vec::new();
+    for group in groups {
+        let name = s(&group, "displayName");
+        let Some(id) = name.strip_prefix("LAB-E7-") else { continue };
+        if id.is_empty() || s(&group, "description") != sweep::group_marker(id) {
+            continue;
+        }
+        let group_id = s(&group, "id");
+        // The options are a convenience: a lab is found without them.
+        let extension = read(api, &group_id).await.ok().flatten();
+        labs.push(TenantLab {
+            lab_id: id.to_owned(),
+            group_id,
+            created: s(&group, "createdDateTime"),
+            options: extension.as_ref().and_then(options_of),
+            last_machine: extension.as_ref().map(|e| s(e, "lastMachine")).unwrap_or_default(),
+            subscription_id: extension.as_ref().map(|e| s(e, "subscriptionId")).unwrap_or_default(),
+            subscription_name: extension.as_ref().map(|e| s(e, "subscriptionName")).unwrap_or_default(),
+        });
+    }
+    labs.sort_by(|a, b| b.created.cmp(&a.created));
+    Ok(labs)
+}
+
+/// The tenant's lab: the one whose marker the lab personas carry (the
+/// persona names are the same for every lab, so only one lab can hold them),
+/// else the oldest lab group. None when the tenant has no lab.
+pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantLab>, String> {
+    let labs = find(api).await?;
+    let mut persona_lab = None;
+    if !default_domain.is_empty() {
+        for persona in PERSONAS {
+            let url = format!("{GRAPH}/v1.0/users/{}@{default_domain}?$select=id,employeeType", persona.alias);
+            if let Some(user) = api.get_opt(&url).await.map_err(|e| e.to_string())? {
+                if let Some(id) = s(&user, "employeeType").strip_prefix("E7 Lab ").filter(|id| !id.trim().is_empty()) {
+                    persona_lab = Some(id.trim().to_owned());
+                    break;
+                }
+            }
+        }
+    }
+    Ok(match persona_lab {
+        Some(id) => Some(labs.iter().find(|l| l.lab_id == id).cloned().unwrap_or(TenantLab {
+            // The group is gone, the personas are not: the lab still holds the tenant.
+            lab_id: id,
+            group_id: String::new(),
+            created: String::new(),
+            options: None,
+            last_machine: String::new(),
+            subscription_id: String::new(),
+            subscription_name: String::new(),
+        })),
+        None => labs.last().cloned(),
+    })
+}
+
+/// The subscription holding the lab's resource group (tagged e7lab=<id>),
+/// looked up in every subscription the signed-in account can read. For a
+/// lab whose extension did not record it.
+pub async fn subscription_of(api: &dyn Api, lab_id: &str) -> Option<(String, String)> {
+    let id = lab_id.replace('\'', "''");
+    let query = json!({ "query": format!(
+        "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and tags['e7lab'] =~ '{id}' | project subscriptionId \
+         | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscriptionName = name) on subscriptionId \
+         | project subscriptionId, subscriptionName | limit 1"
+    ) });
+    let result = api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await.ok()?;
+    let row = result.get("data").and_then(Value::as_array)?.first()?.clone();
+    let subscription = s(&row, "subscriptionId");
+    (!subscription.is_empty()).then(|| (subscription, s(&row, "subscriptionName")))
+}
+
+fn extension_url(group_id: &str) -> String {
+    format!("{GRAPH}/v1.0/groups/{group_id}/extensions/{EXTENSION}")
+}
+
+/// The lab group's extension, or None when it has none.
+pub async fn read(api: &dyn Api, group_id: &str) -> Result<Option<Value>, ApiError> {
+    api.get_opt(&extension_url(group_id)).await
+}
+
+fn options_of(extension: &Value) -> Option<LabOptions> {
+    let text = s(extension, "options");
+    if text.is_empty() {
+        return None;
+    }
+    serde_json::from_str(&text).ok()
+}
+
+/// When another computer is running this lab right now: what it runs, where
+/// and since when, in words. None when the lab is free, the mark is this
+/// computer's own, or the mark is stale.
+pub fn busy_elsewhere(extension: &Value, me: &str, now: DateTime<Utc>) -> Option<String> {
+    let machine_id = s(extension, "runMachineId");
+    if machine_id.is_empty() || machine_id == me {
+        return None;
+    }
+    let beat = DateTime::parse_from_rfc3339(&s(extension, "runBeat")).ok()?.with_timezone(&Utc);
+    if now - beat > Duration::minutes(STALE_MINUTES) {
+        return None;
+    }
+    let since = DateTime::parse_from_rfc3339(&s(extension, "runSince"))
+        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+        .unwrap_or_else(|_| "a while".into());
+    let machine = match s(extension, "runMachine") {
+        name if name.is_empty() => "another computer".to_owned(),
+        name => format!("the computer {name}"),
+    };
+    Some(format!(
+        "{} is running on {machine} since {since}. Wait for it to finish there; this computer can continue the lab afterwards. A computer that stopped without finishing frees the lab after {STALE_MINUTES} minutes.",
+        match s(extension, "runOp").as_str() {
+            "" => "A lab run".to_owned(),
+            op => op.to_owned(),
+        }
+    ))
+}
+
+/// This computer: a random id kept in the app's data folder, and its name.
+pub fn machine() -> (String, String) {
+    let dir = crate::profiles::data_dir();
+    let path = dir.join("machine-id");
+    let id = match std::fs::read_to_string(&path) {
+        Ok(text) if !text.trim().is_empty() => text.trim().to_owned(),
+        _ => {
+            let id = uuid::Uuid::new_v4().to_string();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(&path, &id);
+            id
+        }
+    };
+    (id, machine_name())
+}
+
+fn machine_name() -> String {
+    if let Ok(name) = std::env::var("COMPUTERNAME") {
+        if !name.trim().is_empty() {
+            return name.trim().to_owned();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(out) = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output() {
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if !name.is_empty() {
+            return name;
+        }
+    }
+    std::process::Command::new("hostname")
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "this computer".into())
+}
+
+/// The extension's whole body: an update replaces every property, so each
+/// write carries the options too.
+fn body(mark: &Mark, running: bool, now: DateTime<Utc>) -> Value {
+    let stamp = now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    json!({
+        "@odata.type": "microsoft.graph.openTypeExtension",
+        "extensionName": EXTENSION,
+        "runMachineId": if running { mark.machine_id.as_str() } else { "" },
+        "runMachine": if running { mark.machine_name.as_str() } else { "" },
+        "runOp": if running { mark.op.as_str() } else { "" },
+        "runSince": if running { mark.since.as_str() } else { "" },
+        "runBeat": if running { stamp.as_str() } else { "" },
+        "options": mark.options.as_ref().and_then(|o| serde_json::to_string(o).ok()).unwrap_or_default(),
+        "subscriptionId": mark.subscription_id,
+        "subscriptionName": mark.subscription_name,
+        "lastMachine": mark.machine_name,
+        "lastRun": stamp,
+    })
+}
+
+async fn write(api: &dyn Api, group_id: &str, body: Value) -> Result<(), ApiError> {
+    match api.call(Method::Patch, &extension_url(group_id), Some(body.clone())).await {
+        Ok(_) => Ok(()),
+        Err(ApiError::NotFound(_)) => api.call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/extensions"), Some(body)).await.map(|_| ()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lab group's id: from this computer's record, else found in the
+/// tenant by its name and this lab's marker.
+async fn group_of(api: &dyn Api, lab_id: &str, recorded: Option<String>) -> Option<String> {
+    if recorded.is_some() {
+        return recorded;
+    }
+    let name = format!("LAB-E7-{lab_id}");
+    let groups = api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{name}'&$select=id,description")).await.ok()?;
+    groups.into_iter().find(|g| s(g, "description") == sweep::group_marker(lab_id)).map(|g| s(&g, "id"))
+}
+
+struct Mark {
+    lab_id: String,
+    machine_id: String,
+    machine_name: String,
+    op: String,
+    since: String,
+    options: Option<LabOptions>,
+    subscription_id: String,
+    subscription_name: String,
+    group: Mutex<Option<String>>,
+}
+
+/// This computer's run mark on a lab. `end` clears it; until then it is
+/// refreshed in the background.
+pub struct RunMark {
+    mark: Arc<Mark>,
+    api: Arc<dyn Api>,
+    beat: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Before Hydrate, Dehydrate or Save cost: refuses while another computer
+/// runs this lab, then marks the lab as running here. The mark is a
+/// courtesy between computers: when the tenant cannot be read or written
+/// (no permission, Graph down), the run goes on and the reason is logged.
+pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<String>, op: &str) -> Result<RunMark, String> {
+    let lab_id = lab.lab_id.as_str();
+    let (machine_id, machine_name) = machine();
+    let now = Utc::now();
+    let group = group_of(api.as_ref(), lab_id, recorded_group).await;
+    let mark = Arc::new(Mark {
+        lab_id: lab_id.to_owned(),
+        machine_id,
+        machine_name,
+        op: op.to_owned(),
+        since: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        options: lab.options.clone(),
+        subscription_id: lab.subscription_id.clone(),
+        subscription_name: lab.subscription_name.clone(),
+        group: Mutex::new(group.clone()),
+    });
+    if let Some(group) = &group {
+        match read(api.as_ref(), group).await {
+            Ok(Some(extension)) => {
+                if let Some(busy) = busy_elsewhere(&extension, &mark.machine_id, now) {
+                    return Err(busy);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => crate::activitylog::note(lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); going on without it.")),
+        }
+        if let Err(e) = write(api.as_ref(), group, body(&mark, true, now)).await {
+            crate::activitylog::note(lab_id, "", &format!("Could not mark the lab as running in the tenant ({e}); going on without it."));
+        }
+    }
+    let beat = {
+        let (mark, api) = (mark.clone(), api.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(BEAT).await;
+                let mut group = mark.group.lock().await;
+                if group.is_none() {
+                    // A first run creates the group on the way: mark it once it exists.
+                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
+                }
+                if let Some(id) = group.as_ref() {
+                    let _ = write(api.as_ref(), id, body(&mark, true, Utc::now())).await;
+                }
+            }
+        })
+    };
+    Ok(RunMark { mark, api, beat: Some(beat) })
+}
+
+impl RunMark {
+    /// After the run, however it ended: clears the mark and leaves the
+    /// options of this run in the tenant for the next computer.
+    pub async fn end(mut self) {
+        if let Some(beat) = self.beat.take() {
+            beat.abort();
+        }
+        let mut group = self.mark.group.lock().await;
+        if group.is_none() {
+            *group = group_of(self.api.as_ref(), &self.mark.lab_id, None).await;
+        }
+        if let Some(id) = group.as_ref() {
+            if let Err(e) = write(self.api.as_ref(), id, body(&self.mark, false, Utc::now())).await {
+                crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not clear the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes."));
+            }
+        }
+    }
+}
+
+impl Drop for RunMark {
+    fn drop(&mut self) {
+        if let Some(beat) = self.beat.take() {
+            beat.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::ApiResponse;
+    use async_trait::async_trait;
+
+    struct Tenant {
+        groups: Value,
+        extension: Option<Value>,
+        /// A persona that exists: its alias and the marker it carries.
+        persona: Option<(&'static str, &'static str)>,
+    }
+
+    #[async_trait]
+    impl Api for Tenant {
+        async fn send(&self, _method: Method, url: &str, _body: Option<Value>) -> Result<ApiResponse, ApiError> {
+            let not_found = json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}});
+            let (status, body) = if url.contains("/users/") {
+                match self.persona {
+                    Some((alias, marker)) if url.contains(&format!("/users/{alias}@")) => (200, json!({"id": "u1", "employeeType": marker})),
+                    _ => (404, not_found),
+                }
+            } else if url.contains("/extensions/") {
+                match &self.extension {
+                    Some(e) if url.contains("/groups/g-new/") => (200, e.clone()),
+                    _ => (404, not_found),
+                }
+            } else {
+                (200, self.groups.clone())
+            };
+            Ok(ApiResponse { status, body })
+        }
+    }
+
+    fn options() -> LabOptions {
+        crate::initial_options()
+    }
+
+    #[tokio::test]
+    async fn finds_only_groups_marked_for_their_own_id_newest_first() {
+        let mut saved = options();
+        saved.region = "japaneast".into();
+        let tenant = Tenant {
+            groups: json!({"value": [
+                {"id": "g-old", "displayName": "LAB-E7-aaa111", "description": sweep::group_marker("aaa111"), "createdDateTime": "2026-12-01T00:00:00Z"},
+                {"id": "g-new", "displayName": "LAB-E7-bbb222", "description": sweep::group_marker("bbb222"), "createdDateTime": "2026-12-10T00:00:00Z"},
+                {"id": "g-other", "displayName": "LAB-E7-ccc333", "description": sweep::group_marker("aaa111"), "createdDateTime": "2026-12-12T00:00:00Z"},
+                {"id": "g-plain", "displayName": "LAB-E7-ddd444", "description": "Someone else's group", "createdDateTime": "2026-12-12T00:00:00Z"}
+            ]}),
+            extension: Some(json!({"extensionName": EXTENSION, "options": serde_json::to_string(&saved).unwrap(), "lastMachine": "MAC-1", "subscriptionId": "sub-1"})),
+            persona: None,
+        };
+        let labs = find(&tenant).await.unwrap();
+        assert_eq!(labs.iter().map(|l| l.lab_id.as_str()).collect::<Vec<_>>(), vec!["bbb222", "aaa111"]);
+        assert_eq!(labs[0].options.as_ref().map(|o| o.region.as_str()), Some("japaneast"));
+        assert_eq!(labs[0].last_machine, "MAC-1");
+        assert_eq!(labs[0].subscription_id, "sub-1");
+        assert_eq!(labs[1].options, None);
+    }
+
+    #[tokio::test]
+    async fn the_tenant_lab_is_the_one_holding_the_personas_else_the_oldest() {
+        let groups = json!({"value": [
+            {"id": "g-old", "displayName": "LAB-E7-aaa111", "description": sweep::group_marker("aaa111"), "createdDateTime": "2026-12-01T00:00:00Z"},
+            {"id": "g-new", "displayName": "LAB-E7-bbb222", "description": sweep::group_marker("bbb222"), "createdDateTime": "2026-12-10T00:00:00Z"}
+        ]});
+        let none = Tenant { groups: groups.clone(), extension: None, persona: None };
+        assert_eq!(owner(&none, "contoso.com").await.unwrap().map(|l| l.lab_id), Some("aaa111".into()), "no personas: the oldest lab");
+        let held = Tenant { groups: groups.clone(), extension: None, persona: Some(("lab-analyst", "E7 Lab bbb222")) };
+        assert_eq!(owner(&held, "contoso.com").await.unwrap().map(|l| l.group_id), Some("g-new".into()), "the personas' lab wins");
+        let orphan = Tenant { groups: json!({"value": []}), extension: None, persona: Some(("lab-secadmin", "E7 Lab ccc333")) };
+        let lab = owner(&orphan, "contoso.com").await.unwrap().expect("personas hold the tenant");
+        assert_eq!((lab.lab_id.as_str(), lab.group_id.as_str()), ("ccc333", ""));
+        let someone = Tenant { groups: json!({"value": []}), extension: None, persona: Some(("lab-analyst", "Contractor")) };
+        assert_eq!(owner(&someone, "contoso.com").await.unwrap(), None, "a user without the app's marker is not a lab");
+    }
+
+    #[test]
+    fn a_fresh_mark_of_another_computer_holds_the_lab() {
+        let now = Utc::now();
+        let mark = |machine: &str, minutes_ago: i64| {
+            json!({
+                "runMachineId": machine, "runMachine": "PC-2", "runOp": "Hydrate",
+                "runSince": (now - Duration::minutes(40)).to_rfc3339(),
+                "runBeat": (now - Duration::minutes(minutes_ago)).to_rfc3339()
+            })
+        };
+        let busy = busy_elsewhere(&mark("other", 3), "me", now).expect("busy");
+        assert!(busy.starts_with("Hydrate is running on the computer PC-2"), "{busy}");
+        assert_eq!(busy_elsewhere(&mark("me", 3), "me", now), None, "its own mark never holds a computer");
+        assert_eq!(busy_elsewhere(&mark("other", STALE_MINUTES + 1), "me", now), None, "a stale mark lapses");
+        assert_eq!(busy_elsewhere(&json!({"runMachineId": "", "options": "{}"}), "me", now), None, "a cleared mark");
+    }
+
+    #[test]
+    fn every_write_carries_the_options_and_a_cleared_mark_keeps_them() {
+        let mark = Mark {
+            lab_id: "abc123".into(),
+            machine_id: "id-1".into(),
+            machine_name: "PC-1".into(),
+            op: "Dehydrate".into(),
+            since: "2026-12-13T10:00:00Z".into(),
+            options: Some(options()),
+            subscription_id: "sub-1".into(),
+            subscription_name: "Lab subscription".into(),
+            group: Mutex::new(None),
+        };
+        let now = Utc::now();
+        let running = body(&mark, true, now);
+        assert_eq!(running["runMachineId"], "id-1");
+        assert_eq!(running["runOp"], "Dehydrate");
+        let cleared = body(&mark, false, now);
+        assert_eq!(cleared["runMachineId"], "");
+        assert_eq!(cleared["lastMachine"], "PC-1");
+        assert_eq!(options_of(&cleared), Some(options()));
+        assert_eq!(cleared["subscriptionId"], "sub-1");
+        assert_eq!(busy_elsewhere(&cleared, "someone", now), None);
+    }
+}

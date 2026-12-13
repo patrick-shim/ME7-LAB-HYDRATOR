@@ -98,7 +98,21 @@ pub(crate) fn split_secret(secret: &str) -> Vec<&[u8]> {
 
 fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
     let Some(token) = session.export_refresh_token() else { return Ok(()) };
-    let parts = split_secret(&token);
+    store_refresh_token(lab_id, &token)
+}
+
+/// A sign-in remembered for one lab id now serves another: this computer
+/// continues the tenant's lab under that lab's id.
+pub(crate) fn move_refresh(from: &str, to: &str) {
+    if let Some(token) = load_refresh(from) {
+        if store_refresh_token(to, &token).is_ok() {
+            let _ = forget_refresh(from);
+        }
+    }
+}
+
+fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+    let parts = split_secret(token);
     if parts.len() >= MAX_CHUNKS {
         return Err("The sign-in token is too large to store.".into());
     }
@@ -722,7 +736,18 @@ async fn run(mut args: Args) -> Result<(), String> {
                 crate::browser::open(url)
             })
             .await?;
-            print(&connect(&state, &id, auth, args.flag("remember")).await?);
+            let mut summary = connect(&state, &id, auth, args.flag("remember")).await?;
+            // One tenant, one lab: this computer may continue the lab another one made.
+            if let Some(notice) = crate::continue_tenant_lab(&state, &id).await? {
+                let now = if notice.continued { notice.tenant_lab.clone() } else { id.clone() };
+                println!("{} {}", if notice.continued { "CONTINUED" } else { "NOTE" }, notice.message);
+                if notice.continued {
+                    println!("LAB {now} (use --lab {now} from now on)");
+                }
+                summary["labId"] = json!(now);
+                summary["notice"] = serde_json::to_value(&notice).unwrap_or_default();
+            }
+            print(&summary);
         }
         "stop" => {
             let id = lab_id()?;
@@ -807,11 +832,13 @@ async fn run(mut args: Args) -> Result<(), String> {
                 }
                 return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
             }
+            let mark = crate::mark_run(&state, &id, "Hydrate").await?;
             let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
                 crate::activitylog::write(&id, "step", &u.step_id, &format!("{:?}: {}", u.state, u.message));
                 println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
             })
             .await;
+            mark.end().await;
             save_rotated(&state, &id).await?;
             print(&steps_json(&state, &id)?);
             let waiting: Vec<String> = state
@@ -907,15 +934,10 @@ async fn run(mut args: Args) -> Result<(), String> {
         "operation" => print(&json!({ "running": crate::lablock::holder(&lab_id()?) })),
         "forget-lab" => {
             let id = lab_id()?;
-            let _lock = crate::lablock::acquire(&id, &format!("Removing lab {id} from this PC"))?;
-            if !engine::only_kept_left(&state.journal, &id)? {
-                return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
-            }
-            resume(&state, &id).await?;
-            crate::refuse_if_billing(&state, &id, "removing the lab from this PC").await?;
-            let _ = forget_refresh(&id);
-            state.profiles.remove(&id)?;
+            let _lock = crate::lablock::acquire(&id, &format!("Forgetting lab {id} on this computer"))?;
+            let message = crate::forget_here(&state, &id).await?;
             println!("FORGOTTEN {id}");
+            println!("NOTE {message}");
         }
         "access-pass" => {
             let id = lab_id()?;
@@ -992,10 +1014,20 @@ async fn run(mut args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let report = engine::dehydrate(&ctx, &api, &state.journal, &keep, |m| {
+            let mark = crate::mark_run(&state, &id, "Dehydrate").await?;
+            let progress = |m: String| {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
-            }).await;
+            };
+            let report = engine::dehydrate(&ctx, &api, &state.journal, &keep, progress).await;
+            let report = match report {
+                Ok(mut report) => {
+                    crate::remove_unrecorded(&ctx, &api, &state.journal, &mut report, progress).await;
+                    Ok(report)
+                }
+                Err(e) => Err(e),
+            };
+            mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
@@ -1021,10 +1053,12 @@ async fn run(mut args: Args) -> Result<(), String> {
             } else {
                 state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect()
             };
+            let mark = crate::mark_run(&state, &id, "Save cost").await?;
             let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
             }).await;
+            mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;

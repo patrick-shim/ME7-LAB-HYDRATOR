@@ -52,7 +52,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("tenant-wide", "List the tenant-wide changes Dehydrate asks about"),
     ("licenses", "License choices for the lab users"),
     ("readiness", "The readiness scan (optional --subscription)"),
-    ("forget-lab", "Remove a dehydrated lab from this PC"),
+    ("forget-lab", "Forget a lab on this computer (the tenant is not changed)"),
     ("sign-out", "Sign out"),
 ];
 

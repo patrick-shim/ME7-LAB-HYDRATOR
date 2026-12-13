@@ -47,8 +47,9 @@ async fn plan_reads_only_and_marks_dependent_inputs_as_needed() {
 #[tokio::test]
 async fn hydrate_records_changes_then_dehydrate_reverses_newest_first() {
     let api = FakeApi::new();
-    // lab-group
+    // lab-group: inspect, apply (look again, create), verify
     api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}))
+        .expect(Method::Get, "/groups?$filter", 200, json!({"value": []}))
         .expect(Method::Post, "/v1.0/groups", 201, json!({"id": "g1"}))
         .expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g1"}]}))
         // tap-policy: inspect, apply (get + patch), verify
@@ -1545,7 +1546,8 @@ async fn a_create_whose_answer_was_lost_is_found_by_name_and_removed() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
-    api.expect(Method::Post, "/v1.0/groups", 500, json!({"error": {"code": "InternalServerError"}}));
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}))
+        .expect(Method::Post, "/v1.0/groups", 500, json!({"error": {"code": "InternalServerError"}}));
     assert!(LabGroup.apply(&ctx).await.is_err());
     // The group may exist: the record keeps looking for it by name.
     let open = journal.open_entries("abc123").unwrap();
@@ -1563,7 +1565,8 @@ async fn a_refused_create_leaves_nothing_to_undo() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
-    api.expect(Method::Post, "/v1.0/groups", 400, json!({"error": {"code": "Request_BadRequest"}}));
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}))
+        .expect(Method::Post, "/v1.0/groups", 400, json!({"error": {"code": "Request_BadRequest"}}));
     assert!(LabGroup.apply(&ctx).await.is_err());
     assert!(journal.open_entries("abc123").unwrap().is_empty());
 }
@@ -1738,4 +1741,95 @@ async fn perception_agents_get_only_the_access_they_lack() {
     // Every grant is recorded with the URL that takes it back.
     let entries = journal.open_entries("abc123").unwrap();
     assert_eq!(entries.len(), 11, "{entries:?}");
+}
+
+// ---------------------------------------------------------------- one lab, several computers
+
+fn marked_group(id: &str) -> serde_json::Value {
+    json!({"value": [{"id": id, "displayName": "LAB-E7-abc123", "description": super::sweep::group_marker("abc123")}]})
+}
+
+#[tokio::test]
+async fn a_lab_group_made_on_another_computer_is_continued_and_recorded_not_created_again() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Get, "/groups?$filter", 200, marked_group("g7")).expect(Method::Get, "/groups?$filter", 200, marked_group("g7"));
+    let Inspection::Needed { changes } = LabGroup.inspect(&ctx).await.unwrap() else { panic!("continue it") };
+    assert!(changes[0].starts_with("Continue with group LAB-E7-abc123"), "{changes:?}");
+    LabGroup.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/groups").len(), 0, "never created twice");
+    assert_eq!(journal.output("abc123", "groupId").unwrap().as_deref(), Some("g7"));
+    let open = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&open[0].change, Change::Created { delete_url, purge_url: Some(_), .. } if delete_url.ends_with("/groups/g7")), "{open:?}");
+    // Applied again (a retry): recorded once.
+    api.expect(Method::Get, "/groups?$filter", 200, marked_group("g7"));
+    LabGroup.apply(&ctx).await.unwrap();
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_lab_group_without_the_labs_marker_still_blocks() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g8", "displayName": "LAB-E7-abc123", "description": "Someone's group"}]}));
+    assert!(matches!(LabGroup.inspect(&ctx).await.unwrap(), Inspection::Blocked { .. }));
+}
+
+#[tokio::test]
+async fn personas_of_this_lab_are_continued_and_another_labs_personas_name_that_lab() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "personas" };
+    let mine = json!({"id": "u1", "employeeType": "E7 Lab abc123"});
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, mine.clone());
+    let Inspection::Needed { changes } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("continue them") };
+    assert!(changes[0].starts_with("Continue with lab-user1@contoso"), "{changes:?}");
+    api.expect(Method::Get, "/organization", 200, json!({"value": [{"countryLetterCode": "KR"}]}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, mine)
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users").len(), 0, "never created twice");
+    assert_eq!(journal.output("abc123", "user:lab-user1").unwrap().as_deref(), Some("u1"));
+    let open = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&open[0].change, Change::Created { delete_url, .. } if delete_url.ends_with("/users/u1")), "{open:?}");
+
+    let other = Journal::in_memory().unwrap();
+    other.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &other, step_id: "personas" };
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u2", "employeeType": "E7 Lab zzz999"}));
+    let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("another lab's user") };
+    assert!(reason.contains("belongs to lab zzz999") && reason.contains("Sign in again"), "{reason}");
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u3"}));
+    let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("someone's account") };
+    assert!(reason.contains("not created by this lab"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_tagged_resource_group_not_on_this_computers_record_is_continued() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "resource-group" };
+    let rg = json!({"location": "eastus2", "tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg.clone()).expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg.clone());
+    assert!(matches!(super::steps::ResourceGroup.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    super::steps::ResourceGroup.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "rg-e7lab-abc123").len(), 0);
+    api.expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg);
+    assert!(matches!(super::steps::ResourceGroup.inspect(&ctx).await.unwrap(), Inspection::Done { .. }), "recorded now");
+}
+
+#[tokio::test]
+async fn the_sweep_finds_the_labs_entra_log_setting() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "diagnosticSettings/e7lab-abc123", 200, json!({"name": "e7lab-abc123"}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert!(found.iter().any(|l| l.kind == "Entra ID diagnostic setting" && l.delete_url.as_deref().is_some_and(|u| u.contains("e7lab-abc123"))), "{found:?}");
 }

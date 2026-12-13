@@ -12,6 +12,7 @@ pub mod activitylog;
 pub mod control;
 mod diagnostics;
 mod lablock;
+mod tenantlab;
 mod prereqs;
 mod purview;
 mod readiness;
@@ -306,17 +307,44 @@ fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, S
     state.profiles.upsert(profile)
 }
 
+/// Forgets a lab on this computer: its saved settings and any remembered
+/// sign-in. Nothing in the tenant changes. Refused only while the lab runs.
 #[tauri::command]
-async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
-    ensure_idle(&state)?;
-    let _lock = lablock::acquire(&lab_id, &format!("Removing lab {lab_id} from this PC"))?;
-    if !engine::only_kept_left(&state.journal, &lab_id)? {
-        return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
+async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    if let Some(running) = running_operation(&state).filter(|op| op.lab_id == lab_id) {
+        return Err(format!("{} is still running. Stop it or wait for it to finish, then forget the lab.", running.label));
     }
-    refuse_if_billing(&state, &lab_id, "removing the lab from this PC").await?;
-    // A stored sign-in for this lab goes with it.
-    let _ = cli::forget_refresh(&lab_id);
-    state.profiles.remove(&lab_id)
+    let _lock = lablock::acquire(&lab_id, &format!("Forgetting lab {lab_id} on this computer"))?;
+    forget_here(&state, &lab_id).await
+}
+
+/// The lab's record of what it built stays on this computer: adding the
+/// tenant again and signing in continues the same lab (`continue_tenant_lab`),
+/// and its Dehydrate then removes everything as before. So forgetting never
+/// loses track of anything that costs money; it says what stays.
+pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String, String> {
+    state.profiles.get(lab_id)?;
+    let left = engine::dehydrate_preview(&state.journal, lab_id)?.len();
+    let usd = engine::billable_preview(&state.journal, lab_id, &engine::steps::catalog(), 0)?.monthly_usd;
+    let _ = cli::forget_refresh(lab_id);
+    {
+        let mut session = state.session.lock().await;
+        if session.as_ref().is_some_and(|s| s.lab_id == lab_id) {
+            state.generation.fetch_add(1, Ordering::SeqCst);
+            *session = None;
+        }
+    }
+    state.profiles.remove(lab_id)?;
+    let message = if left == 0 {
+        format!("Forgot lab {lab_id} on this computer. Nothing in the tenant changed.")
+    } else {
+        format!(
+            "Forgot lab {lab_id} on this computer. Nothing in the tenant changed: the {left} change(s) the lab made stay there{}. To remove them, add the tenant again and sign in (this computer continues lab {lab_id}), then Dehydrate.",
+            if usd > 0 { format!(", about US${usd} a month in Azure") } else { String::new() }
+        )
+    };
+    activitylog::write(lab_id, "note", "", &message);
+    Ok(message)
 }
 
 #[tauri::command]
@@ -349,8 +377,87 @@ fn set_client_id(lab_id: String, client_id: String, state: State<'_, AppState>) 
 
 // ------------------------------------------------------------ sign-in
 
+/// What sign-in found. `lab_id` is the lab this computer works on now: a
+/// different one when it continues the lab another computer made in this
+/// tenant (`notice` then says so).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignedIn {
+    pub(crate) lab_id: String,
+    pub(crate) info: SessionInfo,
+    pub(crate) notice: Option<TenantLabNotice>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TenantLabNotice {
+    /// The lab this computer had before signing in.
+    pub(crate) from_lab: String,
+    /// The tenant's lab.
+    pub(crate) tenant_lab: String,
+    /// True when this computer now continues the tenant's lab.
+    pub(crate) continued: bool,
+    pub(crate) message: String,
+}
+
+/// After sign-in. One tenant holds one lab, and any computer of its owner
+/// carries it on: when the tenant's lab (the one its personas belong to,
+/// else the oldest lab group) is not the lab saved on this computer, this
+/// computer continues the tenant's lab under its id, with the options and
+/// subscription the tenant recorded. What this computer had already changed
+/// under its own id stays on the record of the tenant's lab, so Dehydrate
+/// removes it too. Not when this computer's own lab has Azure resources
+/// that cost money: two labs would bill at once, so it says to dehydrate
+/// first. A tenant that cannot be read changes nothing.
+pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Result<Option<TenantLabNotice>, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let api = engine_api(state, lab_id, false);
+    let owner = match tenantlab::owner(&api, &profile.default_domain).await {
+        Ok(owner) => owner,
+        Err(e) => {
+            activitylog::note(lab_id, "", &format!("Could not look for a lab another computer made in this tenant ({e}); going on with lab {lab_id}."));
+            return Ok(None);
+        }
+    };
+    let Some(owner) = owner.filter(|o| o.lab_id != lab_id) else { return Ok(None) };
+    let tenant_lab = owner.lab_id.clone();
+    let machine = if owner.last_machine.is_empty() { "another computer".to_owned() } else { format!("the computer {}", owner.last_machine) };
+    let open = state.journal.open_entries(lab_id)?;
+    if open.iter().any(|e| engine::BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        let message = format!(
+            "This tenant's lab is {tenant_lab}, last run on {machine}. This computer started its own lab {lab_id}, which has Azure resources that cost money, so it stays on lab {lab_id} for now. Dehydrate lab {lab_id} on this computer, then sign in again: this computer then continues lab {tenant_lab}."
+        );
+        activitylog::write(lab_id, "note", "", &message);
+        return Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: false, message }));
+    }
+    // Where the lab's Azure resources are: recorded with the lab, else found by their tag.
+    let subscription = if owner.subscription_id.is_empty() {
+        tenantlab::subscription_of(&api, &tenant_lab).await.unwrap_or_default()
+    } else {
+        (owner.subscription_id.clone(), owner.subscription_name.clone())
+    };
+    for entry in &open {
+        state.journal.transfer(entry.id, &tenant_lab)?;
+    }
+    state.journal.reset_lab(lab_id)?;
+    state
+        .profiles
+        .rekey(lab_id, &tenant_lab, owner.options.clone(), subscription, &owner.last_machine)?;
+    if let Some(session) = state.session.lock().await.as_mut().filter(|s| s.lab_id == lab_id) {
+        session.lab_id = tenant_lab.clone();
+    }
+    cli::move_refresh(lab_id, &tenant_lab);
+    let mut message = format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it: the same personas, group and Azure resources");
+    message.push_str(if owner.options.is_some() { ", with the lab options saved with it." } else { ". Check the lab options before you hydrate." });
+    if !open.is_empty() {
+        message.push_str(&format!(" The {} change(s) this computer had made as lab {lab_id} are now on lab {tenant_lab}'s record, so Dehydrate removes them too.", open.len()));
+    }
+    activitylog::write(&tenant_lab, "note", "", &format!("Continued from {machine} (this computer had lab {lab_id}). {message}"));
+    Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: true, message }))
+}
+
 #[tauri::command]
-async fn sign_in(lab_id: String, state: State<'_, AppState>) -> Result<SessionInfo, String> {
+async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SignedIn, String> {
     ensure_idle(&state)?;
     let mut profile = state.profiles.get(&lab_id)?;
     if profile.client_id.is_empty() {
@@ -388,7 +495,12 @@ async fn sign_in(lab_id: String, state: State<'_, AppState>) -> Result<SessionIn
     profile.tenant_name = info.tenant_name.clone();
     profile.default_domain = info.default_domain.clone();
     state.profiles.upsert(profile)?;
-    Ok(info)
+    let notice = continue_tenant_lab(&state, &lab_id).await?;
+    let now = notice.as_ref().filter(|n| n.continued).map_or(lab_id, |n| n.tenant_lab.clone());
+    if let Some(notice) = &notice {
+        let _ = app.emit("lab-continued", notice);
+    }
+    Ok(SignedIn { lab_id: now, info, notice })
 }
 
 #[tauri::command]
@@ -712,12 +824,14 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
     }
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state).await?;
+    let mark = mark_run(&state, &lab_id, "Hydrate").await?;
     let api = engine_api(&state, &lab_id, true);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         let _ = app.emit("lab-progress", update);
     })
     .await;
+    mark.end().await;
     if let Err(e) = &result {
         activitylog::write(&lab_id, "error", "", e);
     }
@@ -931,6 +1045,41 @@ async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<Option<
     engine::steps::desktop_access(&api, &lab, &vm_name).await
 }
 
+/// The lab runs on this computer from now until `end`: marked in the tenant
+/// (see `tenantlab`), so another computer of the owner waits instead of
+/// working on the same lab. Refuses while another computer runs it.
+pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result<tenantlab::RunMark, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));
+    let group = state.journal.output(lab_id, "groupId")?;
+    tenantlab::begin(api, &profile, group, op).await
+}
+
+/// After Dehydrate: what still carries this lab's name and marker but is
+/// not on this computer's record (made while another computer ran the lab,
+/// or left by an interrupted run) is removed too, the way Find leftovers
+/// removes it. What only the portal can remove is left to Find leftovers
+/// and the billing check.
+pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, mut notify: F) {
+    let findings = match engine::sweep::find(lab, api, journal).await {
+        Ok(findings) => findings,
+        Err(e) => {
+            notify(format!("Could not look for lab objects made on another computer: {e}"));
+            return;
+        }
+    };
+    let removable: Vec<_> = findings.leftovers.into_iter().filter(|l| l.delete_url.is_some()).collect();
+    if removable.is_empty() {
+        return;
+    }
+    notify(format!("Removing {} object(s) of this lab that are not on this computer's record (made on another computer or by an interrupted run)…", removable.len()));
+    let swept = engine::sweep::remove(api, &removable, &mut notify).await;
+    report.removed.extend(swept.removed);
+    for (label, reason) in swept.left {
+        report.residuals.push(engine::Residual { label, reason, portal_url: None });
+    }
+}
+
 #[tauri::command]
 fn dehydrate_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
     engine::dehydrate_preview(&state.journal, &lab_id)
@@ -944,12 +1093,22 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
-    let mut report = engine::dehydrate(&lab, &api, &state.journal, &keep, |message| {
+    let mark = mark_run(&state, &lab_id, "Dehydrate").await?;
+    let progress = |message: String| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
-    })
-    .await
-    .inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    };
+    let report = engine::dehydrate(&lab, &api, &state.journal, &keep, progress).await;
+    let mut report = match report {
+        Ok(report) => report,
+        Err(e) => {
+            mark.end().await;
+            activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}"));
+            return Err(e);
+        }
+    };
+    remove_unrecorded(&lab, &api, &state.journal, &mut report, progress).await;
+    mark.end().await;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     Ok(report)
 }
@@ -1011,12 +1170,14 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
-    let mut report = engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
+    let mark = mark_run(&state, &lab_id, "Save cost").await?;
+    let report = engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await
-    .inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    .await;
+    mark.end().await;
+    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     Ok(report)
 }
@@ -1151,7 +1312,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "update" => value(check_for_updates(app.clone()).await),
         "update-status" => value(Ok(update_status())),
         "session" => value(get_session(state()).await),
-        "sign-in" => value(sign_in(lab()?, state()).await),
+        "sign-in" => value(sign_in(lab()?, app.clone(), state()).await),
         "plan" => value(plan_lab(lab()?, app.clone(), state()).await),
         "cost" => {
             let plan = plan_lab(lab()?, app.clone(), state()).await?;
@@ -1379,6 +1540,39 @@ mod tests {
     }
 
     use super::*;
+
+    fn test_state() -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let state = AppState {
+            session: Arc::new(Mutex::new(None)),
+            auth_cancel: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            client: reqwest::Client::new(),
+            profiles: ProfileStore::new(&dir),
+            journal: Journal::in_memory().unwrap(),
+            busy: std::sync::Mutex::new(None),
+        };
+        (state, dir)
+    }
+
+    #[tokio::test]
+    async fn forget_always_works_keeps_the_record_and_says_what_stays_in_the_tenant() {
+        let (state, dir) = test_state();
+        let lab = state.profiles.upsert(state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap()).unwrap();
+        let empty = state.profiles.upsert(state.profiles.for_tenant("fabrikam.onmicrosoft.com").unwrap()).unwrap();
+        let change = engine::journal::Change::Created { label: "Resource group rg-e7lab-x".into(), delete_url: "https://management.azure.com/subscriptions/s/resourcegroups/rg-e7lab-x".into(), purge_url: None };
+        state.journal.record(&lab.lab_id, "resource-group", &change).unwrap();
+        // Not signed in, resources still recorded: forgetting still works.
+        let message = forget_here(&state, &lab.lab_id).await.unwrap();
+        assert!(message.contains("the 1 change(s) the lab made stay there"), "{message}");
+        assert!(message.contains(&format!("continues lab {}", lab.lab_id)), "{message}");
+        assert_eq!(state.profiles.load().unwrap().len(), 1);
+        assert_eq!(state.journal.open_entries(&lab.lab_id).unwrap().len(), 1, "the record stays, for when this computer continues the lab");
+        assert!(forget_here(&state, &empty.lab_id).await.unwrap().ends_with("Nothing in the tenant changed."));
+        assert!(state.profiles.load().unwrap().is_empty());
+        assert!(forget_here(&state, &lab.lab_id).await.is_err(), "already forgotten");
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn help_links_cannot_launch_arbitrary_urls_or_commands() {

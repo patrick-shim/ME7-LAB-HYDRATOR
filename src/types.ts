@@ -84,11 +84,29 @@ export interface LabProfile {
   subscriptionName: string;
   options: LabOptions | null;
   createdAt: string;
+  /** Set when this computer continues a lab another computer made: that computer's name. */
+  continuedFrom?: string;
 }
 
 export interface ActiveSession {
   labId: string;
   info: SessionInfo;
+}
+
+/** What sign-in found about the tenant's lab. */
+export interface TenantLabNotice {
+  fromLab: string;
+  tenantLab: string;
+  /** True when this computer now continues the tenant's lab. */
+  continued: boolean;
+  message: string;
+}
+
+export interface SignedIn {
+  /** The lab this computer works on now (the tenant's lab when it was continued). */
+  labId: string;
+  info: SessionInfo;
+  notice: TenantLabNotice | null;
 }
 
 export interface LicenseSku {

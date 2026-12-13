@@ -31,6 +31,10 @@ pub struct LabProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_profile: Option<String>,
     pub created_at: String,
+    /// Set when this computer took the lab over from another one: that
+    /// computer's name, as the tenant recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continued_from: Option<String>,
 }
 
 pub fn data_dir() -> PathBuf {
@@ -106,7 +110,29 @@ impl ProfileStore {
             options: None,
             browser_profile: None,
             created_at: chrono::Utc::now().to_rfc3339(),
+            continued_from: None,
         })
+    }
+
+    /// This computer continues the tenant's lab: the saved lab takes the
+    /// tenant lab's id (and its options and subscription, when the tenant
+    /// recorded them). Tenant, app registration and browser stay as they are.
+    pub fn rekey(&self, old: &str, new_id: &str, options: Option<LabOptions>, subscription: (String, String), from: &str) -> Result<LabProfile, String> {
+        let mut labs = self.load()?;
+        let mut lab = labs.iter().find(|l| l.lab_id == old).cloned().ok_or("That lab is not saved on this machine.")?;
+        labs.retain(|l| l.lab_id != old && l.lab_id != new_id);
+        lab.lab_id = new_id.to_owned();
+        if options.is_some() {
+            lab.options = options;
+        }
+        if !subscription.0.is_empty() {
+            (lab.subscription_id, lab.subscription_name) = subscription;
+        }
+        lab.continued_from = Some(if from.trim().is_empty() { "another computer".into() } else { from.trim().to_owned() });
+        labs.push(lab.clone());
+        self.save(&labs)?;
+        crate::browser::use_for_lab(&lab);
+        Ok(lab)
     }
 }
 
@@ -137,6 +163,27 @@ mod tests {
         assert_ne!(store.for_tenant("fabrikam.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
         store.remove(&lab.lab_id).unwrap();
         assert!(store.load().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_continued_lab_takes_the_tenant_labs_id_options_and_subscription() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        let mut lab = store.for_tenant("contoso.onmicrosoft.com").unwrap();
+        lab.client_id = "app".into();
+        store.upsert(lab.clone()).unwrap();
+        let mut options = crate::initial_options();
+        options.region = "japaneast".into();
+        let continued = store.rekey(&lab.lab_id, "abc123", Some(options.clone()), ("sub-1".into(), "Lab".into()), "MAC-1").unwrap();
+        assert_eq!((continued.lab_id.as_str(), continued.client_id.as_str(), continued.subscription_id.as_str()), ("abc123", "app", "sub-1"));
+        assert_eq!(continued.options, Some(options));
+        assert_eq!(continued.continued_from.as_deref(), Some("MAC-1"));
+        assert_eq!(store.load().unwrap().len(), 1, "the old id is gone");
+        assert_eq!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, "abc123");
+        // Nothing recorded by the tenant: this computer's own choices stay.
+        let again = store.rekey("abc123", "abc123", None, (String::new(), String::new()), "").unwrap();
+        assert_eq!((again.subscription_id.as_str(), again.continued_from.as_deref()), ("sub-1", Some("another computer")));
         std::fs::remove_dir_all(dir).ok();
     }
 

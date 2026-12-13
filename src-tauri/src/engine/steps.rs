@@ -119,6 +119,18 @@ pub fn random_password() -> String {
 
 pub struct LabGroup;
 
+impl LabGroup {
+    async fn find(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        let url = format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{}'&$select=id,displayName,description", enc(&ctx.lab.group_name()));
+        find_one(ctx.api, &url).await
+    }
+
+    /// Made by this app for this very lab (on this computer or another).
+    fn marked(ctx: &StepCtx<'_>, group: &Value) -> bool {
+        s(group, "description") == super::sweep::group_marker(&ctx.lab.lab_id)
+    }
+}
+
 #[async_trait]
 impl Step for LabGroup {
     fn info(&self) -> StepInfo {
@@ -134,11 +146,12 @@ impl Step for LabGroup {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let name = ctx.lab.group_name();
-        let url = format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&name));
-        Ok(match find_one(ctx.api, &url).await? {
+        Ok(match LabGroup::find(ctx).await? {
             Some(group) => {
                 if ctx.output("groupId")?.as_deref() == Some(&s(&group, "id")) {
                     Inspection::Done { evidence: format!("Group {name} exists ({}).", s(&group, "id")) }
+                } else if LabGroup::marked(ctx, &group) {
+                    Inspection::Needed { changes: vec![format!("Continue with group {name}, made for this lab on another computer")] }
                 } else {
                     Inspection::Blocked { reason: format!("A group named {name} exists but was not created by this lab.") }
                 }
@@ -150,6 +163,15 @@ impl Step for LabGroup {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let name = ctx.lab.group_name();
         let label = format!("Group {name}");
+        if let Some(group) = LabGroup::find(ctx).await? {
+            if !LabGroup::marked(ctx, &group) {
+                return Err(format!("A group named {name} exists but was not created by this lab."));
+            }
+            let id = s(&group, "id");
+            ctx.adopt(&label, &format!("{GRAPH}/v1.0/groups/{id}"), Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{id}")))?;
+            ctx.set_output("groupId", &id)?;
+            return Ok(format!("Continuing with group {name}, made for this lab on another computer."));
+        }
         let entry = ctx.pending(
             &label,
             &format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&name)),
@@ -183,6 +205,26 @@ impl Step for LabGroup {
 
 pub struct Personas;
 
+#[derive(Debug, PartialEq)]
+enum PersonaOwner {
+    ThisLab,
+    OtherLab(String),
+    Unmarked,
+}
+
+/// Whose a persona account with the lab's name is, by the marker the app
+/// sets on the users it creates.
+fn persona_owner(ctx: &StepCtx<'_>, user: &Value) -> PersonaOwner {
+    let marker = s(user, "employeeType");
+    if marker == super::sweep::user_marker(&ctx.lab.lab_id) {
+        return PersonaOwner::ThisLab;
+    }
+    match marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| !id.is_empty() && !id.contains(' ')) {
+        Some(other) => PersonaOwner::OtherLab(other.to_owned()),
+        None => PersonaOwner::Unmarked,
+    }
+}
+
 #[async_trait]
 impl Step for Personas {
     fn info(&self) -> StepInfo {
@@ -204,10 +246,23 @@ impl Step for Personas {
         };
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
-            match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await? {
+            match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id,employeeType", enc(&upn))).await? {
                 Some(user) => {
                     if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&s(&user, "id")) {
-                        return Ok(Inspection::Blocked { reason: format!("{upn} already exists but was not created by this lab. Remove it or deselect that persona.") });
+                        match persona_owner(ctx, &user) {
+                            PersonaOwner::ThisLab => {
+                                missing.push(format!("Continue with {upn}, made for this lab on another computer"));
+                                continue;
+                            }
+                            PersonaOwner::OtherLab(other) => {
+                                return Ok(Inspection::Blocked {
+                                    reason: format!("{upn} belongs to lab {other}, which another computer made in this tenant. Sign in again on the Connect page: this computer then continues lab {other}."),
+                                });
+                            }
+                            PersonaOwner::Unmarked => {
+                                return Ok(Inspection::Blocked { reason: format!("{upn} already exists but was not created by this lab. Remove it or deselect that persona.") });
+                            }
+                        }
                     }
                     if members.as_ref().is_some_and(|m| !m.contains(&s(&user, "id"))) {
                         missing.push(format!("Add {upn} to {}", ctx.lab.group_name()));
@@ -230,9 +285,19 @@ impl Step for Personas {
         let mut created = 0;
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
-            if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn))).await? {
-                // Created by an earlier run whose group add failed: add it now.
-                add_member(ctx, &group_id, &s(&user, "id")).await?;
+            if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id,employeeType", enc(&upn))).await? {
+                let id = s(&user, "id");
+                let key = format!("user:{}", persona.alias);
+                if ctx.output(&key)?.as_deref() != Some(id.as_str()) {
+                    // Never take over anyone else's account with the same name.
+                    if persona_owner(ctx, &user) != PersonaOwner::ThisLab {
+                        return Err(format!("{upn} already exists but was not created by this lab."));
+                    }
+                    ctx.adopt(&format!("User {upn}"), &format!("{GRAPH}/v1.0/users/{id}"), Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{id}")))?;
+                    ctx.set_output(&key, &id)?;
+                }
+                // Created by an earlier run (or computer) whose group add failed: add it now.
+                add_member(ctx, &group_id, &id).await?;
                 continue;
             }
             let label = format!("User {upn}");
@@ -845,7 +910,9 @@ impl Step for ResourceGroup {
             },
             Some(rg) => {
                 let owned = rg.pointer("/tags/e7lab").and_then(Value::as_str) == Some(&ctx.lab.lab_id);
-                if owned {
+                if owned && !ctx.recorded(&url)? {
+                    Inspection::Needed { changes: vec![format!("Continue with {}, made for this lab on another computer", ctx.lab.resource_group())] }
+                } else if owned {
                     Inspection::Done { evidence: format!("{} exists in {}.", ctx.lab.resource_group(), s(&rg, "location")) }
                 } else {
                     Inspection::Blocked { reason: format!("{} exists but is not tagged for this lab.", ctx.lab.resource_group()) }
@@ -861,7 +928,12 @@ impl Step for ResourceGroup {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
         while let Some(rg) = ctx.api.get_opt(&url).await? {
             if rg.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting") {
-                break;
+                if rg.pointer("/tags/e7lab").and_then(Value::as_str) != Some(&ctx.lab.lab_id) {
+                    return Err(format!("{} exists but is not tagged for this lab.", ctx.lab.resource_group()));
+                }
+                // Made for this lab on another computer: everything in it is the lab's.
+                ctx.adopt(&format!("Resource group {}", ctx.lab.resource_group()), &url, None)?;
+                return Ok(format!("Continuing with {}, made for this lab on another computer.", ctx.lab.resource_group()));
             }
             if tokio::time::Instant::now() > deadline {
                 return Err(format!("{} is still being deleted after 30 minutes. Resume later.", ctx.lab.resource_group()));
@@ -966,6 +1038,7 @@ impl Step for EntraDiagnostics {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
+            Some(_) if !ctx.recorded(&Self::url(ctx))? => Inspection::Needed { changes: vec!["Continue with the Entra diagnostic setting, made for this lab on another computer".into()] },
             Some(_) => Inspection::Done { evidence: "Entra diagnostic setting exists.".into() },
             None => Inspection::Needed { changes: vec![format!("Stream {} to the lab workspace", ENTRA_LOG_CATEGORIES.join(", "))] },
         })
@@ -977,7 +1050,9 @@ impl Step for EntraDiagnostics {
         ctx.api
             .call(Method::Put, &Self::url(ctx), Some(json!({ "properties": { "workspaceId": workspace, "logs": logs } })))
             .await?;
-        ctx.record(Change::Created { label: "Entra ID diagnostic setting".into(), delete_url: Self::url(ctx), purge_url: None })?;
+        if !ctx.recorded(&Self::url(ctx))? {
+            ctx.record(Change::Created { label: "Entra ID diagnostic setting".into(), delete_url: Self::url(ctx), purge_url: None })?;
+        }
         Ok("Entra ID logs now stream to the lab workspace.".into())
     }
 }

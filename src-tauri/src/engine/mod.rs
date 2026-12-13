@@ -232,6 +232,28 @@ impl StepCtx<'_> {
         self.journal.record(&self.lab.lab_id, self.step_id, &change).map(|_| ())
     }
 
+    /// Whether this lab's record on this computer already removes the
+    /// object deleted at `delete_url`.
+    pub fn recorded(&self, delete_url: &str) -> Result<bool, String> {
+        Ok(self.journal.open_entries(&self.lab.lab_id)?.iter().any(|e| match &e.change {
+            Change::Created { delete_url: u, .. } | Change::Pending { delete_url: u, .. } => u.eq_ignore_ascii_case(delete_url),
+            _ => false,
+        }))
+    }
+
+    /// Continues with an object this lab made on another computer (it
+    /// carries this lab's marker): recorded here as the lab's, once, so
+    /// Dehydrate on this computer removes it too.
+    pub fn adopt(&self, label: &str, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
+        if self.recorded(delete_url)? {
+            return Ok(());
+        }
+        self.note(format!("{label} was made for this lab on another computer: continuing with it."));
+        self.journal
+            .record(&self.lab.lab_id, self.step_id, &Change::Created { label: label.to_owned(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) })
+            .map(|_| ())
+    }
+
     pub fn output(&self, key: &str) -> Result<Option<String>, String> {
         self.journal.output(&self.lab.lab_id, key)
     }

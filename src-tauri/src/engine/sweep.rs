@@ -209,6 +209,13 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
         }
     }
 
+    // The tenant's diagnostic setting that streams Entra logs to the lab
+    // workspace: named for the lab, outside any resource group.
+    let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{id}?api-version=2017-04-01");
+    if read(api.get_opt(&diagnostics).await, "Entra diagnostic settings", &mut unchecked).is_some() {
+        add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false });
+    }
+
     // Entra: the lab group, the lab's users (and deleted ones still holding
     // their names), the VM's device.
     let groups = read(api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName eq '{}'&$select=id,displayName,description", quote(&lab.group_name()))).await, "Entra groups", &mut unchecked);
