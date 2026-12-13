@@ -28,9 +28,9 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
 
-**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, the installer says so and asks first: choose **No**, let the run finish, then run the setup again. Automatic updates never install during a run.
+**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, in the window or the command line, the installer and the uninstaller say so and ask first: choose **No**, let the run finish, then run the setup again. A silent (`/S`) or passive (`/P`) install or uninstall stops instead (exit code 5) and changes nothing. Automatic updates never install during a run. A note left by a run that crashed is cleared without asking.
 
-**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins remembered for the command line, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them.
+**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins remembered for the command line, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them. A silent or passive uninstall with `/DELETEAPPDATA` keeps the labs unless you also pass `/DELETELABS`.
 
 ## First run on Windows
 
