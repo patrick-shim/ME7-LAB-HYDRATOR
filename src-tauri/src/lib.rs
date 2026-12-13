@@ -92,6 +92,16 @@ struct SessionTokens {
     write: bool,
 }
 
+fn resource_audience(resource: Resource) -> Option<Audience> {
+    Some(match resource {
+        Resource::Graph | Resource::GraphWrite => Audience::Graph,
+        Resource::Azure => Audience::Arm,
+        Resource::Foundry => Audience::Foundry,
+        Resource::Exchange => Audience::Exchange,
+        Resource::Compliance => Audience::Compliance,
+    })
+}
+
 #[async_trait]
 impl TokenSource for SessionTokens {
     async fn token(&self, audience: Audience) -> Result<String, ApiError> {
@@ -109,6 +119,20 @@ impl TokenSource for SessionTokens {
             (Audience::Compliance, _) => Resource::Compliance,
         };
         session.auth.access_token(resource).await.map_err(ApiError::Permission)
+    }
+
+    async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
+        {
+            let mut guard = self.session.lock().await;
+            if let Some(session) = guard.as_mut().filter(|s| s.lab_id == self.lab_id) {
+                for resource in [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange, Resource::Compliance] {
+                    if resource_audience(resource) == Some(audience) {
+                        session.auth.forget(resource);
+                    }
+                }
+            }
+        }
+        self.token(audience).await
     }
 }
 

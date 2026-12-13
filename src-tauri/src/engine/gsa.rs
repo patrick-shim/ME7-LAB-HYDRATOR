@@ -217,7 +217,13 @@ impl Step for GsaClient {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let group_id = ctx.require_output("groupId")?;
         let name = script_name(&ctx.lab.lab_id);
-        let scripts = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await?;
+        let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await {
+            Ok(list) => list,
+            Err(ApiError::Permission(m)) => return Err(format!(
+                "{m} If it lacks the permission: on Connect choose Set up this tenant again, sign in as a Global Administrator, then Try again. If it includes it, Intune has not caught up yet: Try again in a few minutes."
+            )),
+            Err(e) => return Err(e.to_string()),
+        };
         let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
             Some(existing) => s(existing, "id"),
             None => {

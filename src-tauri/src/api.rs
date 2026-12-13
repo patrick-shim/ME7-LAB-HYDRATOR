@@ -206,6 +206,31 @@ pub const PURVIEW_READ: &str = "ps://purview/read";
 #[async_trait]
 pub trait TokenSource: Send + Sync {
     async fn token(&self, audience: Audience) -> Result<String, ApiError>;
+    /// Drops the cached token for `audience` and returns a freshly minted one.
+    async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
+        self.token(audience).await
+    }
+}
+
+/// Intune refuses a token without the needed permission with this text.
+fn app_not_authorized(status: u16, text: &str) -> bool {
+    status == 403 && text.contains("Application is not authorized")
+}
+
+/// Who and what a token is for, from its claims only (never the token):
+/// shown when Intune refuses it, so the cause is visible.
+pub fn token_summary(token: &str) -> String {
+    let claim = |c: &str| crate::auth::token_claim(token, c).unwrap_or_else(|| "?".into());
+    let user = crate::auth::token_claim(token, "upn").or_else(|| crate::auth::token_claim(token, "preferred_username")).unwrap_or_else(|| "?".into());
+    let scp = claim("scp");
+    let scopes: Vec<&str> = scp.split(' ').filter(|s| !s.is_empty() && *s != "?").collect();
+    let scripts = if scopes.iter().any(|s| s.starts_with("DeviceManagementScripts.")) { "includes" } else { "lacks" };
+    format!(
+        "Intune refused the lab app's token (app {}, user {user}, tenant {}): it {scripts} DeviceManagementScripts.ReadWrite.All ({} permissions in all).",
+        claim("appid"),
+        claim("tid"),
+        scopes.len()
+    )
 }
 
 pub fn audience_for(url: &str) -> Option<Audience> {
@@ -252,7 +277,8 @@ impl Api for HttpApi {
             return crate::purview::read(self.tokens.as_ref(), org).await;
         }
         let audience = audience_for(url).ok_or_else(|| ApiError::Failed("Refusing to send a token to an unknown host.".into()))?;
-        let token = self.tokens.token(audience).await?;
+        let mut token = self.tokens.token(audience).await?;
+        let mut renewed = false;
         let mut attempt = 0;
         loop {
             attempt += 1;
@@ -280,6 +306,16 @@ impl Api for HttpApi {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<u64>().ok());
             let text = response.text().await.unwrap_or_default();
+            if app_not_authorized(status, &text) {
+                // A cached token can predate a newly granted permission:
+                // mint a fresh one and try once more.
+                if !renewed {
+                    renewed = true;
+                    token = self.tokens.renew(audience).await?;
+                    continue;
+                }
+                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
+            }
             if (status == 429 || status == 503 || status == 504) && attempt < 5 {
                 let wait = retry_after.unwrap_or(2u64.pow(attempt)).min(60);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -368,6 +404,21 @@ impl Api for FakeApi {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_intune_refusal_names_the_token_but_never_shows_it() {
+        use base64::Engine;
+        let claims = json!({"appid": "app-1", "tid": "t-1", "upn": "admin@contoso.onmicrosoft.com", "scp": "User.Read DeviceManagementConfiguration.ReadWrite.All"});
+        let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        let token = format!("eyJhbGciOiJub25lIn0.{body}.secret-signature");
+        let summary = token_summary(&token);
+        assert!(summary.contains("app app-1") && summary.contains("admin@contoso.onmicrosoft.com") && summary.contains("tenant t-1"), "{summary}");
+        assert!(summary.contains("lacks DeviceManagementScripts.ReadWrite.All (2 permissions in all)"), "{summary}");
+        assert!(!summary.contains("secret-signature") && !summary.contains(&body));
+        assert!(app_not_authorized(403, r#"{"error":{"message":"{"Message": "Application is not authorized to perform this operation."}"}}"#));
+        assert!(!app_not_authorized(403, "Insufficient privileges"));
+        assert!(!app_not_authorized(200, "Application is not authorized"));
+    }
 
     #[tokio::test]
     async fn list_follows_same_origin_next_links_only() {

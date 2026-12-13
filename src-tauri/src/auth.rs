@@ -184,6 +184,18 @@ impl AuthSession {
         })
     }
 
+    /// Drops the cached access token for `resource`; the next call mints a new one.
+    pub fn forget(&mut self, resource: Resource) {
+        match resource {
+            Resource::Graph => self.graph.usable_until = Instant::now(),
+            Resource::GraphWrite => self.graph_write = None,
+            Resource::Azure => self.azure = None,
+            Resource::Foundry => self.foundry = None,
+            Resource::Exchange => self.exchange = None,
+            Resource::Compliance => self.compliance = None,
+        }
+    }
+
     /// Tokens are for Rust provider use only; do not return this value from IPC.
     /// Azure acquisition requires the registration's Azure Service Management
     /// delegated permission to have already been consented to.

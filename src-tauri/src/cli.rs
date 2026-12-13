@@ -34,7 +34,7 @@ impl Args {
 }
 
 const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -377,10 +377,11 @@ async fn run(args: Args) -> Result<(), String> {
             print(&json!({ "created": pid, "connectorSecretStoredEncrypted": state_of_secret, "deleted": true }));
         }
         "get" => {
-            // Read-only diagnostics: GET a Graph or ARM URL with the lab's read token.
+            // Read-only diagnostics: GET a Graph or ARM URL with the lab's read
+            // token, or with --write the token the lab steps apply with.
             let id = lab_id()?;
             let url = args.require("url")?;
-            let api = crate::engine_api(&state, &id, false);
+            let api = crate::engine_api(&state, &id, args.flag("write"));
             let response = crate::api::Api::send(&api, crate::api::Method::Get, url, None).await.map_err(|e| e.to_string())?;
             print(&json!({ "status": response.status, "body": response.body }));
         }
