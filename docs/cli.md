@@ -63,7 +63,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 
 A test checks this table against the window: a new button without a command fails the build.
 
-Not a window button: `prereqs [--check-only] [--skip-powershell]` runs the installer's prerequisites check again and installs what is missing: PowerShell 7 (Windows only; Windows asks for administrator approval) and the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules for your user. It ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing. It needs no `--lab`.
+The window's **Get this computer ready** check: `prereqs [--check-only] [--only <item>]` checks PowerShell 7, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and the way through to Microsoft sign-in, Microsoft Graph, Azure, the PowerShell Gallery and GitHub, and installs what is missing: PowerShell 7 (Windows asks for administrator approval; on a Mac the app installs Microsoft's signed and notarized .pkg and macOS asks for your password) and the modules for your user. Each item is tried up to three times. It prints an `ITEM` line per change and ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing; `--only <item>` (for example `--only module:ExchangeOnlineManagement` or `--only net:graph`) redoes one row, like its **Try again** button. `--skip-powershell` runs only the module script, as a silent Windows install does. It needs no `--lab`.
 
 `update` needs no `--lab` either. Every check and install is logged to `logs/updates.jsonl` (`log --lab updates`).
 

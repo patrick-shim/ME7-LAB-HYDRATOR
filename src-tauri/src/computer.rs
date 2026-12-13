@@ -1,0 +1,606 @@
+//! The computer check: what this computer needs before the app can set up a
+//! tenant (PowerShell 7, the Microsoft PowerShell modules, a way through to
+//! Microsoft and GitHub), checked one item at a time and, when asked, put
+//! right with retries. The window shows it on first start and from the
+//! sidebar; `cli prereqs` runs the same check.
+//!
+//! On Windows installer/prereqs.ps1 does the installing (Windows PowerShell can
+//! run it before PowerShell 7 exists). On a Mac the script needs PowerShell 7
+//! to run at all, so the app installs PowerShell 7 itself from Microsoft's
+//! signed and notarized .pkg, with the macOS password prompt.
+
+use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// Tries per item before it is shown as failed with a Try again button.
+pub const TRIES: u32 = 3;
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Checking,
+    Installing,
+    Verifying,
+    Ready,
+    /// Not there; "Fix everything" adds it.
+    Missing,
+    Failed,
+    Skipped,
+}
+
+impl State {
+    fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "checking" => Self::Checking,
+            "installing" => Self::Installing,
+            "verifying" => Self::Verifying,
+            "ready" => Self::Ready,
+            "missing" => Self::Missing,
+            "failed" => Self::Failed,
+            "skipped" => Self::Skipped,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Item {
+    pub id: String,
+    pub label: String,
+    pub state: State,
+    pub detail: String,
+    pub attempt: u32,
+    pub of: u32,
+    /// false: the app works without it (it says what is lost in `detail`).
+    pub needed: bool,
+}
+
+impl Item {
+    fn new(id: &str, label: &str, needed: bool) -> Self {
+        Self { id: id.to_owned(), label: label.to_owned(), state: State::Checking, detail: String::new(), attempt: 1, of: TRIES, needed }
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    pub ready: bool,
+    pub items: Vec<Item>,
+    pub checked_at: String,
+}
+
+/// What the check reports while it works.
+pub enum Event {
+    Item(Item),
+    Line(String),
+}
+
+pub const MODULES: &[&str] = &["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"];
+
+/// Addresses the app talks to. Any HTTP answer counts: it shows the way
+/// through is open (sign-in and permissions are checked later, by the app).
+pub const ENDPOINTS: &[Endpoint] = &[
+    ("net:signin", "Microsoft sign-in", "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration", true),
+    ("net:graph", "Microsoft Graph", "https://graph.microsoft.com/v1.0/$metadata", true),
+    ("net:azure", "Azure Resource Manager", "https://management.azure.com/metadata/endpoints?api-version=2022-09-01", true),
+    ("net:gallery", "PowerShell Gallery", "https://www.powershellgallery.com/api/v2", false),
+    ("net:github", "GitHub", "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/latest.json", false),
+];
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+static LAST: Mutex<Option<Report>> = Mutex::new(None);
+
+/// The last report, if the check ran since the app started.
+pub fn last() -> Option<Report> {
+    LAST.lock().ok().and_then(|last| last.clone())
+}
+
+fn starting_items() -> Vec<Item> {
+    let mut items = vec![Item::new("powershell", "PowerShell 7", !cfg!(windows))];
+    for module in MODULES {
+        items.push(Item::new(&format!("module:{module}"), module, true));
+    }
+    for (id, label, _, needed) in ENDPOINTS {
+        items.push(Item::new(id, label, *needed));
+    }
+    items
+}
+
+struct Run<'a, F: FnMut(Event) + Send> {
+    items: Vec<Item>,
+    emit: &'a mut F,
+}
+
+impl<F: FnMut(Event) + Send> Run<'_, F> {
+    fn set(&mut self, id: &str, state: State, detail: impl Into<String>) {
+        let detail = detail.into();
+        let item = match self.items.iter_mut().find(|item| item.id == id) {
+            Some(item) => item,
+            None => {
+                self.items.push(Item::new(id, id, true));
+                self.items.last_mut().expect("just pushed")
+            }
+        };
+        item.state = state;
+        item.detail = detail;
+        let copy = item.clone();
+        (self.emit)(Event::Item(copy));
+    }
+
+    /// A row as the script reported it; a row the app did not know is added.
+    fn upsert(&mut self, reported: Item) {
+        match self.items.iter_mut().find(|item| item.id == reported.id) {
+            Some(item) => {
+                item.state = reported.state;
+                item.detail = reported.detail;
+                item.attempt = reported.attempt.max(item.attempt);
+                item.of = reported.of;
+                if item.label == item.id {
+                    item.label = reported.label;
+                }
+            }
+            None => self.items.push(reported.clone()),
+        }
+        let copy = self.items.iter().find(|item| item.id == reported.id).cloned();
+        if let Some(copy) = copy {
+            (self.emit)(Event::Item(copy));
+        }
+    }
+
+    fn attempt(&mut self, id: &str, attempt: u32) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+            item.attempt = attempt;
+        }
+    }
+
+    fn line(&mut self, text: impl Into<String>) {
+        (self.emit)(Event::Line(text.into()));
+    }
+
+    fn state(&self, id: &str) -> Option<State> {
+        self.items.iter().find(|item| item.id == id).map(|item| item.state)
+    }
+}
+
+/// Seconds to wait before try `attempt` (1-based).
+pub fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 | 1 => 0,
+        2 => 3,
+        _ => 10,
+    })
+}
+
+/// Runs the check. `repair`: install what is missing. `only`: redo that one
+/// item (a row's Try again), keeping the others from the last report.
+pub async fn check<F>(client: &reqwest::Client, repair: bool, only: Option<&str>, emit: &mut F) -> Result<Report, String>
+where
+    F: FnMut(Event) + Send,
+{
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("The computer check is already running.".into());
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _release = Release;
+
+    let mut items = match (only, last()) {
+        (Some(_), Some(report)) => report.items,
+        _ => starting_items(),
+    };
+    let redo = |id: &str| only.is_none_or(|only| only == id || (only.starts_with("module:") && id.starts_with("module:")));
+    for item in items.iter_mut().filter(|item| redo(&item.id)) {
+        item.state = State::Checking;
+        item.detail.clear();
+        item.attempt = 1;
+    }
+    let mut run = Run { items, emit };
+    for item in run.items.clone() {
+        (run.emit)(Event::Item(item));
+    }
+    run.line(if repair { "Checking this computer and fixing what is missing." } else { "Checking this computer." });
+
+    let targets: Vec<Endpoint> = ENDPOINTS.iter().copied().filter(|(id, ..)| redo(id)).collect();
+    reach(client, &mut run, targets).await;
+    if redo("powershell") || only.is_some_and(|only| only.starts_with("module:")) {
+        powershell_and_modules(client, &mut run, repair).await;
+    }
+
+    let ready = run.items.iter().all(|item| !item.needed || item.state == State::Ready);
+    let report = Report { ready, items: run.items, checked_at: chrono::Utc::now().to_rfc3339() };
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some(report.clone());
+    }
+    Ok(report)
+}
+
+type Endpoint = (&'static str, &'static str, &'static str, bool);
+
+/// All addresses at once, then the ones that did not answer again, up to
+/// TRIES rounds, so a blocked network costs one wait, not one per address.
+async fn reach<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>, mut pending: Vec<Endpoint>) {
+    let mut reasons: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    for attempt in 1..=TRIES {
+        if pending.is_empty() {
+            return;
+        }
+        tokio::time::sleep(backoff(attempt)).await;
+        for (id, ..) in &pending {
+            run.attempt(id, attempt);
+            run.set(id, State::Checking, if attempt == 1 { "Connecting...".to_owned() } else { format!("Trying again ({attempt} of {TRIES})...") });
+        }
+        let answers = futures_util::future::join_all(pending.iter().map(|(_, _, url, _)| probe(client, url))).await;
+        let mut again = Vec::new();
+        for (endpoint, answer) in pending.into_iter().zip(answers) {
+            let (id, label, url, _) = endpoint;
+            match answer {
+                Ok(status) => {
+                    let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+                    run.line(format!("{label}: {host} answered (HTTP {status})."));
+                    run.set(id, State::Ready, match id {
+                        "net:gallery" => "Reachable (for module installs)",
+                        "net:github" => "Reachable (for app updates)",
+                        _ => "Reachable",
+                    });
+                }
+                Err(reason) => {
+                    run.line(format!("{label}: {reason}"));
+                    reasons.insert(id, reason);
+                    again.push(endpoint);
+                }
+            }
+        }
+        pending = again;
+    }
+    for (id, _, _, needed) in pending {
+        let lost = if needed { "" } else if id == "net:github" { " The app works, but cannot update itself." } else { " Only needed when a module has to be installed." };
+        run.set(id, State::Failed, format!("{}{lost}", reasons.remove(id).unwrap_or_default()));
+    }
+}
+
+/// Any HTTP answer: the way through is open.
+async fn probe(client: &reqwest::Client, url: &str) -> Result<u16, String> {
+    client.get(url).timeout(Duration::from_secs(15)).send().await.map(|response| response.status().as_u16()).map_err(|e| network_reason(&e))
+}
+
+fn network_reason(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "No answer within 15 seconds. A firewall or proxy may be holding the connection.".into()
+    } else if e.is_connect() {
+        "Could not connect. Check the network, VPN or proxy.".into()
+    } else {
+        "The connection failed. Check the network, VPN or proxy.".into()
+    }
+}
+
+/// The PowerShell 7 this computer has: (path, version).
+async fn find_pwsh() -> Option<(String, String)> {
+    for shell in crate::bootstrap::shells() {
+        if shell.eq_ignore_ascii_case("powershell.exe") {
+            continue;
+        }
+        let output = tokio::process::Command::new(&shell)
+            .args(["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), output).await {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if output.status.success() && version.starts_with('7') {
+                return Some((shell, version));
+            }
+        }
+    }
+    None
+}
+
+async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>, repair: bool) {
+    let mac = cfg!(target_os = "macos");
+    let mut pwsh = find_pwsh().await;
+    match (&pwsh, mac) {
+        (Some((_, version)), _) => run.set("powershell", State::Ready, format!("Version {version}")),
+        (None, true) if repair => {
+            if let Err(reason) = install_pwsh_mac(client, run).await {
+                run.set("powershell", State::Failed, reason);
+            } else {
+                pwsh = find_pwsh().await;
+                match &pwsh {
+                    Some((_, version)) => run.set("powershell", State::Ready, format!("Version {version} installed")),
+                    None => run.set("powershell", State::Failed, "The installer finished, but PowerShell 7 was not found. Restart the app and check again."),
+                }
+            }
+        }
+        (None, true) => run.set("powershell", State::Missing, "Not installed. Fix everything installs it from Microsoft; macOS asks for your password."),
+        // Windows: the script installs it (with the Windows administrator prompt).
+        (None, false) => run.set("powershell", State::Checking, "Not found yet; checking with Windows PowerShell..."),
+    }
+    if mac && pwsh.is_none() {
+        for module in MODULES {
+            run.set(&format!("module:{module}"), State::Skipped, "Needs PowerShell 7 first.");
+        }
+        return;
+    }
+
+    let mut attempt = 1;
+    loop {
+        for module in MODULES {
+            run.attempt(&format!("module:{module}"), attempt);
+        }
+        if attempt > 1 {
+            run.line(format!("Trying the modules again ({attempt} of {TRIES})..."));
+        }
+        // On a Mac PowerShell 7 is settled above; on Windows the script may
+        // install it, unless this is only a check.
+        let skip_powershell = mac || attempt > 1;
+        let result = crate::prereqs::run(!repair, skip_powershell, |line| {
+            if let Some(mut item) = parse_item(&line, !repair) {
+                if item.id == "powershell" && mac {
+                    return;
+                }
+                item.attempt = item.attempt.max(attempt);
+                run.upsert(item);
+            } else {
+                run.line(line);
+            }
+        })
+        .await;
+        match result {
+            Ok(result) => settle(run, &result, !repair),
+            Err(reason) => {
+                for module in MODULES {
+                    run.set(&format!("module:{module}"), State::Failed, reason.clone());
+                }
+            }
+        }
+        let failed = MODULES.iter().any(|module| run.state(&format!("module:{module}")) == Some(State::Failed));
+        if !repair || !failed || attempt >= TRIES {
+            break;
+        }
+        attempt += 1;
+        tokio::time::sleep(backoff(attempt)).await;
+    }
+}
+
+/// Final states from the script's E7LAB-RESULT line.
+fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Value, check_only: bool) {
+    let details = &result["details"];
+    if !cfg!(target_os = "macos") {
+        let version = result["powershell"].as_str().unwrap_or("");
+        match version {
+            "" | "missing" => run.set("powershell", if check_only { State::Missing } else { State::Failed }, details["powershell"].as_str().unwrap_or("Not installed. The app uses Windows PowerShell meanwhile.")),
+            version => run.set("powershell", State::Ready, format!("Version {version}")),
+        }
+    }
+    for module in MODULES {
+        let id = format!("module:{module}");
+        let version = result["versions"][module].as_str().map(|v| format!("Version {v}"));
+        let (state, detail) = match result["modules"][module].as_str().unwrap_or("") {
+            "present" => (State::Ready, version.unwrap_or_else(|| "Installed".into())),
+            "installed" => (State::Ready, version.map(|v| format!("{v} installed")).unwrap_or_else(|| "Installed now".into())),
+            "missing" => (State::Missing, "Not installed. Fix everything installs it for your user account.".into()),
+            _ => (State::Failed, details[module].as_str().unwrap_or("Could not be installed. See the log below.").to_owned()),
+        };
+        run.set(&id, state, detail);
+    }
+    if let Some(state) = result["webview2"].as_str() {
+        let (state, detail) = match state {
+            "present" | "installed" => (State::Ready, result["versions"]["webview2"].as_str().map(|v| format!("Version {v}")).unwrap_or_else(|| "Installed".into())),
+            "skipped" => (State::Skipped, "Not used on this computer.".into()),
+            "missing" => (State::Missing, "Not installed.".into()),
+            _ => (State::Failed, details["webview2"].as_str().unwrap_or("Not ready.").to_owned()),
+        };
+        if state != State::Skipped {
+            if !run.items.iter().any(|item| item.id == "webview2") {
+                let mut item = Item::new("webview2", "Microsoft Edge WebView2", true);
+                item.state = state;
+                run.items.push(item);
+            }
+            run.set("webview2", state, detail);
+            }
+    }
+}
+
+/// One `E7LAB-ITEM: {...}` line from installer/prereqs.ps1. In a check, the
+/// script reports something absent as failed with "Not on this PC": shown
+/// as missing, which Fix everything adds.
+pub(crate) fn parse_item(line: &str, check_only: bool) -> Option<Item> {
+    let json: serde_json::Value = serde_json::from_str(line.trim().strip_prefix("E7LAB-ITEM:")?.trim()).ok()?;
+    let id = json["id"].as_str()?.to_owned();
+    let mut state = State::parse(json["state"].as_str()?)?;
+    let detail = json["detail"].as_str().unwrap_or("").to_owned();
+    if check_only && state == State::Failed && detail.contains("Not on this") {
+        state = State::Missing;
+    }
+    if state == State::Skipped && id == "webview2" {
+        return None;
+    }
+    Some(Item {
+        label: json["label"].as_str().unwrap_or(&id).to_owned(),
+        needed: id != "powershell" || !cfg!(windows),
+        id,
+        state,
+        detail,
+        attempt: json["attempt"].as_u64().unwrap_or(1) as u32,
+        of: json["of"].as_u64().unwrap_or(TRIES as u64) as u32,
+    })
+}
+
+// ---- PowerShell 7 on a Mac -------------------------------------------------
+
+const METADATA: &str = "https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/metadata.json";
+/// Microsoft's Apple team id, as pkgutil shows it on the PowerShell .pkg.
+const MICROSOFT_INSTALLER: &str = "Developer ID Installer: Microsoft Corporation (UBF8T346G9)";
+
+/// The latest LTS tag ("v7.4.6") from PowerShell's own release metadata.
+pub(crate) fn lts_tag(metadata: &serde_json::Value) -> Option<String> {
+    let tag = match &metadata["LTSReleaseTag"] {
+        serde_json::Value::Array(tags) => tags.first()?.as_str()?.to_owned(),
+        value => value.as_str()?.to_owned(),
+    };
+    let ok = tag.starts_with('v') && tag[1..].split('.').count() == 3 && tag[1..].split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    ok.then_some(tag)
+}
+
+pub(crate) fn pkg_name(tag: &str, arm: bool) -> String {
+    format!("powershell-{}-osx-{}.pkg", tag.trim_start_matches('v'), if arm { "arm64" } else { "x64" })
+}
+
+pub(crate) fn pkg_url(tag: &str, arm: bool) -> String {
+    format!("https://github.com/PowerShell/PowerShell/releases/download/{tag}/{}", pkg_name(tag, arm))
+}
+
+/// pkgutil --check-signature: signed by Microsoft with an Apple-issued
+/// Developer ID, and notarized.
+pub(crate) fn signature_ok(pkgutil: &str) -> bool {
+    pkgutil.contains(MICROSOFT_INSTALLER) && pkgutil.contains("signed by a developer certificate issued by Apple") && pkgutil.contains("Notarization: trusted by the Apple notary service")
+}
+
+/// The AppleScript that runs the macOS installer with the system's own
+/// password prompt. The path is passed as an argument, never spliced into
+/// the script text.
+pub(crate) const ADMIN_INSTALL: &str = r#"on run argv
+do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "E7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
+end run"#;
+
+async fn install_pwsh_mac<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<(), String> {
+    run.set("powershell", State::Installing, "Looking up the latest PowerShell 7 (LTS)...");
+    let metadata: serde_json::Value = client.get(METADATA).timeout(Duration::from_secs(30)).send().await.map_err(|e| network_reason(&e))?.json().await.map_err(|_| "PowerShell's release information could not be read.".to_owned())?;
+    let tag = lts_tag(&metadata).ok_or("PowerShell's release information has no LTS version.")?;
+    let arm = cfg!(target_arch = "aarch64");
+    let url = pkg_url(&tag, arm);
+    let dir = std::env::temp_dir().join(format!("e7lab-pwsh-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder.")?;
+    let pkg = dir.join(pkg_name(&tag, arm));
+    let outcome = async {
+        let mut last = String::new();
+        let mut bytes = None;
+        for attempt in 1..=TRIES {
+            tokio::time::sleep(backoff(attempt)).await;
+            run.attempt("powershell", attempt);
+            run.set("powershell", State::Installing, format!("Downloading PowerShell {} from Microsoft{}...", tag.trim_start_matches('v'), if attempt > 1 { format!(" (try {attempt} of {TRIES})") } else { String::new() }));
+            match client.get(&url).timeout(Duration::from_secs(600)).send().await.and_then(|r| r.error_for_status()) {
+                Ok(response) => match response.bytes().await {
+                    Ok(body) => {
+                        bytes = Some(body);
+                        break;
+                    }
+                    Err(e) => last = network_reason(&e),
+                },
+                Err(e) => last = network_reason(&e),
+            }
+            run.line(format!("PowerShell download: {last}"));
+        }
+        let bytes = bytes.ok_or(format!("The download failed {TRIES} times. {last}"))?;
+        tokio::fs::write(&pkg, &bytes).await.map_err(|_| "Could not save the download.")?;
+        run.set("powershell", State::Verifying, "Checking that the package is Microsoft's and notarized by Apple...");
+        let signature = tokio::process::Command::new("/usr/sbin/pkgutil").arg("--check-signature").arg(&pkg).output().await.map_err(|_| "pkgutil could not be run.")?;
+        if !signature_ok(&String::from_utf8_lossy(&signature.stdout)) {
+            return Err("The downloaded package is not signed by Microsoft and notarized by Apple, so it was not installed.".to_owned());
+        }
+        run.line("The package is signed by Microsoft Corporation and notarized by Apple.");
+        run.set("powershell", State::Installing, "Installing. macOS asks for your password...");
+        let install = tokio::process::Command::new("/usr/bin/osascript").arg("-e").arg(ADMIN_INSTALL).arg(&pkg).output().await.map_err(|_| "osascript could not be run.")?;
+        if !install.status.success() {
+            let text = String::from_utf8_lossy(&install.stderr);
+            return Err(if text.contains("-128") || text.to_lowercase().contains("cancel") {
+                "You closed the password prompt, so PowerShell 7 was not installed. Press Try again when you are ready.".to_owned()
+            } else {
+                format!("The macOS installer stopped: {}", text.trim().chars().take(200).collect::<String>())
+            });
+        }
+        run.line(format!("PowerShell {} installed.", tag.trim_start_matches('v')));
+        Ok::<(), String>(())
+    }
+    .await;
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    outcome
+}
+
+/// One line for a person or the CLI.
+pub fn summary(report: &Report) -> String {
+    report
+        .items
+        .iter()
+        .filter(|item| item.state != State::Skipped)
+        .map(|item| format!("{}: {}", item.label, if item.detail.is_empty() { format!("{:?}", item.state).to_lowercase() } else { item.detail.clone() }))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_lines_become_rows_and_a_check_shows_absent_as_missing() {
+        let line = r#"E7LAB-ITEM: {"id":"module:ExchangeOnlineManagement","label":"Exchange Online module","state":"failed","detail":"Not on this PC","attempt":1,"of":3}"#;
+        let item = parse_item(line, true).unwrap();
+        assert_eq!(item.state, State::Missing);
+        assert_eq!(item.label, "Exchange Online module");
+        assert_eq!(parse_item(line, false).unwrap().state, State::Failed, "after a repair it really failed");
+        assert!(parse_item("Checking PowerShell modules...", false).is_none());
+        assert!(parse_item(r#"E7LAB-ITEM: {"id":"x","state":"exploded"}"#, false).is_none(), "unknown states are ignored");
+        assert!(parse_item(r#"E7LAB-ITEM: {"id":"webview2","state":"skipped"}"#, false).is_none(), "no WebView2 row on a Mac");
+    }
+
+    #[test]
+    fn the_mac_package_comes_from_microsofts_release_and_must_be_signed_and_notarized() {
+        let metadata = serde_json::json!({"LTSReleaseTag": ["v7.4.6"], "StableReleaseTag": ["v7.5.0"]});
+        let tag = lts_tag(&metadata).unwrap();
+        assert_eq!(pkg_url(&tag, true), "https://github.com/PowerShell/PowerShell/releases/download/v7.4.6/powershell-7.4.6-osx-arm64.pkg");
+        assert!(lts_tag(&serde_json::json!({"LTSReleaseTag": ["v7.4.6/../../x"]})).is_none(), "a strange tag is refused");
+        assert!(lts_tag(&serde_json::json!({})).is_none());
+        let good = "Package \"powershell.pkg\":\n   Status: signed by a developer certificate issued by Apple for distribution\n   Notarization: trusted by the Apple notary service\n   Certificate Chain:\n    1. Developer ID Installer: Microsoft Corporation (UBF8T346G9)\n";
+        assert!(signature_ok(good));
+        assert!(!signature_ok(&good.replace("Microsoft Corporation (UBF8T346G9)", "Someone Else (ABCDE12345)")));
+        assert!(!signature_ok(&good.replace("Notarization: trusted by the Apple notary service\n", "")), "not notarized: refused");
+        assert!(ADMIN_INSTALL.contains("quoted form of (item 1 of argv)"), "the path is an argument, not part of the script");
+        assert!(ADMIN_INSTALL.contains("with administrator privileges"));
+    }
+
+    #[test]
+    fn every_try_waits_a_little_longer() {
+        assert_eq!(backoff(1), Duration::ZERO);
+        assert!(backoff(2) < backoff(3));
+        assert_eq!(TRIES, 3);
+    }
+
+    #[test]
+    fn needed_items_decide_ready_and_the_script_result_settles_rows() {
+        let mut events = Vec::new();
+        let mut emit = |event: Event| {
+            if let Event::Item(item) = event {
+                events.push(item);
+            }
+        };
+        let mut run = Run { items: starting_items(), emit: &mut emit };
+        let result = serde_json::json!({
+            "powershell": "7.4.6",
+            "modules": {"Microsoft.Graph.Authentication": "present", "ExchangeOnlineManagement": "failed"},
+            "versions": {"Microsoft.Graph.Authentication": "2.25.0"},
+            "details": {"ExchangeOnlineManagement": "The PowerShell Gallery did not answer."}
+        });
+        settle(&mut run, &result, false);
+        let graph = run.items.iter().find(|i| i.id == "module:Microsoft.Graph.Authentication").unwrap();
+        assert_eq!((graph.state, graph.detail.as_str()), (State::Ready, "Version 2.25.0"));
+        let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
+        assert_eq!((exo.state, exo.detail.as_str()), (State::Failed, "The PowerShell Gallery did not answer."));
+        assert!(!run.items.iter().any(|i| i.id == "webview2"), "no WebView2 row unless the script reports one");
+        assert!(ENDPOINTS.iter().any(|(id, _, _, needed)| *id == "net:github" && !needed), "updates are not needed to set up a tenant");
+        assert!(ENDPOINTS.iter().filter(|(_, _, _, needed)| *needed).count() == 3);
+    }
+
+    #[test]
+    fn the_github_address_is_the_one_the_updater_reads() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let endpoint = conf["plugins"]["updater"]["endpoints"][0].as_str().unwrap();
+        assert!(ENDPOINTS.iter().any(|(_, _, url, _)| *url == endpoint));
+    }
+}

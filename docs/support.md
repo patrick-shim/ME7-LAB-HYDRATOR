@@ -44,7 +44,7 @@ xattr -cr "/Applications/E7 Lab Hydrator.app"
 
 Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
 
-The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder. `cli prereqs --check-only` reports the same without installing anything.
+The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder. In the app, **This computer** at the bottom of the sidebar opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything.
 
 ## Updates
 

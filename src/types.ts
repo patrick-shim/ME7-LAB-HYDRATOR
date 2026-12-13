@@ -269,3 +269,21 @@ export interface UpdateStatus {
   last: string | null;
   message: string | null;
 }
+
+/** One row of the computer check: PowerShell 7, a module, WebView2 or a network address. */
+export interface ComputerItem {
+  id: string;
+  label: string;
+  state: "checking" | "installing" | "verifying" | "ready" | "missing" | "failed" | "skipped";
+  detail: string;
+  attempt: number;
+  of: number;
+  /** false: the app works without it (the detail says what is lost). */
+  needed: boolean;
+}
+
+export interface ComputerReport {
+  ready: boolean;
+  items: ComputerItem[];
+  checkedAt: string;
+}

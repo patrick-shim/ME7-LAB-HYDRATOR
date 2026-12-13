@@ -3,6 +3,7 @@ mod auth;
 mod bootstrap;
 mod browser;
 pub mod cli;
+mod computer;
 mod portal;
 pub mod engine;
 pub mod models;
@@ -1095,6 +1096,36 @@ async fn check_for_updates(app: tauri::AppHandle) -> Result<updater::Status, Str
     updater::check_now(&app).await
 }
 
+/// The computer check (PowerShell 7, modules, network). `repair` installs
+/// what is missing; `only` redoes one row. Rows arrive as "computer-item"
+/// events and log lines as "computer-log" while it works.
+#[tauri::command]
+async fn computer_check(app: tauri::AppHandle, state: tauri::State<'_, AppState>, repair: bool, only: Option<String>) -> Result<computer::Report, String> {
+    use tauri::Emitter;
+    if repair {
+        // Installing modules under a running step could break that step.
+        ensure_idle(&state)?;
+    }
+    let client = state.client.clone();
+    let mut emit = |event: computer::Event| match event {
+        computer::Event::Item(item) => {
+            crate::activitylog::write("computer", "item", "", &format!("{}: {:?} {}", item.label, item.state, item.detail));
+            let _ = app.emit("computer-item", item);
+        }
+        computer::Event::Line(line) => {
+            crate::activitylog::write("computer", "line", "", &line);
+            let _ = app.emit("computer-log", line);
+        }
+    };
+    computer::check(&client, repair, only.as_deref(), &mut emit).await
+}
+
+/// The last computer check since the app started, if any.
+#[tauri::command]
+fn computer_status() -> Option<computer::Report> {
+    computer::last()
+}
+
 #[tauri::command]
 fn set_auto_update(on: bool) -> Result<updater::Status, String> {
     updater::set_auto(on)?;
@@ -1316,7 +1347,8 @@ pub fn run() {
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
             open_external, stop_operation,
-            update_status, check_for_updates, set_auto_update
+            update_status, check_for_updates, set_auto_update,
+            computer_check, computer_status
         ])
         .build(tauri::generate_context!());
     let app = match built {

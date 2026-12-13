@@ -5,6 +5,7 @@ import pkg from "../package.json";
 import { useEvent } from "./events";
 import { ActivityLog, HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
+import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
 import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
@@ -70,6 +71,7 @@ export default function App() {
   const signedIn = !!session && !!lab && session.labId === lab.labId;
   const reachable = reachablePages(lab, signedIn);
   const fail = useCallback((value: unknown) => setError(errorText(value)), []);
+  const computer = useComputerCheck(fail);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
   const [updateSeen, setUpdateSeen] = useState(false);
@@ -236,6 +238,7 @@ export default function App() {
       </nav>
       <div className="sidebar-foot">
         <div className="sidebar-note"><Icon name="lock" size={15} /><span>Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.</span></div>
+        <ComputerStatusButton items={computer.items} running={!!computer.running} onOpen={() => computer.setOpen(true)} />
         <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
           <Icon name={theme === "dark" ? "sun" : "moon"} size={15} /><span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
         </button>
@@ -243,6 +246,9 @@ export default function App() {
         <div className="credit">Designed and built by <strong>{AUTHOR}</strong><span>Version {VERSION}</span></div>
       </div>
     </aside>
+
+    {computer.open && <ComputerCheckDialog items={computer.items} running={computer.running} log={computer.log} busy={operation?.label ?? null} checkedAt={computer.checkedAt}
+      onRun={(repair, only) => { void computer.run(repair, only); }} onClose={() => computer.setOpen(false)} />}
 
     <div className="workspace">
       <header className="topbar">

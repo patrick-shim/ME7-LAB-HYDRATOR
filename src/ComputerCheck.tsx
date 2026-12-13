@@ -1,0 +1,136 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEvent } from "./events";
+import { ActivityLog } from "./HydratePage";
+import { Icon, desktop, errorText, type IconName } from "./ui";
+import { blockers, headline, isNetwork, isWorking, mergeItem, progress, settledLine, sidebarStatus } from "./computer-view";
+import type { ComputerItem, ComputerReport, LogLine } from "./types";
+
+type Running = "check" | "repair" | null;
+
+/** The computer check's state, shared by the sidebar row and the dialog. */
+export function useComputerCheck(onError: (value: unknown) => void) {
+  const [items, setItems] = useState<ComputerItem[]>([]);
+  const [running, setRunning] = useState<Running>(null);
+  const [log, setLog] = useState<LogLine[]>([]);
+  const [open, setOpen] = useState(false);
+  const [checkedAt, setCheckedAt] = useState<string | null>(null);
+
+  const add = useCallback((line: LogLine) => setLog(previous => [...previous.slice(-400), line]), []);
+  useEvent<ComputerItem>("computer-item", useCallback(item => {
+    setItems(previous => mergeItem(previous, item));
+    const line = settledLine(item);
+    if (line) add({ at: Date.now(), ...line });
+  }, [add]));
+  useEvent<string>("computer-log", useCallback(text => add({ at: Date.now(), level: "info", text }), [add]));
+
+  const run = useCallback(async (repair: boolean, only?: string): Promise<ComputerReport | null> => {
+    setRunning(repair ? "repair" : "check");
+    if (!only) setItems([]);
+    try {
+      const report = await invoke<ComputerReport>("computer_check", { repair, only: only ?? null });
+      setItems(report.items);
+      setCheckedAt(report.checkedAt);
+      return report;
+    } catch (value) {
+      add({ at: Date.now(), level: "error", text: errorText(value) });
+      onError(value);
+      return null;
+    } finally {
+      setRunning(null);
+    }
+  }, [add, onError]);
+
+  // On start: a quiet check, and the dialog only when something is missing.
+  const started = useRef(false);
+  useEffect(() => {
+    if (!desktop || started.current) return;
+    started.current = true;
+    const timer = window.setTimeout(() => {
+      run(false).then(report => { if (report && !report.ready) setOpen(true); });
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [run]);
+
+  return { items, running, log, open, setOpen, run, checkedAt };
+}
+
+const TONE_ICON: Record<ComputerItem["state"], IconName> = {
+  checking: "refresh", installing: "rocket", verifying: "shield", ready: "check", missing: "plus", failed: "warning", skipped: "clock",
+};
+
+/** The sidebar row: what state this computer is in, one click from the check. */
+export function ComputerStatusButton({ items, running, onOpen }: { items: ComputerItem[]; running: boolean; onOpen: () => void }) {
+  if (!desktop) return null;
+  const status = sidebarStatus(items, running);
+  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title="PowerShell 7, the modules and the network this app needs">
+    <i className={`computer-dot ${status.tone}`} aria-hidden="true" /><span>This computer: {status.text}</span>
+  </button>;
+}
+
+function Row({ item, busy, running, onRetry }: { item: ComputerItem; busy: boolean; running: boolean; onRetry: (id: string) => void }) {
+  const working = isWorking(item);
+  const tone = item.state === "failed" && !item.needed ? "warn" : item.state;
+  return <li className={`computer-row ${tone}`} aria-busy={working}>
+    <span className="computer-glyph" aria-hidden="true"><Icon name={TONE_ICON[item.state]} size={17} spin={item.state === "checking"} /></span>
+    <span className="computer-text">
+      <strong>{item.label}{!item.needed && <em> optional</em>}</strong>
+      <small>{item.detail || (working ? "Working…" : "")}</small>
+    </span>
+    <span className="computer-side">
+      {working && item.attempt > 1 && <span className="chip">Try {item.attempt} of {item.of}</span>}
+      {item.state === "failed" && !running && <button className="button small ghost" onClick={() => onRetry(item.id)} disabled={busy}><Icon name="refresh" size={13} />Try again</button>}
+    </span>
+  </li>;
+}
+
+/** The computer check: every prerequisite as a live row, Fix everything, and a log. */
+export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRun, onClose }: {
+  items: ComputerItem[]; running: Running; log: LogLine[]; busy: string | null; checkedAt: string | null;
+  onRun: (repair: boolean, only?: string) => void; onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement | null>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    const opener = document.activeElement as HTMLElement | null;
+    if (element && !element.open) element.showModal?.();
+    return () => { opener?.focus?.(); };
+  }, []);
+  const { percent } = progress(items);
+  const needs = blockers(items);
+  const software = items.filter(item => !isNetwork(item) && (item.state !== "skipped" || item.id === "powershell"));
+  const network = items.filter(isNetwork);
+  const skipped = items.filter(item => item.state === "skipped" && item.id !== "powershell");
+  const ready = !running && items.length > 0 && needs.length === 0;
+  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
+  const fixable = needs.length > 0 || skipped.length > 0;
+  return <dialog ref={dialog} className="cost-dialog computer-dialog" aria-labelledby="computer-title" onCancel={event => { event.preventDefault(); if (!running) onClose(); }}>
+    <div className="cost-head">
+      <span className={`cost-icon computer-head ${ready ? "ok" : running ? "work" : needs.length ? "turn" : ""}`}><Icon name={ready ? "check" : running ? "refresh" : "device"} size={20} spin={!!running} /></span>
+      <div><h2 id="computer-title">Get this computer ready</h2><p className="computer-headline" role="status">{headline(items, running)}</p></div>
+    </div>
+    <div className={`computer-bar ${running ? "live" : ""} ${ready ? "done" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={running ? percent : 100} aria-label="Check progress">
+      <span style={{ width: `${running ? Math.max(percent, 6) : items.length ? 100 : 0}%` }} />
+    </div>
+    <h3 className="computer-group">Software</h3>
+    <ul className="computer-rows">{software.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}
+      {skipped.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}
+      {!items.length && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>Starting the check</strong><small>PowerShell 7, the Microsoft modules and the network.</small></span></li>}
+    </ul>
+    {network.length > 0 && <><h3 className="computer-group">Network</h3>
+      <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}</ul></>}
+    {mac && needs.some(item => item.id === "powershell") && !running && <p className="computer-note"><Icon name="lock" size={14} />Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for your password to install it.</p>}
+    {!mac && needs.some(item => item.id === "powershell") && !running && <p className="computer-note"><Icon name="lock" size={14} />Windows asks for administrator approval to install PowerShell 7.</p>}
+    {busy && fixable && <p className="computer-note">{busy} is running. Fixing waits until it ends, so nothing changes under it.</p>}
+    <ActivityLog lines={log} live={!!running} title="Check log" />
+    <div className="dialog-actions">
+      {checkedAt && !running && <span className="computer-when">Checked {new Date(checkedAt).toLocaleTimeString()}</span>}
+      <button className="button ghost" onClick={() => onRun(false)} disabled={!!running}><Icon name="refresh" size={14} spin={running === "check"} />Check again</button>
+      {fixable
+        ? <button className="button primary" onClick={() => onRun(true)} disabled={!!running || !!busy}><Icon name="rocket" size={14} />{running === "repair" ? "Fixing…" : "Fix everything"}</button>
+        : <button className="button primary" onClick={onClose} disabled={!!running}>{ready ? "Done" : "Close"}</button>}
+      {fixable && <button className="button ghost" onClick={onClose} disabled={!!running}>Later</button>}
+    </div>
+  </dialog>;
+}
+

@@ -278,6 +278,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("update_status", "update --check-only"),
     ("check_for_updates", "update"),
     ("set_auto_update", "update --auto on|off"),
+    ("computer_check", "prereqs [--check-only] [--only <item>]"),
+    ("computer_status", "prereqs --check-only"),
 ];
 
 /// Runs a command through the open app, printing the lab's activity log
@@ -583,20 +585,43 @@ async fn update(args: &Args) -> Result<(), String> {
     }
 }
 
-async fn run(mut args: Args) -> Result<(), String> {
-    if matches!(args.command.as_str(), "hydrate" | "retry") && args.flag("until-ready") {
-        return until_ready(args).await;
-    }
-    if args.command == "update" {
-        return update(&args).await;
-    }
-    if args.command == "prereqs" {
-        // PowerShell 7 and the modules, as the Windows installer sets them up.
-        let result = crate::prereqs::run(args.flag("check-only"), args.flag("skip-powershell"), |line| eprintln!("PREREQS: {line}")).await?;
+/// The window's computer check: PowerShell 7, the modules and the network,
+/// fixed (with retries) unless --check-only. --skip-powershell runs only the
+/// module script, as the silent Windows installer does.
+async fn prereqs(args: &Args) -> Result<(), String> {
+    if args.flag("skip-powershell") {
+        let result = crate::prereqs::run(args.flag("check-only"), true, |line| eprintln!("PREREQS: {line}")).await?;
         print(&result);
         let (ready, line) = crate::prereqs::summary(&result, cfg!(windows));
         println!("{} {line}", if ready { "READY" } else { "NOT READY" });
         return if ready { Ok(()) } else { Err(format!("Not ready: {line}")) };
+    }
+    let client = reqwest::Client::builder().user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
+    let mut emit = |event: crate::computer::Event| match event {
+        crate::computer::Event::Item(item) => {
+            crate::activitylog::write("computer", "item", "", &format!("{}: {:?} {}", item.label, item.state, item.detail));
+            eprintln!("ITEM {:?} {}: {}", item.state, item.label, item.detail)
+        }
+        crate::computer::Event::Line(line) => {
+            crate::activitylog::write("computer", "line", "", &line);
+            eprintln!("PREREQS: {line}")
+        }
+    };
+    let report = crate::computer::check(&client, !args.flag("check-only"), args.value("only"), &mut emit).await?;
+    print(&serde_json::to_value(&report).map_err(|e| e.to_string())?);
+    let line = crate::computer::summary(&report);
+    println!("{} {line}", if report.ready { "READY" } else { "NOT READY" });
+    if report.ready { Ok(()) } else { Err(format!("Not ready: {line}")) }
+}
+
+async fn run(mut args: Args) -> Result<(), String> {
+    if matches!(args.command.as_str(), "hydrate" | "retry") && args.flag("until-ready") {
+        return until_ready(args).await;
+    }
+    match args.command.as_str() {
+        "update" => return update(&args).await,
+        "prereqs" => return prereqs(&args).await,
+        _ => {}
     }
     if let Some(command) = app_command(&args) {
         if !args.flag("local") {
@@ -1040,7 +1065,7 @@ pub fn main(args: Vec<String>) -> i32 {
             for (action, command) in PARITY {
                 eprintln!("  {command:<70} {}", action.replace('_', " "));
             }
-            eprintln!("Also: prereqs [--check-only] [--skip-powershell] (PowerShell 7 and modules), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
             eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }

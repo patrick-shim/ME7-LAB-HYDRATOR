@@ -43,13 +43,9 @@ Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to
 
 If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, not **Move to Trash**, and run the Terminal line in step 2. Versions before 0.3.30 showed this message; the app is not damaged.
 
-**PowerShell 7.** Tenant setup needs it, and the Mac disk image cannot install it for you. In Terminal:
+**PowerShell 7.** Tenant setup needs it. When the app starts it checks this computer and, if PowerShell 7 or a module is missing, opens **Get this computer ready**: choose **Fix everything**. The app downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, and macOS asks for your password to install it; then the app adds the two PowerShell modules for your user. Each step is tried up to three times, and a row that still fails has **Try again**. You can open the check any time from **This computer** at the bottom of the sidebar.
 
-```
-brew install --cask powershell
-```
-
-No Homebrew? Download the `.pkg` for Apple silicon from https://aka.ms/powershell-release?tag=lts and open it. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. To check: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` ends with `READY` or says what is missing (it installs the two PowerShell modules for you).
+To do it yourself instead: `brew install --cask powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` runs the same check and fix, and ends with `READY` or says what is missing.
 
 A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again). Updates the app installs itself (0.3.33 and later) are not downloaded by a browser, so macOS does not mark them and they should open without it.
 
