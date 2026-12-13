@@ -73,9 +73,9 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem {
                 url: Some("https://security.microsoft.com/mtp_roles"),
                 control: Some("Workload settings"),
-                ..item("Open Defender > Permissions > Microsoft Defender XDR, then click")
+                ..item("Open the Roles page, scroll to its top and click")
             },
-            GuideItem { control: Some("Endpoints"), expect: Some("The workload shows Active."), ..item("Turn on at least this workload and confirm Activate") },
+            GuideItem { control: Some("Microsoft Defender for Endpoint"), expect: Some("The workload shows Active."), ..item("Turn on at least this workload and confirm Activate. Already on? Change nothing") },
             item("Come back here and choose \"I've done it\"."),
         ],
         "perception" => vec![

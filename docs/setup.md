@@ -49,7 +49,7 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | --- | --- | --- |
 | Turn on Microsoft Sentinel | Automatic | Nothing. The app registers `Microsoft.SecurityInsights` and onboards `law-e7lab-<id>` (31-day free trial on new workspaces). |
 | Connect to the Defender portal | Guided | **Do it for me**: the app opens the Defender portal in its own window and connects the lab workspace: as the primary workspace in a tenant that has none (a new Diamond tenant), or as a secondary one when a primary already exists, which is left alone. Needs Security Administrator and Owner on the subscription; the app gives your account both. |
-| Activate Defender unified RBAC | Guided, you confirm | Permissions > Microsoft Defender XDR > Roles > Workload settings > activate at least one workload. |
+| Activate Defender unified RBAC | Guided, you confirm (done by itself when Perception is already set up) | Permissions > Microsoft Defender XDR > Roles > Workload settings > activate at least one workload. |
 | Set up Microsoft Perception | Guided, you confirm | Defender portal > Perception > Set up Perception: enable pay-as-you-go and, when asked where to bill, pick the lab subscription and `rg-e7lab-<id>`; check RBAC; pick agents. Billed per agent outcome; budgets only notify. |
 
 ### Global Secure Access steps
@@ -90,7 +90,7 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Defender for Endpoint onboarding (EDR policy) | Created by the app live by API; the VM onboarded (sensor running) |
 | Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
 | Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
-| Defender unified RBAC | **Confirmed by you:** the app does not verify it (Microsoft has no API that shows whether a workload is active). It was already on in the test tenant |
+| Defender unified RBAC | **Confirmed by you, or by Perception:** Microsoft has no API that shows whether a workload is active. From 0.3.24 the app counts it as done when Perception is already set up in the tenant, since Perception requires it; otherwise you choose I've done it |
 | Microsoft Perception | Checked live by the app (its pay-as-you-go entitlement); it was already on, so the guided setup has not been walked through in a new tenant |
 | Agent 365 activation, Purview DSPM for AI policies | Checked by the app where the read is allowed (Agent 365 package catalog; audit, DLP and collection policies through read-only Exchange and Purview PowerShell), otherwise **confirmed by you**. Checked live in 0.3.20 with the app's own sign-in: the catalog read answers (Agent ID agents are listed), and audit, DLP and collection policies are all read |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |

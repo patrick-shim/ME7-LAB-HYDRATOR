@@ -204,11 +204,17 @@ impl Step for DefenderUrbac {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         // Graph shows unified RBAC role definitions, but not whether a
-        // workload is activated: only your confirmation proves that. A
-        // readable list is shown as a hint, never taken as done.
+        // workload is activated. Two things prove it: your confirmation, or
+        // Perception already set up in the tenant (Perception setup stops
+        // unless unified RBAC is active for a workload).
         if ctx.output(&attested_key(ctx.step_id))?.is_none() {
             if let Ok(page) = ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
                 if page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()) {
+                    if let Ok(Some(entitlement)) = perception_entitlement(ctx.api).await {
+                        return Ok(Inspection::Done {
+                            evidence: format!("Unified RBAC is active: Perception is set up in this tenant ({entitlement}), which Microsoft allows only with unified RBAC on."),
+                        });
+                    }
                     ctx.note("Unified RBAC roles are readable; confirm the workload shows Active.");
                 }
             }

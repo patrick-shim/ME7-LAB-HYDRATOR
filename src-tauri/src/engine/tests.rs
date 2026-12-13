@@ -188,10 +188,25 @@ async fn readable_rbac_roles_do_not_prove_unified_rbac_is_active() {
     let journal = Journal::in_memory().unwrap();
     // Readable role definitions: a hint only. The step waits for you.
     api.expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
-        .expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}));
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::WaitingForUser);
+}
+
+#[tokio::test]
+async fn unified_rbac_is_done_by_itself_when_perception_is_already_set_up() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "roleManagement/defender", 200, json!({"value": [{"id": "r1"}]}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s1", "resourceGroup": "rg1"}]}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+    // Nothing was written, and you were not asked.
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")));
 }
 
 #[tokio::test]

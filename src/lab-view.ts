@@ -160,8 +160,10 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
     const step = find("running") ?? left[0]?.step ?? null;
     return { ...base, kind: step && step.info.mode === "wait" ? "microsoft" : "running", step };
   }
-  if (find("failed")) return { ...base, kind: "failed", step: find("failed") };
-  if (find("waiting")) return { ...base, kind: "turn", step: find("waiting") };
+  // A run stops at the first step that failed or needs you, in step order. A failure
+  // further on is from an earlier run that never got that far this time.
+  const stop = statuses.find(item => item.status === "failed" || item.status === "waiting");
+  if (stop) return { ...base, kind: stop.status === "failed" ? "failed" : "turn", step: stop.step };
   if (left.length === 0) return { ...base, kind: "done", step: null };
   // A step blocked for its own reason (a role, a license, a read error) needs the user first;
   // one that only waits for an earlier step is cleared by the run itself.

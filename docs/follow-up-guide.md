@@ -31,10 +31,10 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 Open https://security.microsoft.com/mtp_roles.
 
-1. Defender portal > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**.
-2. Activate at least **Endpoints**.
+1. Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles**. Scroll to the top of the page and choose **Workload settings** (or **Settings** > **Microsoft Defender XDR** > **Permissions and roles**).
+2. Turn on **Microsoft Defender for Endpoint** and confirm **Activate**. If it is already on, change nothing.
 
-**Done when:** the workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active, so this step counts as done when you choose **I've done it**.
+**Done when:** the workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active. The app marks this step done by itself when Microsoft Perception is already set up in the tenant (Perception setup requires unified RBAC); otherwise choose **I've done it**.
 
 ## Microsoft Perception
 
