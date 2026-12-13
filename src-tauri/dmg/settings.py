@@ -13,7 +13,8 @@ format = "UDZO"
 filesystem = "HFS+"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-hide_extensions = [app_name]
+# No hide_extensions: it writes Finder information onto the app bundle, which
+# breaks `codesign --verify --strict` (Finder hides ".app" by itself anyway).
 
 # The disk icon in Finder's sidebar and on the desktop.
 icon = os.path.join(here, "..", "icons", "icon.icns")
