@@ -498,7 +498,8 @@ pub fn summarize_error(error: &str) -> String {
             401 if code == "SignInRejected" => message.to_owned(),
             401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Try again."),
             403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Try again."),
-            403 => format!("Microsoft refused this (403, {code}){what}."),
+            403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
+            403 => format!("Microsoft refused this (403, {code}): {first}."),
             429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
             _ => format!("Microsoft answered {status}{what}."),
         };
@@ -1384,13 +1385,18 @@ fn graph_user_id(delete_url: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains('/') && !id.contains('?')).then_some(id)
 }
 
-/// Whether a user carries this lab's persona marker (`employeeType`).
-async fn persona_is_labs(api: &dyn Api, user_id: &str, lab_id: &str) -> Result<bool, String> {
+/// A user's persona marker (`employeeType`), if the user exists.
+async fn persona_marker(api: &dyn Api, user_id: &str) -> Result<Option<String>, String> {
     match api.get_opt(&format!("{}/v1.0/users/{user_id}?$select=employeeType", crate::api::GRAPH)).await {
-        Ok(Some(user)) => Ok(user.get("employeeType").and_then(Value::as_str) == Some(sweep::user_marker(lab_id).as_str())),
-        Ok(None) => Ok(false),
+        Ok(Some(user)) => Ok(Some(user.get("employeeType").and_then(Value::as_str).unwrap_or_default().to_owned())),
+        Ok(None) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Whether a user carries this lab's persona marker.
+async fn persona_is_labs(api: &dyn Api, user_id: &str, lab_id: &str) -> Result<bool, String> {
+    Ok(persona_marker(api, user_id).await?.is_some_and(|m| m == sweep::user_marker(lab_id)))
 }
 
 /// Takes every directory role off a lab persona (PIM active or direct), so
@@ -1482,10 +1488,12 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
                 // then delete it again.
                 Err(ApiError::Permission(m)) if graph_user_id(delete_url).is_some() => {
                     let user = graph_user_id(delete_url).expect("matched above");
-                    // Only a persona of this lab loses its roles.
+                    // This lab's own record names this user. A persona made
+                    // before 0.3.24 carries no marker; one that carries another
+                    // lab's marker is never stripped of its roles.
                     if let Some(lab_id) = owner {
-                        if !persona_is_labs(api, user, lab_id).await? {
-                            return Err(format!("{m} The user does not carry this lab's marker, so its roles were left as they are."));
+                        if let Some(other) = persona_marker(api, user).await?.filter(|m| !m.is_empty() && *m != sweep::user_marker(lab_id)) {
+                            return Err(format!("{m} The user carries another marker ({other}), so its roles were left as they are."));
                         }
                     }
                     let released = release_directory_roles(api, user).await.map_err(|e| format!("{m} Taking the persona's admin roles off first also failed: {e}"))?;

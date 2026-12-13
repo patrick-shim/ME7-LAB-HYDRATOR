@@ -323,6 +323,25 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
     Ok(RunMark { mark, api, beat: Some(beat) })
 }
 
+/// Marks another lab as running while its objects are removed. What its
+/// record in the tenant says about its options and subscription is kept, so
+/// a computer that continues it later (if a delete is refused) still has them.
+pub async fn begin_removal(api: Arc<dyn Api>, lab_id: &str) -> Result<RunMark, String> {
+    let group = group_of(api.as_ref(), lab_id, None).await;
+    let existing = match &group {
+        Some(id) => read(api.as_ref(), id).await.ok().flatten(),
+        None => None,
+    };
+    let profile = LabProfile {
+        lab_id: lab_id.to_owned(),
+        options: existing.as_ref().and_then(options_of),
+        subscription_id: existing.as_ref().map(|e| s(e, "subscriptionId")).unwrap_or_default(),
+        subscription_name: existing.as_ref().map(|e| s(e, "subscriptionName")).unwrap_or_default(),
+        ..LabProfile::default()
+    };
+    begin(api, &profile, group, "Remove lab objects").await
+}
+
 impl RunMark {
     /// After the run, however it ended: clears the mark and leaves the
     /// options of this run in the tenant for the next computer.

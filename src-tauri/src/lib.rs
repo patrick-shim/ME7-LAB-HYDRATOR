@@ -317,8 +317,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api:
     let ctx = LabContext { lab_id: target.lab_id.clone(), subscription_id, other_labs: vec![], ..lab.clone() };
     // Marked as running for the whole removal, so that no computer starts
     // that lab while its objects are being deleted.
-    let profile = LabProfile { lab_id: ctx.lab_id.clone(), subscription_id: ctx.subscription_id.clone(), options: None, ..LabProfile::default() };
-    let mark = tenantlab::begin(api.clone(), &profile, None, "Remove lab objects").await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
+    let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
     let findings = match engine::sweep::find(&ctx, api.as_ref(), journal).await {
         Ok(findings) => findings,
         Err(e) => {
@@ -1273,12 +1272,18 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
-    // Roles this lab gave on another computer: recorded here first. One the
-    // window did not list yet is not in `undo`, so it is left as it is.
+    // Roles this lab gave on another computer: recorded here first. The
+    // preview records them too; one that appears only now was never offered,
+    // so Dehydrate stops and asks again instead of keeping it unasked.
+    let offered: Vec<String> = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
     if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
         activitylog::write(&lab_id, "undo", "", &format!("Could not read the lab subscription's role assignments: {e}"));
     }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
+    let unasked: Vec<&str> = items.iter().filter(|i| !offered.contains(&i.step_id)).map(|i| i.title.as_str()).collect();
+    if !unasked.is_empty() {
+        return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.", unasked.join("; ")));
+    }
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
     let mark = mark_run(&state, &lab_id, "Dehydrate").await?;
@@ -1328,9 +1333,19 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
     activitylog::write(&lab.lab_id, "undo", "", &line);
 }
 
-/// The tenant-wide changes Dehydrate asks about (undo or leave each).
+/// The tenant-wide changes Dehydrate asks about (undo or leave each). When
+/// signed in, the roles this lab gave on another computer are recorded
+/// first, so they are offered too.
 #[tauri::command]
-fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::TenantWideItem>, String> {
+async fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::TenantWideItem>, String> {
+    if signed_in(&state, &lab_id).await.is_ok() {
+        if let Ok(lab) = lab_context(&state, &lab_id).await {
+            let api = engine_api(&state, &lab_id, false);
+            if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
+                activitylog::write(&lab_id, "undo", "", &format!("Could not read the lab subscription's role assignments: {e}"));
+            }
+        }
+    }
     engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())
 }
 
@@ -1534,7 +1549,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         }
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
-        "tenant-wide" => value(tenant_wide_preview(lab()?, state())),
+        "tenant-wide" => value(tenant_wide_preview(lab()?, state()).await),
         "dehydrate" => {
             // The caller must have chosen for every tenant-wide change: never undone or kept silently.
             let undo: Vec<String> = serde_json::from_value(args.get("undo").cloned().ok_or("Choose what to do with the tenant-wide changes (undo).")?)
@@ -1854,16 +1869,27 @@ mod tests {
         assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
 
         let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+        // Lab old999's record in the tenant (read twice by the lab list, then by the run mark).
+        let record = json!({"options": serde_json::to_string(&crate::initial_options()).unwrap(), "subscriptionId": "sub-9", "subscriptionName": "Lab sub"});
         api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone())
             .expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group.clone())
             .expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group)
+            .expect(Method::Get, "/groups/g2/extensions/", 200, record.clone())
+            .expect(Method::Get, "/groups/g2/extensions/", 200, record.clone())
+            .expect(Method::Get, "/groups/g2/extensions/", 200, record)
             .expect(Method::Delete, "/groups/g2", 204, json!(null))
             .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
         let report = remove_other(&lab, dyn_api(), &journal, &saved, "old999", |_| {}).await.unwrap();
         assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
         assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
         // Lab old999 was marked as running in the tenant while its objects went.
-        assert!(!api.calls_matching(Method::Patch, "/groups/g2").is_empty(), "run mark written");
+        let marks = api.calls_matching(Method::Patch, "/groups/g2");
+        assert!(!marks.is_empty(), "run mark written");
+        // What lab old999's record says about its options and subscription is kept.
+        for body in marks.iter().flatten() {
+            assert_eq!(body["subscriptionId"], "sub-9", "{body}");
+            assert!(!body["options"].as_str().unwrap_or_default().is_empty(), "{body}");
+        }
     }
 
     #[tokio::test]

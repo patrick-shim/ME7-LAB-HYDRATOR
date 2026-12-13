@@ -571,6 +571,8 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let text = summarize_error(policy);
     assert!(text.starts_with("Microsoft refused this (403, RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy."), "{text}");
     assert!(text.contains("Allowed locations") && !text.contains("Set up this tenant again"), "{text}");
+    let bare = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy)";
+    assert_eq!(summarize_error(bare), "Microsoft refused this (403, RequestDisallowedByPolicy).");
     // The app's own words, with their next step, stay whole.
     let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection and choose Try again.";
     assert_eq!(summarize_error(own), own);
@@ -2325,13 +2327,22 @@ async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
     assert_eq!(api.calls_matching(Method::Delete, "/v1.0/users/u8").len(), 1, "{report:?}");
     assert_eq!(report.removed.len(), 1, "{report:?}");
 
-    // A refused delete of a recorded user that lacks the marker keeps its roles.
+    // A refused delete of a recorded user that carries another lab's marker keeps its roles.
     let api = FakeApi::lenient();
     let change = Change::Created { label: "User x".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u7".into(), purge_url: None };
     api.expect(Method::Delete, "/v1.0/users/u7", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
-        .expect(Method::Get, "users/u7?$select=employeeType", 200, json!({"id": "u7", "employeeType": ""}));
+        .expect(Method::Get, "users/u7?$select=employeeType", 200, json!({"id": "u7", "employeeType": "E7 Lab zzz999"}));
     let error = super::undo(&api, Some("abc123"), &change).await.unwrap_err();
-    assert!(error.contains("does not carry this lab's marker"), "{error}");
+    assert!(error.contains("carries another marker"), "{error}");
     assert!(api.calls_matching(Method::Get, "roleAssignments").is_empty());
     assert!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").is_empty());
+
+    // A recorded persona made before the marker existed is still released and deleted.
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "/v1.0/users/u7", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
+        .expect(Method::Get, "users/u7?$select=employeeType", 200, json!({"id": "u7", "employeeType": ""}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'u7'", 200, json!({"value": [{"id": "ra1", "roleDefinitionId": "role-secadmin", "directoryScopeId": "/"}]}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "req1"}))
+        .expect(Method::Delete, "/v1.0/users/u7", 204, json!(null));
+    assert!(matches!(super::undo(&api, Some("abc123"), &change).await, Ok(super::UndoOutcome::Removed)));
 }
