@@ -132,16 +132,16 @@ impl TokenSource for SessionTokens {
             session.auth.refresher().map_err(ApiError::Permission)?
         };
         // A run never opens a browser sign-in: it reports what to do instead.
-        let refreshed = refresher.refresh(resource).await.map_err(|e| {
+        let refreshed = refresher.refresh(resource, &self.lab_id).await.map_err(|e| {
             let message = e.message(resource);
             match e {
                 crate::auth::RefreshError::Network => {
                     let text = message.trim_start_matches(crate::auth::NETWORK_PREFIX).trim().to_owned();
-                    activitylog::note("", &format!("Renewing access failed: {text}"));
+                    activitylog::note(&self.lab_id, "", &format!("Renewing access failed: {text}"));
                     ApiError::Failed(format!("Microsoft could not be reached: {text}"))
                 }
                 crate::auth::RefreshError::Refused(_) => {
-                    activitylog::note("", &format!("Access refused: {message}"));
+                    activitylog::note(&self.lab_id, "", &format!("Access refused: {message}"));
                     ApiError::Permission(message)
                 }
             }
@@ -205,7 +205,6 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
     }
     // Another app window or a command may be working on this lab.
     let lab = lablock::acquire(lab_id, &label)?;
-    activitylog::set_current(lab_id);
     activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
     let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now() };
     *slot = Some(op.clone());
@@ -411,7 +410,7 @@ async fn ensure_write_access(state: &AppState) -> Result<(), String> {
 }
 
 pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi {
-    HttpApi::new(state.client.clone(), Arc::new(SessionTokens { session: state.session.clone(), lab_id: lab_id.into(), write }))
+    HttpApi::new(state.client.clone(), Arc::new(SessionTokens { session: state.session.clone(), lab_id: lab_id.into(), write }), lab_id)
 }
 
 // ------------------------------------------------------------ subscription & options
@@ -657,7 +656,6 @@ fn step_catalog() -> Vec<StepInfo> {
 #[tauri::command]
 async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<PlannedStep>, String> {
     let lab = lab_context(&state, &lab_id).await?;
-    activitylog::set_current(&lab_id);
     // Read with the write token: inspections touch the same objects apply will.
     let api = engine_api(&state, &lab_id, true);
     engine::plan_with_progress(&lab, &api, &state.journal, &engine::steps::catalog(), |checked, total, title| {
@@ -1172,8 +1170,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            engine::activity::set_sink(Box::new(move |step_id, message| {
-                let _ = handle.emit("lab-activity", json!({ "stepId": step_id, "message": message }));
+            engine::activity::set_sink(Box::new(move |lab_id, step_id, message| {
+                let _ = handle.emit("lab-activity", json!({ "labId": lab_id, "stepId": step_id, "message": message }));
             }));
             let control_app = app.handle().clone();
             control::serve(move |command, args| control_command(control_app.clone(), command, args));

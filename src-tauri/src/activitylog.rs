@@ -12,7 +12,6 @@ use std::sync::Mutex;
 /// Past this size the file is moved to `<lab>.1.jsonl` and a new one starts.
 const ROTATE_BYTES: u64 = 20 * 1024 * 1024;
 
-static CURRENT: Mutex<Option<String>> = Mutex::new(None);
 static WRITE: Mutex<()> = Mutex::new(());
 
 pub fn dir() -> PathBuf {
@@ -21,17 +20,6 @@ pub fn dir() -> PathBuf {
 
 pub fn path(lab_id: &str) -> PathBuf {
     dir().join(format!("{lab_id}.jsonl"))
-}
-
-/// The lab the following notes and calls belong to.
-pub fn set_current(lab_id: &str) {
-    if let Ok(mut current) = CURRENT.lock() {
-        *current = Some(lab_id.to_owned());
-    }
-}
-
-fn current() -> Option<String> {
-    CURRENT.lock().ok().and_then(|c| c.clone())
 }
 
 /// Removes anything that looks like a token: JWTs (they start with "eyJ"),
@@ -138,20 +126,19 @@ pub(crate) fn write_in(dir: &Path, lab_id: &str, kind: &str, step: &str, text: &
 }
 
 /// A note from a step (the activity log line in the window).
-pub fn note(step: &str, text: &str) {
-    if let Some(lab) = current() {
-        write(&lab, "note", step, text);
-    }
+/// Always for a named lab: two labs can run side by side, so nothing here
+/// guesses which lab a line belongs to.
+pub fn note(lab_id: &str, step: &str, text: &str) {
+    write(lab_id, "note", step, text);
 }
 
 /// A Microsoft call that did not succeed: what, where, and which claims the
 /// token carried (their names only).
-pub fn http_failure(method: &str, url: &str, status: u16, request_id: &str, claim_names: &[String], detail: &str) {
-    let Some(lab) = current() else { return };
+pub fn http_failure(lab: &str, method: &str, url: &str, status: u16, request_id: &str, claim_names: &[String], detail: &str) {
     let where_ = url::Url::parse(url).map(|u| format!("{}{}", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default();
     let detail: String = detail.chars().take(400).collect();
     write(
-        &lab,
+        lab,
         "http",
         "",
         &format!("{method} {where_} returned {status} (request-id {request_id}; token claims: {}). {detail}", claim_names.join(",")),

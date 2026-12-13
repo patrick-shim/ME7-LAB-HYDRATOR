@@ -7,7 +7,7 @@ pub mod guides;
 /// the app's live log. The app or the CLI installs the sink at startup.
 pub mod activity {
     use std::sync::{Mutex, OnceLock};
-    type Sink = Box<dyn Fn(&str, &str) + Send + Sync>;
+    type Sink = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
     static SINK: OnceLock<Mutex<Option<Sink>>> = OnceLock::new();
 
     pub fn set_sink(sink: Sink) {
@@ -16,11 +16,11 @@ pub mod activity {
         }
     }
 
-    pub fn note(step_id: &str, message: &str) {
-        crate::activitylog::note(step_id, message);
+    pub fn note(lab_id: &str, step_id: &str, message: &str) {
+        crate::activitylog::note(lab_id, step_id, message);
         if let Some(Ok(slot)) = SINK.get().map(|s| s.lock()) {
             if let Some(sink) = slot.as_ref() {
-                sink(step_id, message);
+                sink(lab_id, step_id, message);
             }
         }
     }
@@ -245,7 +245,7 @@ impl StepCtx<'_> {
 
     /// One line for the live log.
     pub fn note(&self, message: impl AsRef<str>) {
-        activity::note(self.step_id, message.as_ref());
+        activity::note(&self.lab.lab_id, self.step_id, message.as_ref());
     }
 
     /// The lab VM's name (and Windows host name). A rebuild may pick a new

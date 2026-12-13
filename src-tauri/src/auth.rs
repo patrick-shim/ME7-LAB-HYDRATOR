@@ -241,7 +241,7 @@ impl AuthSession {
         if let Some(value) = self.cached(resource) {
             return Ok(value);
         }
-        match self.refresher()?.refresh(resource).await {
+        match self.refresher()?.refresh(resource, "").await {
             Ok(refreshed) => Ok(self.store(resource, refreshed)),
             Err(RefreshError::Refused(silent_reason)) if resource == Resource::GraphWrite => {
                 // The silent exchange can be refused (Conditional Access, a
@@ -324,7 +324,7 @@ const REFRESH_WAITS: [u64; 3] = [2, 6, 12];
 impl Refresher {
     /// Exchanges the refresh token; a network error, server_error or
     /// temporarily_unavailable is tried again (about 20 seconds in all).
-    pub async fn refresh(&self, resource: Resource) -> Result<Refreshed, RefreshError> {
+    pub async fn refresh(&self, resource: Resource, lab_id: &str) -> Result<Refreshed, RefreshError> {
         let client = oauth_client(&self.config, None).map_err(RefreshError::Refused)?;
         let mut attempt = 0;
         loop {
@@ -349,7 +349,7 @@ impl Refresher {
                 _ => false,
             };
             if passing && attempt < REFRESH_WAITS.len() {
-                crate::activitylog::note("", &format!("Renewing access for {resource:?} failed for a passing reason; trying again in {} s.", REFRESH_WAITS[attempt]));
+                crate::activitylog::note(lab_id, "", &format!("Renewing access for {resource:?} failed for a passing reason; trying again in {} s.", REFRESH_WAITS[attempt]));
                 tokio::time::sleep(Duration::from_secs(REFRESH_WAITS[attempt])).await;
                 attempt += 1;
                 continue;

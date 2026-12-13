@@ -163,9 +163,8 @@ where
                     Ok(request) if same(&request.key, &key) => {
                         // Logged to the lab the command is for, not whichever lab the window shows.
                         let line = format!("Command line: {}", request.command);
-                        match request.args.get("lab").and_then(Value::as_str) {
-                            Some(lab) => crate::activitylog::write(lab, "note", "", &line),
-                            None => crate::activitylog::note("", &line),
+                        if let Some(lab) = request.args.get("lab").and_then(Value::as_str) {
+                            crate::activitylog::write(lab, "note", "", &line);
                         }
                         match handle(request.command, request.args).await {
                             Ok(result) => json!({ "ok": true, "result": result }),

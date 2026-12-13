@@ -278,11 +278,13 @@ pub(crate) fn is_foundry_url(url: &str) -> bool {
 pub struct HttpApi {
     client: reqwest::Client,
     tokens: std::sync::Arc<dyn TokenSource>,
+    /// The lab whose log gets this client's retries and failures.
+    lab_id: String,
 }
 
 impl HttpApi {
-    pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>) -> Self {
-        Self { client, tokens }
+    pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>, lab_id: &str) -> Self {
+        Self { client, tokens, lab_id: lab_id.to_owned() }
     }
 }
 
@@ -322,11 +324,11 @@ impl Api for HttpApi {
                     // A request that may have reached Microsoft is sent again only
                     // when sending it twice cannot create a second object.
                     if safe_to_resend(method, url) && attempt < 4 {
-                        crate::activitylog::note("", &format!("{} {}: {kind}; trying again (attempt {attempt}).", method.as_str(), origin_of(url)));
+                        crate::activitylog::note(&self.lab_id, "", &format!("{} {}: {kind}; trying again (attempt {attempt}).", method.as_str(), origin_of(url)));
                         tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
                         continue;
                     }
-                    crate::activitylog::http_failure(method.as_str(), url, 0, "", &[], kind);
+                    crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
                     return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection and choose Try again.", origin_of(url))));
                 }
             };
@@ -346,7 +348,7 @@ impl Api for HttpApi {
                 // A success whose answer was cut off must not be read as an empty
                 // answer: the object may exist, and its id would be lost.
                 Err(_) if (200..300).contains(&status) => {
-                    crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &[], "the answer was cut off");
+                    crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was cut off");
                     return Err(ApiError::Failed(format!("Microsoft's answer from {} was cut off. Choose Try again: the step checks what exists first.", origin_of(url))));
                 }
                 Err(_) => String::new(),
@@ -359,12 +361,12 @@ impl Api for HttpApi {
                     token = self.tokens.renew(audience).await?;
                     continue;
                 }
-                crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
             }
             let transient = status == 429 || (matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url));
             if transient && attempt < 5 {
-                crate::activitylog::note("", &format!("{} {} returned {status} (request-id {request_id}); trying again.", method.as_str(), origin_of(url)));
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again.", method.as_str(), origin_of(url)));
                 let wait = retry_after.unwrap_or(2u64.pow(attempt)).min(60);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 continue;
@@ -376,7 +378,7 @@ impl Api for HttpApi {
                     Ok(body) => body,
                     // A success that cannot be read could hide the new object's id.
                     Err(_) if (200..300).contains(&status) => {
-                        crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &[], "the answer was not JSON");
+                        crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was not JSON");
                         return Err(ApiError::Failed(format!("{} {} returned {status} with an answer the app could not read. Choose Try again: the step checks what exists first.", method.as_str(), origin_of(url))));
                     }
                     Err(_) => Value::Null,
@@ -384,7 +386,7 @@ impl Api for HttpApi {
             };
             // 404 on a GET is how "not there yet" is read: not a failure.
             if status >= 400 && !(status == 404 && method == Method::Get) {
-                crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&body));
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&body));
             }
             return Ok(ApiResponse { status, body });
         }

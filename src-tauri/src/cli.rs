@@ -552,11 +552,8 @@ async fn run(mut args: Args) -> Result<(), String> {
         _ => {}
     }
     let state = AppState::new()?;
-    crate::engine::activity::set_sink(Box::new(|step_id, message| println!("LOG {step_id}: {message}")));
+    crate::engine::activity::set_sink(Box::new(|_lab, step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
-    if let Some(l) = &lab {
-        crate::activitylog::set_current(l);
-    }
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
