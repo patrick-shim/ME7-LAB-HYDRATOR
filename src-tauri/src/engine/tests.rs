@@ -140,6 +140,22 @@ async fn failed_undo_keeps_the_entry_for_a_retry() {
 }
 
 #[tokio::test]
+async fn a_refused_device_delete_names_the_permission_and_stays_open_for_a_retry() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "session-host", &Change::Created { label: "Entra device vm-e7lab".into(), delete_url: "https://graph.microsoft.com/v1.0/devices/d1".into(), purge_url: None })
+        .unwrap();
+    api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}));
+    api.expect(Method::Get, "/devices/d1", 200, json!({"id": "d1"}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.residuals.len(), 1);
+    assert_eq!(report.residuals[0].reason, super::DEVICE_DELETE_REFUSED);
+    assert!(report.residuals[0].reason.contains("Directory.AccessAsUser.All") && report.residuals[0].reason.contains("Set up this tenant again"));
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "kept, so the next Dehydrate retries it");
+}
+
+#[tokio::test]
 async fn sentinel_registers_provider_onboards_and_undoes() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();

@@ -1,0 +1,40 @@
+import { describe, expect, it } from "vitest";
+import { cleanupVerdict, residualKind } from "./cleanup";
+
+const report = (residuals: { label: string; reason: string; portalUrl?: string | null }[], removed = 3) => ({ removed: Array(removed).fill("x"), residuals: residuals.map(r => ({ portalUrl: null, ...r })) });
+
+describe("the cleanup result", () => {
+  it("is clean only when nothing is left", () => {
+    expect(cleanupVerdict(report([]), "dehydrate")).toMatchObject({ tone: "ok", headline: expect.stringMatching(/^Clean: everything/) });
+  });
+
+  it("is clean apart from portal-only reminders", () => {
+    const v = cleanupVerdict(report([{ label: "Agent 365 connected to Azure AI Gateway", reason: "Tenant-wide; usually left on.", portalUrl: "https://admin.cloud.microsoft/" }]), "dehydrate");
+    expect(v.tone).toBe("ok");
+    expect(v.headline).toMatch(/^Clean, apart from 1 change/);
+  });
+
+  it("is not clean when something could not be removed, including a refused device delete", () => {
+    const device = { label: "Entra device vm", reason: "Costs nothing, but kept on the list: Microsoft refused to delete the device record.", portalUrl: "https://entra.microsoft.com/" };
+    expect(residualKind(device)).toBe("failed");
+    const v = cleanupVerdict(report([device, { label: "Group LAB", reason: "Forbidden (403)" }]), "dehydrate");
+    expect(v.tone).toBe("unknown");
+    expect(v.headline).toMatch(/^Not clean: 2 item/);
+  });
+
+  it("says still billing before anything else", () => {
+    const v = cleanupVerdict(report([{ label: "VM", reason: "Still costs money. Dehydrate again." }, { label: "Group", reason: "Forbidden" }]), "dehydrate");
+    expect(v.tone).toBe("bad");
+  });
+
+  it("counts what you chose to keep, and never calls it a failure", () => {
+    const v = cleanupVerdict(report([{ label: "Global Secure Access", reason: "Kept: you chose to leave it." }, { label: "TAP", reason: "Left as is: someone changed this setting after the lab did (state)." }]), "dehydrate");
+    expect(v.headline).toMatch(/^Clean/);
+    expect(v.detail).toContain("1 kept because you chose to leave them");
+  });
+
+  it("after removing billable resources only, does not claim the whole lab is gone", () => {
+    const v = cleanupVerdict(report([]), "remove-billable");
+    expect(v.headline).toMatch(/^Nothing billable left/);
+  });
+});

@@ -753,15 +753,11 @@ where
                 journal.mark_undone(entry.id)?;
                 report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
             }
-            // A stale Entra device record costs nothing; deleting it needs a
-            // device admin role. Point to it and move on.
-            // Kept open: the next run retries once you hold the role.
-            Err(e) if e.contains("/devices/") && e.contains("403") => {
-                report.residuals.push(Residual {
-                    label,
-                    reason: "Costs nothing, but kept on the list: deleting device records needs Cloud Device Administrator. Delete it in Entra > Devices, or get the role and run this again.".into(),
-                    portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices".into()),
-                });
+            // A stale Entra device record costs nothing. Deleting it needs the
+            // lab app's Directory.AccessAsUser.All permission (added in 1.0.8)
+            // and a device admin role. Kept open: the next run retries.
+            Err(e) if device_delete_refused(&e) => {
+                report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) });
             }
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
@@ -1037,11 +1033,13 @@ where
                 journal.mark_undone(entry.id)?;
                 report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
             }
+            // Kept open, so Dehydrate retries it after Set up this tenant again.
+            Err(e) if device_delete_refused(&e) => report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) }),
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
     }
     check_agent_identity_gone(lab, api, journal, &mut report).await;
-    if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
+    if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
         journal.reset_lab(&lab.lab_id)?;
     } else {
         // Partly undone: each step whose changes are all undone says so,
@@ -1152,6 +1150,14 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
 
 /// ARM resources (resource groups, VMs, Foundry accounts, workspaces) are
 /// deleted asynchronously: the 202 only means "accepted".
+/// Why Microsoft refused to delete the lab desktop's Entra device, and the fix.
+pub const DEVICE_DELETE_REFUSED: &str = "Costs nothing, but kept on the list: Microsoft refused to delete the device record. Deleting a device needs the lab app's Directory.AccessAsUser.All permission, added in 1.0.8, and a device admin role (Global Administrator, Intune Administrator, Cloud Device Administrator or Windows 365 Administrator). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then Dehydrate again. Or delete it yourself in Entra > Devices.";
+pub const ENTRA_DEVICES: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices";
+
+fn device_delete_refused(error: &str) -> bool {
+    error.contains("/devices/") && error.contains("403")
+}
+
 fn is_arm_resource(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
     path.starts_with(crate::api::ARM)

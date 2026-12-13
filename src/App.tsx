@@ -1,3 +1,4 @@
+import { cleanupVerdict, residualKind } from "./cleanup";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -105,7 +106,7 @@ export default function App() {
   const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
   const pendingEnd = useRef<Operation | null>(null);
   const [settled, setSettled] = useState(0);
-  const [cleanupReport, setCleanupReport] = useState<{ labId: string; report: DehydrateReport } | null>(null);
+  const [cleanupReport, setCleanupReport] = useState<{ labId: string; kind: "dehydrate" | "remove-billable"; report: DehydrateReport } | null>(null);
 
   const runOperation = useCallback(async (labId: string, kind: Operation["kind"], call: () => Promise<unknown>): Promise<CommandResult> => {
     const tracked = { labId, kind, started: false, result: null as CommandResult | null };
@@ -115,7 +116,7 @@ export default function App() {
     if (kind === "dehydrate" || kind === "remove-billable") setCleanupReport(null);
     let result: CommandResult;
     try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: errorText(value) }; }
-    if (result.ok && (kind === "dehydrate" || kind === "remove-billable")) setCleanupReport({ labId, report: result.value as DehydrateReport });
+    if (result.ok && (kind === "dehydrate" || kind === "remove-billable")) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
     if (command.current === tracked) {
       tracked.result = result;
       if (tracked.started) setSettled(count => count + 1);
@@ -307,7 +308,7 @@ export default function App() {
           ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} />
           : <><Heading kicker="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
-        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} onGo={() => go("connect")} />}
+        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} onGo={() => go("connect")} />}
 
         <footer className="scope-footer"><span>{CLOSING_LINE}</span><span>Created by {AUTHOR}</span></footer>
       </main>
@@ -856,15 +857,8 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
 // ------------------------------------------------------------------ dehydrate
 
 /** How a cleanup report line reads: a billing verdict, something kept on purpose, or a note. */
-function residualTone(label: string, reason: string): "bad" | "unknown" | "kept" | "note" {
-  if (reason.startsWith("Still costs money")) return "bad";
-  if (label.startsWith("Billing check: could not check")) return "unknown";
-  if (label.startsWith("Kept") || label.startsWith("Remind me")) return "kept";
-  return "note";
-}
-
-function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, onRemoved, onError, onGo }: {
-  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null;
+function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, reportKind, onRemoved, onError, onGo }: {
+  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: "dehydrate" | "remove-billable" | null;
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
   onRemoved: () => void; onError: (value: unknown) => void; onGo: () => void;
 }) {
@@ -927,8 +921,9 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
 
   const locked = !signedIn || !!busy || !!operation;
   const lockReason = !signedIn ? "Sign in first." : operation ? `${operation.label} is running.` : undefined;
-  const stillBilling = !!report && report.residuals.some(item => residualTone(item.label, item.reason) === "bad");
-  const unchecked = !!report && report.residuals.some(item => residualTone(item.label, item.reason) === "unknown");
+  const verdict = report ? cleanupVerdict(report, reportKind) : null;
+  const stillBilling = !!report && report.residuals.some(item => residualKind(item) === "bad");
+  const unchecked = !!report && report.residuals.some(item => residualKind(item) === "unknown");
   const kinds = { created: "Delete", patched: "Restore setting", role_assigned: "Remove role", manual: "You undo in portal" } as const;
   const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
   return <>
@@ -936,12 +931,12 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     {!signedIn && <NeedSignIn onGo={onGo} />}
     {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div>Another lab is busy: <strong>{operation.label}</strong>. Cleanup here waits until it ends.</div></div>}
 
-    {report && <section className={`verdict ${stillBilling ? "bad" : unchecked ? "unknown" : "ok"}`} role="status">
-      <Icon name={stillBilling ? "warning" : unchecked ? "help" : "check"} size={22} />
-      <div><strong>{stillBilling ? "Still billing: something the lab made still costs money." : unchecked ? "Could not confirm the bill is clear. Check the items below." : "Nothing billable left."}</strong>
-        <span>{report.removed.length} item(s) removed.</span></div>
+    {verdict && <section className={`verdict ${verdict.tone}`} role="status">
+      <Icon name={verdict.tone === "bad" ? "warning" : verdict.tone === "unknown" ? "help" : "check"} size={22} />
+      <div><strong>{verdict.headline}</strong>
+        <span>{verdict.detail}</span></div>
     </section>}
-    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualTone(residual.label, residual.reason)}`}>
+    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
       <strong>{residual.label}</strong> <span>{residual.reason}</span>
       {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>Open portal <Icon name="external" size={12} /></button>}
     </li>)}</ul>}

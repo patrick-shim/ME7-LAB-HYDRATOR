@@ -396,9 +396,11 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             let residuals = value.get("residuals").and_then(Value::as_array).cloned().unwrap_or_default();
             let still: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Still costs money")).map(|r| text(r, "label")).collect();
             let unknown: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with("Billing check: could not check")).map(|r| text(r, "label")).collect();
+            // A refused device delete carries a portal link but is still not removed.
+            let refused = |r: &Value| text(r, "reason").starts_with("Costs nothing, but kept on the list");
             let failed: Vec<String> = residuals
                 .iter()
-                .filter(|r| r.get("portalUrl").is_none_or(Value::is_null))
+                .filter(|r| r.get("portalUrl").is_none_or(Value::is_null) || refused(r))
                 .filter(|r| {
                     let (reason, label) = (text(r, "reason"), text(r, "label"));
                     !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || label.starts_with("Billing check:"))
@@ -422,6 +424,19 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             }
             if !failed.is_empty() {
                 problems.push(format!("{} change(s) could not be undone.", failed.len()));
+            }
+            // Reminders for changes only a Microsoft portal can undo.
+            let portal = residuals
+                .iter()
+                .filter(|r| !r.get("portalUrl").is_none_or(Value::is_null) && !refused(r))
+                .filter(|r| !(text(r, "reason").starts_with("Kept:") || text(r, "reason").starts_with("Left as is")))
+                .count();
+            if !problems.is_empty() {
+                println!("NOT CLEAN");
+            } else if command == "dehydrate" && portal > 0 {
+                println!("CLEAN apart from {portal} change(s) only you can undo in a Microsoft portal");
+            } else if command == "dehydrate" {
+                println!("CLEAN");
             }
         }
         "sweep" => {

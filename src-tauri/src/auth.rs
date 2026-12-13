@@ -52,6 +52,10 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     "UserAuthenticationMethod.ReadWrite.All",
     "User.DeleteRestore.All",
     "Device.ReadWrite.All",
+    // Dehydrate deletes the lab desktop's Entra device. Microsoft Graph allows
+    // that for a signed-in user only with this permission (Device.ReadWrite.All
+    // covers it for apps, not users), and only for a device admin role.
+    "Directory.AccessAsUser.All",
     "DeviceManagementManagedDevices.ReadWrite.All",
     "DeviceManagementConfiguration.ReadWrite.All",
     "DeviceManagementServiceConfig.ReadWrite.All",
