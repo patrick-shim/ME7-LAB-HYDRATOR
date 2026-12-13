@@ -58,12 +58,18 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
     match taken {
         Ok(()) => {
             if let Ok(mut f) = File::create(&info) {
-                let _ = write!(f, "{label} (started {})", chrono::Local::now().format("%H:%M"));
+                let held = Held {
+                    label: format!("{label} (started {})", chrono::Local::now().format("%H:%M")),
+                    kind: kind_of(label).into(),
+                    started_at: chrono::Utc::now().to_rfc3339(),
+                    pid: std::process::id(),
+                };
+                let _ = write!(f, "{}", serde_json::to_string(&held).unwrap_or_default());
             }
             Ok(LabLock { _file: file, info })
         }
         Err(TryLockError::WouldBlock) => {
-            let running = std::fs::read_to_string(&info).unwrap_or_else(|_| "Another operation".into());
+            let running = read_held(&info).map(|h| h.label).unwrap_or_else(|| "Another operation".into());
             Err(format!(
                 "{running} is already running on lab {lab_id} in another app window or command. Wait for it to finish, then try again."
             ))
@@ -72,23 +78,94 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
     }
 }
 
+/// What runs on a lab, as written beside its lock.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Held {
+    /// "Hydrating lab abc123 (started 10:24)".
+    pub label: String,
+    /// hydrate, dehydrate, remove-billable, sweep or other.
+    pub kind: String,
+    pub started_at: String,
+    pub pid: u32,
+}
+
+/// The kind the window knows an operation by, from the label it was taken with.
+fn kind_of(label: &str) -> &'static str {
+    if label.starts_with("Hydrating") {
+        "hydrate"
+    } else if label.starts_with("Dehydrating") {
+        "dehydrate"
+    } else if label.starts_with("Removing billable") {
+        "remove-billable"
+    } else if label.starts_with("Looking for leftovers") {
+        "sweep"
+    } else {
+        "other"
+    }
+}
+
+fn read_held(info: &Path) -> Option<Held> {
+    let text = std::fs::read_to_string(info).ok()?;
+    // Older versions wrote the label alone.
+    Some(serde_json::from_str(&text).unwrap_or(Held { label: text.trim().to_owned(), kind: "other".into(), started_at: String::new(), pid: 0 }))
+}
+
 /// What holds the lab now, if anything ("Hydrating lab abc123 (started 10:24)").
 pub fn holder(lab_id: &str) -> Option<String> {
+    held_in(&crate::profiles::data_dir().join("locks"), lab_id).map(|h| h.label)
+}
+
+pub(crate) fn held_in(dir: &Path, lab_id: &str) -> Option<Held> {
     if !valid_lab(lab_id) {
         return None;
     }
-    let dir = crate::profiles::data_dir().join("locks");
     let file = OpenOptions::new().read(true).write(true).open(dir.join(format!("{lab_id}.lock"))).ok()?;
     match file.try_lock() {
         // Free: nothing runs (the lock is released when `file` drops).
         Ok(()) => None,
-        Err(_) => Some(std::fs::read_to_string(dir.join(format!("{lab_id}.running"))).unwrap_or_else(|_| "An operation".into())),
+        Err(_) => Some(read_held(&dir.join(format!("{lab_id}.running"))).unwrap_or(Held { label: "An operation".into(), kind: "other".into(), started_at: String::new(), pid: 0 })),
     }
+}
+
+/// Operations other processes run now (another app window, the command
+/// line), by lab. This process's own are left out.
+pub fn held_elsewhere() -> Vec<(String, Held)> {
+    held_elsewhere_in(&crate::profiles::data_dir().join("locks"))
+}
+
+pub(crate) fn held_elsewhere_in(dir: &Path) -> Vec<(String, Held)> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let me = std::process::id();
+    entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".lock")).map(str::to_owned))
+        .filter_map(|lab| held_in(dir, &lab).map(|h| (lab, h)))
+        .filter(|(_, h)| h.pid != me)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_lab_says_what_runs_and_its_kind() {
+        let dir = std::env::temp_dir().join(format!("e7lab-held-test-{}", std::process::id()));
+        let lock = acquire_in(&dir, "abc123", "Hydrating lab abc123").unwrap();
+        let held = held_in(&dir, "abc123").expect("held");
+        assert_eq!(held.kind, "hydrate");
+        assert_eq!(held.pid, std::process::id());
+        assert!(held.label.starts_with("Hydrating lab abc123 (started "));
+        assert!(!held.started_at.is_empty());
+        // Held by this process: not "elsewhere".
+        assert!(held_elsewhere_in(&dir).is_empty());
+        drop(lock);
+        assert!(held_in(&dir, "abc123").is_none());
+        assert_eq!(kind_of("Removing billable resources of lab x"), "remove-billable");
+        assert_eq!(kind_of("Checking a step of lab x"), "other");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_second_operation_on_the_same_lab_is_refused_until_the_first_ends() {

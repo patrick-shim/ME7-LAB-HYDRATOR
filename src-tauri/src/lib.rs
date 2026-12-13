@@ -58,6 +58,9 @@ pub(crate) struct Operation {
     kind: String,
     label: String,
     started_at: chrono::DateTime<chrono::Utc>,
+    /// "here" (this window) or "elsewhere" (another app window or the command line).
+    #[serde(rename = "where")]
+    place: &'static str,
 }
 
 impl AppState {
@@ -206,7 +209,7 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
     // Another app window or a command may be working on this lab.
     let lab = lablock::acquire(lab_id, &label)?;
     activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
-    let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now() };
+    let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now(), place: "here" };
     *slot = Some(op.clone());
     drop(slot);
     let _ = app.emit("operation", Some(op));
@@ -252,7 +255,20 @@ fn save_diagnostics(lab_id: String, state: State<'_, AppState>) -> Result<String
 /// The lab operation running now, if any; pages call this when they open.
 #[tauri::command]
 fn current_operation(state: State<'_, AppState>) -> Option<Operation> {
-    running_operation(&state)
+    running_operation(&state).or_else(operation_elsewhere)
+}
+
+/// A run another process holds (another app window, the command line), so
+/// the window shows it as running rather than interrupted. Reads lock files
+/// only: cheap enough for the window's 5-second poll.
+fn operation_elsewhere() -> Option<Operation> {
+    lablock::held_elsewhere().into_iter().next().map(|(lab_id, held)| Operation {
+        lab_id,
+        kind: held.kind,
+        label: format!("{} in another app window or on the command line", held.label),
+        started_at: chrono::DateTime::parse_from_rfc3339(&held.started_at).map(|t| t.with_timezone(&chrono::Utc)).unwrap_or_else(|_| chrono::Utc::now()),
+        place: "elsewhere",
+    })
 }
 
 #[derive(Clone, Debug, Serialize)]
