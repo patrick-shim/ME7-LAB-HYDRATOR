@@ -70,6 +70,8 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
+
+   To try the installers of a branch without a release, run the workflow by hand with **build_only** ticked (`gh workflow run release.yml --ref <branch> -f build_only=true`); the installers are then the run's artifacts `windows-x64`, `windows-arm64` and `macos-apple-silicon` (`gh run download <run id> -n windows-arm64`).
 3. Check the draft release, then publish it. Publishing is what ships it: installed apps read `releases/latest/download/latest.json` when they start and update themselves.
 
 Before tagging, check:

@@ -1,8 +1,9 @@
 name: Release
 
 # Push a tag like v0.3.9 (or run it by hand) to build the installers and
-# attach them to a draft GitHub Release. Every installer is signed with the
-# project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
+# attach them to a draft GitHub Release. Run it by hand with build_only to get
+# the installers of any branch as run artifacts, with no release.
+# Every installer is signed with the project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and latest.json tells installed apps
 # about the release once it is published.
 #
@@ -20,6 +21,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      build_only:
+        description: Build and test the installers as this run's artifacts only, with no draft release
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -280,6 +286,9 @@ jobs:
 
   release:
     needs: build
+    # A hand-started run with build_only leaves the installers as artifacts
+    # (windows-x64, windows-arm64, macos-apple-silicon) and makes no release.
+    if: ${{ !inputs.build_only }}
     runs-on: ubuntu-latest
     # Explicit, whatever the repository default for workflow tokens is.
     permissions:
