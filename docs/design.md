@@ -1,0 +1,58 @@
+# Window design
+
+The window is built to answer one question at a glance: is the app working, waiting on Microsoft, or waiting on you? Everything below serves that.
+
+## The journey
+
+The lab is one journey with nine stops, always in this order and always with these words (the README uses the same words, and a test keeps them in step):
+
+| Stop | Phrase |
+|---|---|
+| Identity | Who, before what. |
+| Devices | Enrolled, protected, watched. |
+| Network | Private access, no VPN. |
+| Data | Know what your AI knows. |
+| Signals | Every log, one workspace. |
+| Defender | One portal, one set of roles. |
+| AI agents | Agents with an identity, not a secret. |
+| Perception | Security that reasons. |
+| iSOC | The whole SOC in one pane. |
+
+Product line: "From identity to iSOC. One tenant, one run." Dehydrate: "Leave nothing behind. Not even the bill."
+
+Every engine step belongs to exactly one stop (`src/journey.ts`). iSOC has no steps of its own; it lights up when Signals, Defender and Perception are all in place.
+
+## Screens
+
+- **Journey rail** (`src/components/JourneyRail.tsx`): nine nodes, each ring filling with its stop's progress. A node ripples while it is being built, breathes while Microsoft works, beckons when it needs you and shows a badge when it stopped. On the Labs page it is a static showcase.
+- **Run deck** (top of Hydrate): one headline that says what is happening, one button for the next action, a 32-segment track in journey order, counts you can click, and timers.
+- **Live log**: a terminal-style log of every action and check, kept across pages. Connect and Dehydrate show the same log for setup and cleanup.
+- **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a "Do it for me" button where the app can do it.
+- **Status pill** in the top bar on every page: Idle, or what is running now.
+
+## Tokens
+
+Defined in `src/theme.css`. Dark ("night operations") is the default; Light is one click away in the sidebar and is remembered. The sidebar and the live log stay dark in both. No `light-dark()`: the macOS build runs on WebKit versions without it.
+
+- Surfaces: `--bg` #0a1426, `--panel` #0f1d35, `--line` #22385c.
+- States: ok #3ddc97, waiting on Microsoft #b39dff, your turn #ffb900, failed #ff7482.
+- Journey spectrum: #3d8bff, #39a4f2, #4fb8d9, #7f8cff, #9d7bff, #b86bf0, #d86ac4, #f0865e, #f5b32e (Identity to iSOC).
+
+## Type
+
+- Display: Barlow Semi Condensed 500 to 700 (bundled, so it works offline).
+- Text: Segoe UI Variable on Windows, the system font elsewhere.
+- Log and values: Cascadia Mono (bundled).
+
+Sentence case everywhere. No all-caps labels.
+
+## Icons
+
+- Microsoft's official product icons (`src/assets/brand`, terms in `LICENSE.md` there) label only the Microsoft service a step or link configures. They never stand for this app, are never altered and are not used for marketing.
+- Services without an official icon in that set use a neutral Fluent glyph (for example Perception uses a sparkle).
+- Interface glyphs are Fluent UI System Icons (`@fluentui/react-icons`).
+- The app's own mark is a shield holding a drop (`src/components/Logo.tsx`).
+
+## Motion
+
+Motion only reports state: progress fills, the active stop ripples, Microsoft's waits breathe, your turn beckons, iSOC glows when lit. With "reduce motion" turned on in the operating system, all of it stops.

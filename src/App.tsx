@@ -1,43 +1,41 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import pkg from "../package.json";
 import { useEvent } from "./events";
-import { HydratePage } from "./HydratePage";
+import { ActivityLog, HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
+import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
+import { Logo } from "./components/Logo";
+import { JourneyRail } from "./components/JourneyRail";
+import { areaProgress } from "./journey";
+import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, PRODUCT_NAME, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
 import type { EdgeProfile,
-  DesktopAccess, BillablePreview, TenantWideItem, Leftover,
-  LogLine,
-  Operation,
-  ActiveSession,
-  DehydrateReport,
-  JournalEntry,
-  LabOptions,
-  LabProfile,
-  LabStatus,
-  LicenseSku,
-  PersonaInfo,
-  StepState,
-  StepUpdate,
-  Subscription,
-  SubscriptionList,
+  DesktopAccess, BillablePreview, TenantWideItem, Leftover, SweepResult,
+  LogLine, Operation, ActiveSession, DehydrateReport, JournalEntry, LabOptions, LabProfile, LabStatus,
+  LicenseSku, PersonaInfo, StepState, StepUpdate, Subscription, SubscriptionList,
 } from "./types";
 
-const pages: { id: Page; name: string; icon: IconName; caption: string }[] = [
-  { id: "labs", name: "Labs", icon: "layers", caption: "Pick or add a tenant" },
-  { id: "connect", name: "Connect", icon: "cloud", caption: "Tenant setup, sign-in, subscription" },
-  { id: "readiness", name: "Readiness", icon: "grid", caption: "Optional read-only scan" },
-  { id: "options", name: "Lab options", icon: "license", caption: "Region, VM, personas, budget" },
-  { id: "hydrate", name: "Hydrate", icon: "play", caption: "Review the plan and build" },
-  { id: "overview", name: "Lab overview", icon: "device", caption: "Personas, VM, access passes" },
-  { id: "dehydrate", name: "Dehydrate", icon: "trash", caption: "Undo everything the lab made" },
+const VERSION: string = pkg.version;
+
+const pages: { id: Page; name: string; icon: IconName; caption: string; needs: string }[] = [
+  { id: "labs", name: "Labs", icon: "layers", caption: "Pick or add a tenant", needs: "" },
+  { id: "connect", name: "Connect", icon: "key", caption: "Setup, sign-in, subscription", needs: "Pick a lab first." },
+  { id: "readiness", name: "Readiness", icon: "search", caption: "Optional read-only scan", needs: "Sign in on Connect first." },
+  { id: "options", name: "Lab options", icon: "license", caption: "Region, VM, personas, budget", needs: "Sign in and choose a subscription first." },
+  { id: "hydrate", name: "Hydrate", icon: "rocket", caption: "Build it, Identity to iSOC", needs: "Save lab options first." },
+  { id: "overview", name: "Lab overview", icon: "device", caption: "Personas, desktop, portals", needs: "Save lab options first." },
+  { id: "dehydrate", name: "Dehydrate", icon: "broom", caption: "Undo it, leave nothing behind", needs: "Save lab options first." },
 ];
 
-/** Steps the app can finish in its own Defender window (see portal.rs). */
 const stateLabels: Record<StepState, string> = {
   pending: "Pending", running: "Running", done: "Done", waiting_for_user: "Your turn", failed: "Failed", skipped: "Skipped", undone: "Undone",
 };
+
+const LAST_LAB_KEY = "e7lab.lastLab";
+const THEME_KEY = "e7lab.theme";
 
 /** Copies a pass and clears the clipboard after a minute if it still holds it,
  *  so it does not linger (Windows clipboard history may still keep a copy). */
@@ -47,12 +45,26 @@ function copySecret(value: string) {
   }, 60_000)).catch(() => undefined);
 }
 
+async function notifyAllowed(): Promise<boolean> {
+  if (!desktop) return false;
+  let granted = await isPermissionGranted();
+  if (!granted) granted = (await requestPermission()) === "granted";
+  return granted;
+}
+
 export default function App() {
   const [labs, setLabs] = useState<LabProfile[]>([]);
-  const [labId, setLabId] = useState<string | null>(null);
+  const [labId, setLabIdState] = useState<string | null>(null);
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [page, setPage] = useState<Page>("labs");
   const [error, setError] = useState<string | null>(null);
+  const [theme, setTheme] = useState<"dark" | "light">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch { /* private mode */ } }, [theme]);
+
+  const setLabId = useCallback((id: string | null) => {
+    setLabIdState(id);
+    try { if (id) localStorage.setItem(LAST_LAB_KEY, id); else localStorage.removeItem(LAST_LAB_KEY); } catch { /* private mode */ }
+  }, []);
 
   const lab = labs.find(item => item.labId === labId) ?? null;
   const signedIn = !!session && !!lab && session.labId === lab.labId;
@@ -60,7 +72,19 @@ export default function App() {
   const fail = useCallback((value: unknown) => setError(errorText(value)), []);
   const [operation, setOperation] = useState<Operation | null>(null);
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
-  useEffect(() => { if (desktop) invoke<Operation | null>("current_operation").then(setOperation).catch(() => {}); }, []);
+  // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
+  useEffect(() => {
+    if (!desktop) return;
+    const read = () => invoke<Operation | null>("current_operation").then(next => setOperation(previous =>
+      previous?.labId === next?.labId && previous?.kind === next?.kind && previous?.startedAt === next?.startedAt ? previous : next)).catch(() => {});
+    read();
+    const timer = window.setInterval(read, 5000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // The plan each lab last read, so returning to Hydrate does not re-read the tenant.
+  const [plans, setPlans] = useState<Record<string, CachedPlan>>({});
+  const savePlan = useCallback((id: string, plan: CachedPlan) => setPlans(previous => ({ ...previous, [id]: plan })), []);
 
   // The live log and when each step started, kept here so they survive page changes.
   const [log, setLog] = useState<LogLine[]>([]);
@@ -68,21 +92,19 @@ export default function App() {
   const [titles, setTitles] = useState<Record<string, string>>({});
   useEffect(() => { if (desktop) invoke<{ id: string; title: string }[]>("step_catalog").then(list => setTitles(Object.fromEntries(list.map(item => [item.id, item.title])))).catch(() => {}); }, []);
   const addLog = useCallback((level: LogLine["level"], text: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text }]), []);
-  // What each step ended as during the current operation, so its outcome can be told on any page.
   const outcomes = useRef<Record<string, StepUpdate>>({});
   const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
   const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"] } | null>(null);
-  // The command behind the current operation, when this window started it, and what it returned.
   const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
-  // The operation that just ended, until its outcome is known.
   const pendingEnd = useRef<Operation | null>(null);
   const [settled, setSettled] = useState(0);
-  // The last Dehydrate or Save cost report, kept here so it survives page changes.
   const [cleanupReport, setCleanupReport] = useState<{ labId: string; report: DehydrateReport } | null>(null);
 
   const runOperation = useCallback(async (labId: string, kind: Operation["kind"], call: () => Promise<unknown>): Promise<CommandResult> => {
     const tracked = { labId, kind, started: false, result: null as CommandResult | null };
     command.current = tracked;
+    // Ask for notifications when a long run starts, not when it ends and nobody is looking.
+    if (kind === "hydrate" || kind === "dehydrate" || kind === "remove-billable") notifyAllowed().catch(() => {});
     if (kind === "dehydrate" || kind === "remove-billable") setCleanupReport(null);
     let result: CommandResult;
     try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: errorText(value) }; }
@@ -91,7 +113,6 @@ export default function App() {
       tracked.result = result;
       if (tracked.started) setSettled(count => count + 1);
       else {
-        // The operation never started (refused up front): say why right away.
         command.current = null;
         if (!result.ok) fail(result.error);
       }
@@ -107,6 +128,9 @@ export default function App() {
     addLog(level, `${title}: ${update.message}`);
   }, [titles, addLog]));
   useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
+  // Dehydrate and tenant setup report progress as plain lines: keep them in the same log.
+  useEvent<string>("dehydrate-progress", useCallback(message => addLog("info", message), [addLog]));
+  useEvent<string>("setup-progress", useCallback(message => addLog("info", message), [addLog]));
   const lastOperation = useRef<Operation | null>(null);
   useEffect(() => {
     if (operation && !lastOperation.current) {
@@ -115,15 +139,17 @@ export default function App() {
       if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
     }
     if (!operation && lastOperation.current) {
-      addLog("info", `${lastOperation.current.label} ended.`);
-      pendingEnd.current = lastOperation.current;
+      const was = lastOperation.current;
+      addLog("info", `${was.label} ended.`);
+      pendingEnd.current = was;
       setCurrentStep(null);
       setSettled(count => count + 1);
+      // Whatever ran changed the tenant: the next visit to Hydrate re-reads it.
+      setPlans(previous => { const next = { ...previous }; delete next[was.labId]; return next; });
     }
     lastOperation.current = operation;
   }, [operation, addLog]);
 
-  // Tell how the operation ended once both the end event and (for a command started here) its result are in.
   useEffect(() => {
     const was = pendingEnd.current;
     if (!was || operation) return;
@@ -133,17 +159,16 @@ export default function App() {
       if (pendingEnd.current !== was) return;
       pendingEnd.current = null;
       if (command.current === mine) command.current = null;
+      // A leftover search reports on its own page; no end notice or notification for it.
+      if (was.kind === "sweep") return;
       const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id);
       setEnded({ ...next, labId: was.labId, kind: was.kind });
-      if (desktop) (async () => {
-        let granted = await isPermissionGranted();
-        if (!granted) granted = (await requestPermission()) === "granted";
+      if (desktop) isPermissionGranted().then(granted => {
         const body = next.items.length ? `${next.text} ${next.items.join("; ")}` : next.text;
-        if (granted) sendNotification({ title: `E7 Lab Hydrator · ${notificationTitle(next.tone)}`, body });
-      })().catch(() => {});
+        if (granted) sendNotification({ title: `${PRODUCT_NAME}: ${notificationTitle(next.tone)}`, body });
+      }).catch(() => {});
     };
     if (!mine || mine.result) { finish(); return; }
-    // Wait for the command's result, but never leave the end untold.
     const timer = window.setTimeout(finish, 10000);
     return () => window.clearTimeout(timer);
   }, [settled, operation, titles]);
@@ -160,10 +185,15 @@ export default function App() {
 
   useEffect(() => {
     if (!desktop) return;
-    Promise.all([refreshLabs(), invoke<ActiveSession | null>("get_session")]).then(([, active]) => {
-      if (active) { setSession(active); setLabId(active.labId); setPage("hydrate"); }
+    Promise.all([refreshLabs(), invoke<ActiveSession | null>("get_session")]).then(([list, active]) => {
+      if (active) { setSession(active); setLabId(active.labId); setPage("hydrate"); return; }
+      // Reopen the lab used last time, so a returning user is one click from signing in.
+      let last: string | null = null;
+      try { last = localStorage.getItem(LAST_LAB_KEY); } catch { /* private mode */ }
+      const pick = list.find(item => item.labId === last) ?? (list.length === 1 ? list[0] : null);
+      if (pick) { setLabIdState(pick.labId); setPage("connect"); }
     }).catch(fail);
-  }, [refreshLabs, fail]);
+  }, [refreshLabs, fail, setLabId]);
 
   function go(next: Page) {
     setError(null);
@@ -180,28 +210,44 @@ export default function App() {
   }
 
   const current = pages.find(item => item.id === page)!;
+  const otherLabRunning = !!operation && !!lab && operation.labId !== lab.labId;
 
   return <div className="app">
     <aside className="sidebar" aria-label="Lab steps">
-      <div className="brand"><div className="brand-mark"><Icon name="shield" size={25} /></div><div className="brand-name">E7 Lab Hydrator<span>Build, learn, tear down</span></div></div>
-      <div className="nav-section"><div className="nav-caption">{lab ? labLabel(lab) : "No lab selected"}</div>
-        {pages.map((item, index) => <button key={item.id} className={`nav-item ${page === item.id ? "selected" : ""}`} aria-current={page === item.id ? "page" : undefined} disabled={!reachable.has(item.id)} onClick={() => go(item.id)}>
-          <span className="nav-step">{index + 1}</span><Icon name={item.icon} size={17} />{item.name}
-        </button>)}
+      <div className="brand"><Logo size={38} /><div className="brand-name">{PRODUCT_NAME}<span>{PRODUCT_TAGLINE}</span></div></div>
+      <nav className="nav-section" aria-label="Pages">
+        <div className="nav-caption">{lab ? labLabel(lab) : "No lab selected"}</div>
+        {pages.map((item, index) => {
+          const open = reachable.has(item.id);
+          return <button key={item.id} className={`nav-item ${page === item.id ? "selected" : ""} ${operation && item.id === "hydrate" && operation.kind === "hydrate" ? "live" : ""}`}
+            aria-current={page === item.id ? "page" : undefined} disabled={!open} title={open ? item.caption : item.needs} onClick={() => go(item.id)}>
+            <span className="nav-step" aria-hidden="true">{index + 1}</span>
+            <Icon name={item.icon} size={18} />
+            <span className="nav-text"><strong>{item.name}</strong><small>{open ? item.caption : item.needs}</small></span>
+          </button>;
+        })}
+      </nav>
+      <div className="sidebar-foot">
+        <div className="sidebar-note"><Icon name="lock" size={15} /><span>Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.</span></div>
+        <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
+          <Icon name={theme === "dark" ? "sun" : "moon"} size={15} /><span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
+        </button>
+        <div className="credit">Designed and built by <strong>{AUTHOR}</strong><span>Version {VERSION}</span></div>
       </div>
-      <div className="sidebar-note"><strong><Icon name="lock" size={15} />Your tenant, your choices</strong>Everything the lab creates is tagged and recorded, so Dehydrate can remove it. Tokens stay in memory and are cleared on sign-out.</div>
     </aside>
 
     <div className="workspace">
-      <header className="topbar"><div className="breadcrumb">{lab ? labLabel(lab) : "Labs"}<Icon name="chevron" size={11} /><strong>{current.name}</strong></div>
+      <header className="topbar">
+        <div className="breadcrumb">{lab ? labLabel(lab) : "Labs"}<Icon name="chevron" size={11} /><strong>{current.name}</strong></div>
+        <StatusPill operation={operation} titles={titles} step={currentStep} onOpen={() => operation && reachable.has(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : "Not signed in"}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? `${operation.label} is running` : undefined}><Icon name="logout" size={13} />Sign out</button>}</div>
       </header>
       <main>
         {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>Desktop runtime required.</strong> This browser preview cannot reach a tenant. Start the app with <code>npm run desktop</code>.</div></div>}
         {operation && page !== "hydrate" && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
-        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : ""}`} role="status">
-          <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : "info"} size={17} />
+        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
+          <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
             {ended.items.length > 0 && <ul>{ended.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
             {ended.tone !== "done" && (() => {
@@ -210,43 +256,60 @@ export default function App() {
             })()}</div>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button>
         </div>}
-        {error && <div className="notice error" role="alert"><Icon name="info" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
+        {error && <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
 
-        {page === "labs" && <LabsPage labs={labs} selected={labId} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
+        {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
           try { await invoke("forget_lab", { labId: id }); if (id === labId) setLabId(null); await refreshLabs(); } catch (value) { fail(value); }
         }} onError={fail} />}
-        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} onLab={acceptLab} onSession={setSession} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} onLab={acceptLab} onSession={setSession} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
         {page === "readiness" && lab && signedIn && <>
-          <Heading eyebrow="Optional" title="See what is already in place." text="A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed." />
+          <Heading kicker="Optional" title="See what is already in place." text="A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed." />
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
           <div className="form-actions end"><button className="button primary" disabled={!lab.subscriptionId} onClick={() => go("options")}>Continue to lab options<Icon name="arrow" size={15} /></button></div>
         </>}
-        {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
-        {page === "hydrate" && lab && (signedIn ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} onDone={() => go("overview")} onError={fail} runOperation={runOperation} /> : <><Heading eyebrow="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn /></>)}
-        {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} onError={fail} />}
-        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} />}
+        {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
+        {page === "hydrate" && lab && (signedIn
+          ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} />
+          : <><Heading kicker="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn onGo={() => go("connect")} /></>)}
+        {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
+        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} onGo={() => go("connect")} />}
 
-        <footer className="scope-footer"><Icon name="shield" size={13} /><span>Each step shows what it changes before it runs. Guided steps open the Microsoft portal for the parts Microsoft does not expose to automation.</span></footer>
+        <footer className="scope-footer"><span>{CLOSING_LINE}</span><span>Created by {AUTHOR}</span></footer>
       </main>
     </div>
   </div>;
 }
 
-function Heading({ eyebrow, title, text }: { eyebrow: string; title: string; text: string }) {
-  return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{text}</p></div></div>;
+/** One glance at the top of every page: working, waiting on Microsoft, or idle. */
+function StatusPill({ operation, step, titles, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; onOpen: () => void }) {
+  if (!operation) return <div className="status-pill idle" role="status"><i />Idle</div>;
+  const now = step && titles[step.id] ? titles[step.id] : null;
+  return <button className="status-pill working" role="status" onClick={onOpen} title="Open the running operation">
+    <i />{operation.label}{now && <span>{now}</span>}
+  </button>;
 }
 
-function NeedSignIn() {
-  return <div className="notice"><Icon name="key" size={17} /><div>Sign in on the <strong>Connect</strong> page to continue. Tokens are kept in memory only, so each app start needs a sign-in.</div></div>;
+function Heading({ kicker, title, text, children }: { kicker: string; title: string; text: string; children?: ReactNode }) {
+  return <div className="page-heading"><div><div className="kicker">{kicker}</div><h1>{title}</h1><p>{text}</p></div>{children}</div>;
+}
+
+function NeedSignIn({ onGo }: { onGo?: () => void }) {
+  return <div className="notice turn"><Icon name="key" size={17} /><div>Sign in on the <strong>Connect</strong> page to continue. Each app start needs a sign-in.
+    {onGo && <> <button className="button small" onClick={onGo}>Open Connect</button></>}</div></div>;
+}
+
+function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
+  return <span className="brand-chip">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name={icon} size={20} />}</span>;
 }
 
 // ------------------------------------------------------------------ labs
 
-function LabsPage({ labs, selected, onChoose, onCreated, onForget, onError }: {
-  labs: LabProfile[]; selected: string | null; onChoose: (id: string) => void; onCreated: (lab: LabProfile) => void; onForget: (id: string) => void; onError: (value: unknown) => void;
+function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onError }: {
+  labs: LabProfile[]; selected: string | null; busyLab: string | null; onChoose: (id: string) => void; onCreated: (lab: LabProfile) => void; onForget: (id: string) => void; onError: (value: unknown) => void;
 }) {
   const [tenant, setTenant] = useState("");
   const [busy, setBusy] = useState(false);
+  const [forgetting, setForgetting] = useState<string | null>(null);
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -255,23 +318,36 @@ function LabsPage({ labs, selected, onChoose, onCreated, onForget, onError }: {
   }
 
   return <>
-    <Heading eyebrow="Start here" title="Which tenant is your lab?" text="Each teammate brings their own lab tenant and Azure subscription. Enter yours once; the app remembers it on this computer." />
-    {labs.length > 0 && <div className="lab-grid">{labs.map(item => <div key={item.labId} className={`panel lab-card ${item.labId === selected ? "active" : ""}`}>
-      <div className="lab-card-top"><span className="scenario-icon"><Icon name="layers" size={19} /></span><span className="count-tag">lab {item.labId}</span></div>
-      <h3>{labLabel(item)}</h3>
-      <dl className="mini-facts">
-        <dt>Tenant</dt><dd>{item.tenantId || item.tenant}</dd>
-        <dt>Sign-in app</dt><dd>{item.clientId ? "Set up" : "Not set up yet"}</dd>
-        <dt>Subscription</dt><dd>{item.subscriptionName || item.subscriptionId || "Not chosen yet"}</dd>
-      </dl>
-      <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>Open lab<Icon name="arrow" size={13} /></button>
-        <button className="button ghost small" onClick={() => onForget(item.labId)} title="Removes this lab from the list on this computer only. Nothing in the tenant changes.">Forget</button></div>
-    </div>)}</div>}
-    <form className="panel form-panel" onSubmit={create}>
-      <div className="panel-title"><Icon name="plus" size={19} /><h2>Add a lab tenant</h2></div>
+    <section className="hero">
+      <div className="hero-copy">
+        <h1>{PRODUCT_TAGLINE}</h1>
+        <p>{PRODUCT_SUBLINE}</p>
+      </div>
+      <JourneyRail areas={areaProgress(null, {}, null)} mode="showcase" />
+    </section>
+
+    {labs.length > 0 && <>
+      <h2 className="section-title">Your labs</h2>
+      <div className="lab-grid">{labs.map(item => <article key={item.labId} className={`panel lab-card ${item.labId === selected ? "active" : ""}`}>
+        <div className="lab-card-top"><BrandChip brand="entra-id" icon="layers" /><span className="count-tag">Lab {item.labId}</span>{busyLab === item.labId && <span className="live-tag"><i />Running</span>}</div>
+        <h3>{labLabel(item)}</h3>
+        <dl className="mini-facts">
+          <dt>Tenant</dt><dd>{item.tenantId || item.tenant}</dd>
+          <dt>Sign-in app</dt><dd>{item.clientId ? "Set up" : "Not set up yet"}</dd>
+          <dt>Subscription</dt><dd>{item.subscriptionName || item.subscriptionId || "Not chosen yet"}</dd>
+        </dl>
+        <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>Open lab<Icon name="arrow" size={13} /></button>
+          {forgetting === item.labId
+            ? <><span className="field-hint">Forget it on this computer? The tenant is not changed.</span><button className="button small danger" onClick={() => { setForgetting(null); onForget(item.labId); }}>Forget</button><button className="button ghost small" onClick={() => setForgetting(null)}>Keep</button></>
+            : <button className="button ghost small" onClick={() => setForgetting(item.labId)} disabled={busyLab === item.labId} title="Removes this lab from the list on this computer only. Nothing in the tenant changes.">Forget</button>}
+        </div>
+      </article>)}</div>
+    </>}
+    <form className="panel form-panel add-lab" onSubmit={create}>
+      <div className="panel-title"><Icon name="plus" size={19} /><h2>{labs.length ? "Add another lab tenant" : "Add your lab tenant"}</h2></div>
       <label className="field">Tenant ID or verified domain<input value={tenant} onChange={event => setTenant(event.target.value)} placeholder="contoso-lab.onmicrosoft.com" autoComplete="off" autoCapitalize="none" spellCheck={false} required disabled={busy} />
         <span className="field-hint">Use your lab (diamond) tenant, not your employee home tenant. You need Global Administrator there.</span></label>
-      <div className="form-actions"><button className="button primary" type="submit" disabled={!desktop || busy || !tenant.trim()}><Icon name="arrow" size={15} />Add lab</button></div>
+      <div className="form-actions"><button className="button primary" type="submit" disabled={!desktop || busy || !tenant.trim()}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />Add lab</button></div>
     </form>
   </>;
 }
@@ -302,20 +378,30 @@ function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab:
   </label>;
 }
 
-function ConnectPage({ lab, session, onLab, onSession, onNext, onReadiness, onError }: {
-  lab: LabProfile; session: ActiveSession | null; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
+function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n: number; done: boolean; locked?: boolean; brand: BrandName; icon: IconName; title: string; text: ReactNode; children?: ReactNode }) {
+  return <section className={`panel step-panel ${done ? "complete" : ""} ${locked ? "locked" : ""}`}>
+    <div className="step-panel-head">
+      <span className={`step-number ${done ? "done" : ""}`}>{done ? <Icon name="check" size={16} /> : n}</span>
+      <BrandChip brand={brand} icon={icon} />
+      <div><h2>{title}</h2><p>{text}</p></div>
+    </div>
+    {children}
+  </section>;
+}
+
+function ConnectPage({ lab, session, log, onLab, onSession, onNext, onReadiness, onError }: {
+  lab: LabProfile; session: ActiveSession | null; log: LogLine[]; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
   const [busy, setBusy] = useState<"setup" | "sign-in" | "subs" | "select" | null>(null);
-  const [log, setLog] = useState<string[]>([]);
+  const [setupFrom, setSetupFrom] = useState<number | null>(null);
   const [manual, setManual] = useState(false);
+  const [again, setAgain] = useState(false);
   const [clientId, setClientId] = useState("");
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [subsWarning, setSubsWarning] = useState<string | null>(null);
 
-  useEvent<string>("setup-progress", useCallback(message => setLog(previous => [...previous, message]), []));
-
   async function setup() {
-    setBusy("setup"); setLog([]);
+    setBusy("setup"); setSetupFrom(Date.now()); setAgain(false);
     try { onLab(await invoke<LabProfile>("setup_tenant", { labId: lab.labId })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
@@ -354,33 +440,33 @@ function ConnectPage({ lab, session, onLab, onSession, onNext, onReadiness, onEr
   }
 
   const ready = !!lab.clientId;
+  const setupLines = setupFrom === null ? [] : log.filter(line => line.at >= setupFrom);
   return <>
-    <Heading eyebrow={`Lab ${lab.labId}`} title="Connect your tenant." text="Three short steps: a one-time sign-in app for this tenant, your Microsoft sign-in, and the Azure subscription that pays for the VM and logs." />
+    <Heading kicker={`Lab ${lab.labId}`} title="Connect your tenant." text="Three short steps: a one-time sign-in app for this tenant, your Microsoft sign-in, and the Azure subscription that pays for the VM and logs." />
 
-    <section className={`panel step-panel ${ready ? "complete" : ""}`}>
-      <div className="step-panel-head"><span className={`step-number ${ready ? "done" : ""}`}>{ready ? <Icon name="check" size={16} /> : 1}</span><div><h2>Set up this tenant (one time)</h2>
-        <p>Creates a sign-in app registration in <strong>{labLabel(lab)}</strong>, tagged <code>e7-lab-hydrator</code>, and consents its permissions for your account only. A PowerShell window and a Microsoft sign-in open; sign in as a Global Administrator of the lab tenant.</p></div></div>
-      {ready ? <div className="field-hint">App registration ready · client ID <code>{lab.clientId}</code></div> : <>
-        <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? "Setting up…" : "Set up tenant"}</button>
-          <button className="button ghost" onClick={() => setManual(value => !value)}>I already have an app registration</button></div>
-        {manual && <form className="inline-form" onSubmit={saveClientId}><label className="field">Application (client) ID<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">Use this app</button></form>}
-        <p className="field-hint">Uses PowerShell, which is built into Windows. The Microsoft Graph sign-in module is installed for your user automatically the first time.</p>
+    <StepPanel n={1} done={ready} brand="powershell" icon="key" title="Set up this tenant (one time)"
+      text={<>Creates a sign-in app registration in <strong>{labLabel(lab)}</strong>, tagged <code>e7-lab-hydrator</code>, and consents its permissions for your account only. A PowerShell window and a Microsoft sign-in open: sign in as a Global Administrator of the lab tenant.</>}>
+      {ready && !again ? <div className="done-row"><span className="field-hint">App registration ready, client ID <code>{lab.clientId}</code></span>
+        <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title="Run setup again when a new version needs more permissions or the app registration was removed.">Set up this tenant again</button></div> : <>
+        {again && <p className="field-hint">Setting up again adds any permission a newer version needs and keeps everything the lab built.</p>}
+        <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? "Setting up…" : again ? "Run setup again" : "Set up tenant"}</button>
+          {again ? <button className="button ghost" onClick={() => setAgain(false)}>Cancel</button> : <button className="button ghost" onClick={() => setManual(value => !value)}>I already have an app registration</button>}</div>
+        {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">Application (client) ID<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">Use this app</button></form>}
+        <PowerShellNote />
       </>}
-      {log.length > 0 && <ol className="progress-log">{log.map((line, index) => <li key={index}>{line}</li>)}</ol>}
-    </section>
+      {setupLines.length > 0 && <ActivityLog lines={setupLines} live={busy === "setup"} title="Setup log" />}
+    </StepPanel>
 
-    <section className={`panel step-panel ${session ? "complete" : ""} ${!ready ? "locked" : ""}`}>
-      <div className="step-panel-head"><span className={`step-number ${session ? "done" : ""}`}>{session ? <Icon name="check" size={16} /> : 2}</span><div><h2>Sign in</h2>
-        <p>Your browser opens the Microsoft sign-in for this tenant. Tokens stay in this app's memory and are cleared on sign-out or exit.</p></div></div>
+    <StepPanel n={2} done={!!session} locked={!ready} brand="entra-id" icon="user" title="Sign in"
+      text="Your browser opens the Microsoft sign-in for this tenant. The app keeps your sign-in in the system credential store, never in a file.">
       <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
-      {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true"><Icon name="user" size={18} /></div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName} · {session.info.tenantId}</div></div></div>
+      {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName}, tenant {session.info.tenantId}</div></div></div>
         : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in with Microsoft"}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>Cancel</button>}</div>}
-    </section>
+    </StepPanel>
 
-    <section className={`panel step-panel ${lab.subscriptionId ? "complete" : ""} ${!session ? "locked" : ""}`}>
-      <div className="step-panel-head"><span className={`step-number ${lab.subscriptionId ? "done" : ""}`}>{lab.subscriptionId ? <Icon name="check" size={16} /> : 3}</span><div><h2>Choose the Azure subscription</h2>
-        <p>The VM, Log Analytics workspace and budget go into a new resource group in this subscription. You need Owner (or Contributor plus User Access Administrator) on it.</p></div></div>
+    <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title="Choose the Azure subscription"
+      text="The VM, Log Analytics workspace, Foundry and budget go into a new resource group in this subscription. You need Owner on it.">
       {session && <div className="subscription-row"><label className="field">Azure subscription<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={!!busy}>
         <option value="">Choose a subscription…</option>
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${item.state})` : ""}</option>)}
@@ -388,16 +474,61 @@ function ConnectPage({ lab, session, onLab, onSession, onNext, onReadiness, onEr
       </select>{lab.subscriptionId && <span className="field-hint">{lab.subscriptionId}</span>}</label>
         <button className="button small" onClick={loadSubs} disabled={!!busy}><Icon name="refresh" size={14} spin={busy === "subs"} />Refresh</button></div>}
       {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{subsWarning}</div></div>}
-    </section>
+    </StepPanel>
 
     <div className="form-actions end">
-      <button className="button" disabled={!session} onClick={onReadiness}><Icon name="grid" size={15} />Run readiness scan (optional)</button>
+      <button className="button" disabled={!session} onClick={onReadiness}><Icon name="search" size={15} />Run readiness scan (optional)</button>
       <button className="button primary" disabled={!session || !lab.subscriptionId} onClick={onNext}>Continue<Icon name="arrow" size={15} /></button>
     </div>
   </>;
 }
 
+function PowerShellNote() {
+  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
+  return <p className="field-hint">{mac
+    ? <>Needs PowerShell 7 on this Mac (<code>brew install --cask powershell</code>). The Microsoft Graph sign-in module is installed for your user the first time.</>
+    : <>Uses PowerShell, which is built into Windows. The Microsoft Graph sign-in module is installed for your user the first time.</>}</p>;
+}
+
 // ------------------------------------------------------------------ options
+
+/** Windows time zone IDs (what the Azure shutdown schedule takes), with the matching IANA zone for the default. */
+const TIME_ZONES: [windows: string, label: string, iana: string][] = [
+  ["Hawaiian Standard Time", "(UTC-10:00) Hawaii", "Pacific/Honolulu"],
+  ["Alaskan Standard Time", "(UTC-09:00) Alaska", "America/Anchorage"],
+  ["Pacific Standard Time", "(UTC-08:00) Pacific Time (US and Canada)", "America/Los_Angeles"],
+  ["Mountain Standard Time", "(UTC-07:00) Mountain Time (US and Canada)", "America/Denver"],
+  ["Central Standard Time", "(UTC-06:00) Central Time (US and Canada)", "America/Chicago"],
+  ["Eastern Standard Time", "(UTC-05:00) Eastern Time (US and Canada)", "America/New_York"],
+  ["E. South America Standard Time", "(UTC-03:00) Brasilia", "America/Sao_Paulo"],
+  ["UTC", "(UTC) Coordinated Universal Time", "UTC"],
+  ["GMT Standard Time", "(UTC+00:00) Dublin, Lisbon, London", "Europe/London"],
+  ["W. Europe Standard Time", "(UTC+01:00) Amsterdam, Berlin, Rome, Stockholm", "Europe/Berlin"],
+  ["Romance Standard Time", "(UTC+01:00) Brussels, Copenhagen, Madrid, Paris", "Europe/Paris"],
+  ["Central European Standard Time", "(UTC+01:00) Sarajevo, Warsaw, Zagreb", "Europe/Warsaw"],
+  ["FLE Standard Time", "(UTC+02:00) Helsinki, Kyiv, Riga, Vilnius", "Europe/Helsinki"],
+  ["Israel Standard Time", "(UTC+02:00) Jerusalem", "Asia/Jerusalem"],
+  ["Arabian Standard Time", "(UTC+04:00) Abu Dhabi, Muscat", "Asia/Dubai"],
+  ["India Standard Time", "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi", "Asia/Kolkata"],
+  ["SE Asia Standard Time", "(UTC+07:00) Bangkok, Hanoi, Jakarta", "Asia/Bangkok"],
+  ["China Standard Time", "(UTC+08:00) Beijing, Chongqing, Hong Kong", "Asia/Shanghai"],
+  ["Singapore Standard Time", "(UTC+08:00) Kuala Lumpur, Singapore", "Asia/Singapore"],
+  ["Taipei Standard Time", "(UTC+08:00) Taipei", "Asia/Taipei"],
+  ["W. Australia Standard Time", "(UTC+08:00) Perth", "Australia/Perth"],
+  ["Korea Standard Time", "(UTC+09:00) Seoul", "Asia/Seoul"],
+  ["Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo", "Asia/Tokyo"],
+  ["AUS Eastern Standard Time", "(UTC+10:00) Canberra, Melbourne, Sydney", "Australia/Sydney"],
+  ["New Zealand Standard Time", "(UTC+12:00) Auckland, Wellington", "Pacific/Auckland"],
+];
+const REGIONS = ["eastus", "eastus2", "westus2", "westus3", "centralus", "northeurope", "westeurope", "uksouth", "swedencentral", "koreacentral", "japaneast", "southeastasia", "australiaeast"];
+const VM_SIZES = ["Standard_D4s_v5", "Standard_D4s_v3", "Standard_D2s_v5", "Standard_D8s_v5"];
+
+function localWindowsZone(): string | null {
+  try {
+    const iana = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return TIME_ZONES.find(([, , zone]) => zone === iana)?.[0] ?? null;
+  } catch { return null; }
+}
 
 function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
   const [options, setOptions] = useState<LabOptions | null>(lab.options);
@@ -407,7 +538,10 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
 
   useEffect(() => {
     invoke<PersonaInfo[]>("persona_catalog").then(setPersonas).catch(onError);
-    if (!lab.options) invoke<LabOptions>("default_options").then(setOptions).catch(onError);
+    if (!lab.options) invoke<LabOptions>("default_options").then(defaults => {
+      const zone = localWindowsZone();
+      setOptions(zone ? { ...defaults, timeZone: zone } : defaults);
+    }).catch(onError);
     invoke<LicenseSku[]>("list_license_skus", { labId: lab.labId }).then(list => {
       setSkus(list);
       const pick = list.find(item => item.recommended);
@@ -415,9 +549,11 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     }).catch(value => { setSkus([]); onError(value); });
   }, [lab.labId, lab.options, onError]);
 
-  if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /></div>;
+  if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /><span>Reading the tenant's licenses…</span></div>;
   const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });
   const problems = optionProblems(options);
+  const shutdown = /^\d{4}$/.test(options.shutdownTime) ? `${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` : "";
+  const knownZone = TIME_ZONES.some(([id]) => id === options.timeZone);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -426,68 +562,85 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
   }
 
   return <form onSubmit={save}>
-    <Heading eyebrow="Your lab, your settings" title="Shape the lab." text="Defaults suit most labs. Change the region, VM, personas and spending guard rails before anything is created." />
+    <Heading kicker="Your lab, your settings" title="Shape the lab." text="Defaults suit most labs. Change the region, VM, personas and spending guard rails before anything is created." />
     <section className="panel form-panel">
-      <div className="panel-title"><Icon name="user" size={19} /><h2>Personas</h2></div>
+      <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>Personas</h2></div>
       <p className="panel-copy">Test accounts named <code>lab-…@{lab.defaultDomain || "your-domain"}</code>, each in the lab group with the roles below. Role assignments are time-bound (30 days) and removed by Dehydrate.</p>
       <div className="persona-grid">{personas.map(persona => <label key={persona.alias} className={`persona-option ${options.personas.includes(persona.alias) ? "on" : ""}`}>
         <input type="checkbox" checked={options.personas.includes(persona.alias)} onChange={event => set("personas", event.target.checked ? [...options.personas, persona.alias] : options.personas.filter(alias => alias !== persona.alias))} />
-        <div><strong>{persona.displayName}</strong><span>{persona.purpose}</span>{persona.directoryRoles.length > 0 && <em>{persona.directoryRoles.join(" · ")}</em>}</div>
+        <div><strong>{persona.displayName}</strong><span>{persona.purpose}</span>{persona.directoryRoles.length > 0 && <span className="role-tags">{persona.directoryRoles.map(role => <em key={role}>{role}</em>)}</span>}</div>
       </label>)}</div>
       <label className="field">License for personas<select value={options.licenseSkuId} onChange={event => set("licenseSkuId", event.target.value)}>
         <option value="">Don't assign licenses</option>
-        {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{sku.skuPartNumber} · {sku.available} available{sku.recommended ? " · recommended" : ""}</option>)}
+        {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{sku.skuPartNumber}, {sku.available} available{sku.recommended ? " (recommended)" : ""}</option>)}
       </select><span className="field-hint">{skus === null ? "Loading the tenant's licenses…" : "E7 (or E5 plus add-ons) unlocks Defender, Purview, Intune and Agent 365 features for the personas."}</span></label>
     </section>
 
     <section className="panel form-panel">
-      <div className="panel-title"><Icon name="device" size={19} /><h2>Test VM</h2></div>
+      <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Test VM</h2></div>
       <label className="check-line"><input type="checkbox" checked={options.includeVm} onChange={event => set("includeVm", event.target.checked)} />Create an Entra-joined Windows 11 VM, enrolled in Intune and reachable through Azure Virtual Desktop</label>
       <div className="field-row">
-        <label className="field">Azure region<input value={options.region} onChange={event => set("region", event.target.value.trim())} spellCheck={false} /></label>
-        <label className="field">VM size<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} spellCheck={false} disabled={!options.includeVm} /></label>
+        <label className="field">Azure region<input value={options.region} onChange={event => set("region", event.target.value.trim())} list="regions" spellCheck={false} /><datalist id="regions">{REGIONS.map(region => <option key={region} value={region} />)}</datalist></label>
+        <label className="field">VM size<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} list="vm-sizes" spellCheck={false} disabled={!options.includeVm} /><datalist id="vm-sizes">{VM_SIZES.map(size => <option key={size} value={size} />)}</datalist></label>
       </div>
-      <fieldset className="field" disabled={!options.includeVm}>
+      <fieldset className="choice-cards" disabled={!options.includeVm}>
         <legend>Desktop type</legend>
-        <label className="check-line"><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />Single-session (recommended): one person at a time, and the Global Secure Access client is installed, so every lab feature works. Same VM size and cost.</label>
-        <label className="check-line"><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />Multi-session: you and up to three lab users at once, but the Global Secure Access client can't run on it, so that step is skipped.</label>
+        <label className={`choice-card ${options.singleSession ? "on" : ""}`}><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />
+          <span><strong>Single-session (recommended)</strong>One person at a time, with the Global Secure Access client installed, so every lab feature works. Same VM size and cost.</span></label>
+        <label className={`choice-card ${!options.singleSession ? "on" : ""}`}><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />
+          <span><strong>Multi-session</strong>You and up to three lab users at once, but the Global Secure Access client can't run on it, so that step is skipped.</span></label>
         <small>Changing this on a built lab rebuilds the VM on the next Hydrate (about 15 minutes); anything installed on the VM is lost.</small>
       </fieldset>
       <div className="field-row">
-        <label className="field">Daily shutdown (HHMM)<input value={options.shutdownTime} onChange={event => set("shutdownTime", event.target.value.trim())} maxLength={4} disabled={!options.includeVm} /></label>
-        <label className="field">Time zone (Windows ID)<input value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm} /></label>
+        <label className="field">Daily shutdown<input type="time" value={shutdown} onChange={event => set("shutdownTime", event.target.value.replace(":", ""))} disabled={!options.includeVm} required /></label>
+        <label className="field">Time zone<select value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm}>
+          {!knownZone && <option value={options.timeZone}>{options.timeZone || "Choose a time zone"}</option>}
+          {TIME_ZONES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select></label>
       </div>
     </section>
 
     <section className="panel form-panel">
-      <div className="panel-title"><Icon name="billing" size={19} /><h2>Budget</h2></div>
+      <div className="panel-title"><BrandChip brand="cost-budgets" icon="billing" /><h2>Budget</h2></div>
       <label className="field">Monthly budget alert (US$)<input type="number" min={10} max={5000} value={options.budgetUsd} onChange={event => set("budgetUsd", Number(event.target.value))} />
         <span className="field-hint">An Azure budget on the lab resource group emails you at 50%, 80% and 100%. Budgets notify; they do not stop spending.</span></label>
     </section>
 
     {problems.length > 0 && <div className="notice"><Icon name="info" size={17} /><div>{problems.map(problem => <div key={problem}>{problem}</div>)}</div></div>}
-    <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || problems.length > 0}><Icon name="arrow" size={15} />Save and review the plan</button></div>
+    <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />Save and review the plan</button></div>
   </form>;
 }
 
 // ------------------------------------------------------------------ operation
 
-/** Shown on every page while a long lab operation runs, with its elapsed time. */
+/** Shown on every page but Hydrate while a long lab operation runs, with its elapsed time. */
 function OperationBanner({ operation, step, titles }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string> }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
-  const elapsed = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  const hint = operation.kind === "hydrate" ? " Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running." : operation.kind === "portal" ? " Sign in to the Defender window if it asks; the app does the rest." : " You can switch pages; it keeps running.";
+  const clock = (value: number) => `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+  const hint = operation.kind === "hydrate" ? "Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running."
+    : operation.kind === "portal" ? "Sign in to the Defender window if it asks; the app does the rest." : "You can switch pages; it keeps running.";
   const stepSeconds = step ? Math.max(0, Math.floor((now - step.since) / 1000)) : 0;
-  const current = step && titles[step.id] ? <> Now: <strong>{titles[step.id]}</strong> ({Math.floor(stepSeconds / 60)}:{String(stepSeconds % 60).padStart(2, "0")}).</> : null;
-  return <div className="notice running" role="status"><Icon name="refresh" size={17} spin /><div><strong>{operation.label}</strong> · {elapsed}.{current}{hint}</div></div>;
+  return <div className="notice running" role="status"><span className="orb-mini" aria-hidden="true" /><div>
+    <strong>{operation.label}</strong>, {clock(seconds)} so far.{step && titles[step.id] && <> Now: <strong>{titles[step.id]}</strong> ({clock(stepSeconds)}).</>} {hint}
+  </div></div>;
 }
 
 // ------------------------------------------------------------------ overview
 
-function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; onError: (value: unknown) => void }) {
-  const [desktop, setDesktop] = useState<DesktopAccess | null | undefined>(undefined);
+const PORTALS: { name: string; brand: BrandName | null; icon: IconName; url: (lab: LabProfile) => string; text: string }[] = [
+  { name: "Entra admin center", brand: "entra-id", icon: "people", url: () => "https://entra.microsoft.com/", text: "Lab users, group, roles and access passes" },
+  { name: "Intune admin center", brand: "intune", icon: "device", url: () => "https://intune.microsoft.com/", text: "The enrolled VM, scripts and policies" },
+  { name: "Defender portal", brand: "security", icon: "defender", url: () => "https://security.microsoft.com/", text: "Incidents, hunting, Perception and iSOC" },
+  { name: "Purview portal", brand: "azure-information-protection", icon: "data", url: () => "https://purview.microsoft.com/", text: "DSPM for AI and captured interactions" },
+  { name: "Global Secure Access", brand: "entra-global-secure-access", icon: "globe", url: () => "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/ForwardingProfile.ReactView", text: "Traffic forwarding profiles" },
+  { name: "Foundry", brand: "foundry", icon: "agents", url: () => "https://ai.azure.com/", text: "The lab project, model and agent" },
+  { name: "Lab resource group", brand: "resource-groups", icon: "layers", url: lab => lab.subscriptionId ? `https://portal.azure.com/#@${lab.tenantId || lab.tenant}/resource/subscriptions/${lab.subscriptionId}/resourceGroups/rg-e7lab-${lab.labId}/overview` : "https://portal.azure.com/", text: "VM, workspace, Foundry and budget" },
+];
+
+function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; onError: (value: unknown) => void }) {
+  const [desktopState, setDesktop] = useState<DesktopAccess | null | undefined>(undefined);
   const refreshDesktop = useCallback(() => {
     if (!signedIn || lab.options?.includeVm === false) return;
     invoke<DesktopAccess | null>("vm_access", { labId: lab.labId }).then(setDesktop).catch(() => setDesktop(null));
@@ -495,13 +648,14 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
   useEffect(() => { refreshDesktop(); const t = setInterval(refreshDesktop, 30_000); return () => clearInterval(t); }, [refreshDesktop]);
   const [status, setStatus] = useState<LabStatus | null>(null);
   const [pass, setPass] = useState<{ alias: string; value: string } | null>(null);
+  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => { invoke<LabStatus>("lab_status", { labId: lab.labId }).then(setStatus).catch(onError); }, [lab.labId, onError]);
 
   async function issue(alias: string) {
-    setBusy(alias); setPass(null);
+    setBusy(alias); setPass(null); setCopied(false);
     try { setPass({ alias, value: await invoke<string>("issue_access_pass", { labId: lab.labId, alias }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
@@ -516,71 +670,77 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
     try { setNote(await invoke<string>("vm_power", { labId: lab.labId, action })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
+  const available = desktopState?.status === "Available";
+  const stopped = desktopState?.status === "Shutdown" || desktopState?.status === "Unavailable";
+  const lab1 = status?.personas.find(p => p.alias === "lab-user1");
   return <>
-    <Heading eyebrow={`Lab ${lab.labId}`} title="Your lab at a glance." text="Sign in as a persona with a Temporary Access Pass, connect to the VM through Azure Virtual Desktop, and stop the VM when you are done for the day." />
+    <Heading kicker={`Lab ${lab.labId}`} title="Your lab at a glance." text="Sign in as a persona with a Temporary Access Pass, connect to the desktop, and jump straight into each Microsoft portal the lab configured." />
     {!signedIn && <NeedSignIn />}
+
+    <section className="portal-grid" aria-label="Microsoft portals">
+      {PORTALS.map(portal => <button key={portal.name} className="portal-tile" onClick={() => openLink(portal.url(lab)).catch(onError)}>
+        <BrandChip brand={portal.brand} icon={portal.icon} />
+        <span><strong>{portal.name}</strong><small>{portal.text}</small></span>
+        <Icon name="external" size={14} />
+      </button>)}
+    </section>
+
     {status && <>
       <div className="summary-strip">
-        <div className="summary-stat"><Icon name="layers" size={15} /><strong>{status.resourceGroup}</strong>resource group</div>
-        <div className="summary-stat"><Icon name="device" size={15} /><strong>{status.vmName}</strong>VM</div>
-        <div className="summary-stat"><Icon name="clock" size={15} /><strong>{status.openChanges}</strong>recorded changes</div>
+        <div className="summary-stat"><BrandIcon name="resource-groups" size={18} /><span><strong>{status.resourceGroup}</strong>Resource group</span></div>
+        <div className="summary-stat"><BrandIcon name="virtual-machine" size={18} /><span><strong>{status.vmName}</strong>Desktop VM</span></div>
+        <div className="summary-stat"><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>Recorded changes</span></div>
       </div>
 
-      <section className="panel form-panel">
-        <div className="panel-title"><Icon name="user" size={19} /><h2>Personas</h2></div>
-        <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona for 8 hours without a password. It is shown once here and never stored.</p>
-        {pass && <div className="tap-box" role="status"><div><span>Access pass for {pass.alias}</span><code>{pass.value}</code></div>
-          <button className="button small" onClick={() => copySecret(pass.value)}>Copy</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
-        <table className="persona-table"><thead><tr><th>Persona</th><th>Sign-in name</th><th>Used for</th><th></th></tr></thead><tbody>
-          {operator && <tr><td><strong>You (lab operator)</strong></td><td><code>{operator}</code></td><td>Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin sign-in and Sentinel Contributor on the lab</td><td><span className="field-hint">Your own sign-in</span></td></tr>}
-          {status.personas.map(persona => <tr key={persona.alias}><td><strong>{persona.displayName}</strong></td><td><code>{persona.upn}</code></td><td>{persona.purpose}</td>
-            <td>{persona.created ? <button className="button small" onClick={() => issue(persona.alias)} disabled={!signedIn || !!busy}><Icon name={busy === persona.alias ? "refresh" : "key"} size={13} spin={busy === persona.alias} />Access pass</button> : <span className="field-hint">Not created yet</span>}</td></tr>)}
-        </tbody></table>
-      </section>
-
-      {lab.options?.includeVm !== false && <section className="panel form-panel">
-        <div className="panel-title"><Icon name="device" size={19} /><h2>Connect to the VM</h2></div>
-        <div className={`desktop-status ${desktop?.status === "Available" ? "ok" : "wait"}`} role="status">
+      {lab.options?.includeVm !== false && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : "wait"}`}>
+        <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the desktop</h2></div>
+        <div className="desktop-status" role="status">
           <i className="status-dot" />
-          {desktop === undefined ? "Checking the desktop…"
-            : desktop === null ? "The desktop is not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built."
-            : desktop.status === "Available" ? <><strong>{desktop.host}</strong> is ready to connect.</>
-            : <><strong>{desktop.host}</strong>: {desktop.status === "Shutdown" || desktop.status === "Unavailable" ? "the VM is stopped. Choose Start VM, then wait 2–3 minutes." : `${desktop.status}. Azure Virtual Desktop can take a few minutes after a build or start.`}</>}
+          {desktopState === undefined ? "Checking the desktop…"
+            : desktopState === null ? "The desktop is not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built."
+            : available ? <><strong>{desktopState.host}</strong> is ready to connect.</>
+            : <><strong>{desktopState.host}</strong>: {stopped ? "the VM is stopped. Choose Start VM, then wait 2 to 3 minutes." : `${desktopState.status}. Azure Virtual Desktop can take a few minutes after a build or start.`}</>}
         </div>
         <ol className="connect-steps">
-          <li>Choose the account. <strong>Your admin account{operator ? <> (<code>{operator}</code>)</> : null}</strong> signs in as a VM administrator. {status.personas.find(p => p.alias === "lab-user1") && <>Lab users sign in as <code>{status.personas.find(p => p.alias === "lab-user1")!.upn}</code>, <code>lab-user2</code> or <code>lab-endpoint</code>; get them an <em>Access pass</em> above.</>}</li>
+          <li>Choose the account. <strong>Your admin account{operator ? <> (<code>{operator}</code>)</> : null}</strong> signs in as a VM administrator. {lab1 && <>Lab users sign in as <code>{lab1.upn}</code>, <code>lab-user2</code> or <code>lab-endpoint</code>; get them an access pass below.</>}</li>
           <li>Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.</li>
           <li>Choose the <strong>E7 lab {lab.labId}</strong> desktop. {lab.options?.singleSession ? "One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect." : "Up to four people can be signed in at once."}</li>
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start VM</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop and deallocate</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || available}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start VM</button>
+          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop and deallocate</button>
         </div>
-        <p className="field-hint">The VM shuts down daily at {lab.options?.shutdownTime ?? "1900"} ({lab.options?.timeZone}). If you see "hasn't set up any resources", the lab was built before version 0.3.9: open Hydrate and run it once to rebuild the shared desktop.</p>
+        <p className="field-hint">The VM shuts down daily at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>
         {note && <div className="field-hint" role="status">{note}</div>}
       </section>}
 
       <section className="panel form-panel">
-        <div className="panel-title"><Icon name="search" size={19} /><h2>Security operations</h2></div>
-        <p className="panel-copy">Investigate as <code>lab-analyst</code> (Security Reader, Sentinel Responder) and administer as <code>lab-secadmin</code> (Security Administrator). Perception runs are billed per agent outcome, so pause agents you are not using.</p>
-        <div className="form-actions">
-          <button className="button" onClick={() => openLink("https://security.microsoft.com/").catch(onError)}><Icon name="external" size={14} />Defender portal</button>
-          <button className="button" onClick={() => openLink("https://security.microsoft.com/securitysettings/sentinel").catch(onError)}><Icon name="external" size={14} />Sentinel workspaces</button>
-          <button className="button" onClick={() => openLink("https://security.microsoft.com/mtp_roles").catch(onError)}><Icon name="external" size={14} />Defender permissions</button>
+        <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>Personas</h2></div>
+        <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona for 8 hours without a password. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.</p>
+        {pass && <div className="tap-box" role="status"><div><span>Access pass for {pass.alias}</span><code>{pass.value}</code></div>
+          <button className="button small" onClick={() => { copySecret(pass.value); setCopied(true); }}><Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy"}</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
+        <div className="persona-cards">
+          {operator && <div className="persona-card you"><div className="persona-avatar">{operator.slice(0, 1).toUpperCase()}</div><div><strong>You (lab operator)</strong><code>{operator}</code><span>Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin and Sentinel Contributor on the lab.</span></div></div>}
+          {status.personas.map(persona => <div key={persona.alias} className="persona-card"><div className="persona-avatar">{persona.displayName.slice(0, 1).toUpperCase()}</div>
+            <div><strong>{persona.displayName}</strong><code>{persona.upn}</code><span>{persona.purpose}</span></div>
+            {persona.created ? <button className="button small" onClick={() => issue(persona.alias)} disabled={!signedIn || !!busy}><Icon name={busy === persona.alias ? "refresh" : "key"} size={13} spin={busy === persona.alias} />Access pass</button> : <span className="field-hint">Not created yet</span>}
+          </div>)}
         </div>
       </section>
 
-      <section className="check-group"><div className="check-group-title"><Icon name="clock" size={15} /><h3>Step history</h3><span>{status.steps.length} steps</span></div>
-        {status.steps.map(step => <div key={step.stepId} className="history-row"><span className={`badge state-${step.state}`}>{stateLabels[step.state]}</span><strong>{step.stepId}</strong><span>{step.message}</span><span className="timestamp">{readableDate(step.updatedAt)}</span></div>)}
+      <section className="check-group"><div className="check-group-title"><Icon name="history" size={15} /><h3>Step history</h3><span>{status.steps.length} steps</span></div>
+        {status.steps.map(step => <div key={step.stepId} className="history-row">
+          <span className="history-icon">{STEP_BRAND[step.stepId] ? <BrandIcon name={STEP_BRAND[step.stepId]!} size={16} /> : <Icon name="sparkle" size={15} />}</span>
+          <span className={`badge state-${step.state}`}>{stateLabels[step.state]}</span><strong>{titles[step.stepId] ?? step.stepId}</strong><span>{step.message}</span><span className="timestamp">{readableDate(step.updatedAt)}</span></div>)}
       </section>
     </>}
 
     <section className="panel form-panel">
-      <div className="panel-title"><Icon name="info" size={19} /><h2>Something went wrong?</h2></div>
+      <div className="panel-title"><Icon name="zip" size={19} /><h2>Something went wrong?</h2></div>
       <p className="panel-copy">Save diagnostics writes one zip to your Desktop with this lab's step states, its activity log and its settings. It holds no passwords or tokens. Send it to whoever helps you.</p>
       <div className="form-actions">
-        <button className="button" onClick={saveDiagnostics} disabled={busy === "diagnostics"}><Icon name={busy === "diagnostics" ? "refresh" : "help"} size={14} spin={busy === "diagnostics"} />Save diagnostics</button>
+        <button className="button" onClick={saveDiagnostics} disabled={busy === "diagnostics"}><Icon name={busy === "diagnostics" ? "refresh" : "zip"} size={14} spin={busy === "diagnostics"} />Save diagnostics</button>
       </div>
       {saved && <div className="field-hint" role="status">Saved to <code>{saved}</code></div>}
     </section>
@@ -589,10 +749,18 @@ function OverviewPage({ lab, signedIn, operator, onError }: { lab: LabProfile; s
 
 // ------------------------------------------------------------------ dehydrate
 
-function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemoved, onError }: {
-  lab: LabProfile; signedIn: boolean; operation: Operation | null; report: DehydrateReport | null;
+/** How a cleanup report line reads: a billing verdict, something kept on purpose, or a note. */
+function residualTone(label: string, reason: string): "bad" | "unknown" | "kept" | "note" {
+  if (reason.startsWith("Still costs money")) return "bad";
+  if (label.startsWith("Billing check: could not check")) return "unknown";
+  if (label.startsWith("Kept") || label.startsWith("Remind me")) return "kept";
+  return "note";
+}
+
+function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, onRemoved, onError, onGo }: {
+  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null;
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
-  onRemoved: () => void; onError: (value: unknown) => void;
+  onRemoved: () => void; onError: (value: unknown) => void; onGo: () => void;
 }) {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [confirm, setConfirm] = useState("");
@@ -600,24 +768,27 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
   const [billable, setBillable] = useState<BillablePreview | null>(null);
   const [removeLicenses, setRemoveLicenses] = useState(true);
   const [confirmBillable, setConfirmBillable] = useState(false);
-  const [log, setLog] = useState<string[]>([]);
+  const [logFrom, setLogFrom] = useState<number | null>(null);
   const [tenantWide, setTenantWide] = useState<TenantWideItem[]>([]);
-  const [leftovers, setLeftovers] = useState<Leftover[] | null>(null);
-  const [sweeping, setSweeping] = useState(false);
+  const [sweep, setSweep] = useState<SweepResult | null>(null);
+  const [removed, setRemoved] = useState<SweepResult["report"] | null>(null);
+  const [sweeping, setSweeping] = useState<"find" | "remove" | null>(null);
+  const [confirmSweep, setConfirmSweep] = useState(false);
+  const [confirmSetup, setConfirmSetup] = useState("");
 
-  async function sweep(remove: boolean) {
-    setSweeping(true);
-    try {
-      const result = await invoke<{ leftovers: Leftover[] }>("sweep_lab", { labId: lab.labId, remove });
-      setLeftovers(remove ? (await invoke<{ leftovers: Leftover[] }>("sweep_lab", { labId: lab.labId, remove: false })).leftovers : result.leftovers);
-    } catch (value) { onError(value); }
-    setSweeping(false);
+  async function findLeftovers() {
+    setSweeping("find"); setRemoved(null);
+    try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
+    setSweeping(null);
   }
-  // Step id -> undo (true) or leave as is (false); starts at each item's default.
+  async function removeLeftovers() {
+    setSweeping("remove"); setConfirmSweep(false); setLogFrom(Date.now());
+    const result = await runOperation(lab.labId, "sweep", () => invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: true, confirmed: true }));
+    if (result.ok) setRemoved((result.value as SweepResult).report ?? null);
+    try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
+    setSweeping(null);
+  }
   const [undo, setUndo] = useState<Record<string, boolean>>({});
-
-  useEvent<string>("dehydrate-progress", useCallback(message => setLog(previous => [...previous, message]), []));
-  useEvent<string>("setup-progress", useCallback(message => setLog(previous => [...previous, message]), []));
 
   const load = useCallback(() => Promise.all([
     invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId }).then(setEntries),
@@ -630,82 +801,103 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
   useEffect(() => { load(); }, [load]);
 
   async function dehydrate() {
-    setBusy("dehydrate"); setLog([]);
+    setBusy("dehydrate"); setLogFrom(Date.now());
     await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId) }));
     setBusy(null); setConfirm("");
     await load();
   }
 
   async function removeBillable() {
-    setBusy("billable"); setLog([]);
+    setBusy("billable"); setLogFrom(Date.now());
     await runOperation(lab.labId, "remove-billable", () => invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses }));
     setBusy(null); setConfirmBillable(false);
     await load();
   }
 
   async function removeSetup() {
-    setBusy("remove"); setLog([]);
+    setBusy("remove"); setLogFrom(Date.now());
     try { await invoke("remove_tenant_setup", { labId: lab.labId }); onRemoved(); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
+  const locked = !signedIn || !!busy || !!operation;
+  const lockReason = !signedIn ? "Sign in first." : operation ? `${operation.label} is running.` : undefined;
+  const stillBilling = !!report && report.residuals.some(item => residualTone(item.label, item.reason) === "bad");
+  const unchecked = !!report && report.residuals.some(item => residualTone(item.label, item.reason) === "unknown");
   const kinds = { created: "Delete", patched: "Restore setting", role_assigned: "Remove role", manual: "You undo in portal" } as const;
+  const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
   return <>
-    <Heading eyebrow={`Dehydrate · lab ${lab.labId}`} title="Put the tenant back." text="Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten." />
-    {!signedIn && <NeedSignIn />}
-    {entries && entries.length > 0 && <section className="check-group"><div className="check-group-title"><Icon name="trash" size={15} /><h3>Will be undone</h3><span>{entries.length} changes</span></div>
-      {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{kinds[entry.change.kind]}</span><strong>{entry.change.label}</strong>
-        {entry.change.kind === "manual" && <span>{entry.change.undo_hint}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
+    <Heading kicker={`Dehydrate lab ${lab.labId}`} title={DEHYDRATE_TAGLINE} text="Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten." />
+    {!signedIn && <NeedSignIn onGo={onGo} />}
+    {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div>Another lab is busy: <strong>{operation.label}</strong>. Cleanup here waits until it ends.</div></div>}
+
+    {report && <section className={`verdict ${stillBilling ? "bad" : unchecked ? "unknown" : "ok"}`} role="status">
+      <Icon name={stillBilling ? "warning" : unchecked ? "help" : "check"} size={22} />
+      <div><strong>{stillBilling ? "Still billing: something the lab made still costs money." : unchecked ? "Could not confirm the bill is clear. Check the items below." : "Nothing billable left."}</strong>
+        <span>{report.removed.length} item(s) removed.</span></div>
     </section>}
+    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualTone(residual.label, residual.reason)}`}>
+      <strong>{residual.label}</strong> <span>{residual.reason}</span>
+      {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>Open portal <Icon name="external" size={12} /></button>}
+    </li>)}</ul>}
+
+    {lines.length > 0 && <ActivityLog lines={lines} live={!!busy || !!sweeping} title="Cleanup log" />}
 
     {billable && (billable.items.length > 0 || billable.licensedPersonas > 0) && <section className="panel form-panel">
-      <div className="panel-title"><Icon name="billing" size={19} /><h2>Save cost: remove billable resources only</h2></div>
+      <div className="panel-title"><BrandChip brand="cost-management" icon="billing" /><h2>Save cost: remove billable resources only</h2></div>
       <p className="panel-copy">Deletes what costs money every month and keeps the tenant set up: users, the lab group, roles, policies, the Defender and Intune connections, unified RBAC and Perception stay. Hydrate again later to rebuild the deleted parts.</p>
-      <div className="mini-head">Will be deleted · saves about US${billable.monthlyUsd} / month</div>
-      <ul className="change-list">{billable.items.map((item, index) => <li key={index}>{item.label}{item.monthlyUsd > 0 && <> · <strong>~US${item.monthlyUsd}/mo</strong></>}</li>)}</ul>
+      <div className="mini-head">Will be deleted, saving about <strong>US${billable.monthlyUsd} a month</strong></div>
+      <ul className="change-list">{billable.items.map((item, index) => <li key={index}>{item.label}{item.monthlyUsd > 0 && <span className="cost-tag">about US${item.monthlyUsd} a month</span>}</li>)}</ul>
       {billable.licensedPersonas > 0 && <label className="check-field"><input type="checkbox" checked={removeLicenses} onChange={event => setRemoveLicenses(event.target.checked)} />Also take the license back from {billable.licensedPersonas} persona(s); the users stay</label>}
       <label className="check-field"><input type="checkbox" checked={confirmBillable} onChange={event => setConfirmBillable(event.target.checked)} />I understand the VM, its disks and the Log Analytics data are deleted</label>
-      <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={!signedIn || !!busy || !!operation || !confirmBillable}><Icon name={busy === "billable" ? "refresh" : "trash"} size={15} spin={busy === "billable"} />{busy === "billable" ? "Removing…" : "Remove billable resources"}</button></div>
+      <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? "Removing…" : "Remove billable resources"}</button></div>
     </section>}
 
     {entries && entries.length > 0 && <section className="panel form-panel danger">
-      <div className="panel-title"><Icon name="trash" size={19} /><h2>Dehydrate this lab</h2></div>
-      <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused.</p>
+      <div className="panel-title"><Icon name="undo" size={19} /><h2>Dehydrate this lab</h2></div>
+      <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused.</p>
+      <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
+        {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{kinds[entry.change.kind]}</span><strong>{entry.change.label}</strong>
+          {entry.change.kind === "manual" && <span>{entry.change.undo_hint}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
+      </details>
       {tenantWide.length > 0 && <div className="tenant-wide">
-        <div className="mini-head">Tenant-wide changes: these can affect more than the lab. Choose for each.</div>
-        {tenantWide.map(item => <div key={item.stepId} className="tenant-wide-row">
-          <div><strong>{item.title}</strong>{item.billing && <span className="badge">Costs money</span>}<p>{item.affects}</p></div>
-          <div className="segmented" role="radiogroup" aria-label={item.title}>
-            <button type="button" role="radio" aria-checked={undo[item.stepId] === true} className={undo[item.stepId] ? "on" : ""} onClick={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))}>Undo</button>
-            <button type="button" role="radio" aria-checked={undo[item.stepId] === false} className={undo[item.stepId] === false ? "on" : ""} onClick={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))}>Leave as is</button>
+        <div className="mini-head">Tenant-wide changes can affect more than the lab. Choose for each.</div>
+        {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
+          <legend><strong>{item.title}</strong>{item.billing && <span className="badge state-failed">Costs money</span>}</legend>
+          <p>{item.affects}</p>
+          <div className="segmented">
+            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />Undo</label>
+            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? "Remind me to turn it off" : "Leave as is"}</label>
           </div>
-        </div>)}
+        </fieldset>)}
       </div>}
       <label className="field">Type the lab ID <code>{lab.labId}</code> to confirm<input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
-      <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={!signedIn || !!busy || !!operation || confirm !== lab.labId}><Icon name={busy === "dehydrate" ? "refresh" : "trash"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? "Dehydrating…" : "Dehydrate lab"}</button></div>
+      <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={locked || confirm !== lab.labId} title={lockReason}><Icon name={busy === "dehydrate" ? "refresh" : "undo"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? "Dehydrating…" : "Dehydrate lab"}</button></div>
     </section>}
 
     <section className="panel form-panel">
       <div className="panel-title"><Icon name="search" size={19} /><h2>Leftovers</h2></div>
-      <p className="panel-copy">Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you choose Remove.</p>
-      {leftovers && leftovers.length === 0 && <p className="panel-copy"><strong>Nothing left over.</strong></p>}
-      {leftovers && leftovers.length > 0 && <ul className="change-list">{leftovers.map((item, index) => <li key={index}>{item.kind}: <strong>{item.name}</strong>{item.billable && " · costs money"}{!item.deleteUrl && " · remove it in the portal"}</li>)}</ul>}
+      <p className="panel-copy">Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you confirm.</p>
+      {sweep && sweep.leftovers.length === 0 && sweep.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>Nothing left over.</strong></div></div>}
+      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{item.kind}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">costs money</span>}{!item.deleteUrl && <span className="field-hint">remove it in the portal</span>}</li>)}</ul>}
+      {sweep && sweep.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>Not checked, so this list may be incomplete:</strong><ul>{sweep.unchecked.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
+      {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{removed.removed.length} removed, {removed.left.length} could not be removed:</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><strong>{name}</strong>: {reason}</li>)}</ul></div></div>}
+      {removed && removed.left.length === 0 && removed.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div>Removed {removed.removed.length} leftover(s).</div></div>}
       <div className="form-actions">
-        <button className="button" onClick={() => sweep(false)} disabled={!signedIn || sweeping || !!busy || !!operation}><Icon name={sweeping ? "refresh" : "search"} size={15} spin={sweeping} />{sweeping ? "Looking…" : "Find leftovers"}</button>
-        {leftovers && leftovers.length > 0 && <button className="button primary danger" onClick={() => sweep(true)} disabled={!signedIn || sweeping || !!busy || !!operation}><Icon name="trash" size={15} />Remove {leftovers.length} leftover(s)</button>}
+        <button className="button" onClick={findLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation} title={lockReason}><Icon name={sweeping === "find" ? "refresh" : "search"} size={15} spin={sweeping === "find"} />{sweeping === "find" ? "Looking…" : sweep ? "Look again" : "Find leftovers"}</button>
+        {sweep && sweep.leftovers.some(item => item.deleteUrl) && (confirmSweep
+          ? <><span className="field-hint">Delete {sweep.leftovers.filter(item => item.deleteUrl).length} item(s) listed above? This cannot be undone.</span>
+            <button className="button primary danger" onClick={removeLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name="trash" size={15} />Delete them</button>
+            <button className="button ghost" onClick={() => setConfirmSweep(false)}>Cancel</button></>
+          : <button className="button danger" onClick={() => setConfirmSweep(true)} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name={sweeping === "remove" ? "refresh" : "trash"} size={15} spin={sweeping === "remove"} />Remove leftovers</button>)}
       </div>
     </section>
 
-    {log.length > 0 && <ol className="progress-log">{log.map((line, index) => <li key={index}>{line}</li>)}</ol>}
-    {report && <>
-      {report.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div><strong>Removed {report.removed.length} items.</strong></div></div>}
-      {report.residuals.map((residual, index) => <div key={index} className="notice"><Icon name="info" size={17} /><div><strong>{residual.label}</strong> {residual.reason}
-        {residual.portalUrl && <> <button className="button inline-link" onClick={() => openLink(residual.portalUrl!).catch(onError)}>Open portal <Icon name="external" size={12} /></button></>}</div></div>)}
-    </>}
-
     {entries && entries.length === 0 && <section className="panel form-panel">
       <div className="panel-title"><Icon name="check" size={19} /><h2>Nothing left to undo</h2></div>
-      <p className="panel-copy">The lab has no recorded changes in this tenant. To finish a full teardown, remove the sign-in app registration this tool created. You can set the tenant up again later in one step.</p>
-      <div className="form-actions"><button className="button" onClick={removeSetup} disabled={!desktop || !!busy || !!operation}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
+      <p className="panel-copy">The lab has no recorded changes in this tenant. To finish a full teardown, remove the sign-in app registration this tool created. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
+      {(stillBilling || unchecked) && <div className="notice turn"><Icon name="warning" size={17} /><div>Removing the setup also removes the app's access to check the bill. Clear the items above first.</div></div>}
+      <label className="field">Type <code>remove</code> to confirm<input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
+      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || stillBilling || unchecked || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
     </section>}
   </>;
 }

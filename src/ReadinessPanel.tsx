@@ -5,9 +5,9 @@ import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId
 import { Icon, errorText, openLink, readableDate, type IconName } from "./ui";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
-  { id: "managed_endpoint", name: "Managed Windows", products: "Entra · Intune · Defender for Endpoint", icon: "device" },
-  { id: "local_ai", name: "Local AI governance", products: "GSA · Purview · Foundry · Agent 365", icon: "agent" },
-  { id: "security_operations", name: "Security investigation", products: "Sentinel · Log Analytics · Perception", icon: "search" },
+  { id: "managed_endpoint", name: "Managed Windows", products: "Entra, Intune and Defender for Endpoint", icon: "device" },
+  { id: "local_ai", name: "Local AI governance", products: "Global Secure Access, Purview, Foundry and Agent 365", icon: "agent" },
+  { id: "security_operations", name: "Security investigation", products: "Sentinel, Log Analytics and Perception", icon: "search" },
 ];
 
 const categories: { id: CheckCategory; name: string; icon: IconName }[] = [
@@ -40,7 +40,7 @@ function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: 
         <dt>Evidence</dt><dd>{check.evidence.length ? check.evidence.map((line, index) => <div key={index}>{line}</div>) : "No conclusive evidence was returned for this check."}</dd>
         {check.remediation && <><dt>Next step</dt><dd>{check.remediation}</dd></>}
         {check.requiredPermissions.length > 0 && <><dt>Read permissions</dt><dd>{check.requiredPermissions.join(", ")}</dd></>}
-        <dt>Used by</dt><dd>{check.scenarios.map(id => scenarios.find(scenario => scenario.id === id)?.name ?? id).join(" · ")}</dd>
+        <dt>Used by</dt><dd>{check.scenarios.map(id => scenarios.find(scenario => scenario.id === id)?.name ?? id).join(", ")}</dd>
       </dl>
       <div className="check-links">
         {check.portalUrl && <button className="button inline-link" onClick={() => openLink(check.portalUrl)}>Open Microsoft portal <Icon name="external" size={12} /></button>}
@@ -74,12 +74,12 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
 
   return <>
     <div className="page-actions inline"><button className="button primary" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? "Scanning tenant…" : report ? "Run scan again" : "Run readiness scan"}</button></div>
-    <div className="section-label">Three paths · one shared foundation</div>
+    <h2 className="section-title">Three paths, one shared foundation</h2>
     <div className="scenario-grid" aria-label="Filter by learning path">{scenarios.map(item => {
       const checks = (report?.checks ?? []).filter(check => check.scenarios.includes(item.id));
       const missing = checks.filter(check => check.status === "missing").length;
       const unverified = checks.filter(isUnverified).length;
-      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{report ? `${checks.length} checks` : "In scope"}</span></div><h3>{item.name}</h3><p className="scenario-products">{item.products}</p><div className="scenario-foot">{report ? <><span><strong>{missing}</strong> missing</span><span>·</span><span><strong>{unverified}</strong> need verification</span></> : <span className="not-scanned">Waiting for the first scan</span>}</div></button>;
+      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{report ? `${checks.length} checks` : "In scope"}</span></div><h3>{item.name}</h3><p className="scenario-products">{item.products}</p><div className="scenario-foot">{report ? <><span><strong>{missing}</strong> missing</span><span><strong>{unverified}</strong> need verification</span></> : <span className="not-scanned">Waiting for the first scan</span>}</div></button>;
     })}</div>
     <section aria-labelledby="findings-heading" aria-busy={busy}>
       <div className="scan-topline"><h2 id="findings-heading">Readiness findings</h2><div className="timestamp"><Icon name="clock" size={13} />{report ? `Last scanned ${readableDate(report.scannedAt)}` : "Not scanned yet"}</div></div>

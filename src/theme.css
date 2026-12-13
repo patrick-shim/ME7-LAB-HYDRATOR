@@ -1,45 +1,111 @@
+/*
+ * E7 Lab Hydrator design tokens. Dark ("night operations") is the default;
+ * [data-theme="light"] on <html> switches the content area to light. The
+ * sidebar and the live log stay dark in both themes.
+ * No light-dark(): the macOS build runs on WebKit versions without it.
+ */
 :root {
-  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color-scheme: dark;
+  --font-text: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-display: "Barlow Semi Condensed", "Bahnschrift", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SF Mono", Consolas, Menlo, monospace;
+
+  /* surfaces */
+  --bg: #0a1426;
+  --bg-grid: rgba(140, 172, 230, 0.055);
+  --panel: #0f1d35;
+  --panel-raised: #13243f;
+  --panel-glass: rgba(16, 30, 54, 0.78);
+  --input: #0a172b;
+  --line: #22385c;
+  --line-soft: rgba(148, 178, 228, 0.13);
+  --hover: rgba(122, 164, 236, 0.09);
+  --shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
+
+  /* text */
+  --text: #e6edf9;
+  --text-strong: #ffffff;
+  --muted: #a1afc8;
+  --faint: #7f8ead;
+
+  /* actions and states */
+  --accent: #4c9bff;
+  --accent-text: #8cc0ff;
+  --button-a: #1f6be0;
+  --button-b: #6a4fe0;
+  --on-button: #ffffff;
+  --ok: #3ddc97;
+  --ok-soft: rgba(61, 220, 151, 0.12);
+  --ms: #b39dff;
+  --ms-soft: rgba(167, 139, 250, 0.14);
+  --turn: #ffb900;
+  --turn-soft: rgba(255, 185, 0, 0.12);
+  --bad: #ff7482;
+  --bad-soft: rgba(255, 95, 109, 0.13);
+  --info: #66cbe8;
+  --info-soft: rgba(79, 184, 217, 0.13);
+  --focus: #8cc0ff;
+
+  /* the journey, from identity to iSOC */
+  --j-identity: #3d8bff;
+  --j-devices: #39a4f2;
+  --j-network: #4fb8d9;
+  --j-data: #7f8cff;
+  --j-signals: #9d7bff;
+  --j-defender: #b86bf0;
+  --j-ai: #d86ac4;
+  --j-perception: #f0865e;
+  --j-isoc: #f5b32e;
+  --spectrum: linear-gradient(90deg, var(--j-identity), var(--j-network) 25%, var(--j-signals) 50%, var(--j-ai) 70%, var(--j-perception) 85%, var(--j-isoc));
+
+  /* always-dark chrome */
+  --side-bg: #071022;
+  --side-text: #dbe5f6;
+  --side-muted: #8796b4;
+  --side-line: rgba(148, 178, 228, 0.12);
+  --side-active: rgba(76, 155, 255, 0.14);
+  --term-bg: #050c19;
+  --term-line: rgba(148, 178, 228, 0.12);
+  --term-text: #d5e1f5;
+  --term-dim: #7484a3;
+
+  font-family: var(--font-text);
   font-size: 14px;
-  color-scheme: light dark;
+  line-height: 1.5;
   color: var(--text);
-  background: var(--canvas);
+  background: var(--bg);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
-  --canvas: light-dark(#f5f7f7, #141b1d);
-  --surface: light-dark(#ffffff, #1b2427);
-  --text: light-dark(#23353a, #e4edec);
-  --muted: light-dark(#65777b, #a0b3b7);
-  --placeholder: light-dark(#829196, #789097);
-  --border: light-dark(#dfe7e8, #314145);
-  --input-border: light-dark(#cbd7da, #455b61);
-  --input: light-dark(#fff, #172023);
-  --subtle: light-dark(#f7f9f9, #202c30);
-  --hover: light-dark(#f4f8f7, #243439);
-  --accent: light-dark(#236c64, #8ad3c5);
-  --accent-hover: light-dark(#1a584f, #a3e5d9);
-  --on-accent: light-dark(#fff, #10392f);
-  --accent-soft: light-dark(#eaf5f0, #253e35);
-  --focus: light-dark(#66a99a, #a3e5d9);
-  --sidebar: light-dark(#152c32, #101d22);
-  --sidebar-fg: #e8f2ef;
-  --sidebar-muted: #a1b6b9;
-  --sidebar-selected: #29464c;
-  --sidebar-border: #2c4248;
-  --brand-mark: #32534f;
-  --success: light-dark(#247350, #99d9b1);
-  --success-bg: light-dark(#eaf6ee, #223e2f);
-  --error: light-dark(#a13f40, #f0b0ab);
-  --error-bg: light-dark(#fff0ee, #422b2b);
-  --error-border: light-dark(#efd2cd, #674240);
-  --warning: light-dark(#88600e, #e8c66d);
-  --warning-bg: light-dark(#fff5db, #3e3824);
-  --info: light-dark(#436898, #adcaed);
-  --info-bg: light-dark(#edf3fc, #29394c);
-  --neutral-fg: light-dark(#66777d, #acbec4);
-  --neutral-bg: light-dark(#edf1f3, #2b393f);
-  --notice-bg: light-dark(#eff5f8, #23343d);
-  --notice-border: light-dark(#d5e2e8, #39535f);
-  --notice-fg: light-dark(#476773, #b6cfd9);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f2f5fb;
+  --bg-grid: rgba(30, 70, 140, 0.06);
+  --panel: #ffffff;
+  --panel-raised: #f6f8fd;
+  --panel-glass: rgba(255, 255, 255, 0.86);
+  --input: #ffffff;
+  --line: #d6dfed;
+  --line-soft: rgba(20, 50, 110, 0.09);
+  --hover: rgba(31, 107, 224, 0.06);
+  --shadow: 0 18px 36px -26px rgba(20, 40, 80, 0.45);
+  --text: #0f1b30;
+  --text-strong: #050b16;
+  --muted: #4c5a74;
+  --faint: #5f6d87;
+  --accent: #1f6be0;
+  --accent-text: #1a5cc4;
+  --ok: #0c8050;
+  --ok-soft: rgba(12, 128, 80, 0.1);
+  --ms: #6447d6;
+  --ms-soft: rgba(100, 71, 214, 0.1);
+  --turn: #9a6100;
+  --turn-soft: rgba(255, 185, 0, 0.16);
+  --bad: #c42b3c;
+  --bad-soft: rgba(196, 43, 60, 0.09);
+  --info: #0a7499;
+  --info-soft: rgba(10, 116, 153, 0.1);
+  --focus: #1f6be0;
 }

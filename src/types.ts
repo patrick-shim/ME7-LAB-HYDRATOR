@@ -209,6 +209,15 @@ export interface Leftover {
   billable: boolean;
 }
 
+/** What Find or Remove leftovers returned. */
+export interface SweepResult {
+  leftovers: Leftover[];
+  /** Places the search could not read; the list is not complete while any remain. */
+  unchecked: string[];
+  /** Only after a removal: what went, and what stayed with why. */
+  report?: { removed: string[]; left: [string, string][] };
+}
+
 export interface TenantWideItem {
   stepId: string;
   title: string;
@@ -232,7 +241,7 @@ export interface BillablePreview {
 /** The one long lab operation running now (hydrate, cleanup, portal step). */
 export interface Operation {
   labId: string;
-  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal";
+  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal" | "sweep";
   label: string;
   startedAt: string;
 }
