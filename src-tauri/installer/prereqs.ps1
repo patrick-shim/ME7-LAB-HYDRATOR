@@ -374,11 +374,26 @@ function Install-OneModule([string]$Shell, [string]$Name) {
 if (`$PSVersionTable.PSVersion.Major -lt 6 -and -not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { `$_.Version -ge [version]'2.8.5.201' })) {
     Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
 }
-if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
-try { Install-Module -Name '$Name' -Scope CurrentUser -Repository PSGallery -Force -AllowClobber; 'E7MOD DONE' }
-catch { 'E7MOD ERROR ' + `$_.Exception.Message }
+# The organisation's own package feed first: a company that blocks the public
+# PowerShell Gallery usually registers an approved feed instead. The public
+# Gallery is added only on a PC with no repository at all.
+`$repos = @(Get-PSRepository -ErrorAction SilentlyContinue)
+if (-not `$repos) { Register-PSRepository -Default; `$repos = @(Get-PSRepository) }
+`$ordered = @(`$repos | Where-Object { `$_.Name -ne 'PSGallery' } | Sort-Object { `$_.InstallationPolicy -ne 'Trusted' }) + @(`$repos | Where-Object { `$_.Name -eq 'PSGallery' })
+`$errors = @()
+foreach (`$repo in `$ordered) {
+    try {
+        if (-not (Find-Module -Name '$Name' -Repository `$repo.Name -ErrorAction Stop)) { continue }
+        'E7MOD FROM ' + `$repo.Name
+        Install-Module -Name '$Name' -Scope CurrentUser -Repository `$repo.Name -Force -AllowClobber
+        'E7MOD DONE'; return
+    } catch { `$errors += "`$(`$repo.Name): `$(`$_.Exception.Message)" }
+}
+'E7MOD ERROR ' + `$(if (`$errors) { `$errors -join '; ' } else { 'no package feed on this PC has it' })
 "@
-    $line = $out | Where-Object { $_ -like 'E7MOD *' } | Select-Object -Last 1
+    $from = $out | Where-Object { $_ -like 'E7MOD FROM *' } | Select-Object -Last 1
+    if ($from) { Say "  $Name comes from the package feed $($from.Substring(11))." }
+    $line = $out | Where-Object { $_ -like 'E7MOD *' -and $_ -notlike 'E7MOD FROM *' } | Select-Object -Last 1
     if ($line -ne 'E7MOD DONE') {
         $why = if ($line) { $line.Substring(12) } else { ($out | Select-Object -Last 1) }
         if (-not $why) { $why = 'the PowerShell Gallery did not answer' }
@@ -433,9 +448,9 @@ function Install-Modules([string]$Shell, [string]$Label) {
             }
             # The Gallery already failed for the module before: the same answer, without the wait.
             if ($script:GalleryBlocked -or $script:GalleryDown) { Set-ModuleNotInstalled $name $script:GalleryDown; continue }
-            Say "  $name $why; installing it for your user from the PowerShell Gallery..."
+            Say "  $name $why; installing it for your user from your package feed or the PowerShell Gallery..."
             Invoke-Retry $name 'Installing' {
-                Set-Step $name 'working' 'Installing from the PowerShell Gallery...'
+                Set-Step $name 'working' 'Installing for your user...'
                 Install-OneModule $Shell $name
                 # The check that it worked: the module loads.
                 Set-Step $name 'working' 'Checking that it loads...'
