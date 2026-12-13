@@ -463,6 +463,8 @@ mod tests {
         let key = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(&pubkey).expect("pubkey is base64")).unwrap();
         assert!(key.starts_with("untrusted comment: minisign public key:"), "{key}");
         assert!(minisign_verify::PublicKey::decode(&key).is_ok());
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["updater"]["requireSignedVersion"], json!(true), "a signature must name its version");
     }
 
     #[test]
