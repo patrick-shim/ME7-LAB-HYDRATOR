@@ -7,7 +7,7 @@ import { ReadinessPanel } from "./ReadinessPanel";
 import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import type { EdgeProfile,
-  DesktopAccess, BillablePreview, TenantWideItem,
+  DesktopAccess, BillablePreview, TenantWideItem, Leftover,
   LogLine,
   Operation,
   ActiveSession,
@@ -602,6 +602,17 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
   const [confirmBillable, setConfirmBillable] = useState(false);
   const [log, setLog] = useState<string[]>([]);
   const [tenantWide, setTenantWide] = useState<TenantWideItem[]>([]);
+  const [leftovers, setLeftovers] = useState<Leftover[] | null>(null);
+  const [sweeping, setSweeping] = useState(false);
+
+  async function sweep(remove: boolean) {
+    setSweeping(true);
+    try {
+      const result = await invoke<{ leftovers: Leftover[] }>("sweep_lab", { labId: lab.labId, remove });
+      setLeftovers(remove ? (await invoke<{ leftovers: Leftover[] }>("sweep_lab", { labId: lab.labId, remove: false })).leftovers : result.leftovers);
+    } catch (value) { onError(value); }
+    setSweeping(false);
+  }
   // Step id -> undo (true) or leave as is (false); starts at each item's default.
   const [undo, setUndo] = useState<Record<string, boolean>>({});
 
@@ -672,6 +683,17 @@ function DehydratePage({ lab, signedIn, operation, runOperation, report, onRemov
       <label className="field">Type the lab ID <code>{lab.labId}</code> to confirm<input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
       <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={!signedIn || !!busy || !!operation || confirm !== lab.labId}><Icon name={busy === "dehydrate" ? "refresh" : "trash"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? "Dehydrating…" : "Dehydrate lab"}</button></div>
     </section>}
+
+    <section className="panel form-panel">
+      <div className="panel-title"><Icon name="search" size={19} /><h2>Leftovers</h2></div>
+      <p className="panel-copy">Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you choose Remove.</p>
+      {leftovers && leftovers.length === 0 && <p className="panel-copy"><strong>Nothing left over.</strong></p>}
+      {leftovers && leftovers.length > 0 && <ul className="change-list">{leftovers.map((item, index) => <li key={index}>{item.kind}: <strong>{item.name}</strong>{item.billable && " · costs money"}{!item.deleteUrl && " · remove it in the portal"}</li>)}</ul>}
+      <div className="form-actions">
+        <button className="button" onClick={() => sweep(false)} disabled={!signedIn || sweeping || !!busy || !!operation}><Icon name={sweeping ? "refresh" : "search"} size={15} spin={sweeping} />{sweeping ? "Looking…" : "Find leftovers"}</button>
+        {leftovers && leftovers.length > 0 && <button className="button primary danger" onClick={() => sweep(true)} disabled={!signedIn || sweeping || !!busy || !!operation}><Icon name="trash" size={15} />Remove {leftovers.length} leftover(s)</button>}
+      </div>
+    </section>
 
     {log.length > 0 && <ol className="progress-log">{log.map((line, index) => <li key={index}>{line}</li>)}</ol>}
     {report && <>

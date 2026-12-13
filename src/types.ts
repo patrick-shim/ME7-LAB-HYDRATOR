@@ -202,6 +202,13 @@ export interface Residual {
   portalUrl: string | null;
 }
 
+export interface Leftover {
+  kind: string;
+  name: string;
+  deleteUrl: string | null;
+  billable: boolean;
+}
+
 export interface TenantWideItem {
   stepId: string;
   title: string;
