@@ -102,6 +102,11 @@ pub struct Journal {
     conn: Mutex<Connection>,
 }
 
+/// Grants another computer gave that Dehydrate could not check: kept after
+/// a full dehydration (unlike the other outputs), so the next Dehydrate
+/// checks them again once the lab group and its list are gone.
+pub const GRANTS_TO_CHECK: &str = "grantsToCheck";
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -295,7 +300,6 @@ impl Journal {
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
 
-    /// Removes step and output state after a full dehydration. Entries stay as history.
     /// Hand a recorded change over to another lab, so that lab's dehydrate
     /// removes it later instead of this one removing it now.
     pub fn transfer(&self, entry_id: i64, to_lab: &str) -> Result<(), String> {
@@ -303,10 +307,12 @@ impl Journal {
         Ok(())
     }
 
+    /// Removes step and output state after a full dehydration, except the
+    /// grants still to check. Entries stay as history.
     pub fn reset_lab(&self, lab_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         conn.execute("DELETE FROM steps WHERE lab_id = ?1", params![lab_id]).map_err(db)?;
-        conn.execute("DELETE FROM outputs WHERE lab_id = ?1", params![lab_id]).map_err(db)?;
+        conn.execute("DELETE FROM outputs WHERE lab_id = ?1 AND key <> ?2", params![lab_id, GRANTS_TO_CHECK]).map_err(db)?;
         Ok(())
     }
 }

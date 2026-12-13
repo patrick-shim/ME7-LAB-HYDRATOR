@@ -21,16 +21,17 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   const count = (k: ReturnType<typeof residualKind>) => kinds.filter(x => x === k).length;
   const [kept, failed, unknown, portal] = [count("kept"), count("failed"), count("unknown"), count("portal")];
   const detail = `${report.removed.length} item(s) removed.${kept ? ` ${kept} kept: you chose to leave them, or another lab still uses them.` : ""}`;
+  // What could not be checked: the bill, the grants made on another computer, or both.
+  const what = [
+    report.residuals.some(r => r.label.startsWith("Billing check: could not check")) ? "whether anything still costs money" : "",
+    report.residuals.some(r => r.label.startsWith(UNCHECKED)) ? "every grant this lab made on another computer" : "",
+  ].filter(Boolean).join(" and ");
   if (count("bad")) return { tone: "bad", headline: "Not clean, and still billing: something the lab made still costs money.", detail };
   if (failed) {
-    const unchecked = unknown ? " Whether anything still costs money could not be checked either." : "";
+    const unchecked = what ? ` ${what[0].toUpperCase()}${what.slice(1)} could not be checked either.` : "";
     return { tone: "unknown", headline: `Not clean: ${failed} item(s) could not be removed yet.${unchecked} Each line says why; fix it and run this again.`, detail };
   }
   if (unknown) {
-    const what = [
-      report.residuals.some(r => r.label.startsWith("Billing check: could not check")) ? "whether anything still costs money" : "",
-      report.residuals.some(r => r.label.startsWith(UNCHECKED)) ? "every grant this lab made on another computer" : "",
-    ].filter(Boolean).join(" and ");
     return { tone: "unknown", headline: `Not confirmed clean: ${what} could not be checked. Check the items below and run this again.`, detail };
   }
   if (kind === "remove-billable") return { tone: "ok", headline: "Nothing billable left. The tenant setup stays for the next Hydrate.", detail };

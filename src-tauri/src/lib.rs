@@ -1282,13 +1282,13 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     // Roles this lab gave on another computer: recorded here first. The
     // preview records them too; one that appears only now was never offered,
     // so Dehydrate stops and asks again instead of keeping it unasked.
-    let offered: Vec<String> = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
+    let offered = engine::tenant_wide_changes(&engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?);
     let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
     if let Some(e) = &unchecked {
         activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
     }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
-    let unasked: Vec<&str> = items.iter().filter(|i| !offered.contains(&i.step_id)).map(|i| i.title.as_str()).collect();
+    let unasked: Vec<String> = engine::tenant_wide_changes(&items).into_iter().filter(|c| !offered.contains(c)).map(|(_, change)| change).collect();
     if !unasked.is_empty() {
         return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.", unasked.join("; ")));
     }

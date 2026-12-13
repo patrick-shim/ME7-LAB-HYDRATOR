@@ -402,6 +402,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
     let mut seen = lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
+    let started = chrono::Utc::now();
     let call = crate::control::send(endpoint, command, request);
     tokio::pin!(call);
     let result = loop {
@@ -423,13 +424,16 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     if command == "hydrate" {
         // The same lines and exit code as a run here, also when a step failed
         // (the window then answers with the error alone: read the record).
-        let steps: Vec<crate::engine::journal::StepRecord> = match &result {
+        let mut steps: Vec<crate::engine::journal::StepRecord> = match &result {
             Ok(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
             Err(_) => match (lab.as_deref(), AppState::new()) {
                 (Some(l), Ok(state)) => state.journal.steps(l).unwrap_or_default(),
                 _ => vec![],
             },
         };
+        // Only rows this run wrote: a run refused before it started (busy,
+        // another computer, sign-in) has no steps of its own.
+        steps.retain(|s| chrono::DateTime::parse_from_rfc3339(&s.updated_at).is_ok_and(|t| t >= started));
         let yours = turns(&steps, &[], !args.flag(SUMMARY_LATER));
         print(&result?);
         return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
@@ -438,6 +442,11 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
         println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
         return Ok(());
+    }
+    if command == "tenant-wide" {
+        for item in serde_json::from_value::<Vec<engine::TenantWideItem>>(value.clone()).unwrap_or_default() {
+            tenant_wide_line(&item);
+        }
     }
     // An access pass is shown once and never logged.
     print(&value);
@@ -556,8 +565,10 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
 /// Steps in each state, from the lab's journal.
 type StepList = Vec<(String, String)>;
 
-fn summary(journal: &crate::engine::journal::Journal, lab_id: &str) -> Result<(usize, StepList, StepList), String> {
-    let steps = journal.steps(lab_id)?;
+/// With `only` (--only, retry --step), just those steps: an older row of a
+/// step the run did not touch is not this run's.
+fn summary(journal: &crate::engine::journal::Journal, lab_id: &str, only: &[String]) -> Result<(usize, StepList, StepList), String> {
+    let steps: Vec<_> = journal.steps(lab_id)?.into_iter().filter(|s| only.is_empty() || only.contains(&s.step_id)).collect();
     let done = steps.iter().filter(|s| s.state == StepState::Done).count();
     let of = |state: StepState| steps.iter().filter(|s| s.state == state).map(|s| (s.step_id.clone(), s.message.clone())).collect::<Vec<_>>();
     Ok((done, of(StepState::WaitingForUser), of(StepState::Failed)))
@@ -570,6 +581,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
     args.flags.retain(|f| f != "until-ready");
     args.flags.push(SUMMARY_LATER.into());
     let lab = args.require("lab")?.to_owned();
+    let only: Vec<String> = args.value("only").or(args.value("step")).map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
     let state = AppState::new()?;
     const PAUSES: [u64; 2] = [30, 90];
     let mut attempt = 0;
@@ -588,7 +600,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
                 return outcome;
             }
         }
-        let (_, _, failed) = summary(&state.journal, &lab)?;
+        let (_, _, failed) = summary(&state.journal, &lab, &only)?;
         // A run error that left no failed step (sign-in, network, app did not answer) is a failed attempt too.
         let retry = !failed.is_empty() || last_error.is_some();
         if !retry || attempt > PAUSES.len() {
@@ -599,10 +611,10 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
         println!("RETRY in {pause} s: {what}");
         tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
     }
-    let (done, mut waiting, failed) = summary(&state.journal, &lab)?;
+    let (done, mut waiting, failed) = summary(&state.journal, &lab, &only)?;
     // A step blocked by a missing role or license is your turn too.
-    let blocked = crate::engine::blocked_steps(&state.journal, &lab)?;
-    let total = crate::engine::steps::catalog().len();
+    let blocked: StepList = crate::engine::blocked_steps(&state.journal, &lab)?.into_iter().filter(|(id, _)| only.is_empty() || only.contains(id)).collect();
+    let total = if only.is_empty() { crate::engine::steps::catalog().len() } else { only.len() };
     println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len() + blocked.len(), failed.len());
     for (id, message) in &waiting {
         println!("YOUR TURN {id}: {message}");
@@ -1171,12 +1183,16 @@ async fn run(mut args: Args) -> Result<(), String> {
             // is the one dehydrate --undo-all acts on.
             match resume(&state, &id).await {
                 Ok(()) => {
-                    let ctx = crate::lab_context(&state, &id).await?;
-                    let api = crate::engine_api(&state, &id, true);
-                    match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
-                        Ok(0) => {}
-                        Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
-                        Err(e) => println!("WARN Not every grant this lab made on another computer could be checked: {e}"),
+                    match crate::lab_context(&state, &id).await {
+                        Ok(ctx) => {
+                            let api = crate::engine_api(&state, &id, true);
+                            match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
+                                Ok(0) => {}
+                                Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
+                                Err(e) => println!("WARN Not every grant this lab made on another computer could be checked: {e}"),
+                            }
+                        }
+                        Err(e) => println!("NOTE {e} Grants this lab made on another computer may be missing from this list."),
                     }
                     save_rotated(&state, &id).await?;
                 }
@@ -1459,6 +1475,17 @@ mod tests {
         let value = serde_json::to_value(&steps).unwrap();
         let read: Vec<StepRecord> = serde_json::from_value(value).unwrap();
         assert_eq!(super::turns(&read, &[], false), yours);
+    }
+
+    #[test]
+    fn until_ready_sums_up_only_the_steps_it_ran() {
+        let journal = crate::engine::journal::Journal::in_memory().unwrap();
+        journal.set_step("abc123", "lab-group", StepState::Failed, "Old failure").unwrap();
+        journal.set_step("abc123", "sentinel", StepState::Done, "").unwrap();
+        let (done, waiting, failed) = super::summary(&journal, "abc123", &["sentinel".to_owned()]).unwrap();
+        assert_eq!((done, waiting.len(), failed.len()), (1, 0, 0));
+        let (_, _, failed) = super::summary(&journal, "abc123", &[]).unwrap();
+        assert_eq!(failed.len(), 1);
     }
 
     #[test]

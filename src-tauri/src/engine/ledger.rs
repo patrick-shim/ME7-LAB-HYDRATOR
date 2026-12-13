@@ -6,11 +6,12 @@
 //! it can offer to undo them too. The list is a pointer, never proof: each
 //! grant is checked before it is recorded.
 
-use super::journal::{Change, Entry, Journal};
+use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
 use super::perception::{self, Grant, Holder};
 use super::{steps, sweep, LabContext, StepCtx};
 use crate::api::{Api, ApiError, GRAPH, Method};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// A second extension on the lab group, apart from the run mark, so the run
 /// mark's refreshes never overwrite it.
@@ -85,11 +86,14 @@ fn fit(keys: &[String]) -> (String, usize) {
 
 /// Puts the grants on this computer's record on the list in the tenant: at
 /// the start of every run and at the end of every Hydrate. This computer's
-/// grants come first; the others stay after them, except those this
-/// computer has undone. Returns a note when some did not fit.
+/// grants come first; the others stay after them, except the agents' grants
+/// this computer has undone. A directory role stays: its entry names the
+/// role and the admin, not one assignment, so another computer may have
+/// given it again since (Dehydrate checks each one anyway). Returns a note
+/// when some did not fit.
 pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<Option<String>, String> {
     let mine: Vec<String> = journal.open_entries(lab_id)?.iter().filter_map(key_of).collect();
-    let undone: Vec<String> = journal.undone_entries(lab_id)?.iter().filter_map(key_of).collect();
+    let undone: Vec<String> = journal.undone_entries(lab_id)?.iter().filter_map(key_of).filter(|k| !k.starts_with("o:")).collect();
     if mine.is_empty() && undone.is_empty() {
         return Ok(None);
     }
@@ -112,7 +116,7 @@ pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<
         Err(e) => Err(e.to_string()),
     }
     .map_err(|e| format!("Could not keep the lab's list of grants in the tenant: {e}"))?;
-    Ok((dropped > 0).then(|| format!("{dropped} grant(s) did not fit on the lab's list in the tenant: Dehydrate on another computer will not offer them. Dehydrate on this computer removes them.")))
+    Ok((dropped > 0).then(|| format!("{dropped} grant(s) did not fit on the lab's list in the tenant: only Dehydrate on the computer that gave them offers to undo them.")))
 }
 
 /// What reading the list found: how many grants were recorded here, and
@@ -123,22 +127,50 @@ pub struct Adopted {
     pub unchecked: Vec<String>,
 }
 
+/// An id as Microsoft writes them: safe to put in an address or a filter.
+fn is_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Records the grants on the tenant's list that still exist, are of a kind
 /// this lab gives, and are not yet recorded here. A key that cannot be
-/// checked is reported and the rest go on.
+/// checked is reported and the rest go on. Keys that could not be checked
+/// for a passing reason (throttling, a refused read) are kept on this
+/// computer and checked again by the next Dehydrate, also once the lab
+/// group, and its list, are gone.
 pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Adopted, String> {
-    let Some(group) = group(&lab.lab_id, api, journal).await? else { return Ok(Adopted::default()) };
+    let saved: Vec<String> = journal.output(&lab.lab_id, GRANTS_TO_CHECK)?.map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
+    let listed = match group(&lab.lab_id, api, journal).await? {
+        Some(group) => read(api, &group).await?,
+        None => vec![],
+    };
     let known: Vec<String> = journal.open_entries(&lab.lab_id)?.iter().filter_map(key_of).collect();
-    let list: Vec<String> = read(api, &group).await?.into_iter().filter(|k| !known.contains(k)).collect();
-    let mut found = Adopted::default();
-    if list.is_empty() {
-        return Ok(found);
+    let mut list: Vec<String> = Vec::new();
+    for key in listed.into_iter().chain(saved.iter().cloned()) {
+        if !known.contains(&key) && !list.contains(&key) {
+            list.push(key);
+        }
     }
+    let mut found = Adopted::default();
+    let mut retry: Vec<String> = Vec::new();
+    check(lab, api, journal, &list, &mut found, &mut retry).await?;
+    if retry.is_empty() {
+        if !saved.is_empty() {
+            journal.delete_output(&lab.lab_id, GRANTS_TO_CHECK)?;
+        }
+    } else {
+        journal.set_output(&lab.lab_id, GRANTS_TO_CHECK, &retry.join(" "))?;
+    }
+    Ok(found)
+}
+
+async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[String], found: &mut Adopted, retry: &mut Vec<String>) -> Result<(), String> {
     let mut me: Option<String> = None;
-    for key in list.iter().filter_map(|k| k.strip_prefix("o:")) {
-        let Some((role, principal)) = key.split_once(':') else { continue };
+    for key in list.iter().filter(|k| k.starts_with("o:")) {
+        // Both parts go into Graph addresses: anything but two ids is not the lab's.
+        let Some((role, principal)) = key[2..].split_once(':').filter(|(r, p)| is_id(r) && is_id(p)) else { continue };
         match operator_role(lab, api, role, principal).await {
-            Ok(Some(name)) => {
+            Ok(Check::Lab(name)) => {
                 let ctx = StepCtx { lab, api, journal, step_id: "operator-roles" };
                 if me.is_none() {
                     me = steps::operator_id(&ctx).await.ok();
@@ -148,27 +180,34 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
                 journal.record(&lab.lab_id, "operator-roles", &Change::RoleAssigned { label, principal_id: principal.to_owned(), role_definition_id: role.to_owned() })?;
                 found.count += 1;
             }
-            Ok(None) => {}
-            Err(e) => found.unchecked.push(format!("a directory role of the admin who ran the lab: {e}")),
+            Ok(Check::NotLab) => {}
+            Ok(Check::CannotTell(why)) => found.unchecked.push(why),
+            Err(e) => {
+                found.unchecked.push(format!("a directory role of the admin who ran the lab: {e}"));
+                retry.push(key.clone());
+            }
         }
     }
     let agent_keys: Vec<&String> = list.iter().filter(|k| k.starts_with("a:") || k.starts_with("d:")).collect();
     if agent_keys.is_empty() {
-        return Ok(found);
+        return Ok(());
     }
     // Only grants held by Perception's agents, of the kinds the lab gives them.
     let agents = match perception::agents(api).await {
         Ok(agents) => agents,
         Err(e) => {
             found.unchecked.push(format!("{} grant(s) of Perception's agents: {e}", agent_keys.len()));
-            return Ok(found);
+            retry.extend(agent_keys.into_iter().cloned());
+            return Ok(());
         }
     };
+    let mut failed_kinds: Vec<&str> = Vec::new();
     let graph = if agent_keys.iter().any(|k| k.starts_with("a:")) {
         match perception::graph_app(api).await {
             Ok(graph) => Some(graph),
             Err(e) => {
                 found.unchecked.push(format!("the Microsoft Graph permissions of Perception's agents: {e}"));
+                failed_kinds.push("a:");
                 None
             }
         }
@@ -176,6 +215,10 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
         None
     };
     let ctx = StepCtx { lab, api, journal, step_id: "perception-agents" };
+    // Each holder's grants are read once, whatever the number of grants checked.
+    let mut app_roles: HashMap<String, Option<Vec<Value>>> = HashMap::new();
+    let mut directory: HashMap<String, Option<Vec<Value>>> = HashMap::new();
+    let mut matched: Vec<String> = Vec::new();
     for agent in &agents {
         for (holder, grant) in perception::extra_grants(agent.agent) {
             let holder_id = match holder {
@@ -185,85 +228,109 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
                     None => continue,
                 },
             };
-            match grant {
+            let (kind, url, held) = match grant {
+                Grant::GraphPermission(_) => ("a:", format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments"), &mut app_roles),
+                Grant::Directory { .. } => ("d:", format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{holder_id}'"), &mut directory),
+                Grant::Azure { .. } => continue,
+            };
+            if !agent_keys.iter().any(|k| k.starts_with(kind)) {
+                continue;
+            }
+            if !held.contains_key(&holder_id) {
+                let read = match api.list(&url).await {
+                    Ok(list) => Some(list),
+                    Err(ApiError::NotFound(_)) => Some(vec![]),
+                    Err(e) => {
+                        let what = if kind == "a:" { "permissions" } else { "Entra roles" };
+                        found.unchecked.push(format!("the {what} of Perception's {}: {e}", agent.agent));
+                        failed_kinds.push(kind);
+                        None
+                    }
+                };
+                held.insert(holder_id.clone(), read);
+            }
+            let Some(Some(assignments)) = held.get(&holder_id) else { continue };
+            let (wanted, prefix) = match grant {
                 Grant::GraphPermission(permission) => {
                     let Some((graph_id, roles)) = &graph else { continue };
                     let Some(app_role) = roles.iter().find(|(name, _)| name == permission).map(|(_, id)| id.clone()) else { continue };
-                    let assignments = match api.list(&format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments")).await {
-                        Ok(list) => list,
-                        Err(ApiError::NotFound(_)) => continue,
-                        Err(e) => {
-                            found.unchecked.push(format!("the permissions of Perception's {}: {e}", agent.agent));
-                            continue;
-                        }
-                    };
-                    for a in assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id) {
-                        let id = s(a, "id");
-                        if !agent_keys.iter().any(|k| **k == format!("a:{id}")) {
-                            continue;
-                        }
-                        let url = format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/{id}");
-                        if !ctx.recorded(&url)? {
-                            ctx.adopt(&format!("{} for Perception's {}", grant.name(), agent.agent), &url, None)?;
-                            found.count += 1;
-                        }
-                    }
+                    (assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
                 }
-                Grant::Directory { role, .. } => {
-                    let assignments = match api.list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{holder_id}'")).await {
-                        Ok(list) => list,
-                        Err(ApiError::NotFound(_)) => continue,
-                        Err(e) => {
-                            found.unchecked.push(format!("the Entra roles of Perception's {}: {e}", agent.agent));
-                            continue;
-                        }
-                    };
-                    for a in assignments.iter().filter(|a| s(a, "roleDefinitionId") == role) {
-                        let id = s(a, "id");
-                        if !agent_keys.iter().any(|k| **k == format!("d:{id}")) {
-                            continue;
-                        }
-                        let url = format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/{id}");
-                        if !ctx.recorded(&url)? {
-                            ctx.adopt(&format!("{} for Perception's {}", grant.name(), agent.agent), &url, None)?;
-                            found.count += 1;
-                        }
-                    }
+                Grant::Directory { role, .. } => (assignments.iter().filter(|a| s(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
+                Grant::Azure { .. } => continue,
+            };
+            for a in wanted {
+                let id = s(a, "id");
+                let key = format!("{kind}{id}");
+                if !agent_keys.iter().any(|k| **k == key) {
+                    continue;
                 }
-                Grant::Azure { .. } => {}
+                matched.push(key);
+                let url = format!("{prefix}{id}");
+                if !ctx.recorded(&url)? {
+                    ctx.adopt(&format!("{} for Perception's {}", grant.name(), agent.agent), &url, None)?;
+                    found.count += 1;
+                }
             }
         }
     }
-    Ok(found)
+    // A key of a kind whose read failed may be one of those not read: check it again later.
+    retry.extend(agent_keys.into_iter().filter(|k| failed_kinds.iter().any(|kind| k.starts_with(kind)) && !matched.contains(k)).cloned());
+    Ok(())
+}
+
+/// Whether a directory role on the list is the lab's.
+enum Check {
+    Lab(String),
+    NotLab,
+    /// It may be the lab's, but Microsoft no longer says who gave it.
+    CannotTell(String),
 }
 
 /// One of the operator roles the lab gives, still active for `principal`
-/// and given by this lab (its PIM request carries the lab's note). Returns
-/// the role's name, or None when it is not the lab's.
-async fn operator_role(lab: &LabContext, api: &dyn Api, role: &str, principal: &str) -> Result<Option<String>, String> {
+/// and given by this lab (its PIM request carries the lab's note).
+async fn operator_role(lab: &LabContext, api: &dyn Api, role: &str, principal: &str) -> Result<Check, String> {
     let Some(definition) = api.get_opt(&format!("{GRAPH}/v1.0/roleManagement/directory/roleDefinitions/{role}?$select=displayName")).await.map_err(|e| e.to_string())? else {
-        return Ok(None);
+        return Ok(Check::NotLab);
     };
     let name = s(&definition, "displayName");
     if !steps::OPERATOR_ROLES.contains(&name.as_str()) {
-        return Ok(None);
+        return Ok(Check::NotLab);
     }
+    let note = steps::operator_justification(&lab.lab_id);
+    let mut unknown = false;
+    for request in given_by(api, principal, role).await? {
+        match request {
+            Some(justification) if justification == note => return Ok(Check::Lab(name)),
+            Some(_) => {}
+            None => unknown = true,
+        }
+    }
+    Ok(if unknown {
+        Check::CannotTell(format!("{name} for {}: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave. Remove it in Entra if you do not need it.", display_name(api, principal).await))
+    } else {
+        Check::NotLab
+    })
+}
+
+/// The note of each active assignment of `role` to `principal`: None where
+/// its request (PIM's record of who gave it, and why) is no longer kept.
+pub(super) async fn given_by(api: &dyn Api, principal: &str, role: &str) -> Result<Vec<Option<String>>, String> {
     let schedules = api
         .list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"))
         .await
         .map_err(|e| e.to_string())?;
-    let note = steps::operator_justification(&lab.lab_id);
+    let mut notes = Vec::new();
     for schedule in &schedules {
         let request = s(schedule, "createdUsing");
-        if request.is_empty() {
+        if request.is_empty() || !is_id(&request) {
+            notes.push(None);
             continue;
         }
         let made = api.get_opt(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests/{request}")).await.map_err(|e| e.to_string())?;
-        if made.is_some_and(|r| s(&r, "justification") == note) {
-            return Ok(Some(name));
-        }
+        notes.push(made.map(|r| s(&r, "justification")));
     }
-    Ok(None)
+    Ok(notes)
 }
 
 async fn display_name(api: &dyn Api, principal: &str) -> String {

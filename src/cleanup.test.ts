@@ -37,7 +37,11 @@ describe("the cleanup result", () => {
   it("is not clean when something failed, even if a billing check could not be read", () => {
     const v = cleanupVerdict(report([{ label: "Group LAB", reason: "Forbidden (403)" }, { label: "Billing check: could not check (Azure)", reason: "Could not check" }]), "dehydrate");
     expect(v.headline).toMatch(/^Not clean: 1 item/);
-    expect(v.headline).toContain("could not be checked either");
+    expect(v.headline).toContain("Whether anything still costs money could not be checked either.");
+    // A failure with grants not checked says that, not that the bill was not checked.
+    const grants = cleanupVerdict(report([{ label: "Group LAB", reason: "Forbidden (403)" }, { label: "Could not check: grants this lab may have made on another computer", reason: "Could not check" }]), "dehydrate");
+    expect(grants.headline).toContain("Every grant this lab made on another computer could not be checked either.");
+    expect(grants.headline).not.toContain("costs money");
   });
 
   it("never calls an unchecked bill clean", () => {

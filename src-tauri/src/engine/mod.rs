@@ -1034,6 +1034,12 @@ pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Ste
     Ok(items)
 }
 
+/// Each recorded change a tenant-wide item covers, with its step: what
+/// Dehydrate offered, so one recorded after the offer is never undone unasked.
+pub fn tenant_wide_changes(items: &[TenantWideItem]) -> Vec<(String, String)> {
+    items.iter().flat_map(|i| i.changes.iter().map(move |c| (i.step_id.clone(), c.clone()))).collect()
+}
+
 /// Which tenant-wide changes to leave in place. `None` takes each item's default.
 pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<String> {
     items
@@ -1657,6 +1663,17 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
             Ok(UndoOutcome::Removed)
         }
         Change::RoleAssigned { principal_id, role_definition_id, .. } => {
+            // The lab's assignment may have ended and someone else given the
+            // same role since: that one is not the lab's to remove. Only a
+            // clear answer keeps it; when Microsoft cannot say, it is removed.
+            if let Some(lab_id) = owner {
+                if let Ok(notes) = ledger::given_by(api, principal_id, role_definition_id).await {
+                    let lab_note = format!("E7 lab {lab_id} ");
+                    if !notes.is_empty() && notes.iter().all(|n| n.as_deref().is_some_and(|n| !n.starts_with(&lab_note))) {
+                        return Ok(UndoOutcome::Drifted("Left as is: the lab's assignment has ended and someone else gave this role since.".into()));
+                    }
+                }
+            }
             let body = serde_json::json!({
                 "action": "adminRemove",
                 "principalId": principal_id,
