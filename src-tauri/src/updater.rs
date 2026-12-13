@@ -384,6 +384,21 @@ pub fn verify(bytes: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<(),
     key.verify(bytes, &signature, true).map_err(|_| "The download is not signed with the project's update key. Nothing was installed.".to_string())
 }
 
+/// The version a verified signature was made for must be the one announced
+/// (the Tauri build writes `version:<v>` into the signed trusted comment).
+pub fn signed_for(signature_b64: &str, version: &str) -> Result<(), String> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD.decode(signature_b64.trim()).map_err(|e| format!("Not base64: {e}"))?;
+    let text = String::from_utf8(raw).map_err(|_| "Not text.".to_string())?;
+    let signature = minisign_verify::Signature::decode(&text).map_err(|e| format!("The update's signature is unreadable: {e}"))?;
+    let signed = signature.trusted_comment().split('\t').find_map(|f| f.strip_prefix("version:")).map(str::to_owned);
+    match signed {
+        Some(v) if v.trim_start_matches('v') == version.trim_start_matches('v') => Ok(()),
+        Some(v) => Err(format!("The update was signed for version {v}, not {version}. Nothing was installed.")),
+        None => Err("The update's signature does not name its version. Nothing was installed.".into()),
+    }
+}
+
 /// `cli update` without the window (Windows): download, check the signature,
 /// start the installer unattended and end, so it can replace this program.
 pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Result<String, String> {
@@ -398,6 +413,7 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
     log("install", &format!("Command line: downloading {}", platform.url));
     let bytes = client.get(&platform.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("Download failed: {e}"))?.bytes().await.map_err(|e| format!("Download failed: {e}"))?;
     verify(&bytes, &platform.signature, &pubkey)?;
+    signed_for(&platform.signature, &latest.version)?;
     let path = std::env::temp_dir().join(format!("E7-Lab-Hydrator-{}-setup.exe", latest.version));
     std::fs::write(&path, &bytes).map_err(|e| format!("Could not save the installer: {e}"))?;
     remember_pending(env!("CARGO_PKG_VERSION"), &latest.version, &latest.notes);
@@ -474,6 +490,16 @@ mod tests {
         let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTT3JJVFNlZFp0cVBDay80L1l1TXQ2OUpsWGxxc091MmxhR1BVdm52am9xR2FDdmpoN0wrckJSWlJONE5iZGljNnN1RnJvaVBQQ1dNUTNQY0I1STAyTkw1WVF2cVZhTndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTYyMjA2CWZpbGU6ZgpXU1dvZFAyUC82UTQ5Z3prSWtsL29DOXJVL2UxTTNGQWpORW1xVGJhUi9XQ1Q0TnlXNzV5NUFIWHFZQUpaaGxOWkZzSE9QY0QzTHA4eVQ5dVRmWVlBUT09Cg==";
         assert!(verify(b"hello\n", signature, pubkey).is_ok());
         assert!(verify(b"hello!\n", signature, pubkey).is_err());
+    }
+
+    #[test]
+    fn a_signature_must_name_the_announced_version() {
+        // The real signature of the 0.3.33 Mac update package (public, from latest.json).
+        let with_version = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSMmNoakgvcHNsNDZ1b1BPU25iTE5WSkRDSk1pWFVlMkV5bG5VbmtscEVMam9JeGlvUEtRbFVCbStmd3p0Y1VsTVBaNmFGSVlkWFJEWjR5Q0N5U2FjNmEvTldjSjA2UmdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTYzNjU0CWZpbGU6RTcgTGFiIEh5ZHJhdG9yLmFwcC50YXIuZ3oJdmVyc2lvbjowLjMuMzMKS3ZSbEszaUMxa1cwcnZsVExDR0tYUVo4V2Y0Mk5INjIyTU5RQTEwYWF6STNPaGtOYXJNM0t4ZmFCU1RYajAxU3orS0RPSmVTODdUaTFaaXcyN1V4QXc9PQo=";
+        assert!(signed_for(with_version, "0.3.33").is_ok());
+        assert!(signed_for(with_version, "0.3.40").unwrap_err().contains("signed for version 0.3.33"));
+        let without = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTT3JJVFNlZFp0cVBDay80L1l1TXQ2OUpsWGxxc091MmxhR1BVdm52am9xR2FDdmpoN0wrckJSWlJONE5iZGljNnN1RnJvaVBQQ1dNUTNQY0I1STAyTkw1WVF2cVZhTndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTYyMjA2CWZpbGU6ZgpXU1dvZFAyUC82UTQ5Z3prSWtsL29DOXJVL2UxTTNGQWpORW1xVGJhUi9XQ1Q0TnlXNzV5NUFIWHFZQUpaaGxOWkZzSE9QY0QzTHA4eVQ5dVRmWVlBUT09Cg==";
+        assert!(signed_for(without, "0.3.33").is_err());
     }
 
     #[test]
