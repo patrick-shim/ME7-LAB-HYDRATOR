@@ -489,6 +489,27 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 problems.push(format!("{} leftover(s) were not removed.", left.len()));
             }
         }
+        "hydrate" => {
+            // Through the window: the same closing lines and exit 3 as a run here
+            // when steps wait for you or are blocked by a missing role or license.
+            let steps = value.as_array().cloned().unwrap_or_default();
+            let waiting: Vec<String> = steps.iter().filter(|s| text(s, "state") == "waiting_for_user").map(|s| text(s, "stepId")).collect();
+            let blocked: Vec<(String, String)> = steps
+                .iter()
+                .filter(|s| text(s, "state") == "pending")
+                .filter_map(|s| text(s, "message").strip_prefix(crate::engine::BLOCKED).map(|reason| (text(s, "stepId"), reason.to_owned())))
+                .collect();
+            if !waiting.is_empty() {
+                println!("WAITING_FOR_USER: {}", waiting.join(","));
+            }
+            for (step, reason) in &blocked {
+                println!("BLOCKED {step}: {reason}");
+            }
+            let yours: Vec<String> = waiting.into_iter().chain(blocked.into_iter().map(|(step, _)| step)).collect();
+            if !yours.is_empty() {
+                return Err(format!("Waiting for you on: {}", yours.join(", ")));
+            }
+        }
         _ => {}
     }
     if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
@@ -518,7 +539,9 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
         attempt += 1;
         println!("RUN attempt {attempt} of {}", PAUSES.len() + 1);
         let outcome = Box::pin(run(args.clone())).await;
-        last_error = outcome.as_ref().err().cloned();
+        // Steps that wait for you (a portal step, a missing role or license) are
+        // not a failed run: trying again changes nothing, and the summary lists them.
+        last_error = outcome.as_ref().err().filter(|e| !e.starts_with("Waiting for you on:")).cloned();
         if let Some(e) = &last_error {
             println!("RUN ended: {e}");
             if is_refusal(e) {
@@ -537,12 +560,18 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
         println!("RETRY in {pause} s: {what}");
         tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
     }
-    let (done, waiting, failed) = summary(&state.journal, &lab)?;
+    let (done, mut waiting, failed) = summary(&state.journal, &lab)?;
+    // A step blocked by a missing role or license is your turn too.
+    let blocked = crate::engine::blocked_steps(&state.journal, &lab)?;
     let total = crate::engine::steps::catalog().len();
-    println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len(), failed.len());
+    println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len() + blocked.len(), failed.len());
     for (id, message) in &waiting {
         println!("YOUR TURN {id}: {message}");
     }
+    for (id, reason) in &blocked {
+        println!("BLOCKED {id}: {reason}");
+    }
+    waiting.extend(blocked);
     for (id, message) in &failed {
         println!("FAILED {id}: {message}");
     }
@@ -905,10 +934,16 @@ async fn run(mut args: Args) -> Result<(), String> {
             if !waiting.is_empty() {
                 println!("WAITING_FOR_USER: {}", waiting.join(","));
             }
+            // Blocked by a missing role or license: your turn, not a failure.
+            let blocked = engine::blocked_steps(&state.journal, &id)?;
+            for (step, reason) in &blocked {
+                println!("BLOCKED {step}: {reason}");
+            }
             result.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             // Nothing failed but steps wait for you: exit 3, as with --until-ready.
-            if !waiting.is_empty() {
-                return Err(format!("Waiting for you on: {}", waiting.join(", ")));
+            let yours: Vec<&str> = waiting.iter().map(String::as_str).chain(blocked.iter().map(|(step, _)| step.as_str())).collect();
+            if !yours.is_empty() {
+                return Err(format!("Waiting for you on: {}", yours.join(", ")));
             }
         }
         "confirm" => {
@@ -1346,6 +1381,20 @@ mod tests {
         assert_eq!(super::exit_code("Failed after 3 attempts: foundry-account"), 1);
         assert_eq!(super::exit_code("Unknown command hydrat."), 2);
         assert_eq!(super::exit_code("Missing --lab."), 2);
+    }
+
+    #[test]
+    fn a_hydrate_through_the_window_ends_like_one_here() {
+        let steps = serde_json::json!([
+            { "stepId": "lab-group", "state": "done", "message": "", "updatedAt": "" },
+            { "stepId": "gsa-tenant", "state": "pending", "message": "Blocked: License missing.", "updatedAt": "" },
+            { "stepId": "gsa-client", "state": "pending", "message": "Waiting for 'gsa-tenant'.", "updatedAt": "" },
+            { "stepId": "defender-portal", "state": "waiting_for_user", "message": "Finish this step in the portal", "updatedAt": "" }
+        ]);
+        let err = super::headlines("hydrate", &steps).unwrap_err();
+        assert_eq!(err, "Waiting for you on: defender-portal, gsa-tenant");
+        assert_eq!(super::exit_code(&err), 3);
+        assert!(super::headlines("hydrate", &serde_json::json!([{ "stepId": "lab-group", "state": "done", "message": "" }])).is_ok());
     }
 
     #[test]

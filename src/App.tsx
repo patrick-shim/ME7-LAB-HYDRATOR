@@ -7,7 +7,7 @@ import { useEvent } from "./events";
 import { ActivityLog, HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
+import { blockedReason, labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
@@ -135,8 +135,9 @@ export default function App() {
     outcomes.current[update.stepId] = update;
     if (update.state === "running") setCurrentStep(previous => previous?.id === update.stepId ? previous : { id: update.stepId, since: Date.now() });
     if (update.state === "running") setStepStarted(previous => previous[update.stepId] && Date.now() - previous[update.stepId] < 3600_000 ? previous : { ...previous, [update.stepId]: Date.now() });
-    const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" ? "turn" : "info";
-    addLog(level, `${title}: ${update.message}`);
+    const blocked = blockedReason(update);
+    const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" || blocked !== null ? "turn" : "info";
+    addLog(level, blocked !== null ? `${title} needs you first: ${blocked}` : `${title}: ${update.message}`);
   }, [titles, addLog]));
   useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
   // Dehydrate and tenant setup report progress as plain lines: keep them in the same log.

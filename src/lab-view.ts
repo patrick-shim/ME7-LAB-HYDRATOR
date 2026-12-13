@@ -128,6 +128,19 @@ export function isDependencyBlock(step: PlannedStep): boolean {
 
 export const INTERRUPTED_MESSAGE = "Interrupted. Try again.";
 
+/** A run leaves a step blocked by a missing role or license to do, with this before the reason. */
+export const BLOCKED_PREFIX = "Blocked: ";
+
+/** The reason a run left this step blocked, or null. */
+export function blockedReason(update: { state: StepState; message: string }): string | null {
+  return update.state === "pending" && update.message.startsWith(BLOCKED_PREFIX) ? update.message.slice(BLOCKED_PREFIX.length) : null;
+}
+
+/** A step message as the window shows it: a blocked step's reason without the prefix. */
+export function shownMessage(message: string): string {
+  return message.startsWith(BLOCKED_PREFIX) ? message.slice(BLOCKED_PREFIX.length) : message;
+}
+
 /**
  * With no operation running, a step the journal still calls running was cut off (the app
  * closed mid-run). Show it as failed so the user can try again instead of a spinner forever.
@@ -245,6 +258,9 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
   }
   const waiting = steps.find(item => item.state === "waiting_for_user");
   if (waiting) return { tone: "turn", text: `${label} needs you: ${name(waiting.stepId)}`, items: [] };
+  // A missing role or license is your turn, not a failure: the rest was built.
+  const blocked = steps.find(item => blockedReason(item) !== null);
+  if (blocked) return { tone: "turn", text: `${label} built what it could. ${name(blocked.stepId)} needs you first: ${blockedReason(blocked)}`, items: [] };
   return { tone: "done", text: `${label} finished.`, items: [] };
 }
 

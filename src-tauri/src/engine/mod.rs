@@ -332,6 +332,22 @@ pub struct StepUpdate {
 /// switch). The engine then waits for the user instead of failing.
 pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
 
+/// A step that a run found blocked for its own reason (a missing role or
+/// license, Set up this tenant again) stays to do, with this before the
+/// reason. It is your turn, not a failure: trying again changes nothing
+/// until you fix the reason, and the steps that do not need it go on.
+pub const BLOCKED: &str = "Blocked: ";
+
+/// The steps a run left blocked, as (step id, reason).
+pub fn blocked_steps(journal: &Journal, lab_id: &str) -> Result<Vec<(String, String)>, String> {
+    Ok(journal
+        .steps(lab_id)?
+        .into_iter()
+        .filter(|s| s.state == StepState::Pending)
+        .filter_map(|s| s.message.strip_prefix(BLOCKED).map(|reason| (s.step_id.clone(), reason.to_owned())))
+        .collect())
+}
+
 /// Inspect every step without changing anything.
 pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
     plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
@@ -529,7 +545,8 @@ pub fn summarize_error(error: &str) -> String {
 
 /// Run steps in catalog order. A step that fails stops only the steps that
 /// depend on it; the others go on, and the run ends with every failure. A step that
-/// needs the user does not stop the run: steps that do not depend on it go
+/// needs the user (a portal step, or one blocked by a missing role or license)
+/// does not stop the run and is not a failure: steps that do not depend on it go
 /// on, and those that do wait for it. Safe to call again: finished steps are
 /// re-inspected and skipped, so a second run creates no duplicates.
 pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], mut notify: F) -> Result<(), String>
@@ -599,8 +616,9 @@ where
                 continue;
             }
             Inspection::Blocked { reason } => {
-                update(StepState::Failed, reason.clone())?;
-                failures.push(format!("{}: {reason}", info.title));
+                // Your turn, not a failure: the step stays to do with its reason,
+                // and only the steps that need it wait.
+                update(StepState::Pending, format!("{BLOCKED}{reason}"))?;
                 continue;
             }
             Inspection::Needed { .. } => {}

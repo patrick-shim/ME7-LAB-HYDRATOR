@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon, STEP_BRAND } from "./brand/icons";
 import { JourneyRail } from "./components/JourneyRail";
@@ -436,8 +436,8 @@ export function Timeline(props: {
           const shown: StepStatus = isActive ? "running" : status;
           const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked");
           const inspection = step.inspection;
-          const message = live[step.info.id]?.message || step.message
-            || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "");
+          const message = shownMessage(live[step.info.id]?.message || step.message
+            || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? ""));
           const seconds = stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
           return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>

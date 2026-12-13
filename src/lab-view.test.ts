@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -177,6 +177,17 @@ describe("operation outcome", () => {
   it("finishes cleanly or asks for the user from the steps", () => {
     expect(operationOutcome("Saving cost", [], { ok: true, value: { removed: [], residuals: [] } })).toMatchObject({ tone: "done", text: "Saving cost finished." });
     expect(operationOutcome("Hydrating", [{ stepId: "p", state: "waiting_for_user", message: "" }], null).tone).toBe("turn");
+  });
+
+  it("calls a step blocked by a missing license your turn, not a stop", () => {
+    const steps = [{ stepId: "gsa", state: "pending" as const, message: "Blocked: License missing." }, { stepId: "vm", state: "done" as const, message: "ok" }];
+    const notice = operationOutcome("Hydrating", steps, { ok: true, value: [] }, id => id.toUpperCase());
+    expect(notice).toEqual({ tone: "turn", text: "Hydrating built what it could. GSA needs you first: License missing.", items: [] });
+    expect(notificationTitle(notice.tone)).toBe("Your turn");
+    // A step that only waits for an earlier one says nothing.
+    expect(operationOutcome("Hydrating", [{ stepId: "x", state: "pending", message: "Waiting for 'gsa'." }], { ok: true, value: [] }).tone).toBe("done");
+    expect(blockedReason({ state: "failed", message: "Blocked: x" })).toBeNull();
+    expect(shownMessage("Blocked: License missing.")).toBe("License missing.");
   });
 });
 

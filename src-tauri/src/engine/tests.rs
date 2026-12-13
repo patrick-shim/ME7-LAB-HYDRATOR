@@ -99,9 +99,12 @@ async fn foreign_group_with_same_name_blocks_instead_of_adopting() {
     let api = FakeApi::new();
     api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "someone-elses"}]}));
     let journal = Journal::in_memory().unwrap();
-    let result = hydrate(&lab(), &api, &journal, &catalog(), &[], |_| {}).await;
-    assert!(result.unwrap_err().contains("not created by this lab"));
-    assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Failed);
+    // Blocked for you to sort out (rename or remove it), not taken over and not a failure.
+    hydrate(&lab(), &api, &journal, &catalog(), &["lab-group".to_owned()], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Pending);
+    let blocked = super::blocked_steps(&journal, "abc123").unwrap();
+    assert!(blocked.len() == 1 && blocked[0].0 == "lab-group" && blocked[0].1.contains("not created by this lab"), "{blocked:?}");
+    assert!(api.calls_matching(Method::Post, "/groups").is_empty());
 }
 
 #[tokio::test]
@@ -1723,6 +1726,54 @@ async fn stop_finishes_the_current_step_and_builds_no_more() {
     assert_eq!(journal.step_state(&lab.lab_id, "asks").unwrap(), StepState::Done, "the step under way is finished, not cut");
     assert_ne!(journal.step_state(&lab.lab_id, "next").unwrap(), StepState::Done);
     assert!(!super::stop::requested(&lab.lab_id), "the request is used up");
+}
+
+struct NeedsLicense;
+
+#[async_trait::async_trait]
+impl Step for NeedsLicense {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "licensed", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Blocked { reason: "License missing.".into() })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Err("a blocked step is never applied".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_step_is_your_turn_not_a_failure() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(NeedsLicense),
+        Box::new(Probe { id: "needs-license", deps: &["licensed"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "independent", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let mut updates = Vec::new();
+    // Continue hydrating ends without an error: the rest was built.
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| updates.push(u)).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "licensed").unwrap(), StepState::Pending, "still to do, not failed");
+    assert_eq!(super::blocked_steps(&journal, "abc123").unwrap(), vec![("licensed".to_owned(), "License missing.".to_owned())]);
+    assert!(updates.iter().any(|u| u.step_id == "licensed" && u.state == StepState::Pending && u.message == "Blocked: License missing."));
+    assert!(updates.iter().all(|u| u.state != StepState::Failed));
+    assert_eq!(journal.step_state("abc123", "needs-license").unwrap(), StepState::Pending, "waits for it");
+    assert_eq!(journal.step_state("abc123", "independent").unwrap(), StepState::Done, "built although an earlier step is blocked");
+    // The plan shows it blocked again, with its reason, and no stale message.
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Blocked { reason } if reason == "License missing."));
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert_eq!(planned[0].message, "");
+    // A failure alongside it still fails the run, and only the failure is named.
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(NeedsLicense), Box::new(Probe { id: "broken", deps: &[], mode: StepMode::Auto, done: false, verify_error: true })];
+    let err = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(err.contains("verify blew up") && !err.contains("License missing"), "{err}");
 }
 
 #[tokio::test]

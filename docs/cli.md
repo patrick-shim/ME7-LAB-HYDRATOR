@@ -83,11 +83,14 @@ The window's **Get this computer ready** check: `prereqs [--check-only] [--only 
 cli hydrate --lab <lab> --yes --until-ready
 ```
 
-It runs every step. A step that needs you (a portal sign-in, a cost to agree to in the portal) does not stop the rest: steps that do not depend on it go on. Failed steps are retried twice, after 30 and 90 seconds. It ends with:
+It runs every step. A step that needs you (a portal sign-in, a cost to agree to in the portal, a missing role or license) does not stop the rest: steps that do not depend on it go on. Failed steps are retried twice, after 30 and 90 seconds; steps that need you are not retried, because trying again changes nothing until you act. It ends with:
 
 - `READY Your lab is ready.`, or
-- `YOUR TURN <step>: <what to do>` for each step that waits on you, and
+- `YOUR TURN <step>: <what to do>` for each step that waits on you,
+- `BLOCKED <step>: <why>` for each step blocked by something only you can fix (a missing role or license), and
 - `FAILED <step>: <why>` for each step that still fails.
+
+Steps that wait on you or are blocked, with nothing failed, end with exit code 3. A plain `hydrate` prints the same `BLOCKED` lines and `WAITING_FOR_USER` with the steps that wait on you.
 
 Without `--yes` it lists the monthly cost it would start and stops, as the window asks before it starts billing.
 
@@ -96,7 +99,7 @@ Without `--yes` it lists the monthly cost it would start and stops, as the windo
 Lines start with what they are:
 
 - Progress: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SWEEP`, `UNDO`, `NOTE`, `WARN`, `SETUP`, `INSTALLING`, `STOPPING`.
-- Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `FAILED`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
+- Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `BLOCKED`, `WAITING_FOR_USER`, `FAILED`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
 - Dehydrate and cleanup: `TENANT-WIDE` (a change you choose to undo or leave), `REMOVED`, `NOT REMOVED`, `KEPT`, `STILL BILLING`, `NOTHING BILLABLE LEFT`, `COULD NOT CHECK`, `LEFTOVER`, `LEFT`, `NONE FOUND`, `OTHER LAB`, `NO OTHER`.
 - The verdict, last: `CLEAN`, `CLEAN apart from …` (portal-only changes, changes kept on purpose), `NOT CONFIRMED CLEAN` (the bill could not be checked) or `NOT CLEAN`.
 - Other: `COPIED` and `CLEARED` (access pass), `FORGOTTEN`, `LAB`, `CONFIRMED`, `AUTO UPDATE`, `UP TO DATE`, `ERROR`.
