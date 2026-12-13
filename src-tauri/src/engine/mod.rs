@@ -796,7 +796,7 @@ where
         }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
-        let outcome = undo(api, &entry.change).await;
+        let outcome = undo(api, Some(&lab.lab_id), &entry.change).await;
         note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
         match outcome {
             Ok(UndoOutcome::Removed) => {
@@ -1155,7 +1155,7 @@ impl Teardown {
                 }
                 Err(e) => Err(format!("Could not check whether Perception still bills: {e}")),
             },
-            _ => undo(api, &entry.change).await,
+            _ => undo(api, Some(&lab.lab_id), &entry.change).await,
         };
         note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
         match outcome {
@@ -1229,6 +1229,7 @@ async fn delete_named_edr_policy(api: &dyn Api, lab_id: &str) -> Result<bool, St
     Ok(deleted)
 }
 
+#[derive(Debug)]
 enum UndoOutcome {
     Removed,
     Drifted(String),
@@ -1371,6 +1372,15 @@ fn graph_user_id(delete_url: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains('/') && !id.contains('?')).then_some(id)
 }
 
+/// Whether a user carries this lab's persona marker (`employeeType`).
+async fn persona_is_labs(api: &dyn Api, user_id: &str, lab_id: &str) -> Result<bool, String> {
+    match api.get_opt(&format!("{}/v1.0/users/{user_id}?$select=employeeType", crate::api::GRAPH)).await {
+        Ok(Some(user)) => Ok(user.get("employeeType").and_then(Value::as_str) == Some(sweep::user_marker(lab_id).as_str())),
+        Ok(None) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Takes every directory role off a lab persona (PIM active or direct), so
 /// that the persona itself can be deleted. Returns how many were removed.
 async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, String> {
@@ -1401,7 +1411,8 @@ async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, 
 
 pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
     let change = Change::Created { label: String::new(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) };
-    undo(api, &change).await.map(|_| ())
+    // The leftover search lists only objects that carry the lab's marker.
+    undo(api, None, &change).await.map(|_| ())
 }
 
 /// Remembers which undos failed, so the leftover search and the billing
@@ -1415,7 +1426,7 @@ fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: bool) -> Re
     }
 }
 
-async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
+async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
             // 404: already deleted (by the other computer, the leftover search
@@ -1459,6 +1470,12 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 // then delete it again.
                 Err(ApiError::Permission(m)) if graph_user_id(delete_url).is_some() => {
                     let user = graph_user_id(delete_url).expect("matched above");
+                    // Only a persona of this lab loses its roles.
+                    if let Some(lab_id) = owner {
+                        if !persona_is_labs(api, user, lab_id).await? {
+                            return Err(format!("{m} The user does not carry this lab's marker, so its roles were left as they are."));
+                        }
+                    }
                     let released = release_directory_roles(api, user).await.map_err(|e| format!("{m} Taking the persona's admin roles off first also failed: {e}"))?;
                     if released == 0 {
                         return Err(ApiError::Permission(m).to_string());
@@ -1580,7 +1597,13 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                     return Err(format!("{label}: found it, but without an id. Remove it in the portal."));
                 }
                 let created = Change::Created { label: label.clone(), delete_url: delete_url.replace("{id}", id), purge_url: purge_url.as_ref().map(|p| p.replace("{id}", id)) };
-                Box::pin(undo(api, &created)).await?;
+                // A user found by name only: never another lab's or anyone else's.
+                if let (Some(lab_id), Some(user)) = (owner, graph_user_id(&delete_url.replace("{id}", id))) {
+                    if !persona_is_labs(api, user, lab_id).await? {
+                        return Ok(UndoOutcome::Drifted(format!("{label}: a user with this name exists, but it does not carry this lab's marker, so it was left as it is.")));
+                    }
+                }
+                Box::pin(undo(api, owner, &created)).await?;
             }
             Ok(UndoOutcome::Removed)
         }

@@ -1109,11 +1109,11 @@ async fn a_refused_delete_of_an_object_already_gone_is_not_a_leftover() {
     let change = Change::Created { label: "Entra device e7lab-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/devices/d1".into(), purge_url: None };
     api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
     api.expect(Method::Get, "/devices/d1", 404, json!({}));
-    assert!(matches!(super::undo(&api, &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, None, &change).await, Ok(super::UndoOutcome::Removed)));
     // Still there: the refusal is reported.
     api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
     api.expect(Method::Get, "/devices/d1", 200, json!({"id": "d1"}));
-    assert!(super::undo(&api, &change).await.is_err());
+    assert!(super::undo(&api, None, &change).await.is_err());
 }
 
 #[test]
@@ -1589,7 +1589,7 @@ async fn a_setting_already_back_at_its_old_value_counts_as_restored() {
         compare_keys: vec!["state".into()],
     };
     api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "disabled"}));
-    assert!(matches!(super::undo(&api, &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, None, &change).await, Ok(super::UndoOutcome::Removed)));
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
 }
 
@@ -1598,7 +1598,7 @@ async fn a_refused_reference_delete_is_never_taken_as_removed() {
     let api = FakeApi::new();
     let change = Change::Created { label: "Lab group in the Intune enrollment scope".into(), delete_url: "https://graph.microsoft.com/beta/policies/mobileDeviceManagementPolicies/0000000a-0000-0000-c000-000000000000/includedGroups/g1/$ref".into(), purge_url: None };
     api.expect(Method::Delete, "includedGroups/g1/$ref", 403, json!({"error": {"code": "Forbidden"}}));
-    assert!(super::undo(&api, &change).await.is_err());
+    assert!(super::undo(&api, None, &change).await.is_err());
     assert_eq!(api.remaining(), 0);
 }
 
@@ -2259,4 +2259,58 @@ async fn roles_this_lab_gave_on_the_subscription_are_found_by_their_names() {
     // Read again: nothing recorded twice.
     api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [assignment(&mine, "me1", owner, sub)]}));
     assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
+    // An interrupted persona create, and a user with that name that belongs
+    // to another lab: it is reported, not deleted.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "personas", &Change::Pending {
+            label: "User lab-user1@contoso.onmicrosoft.com".into(),
+            find_url: "https://graph.microsoft.com/v1.0/users/lab-user1%40contoso.onmicrosoft.com?$select=id".into(),
+            name_field: None,
+            name: None,
+            delete_url: "https://graph.microsoft.com/v1.0/users/{id}".into(),
+            purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/{id}".into()),
+        })
+        .unwrap();
+    api.expect(Method::Get, "users/lab-user1%40", 200, json!({"id": "u9"}))
+        .expect(Method::Get, "users/u9?$select=employeeType", 200, json!({"id": "u9", "employeeType": "E7 Lab zzz999"}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "users/u9").is_empty());
+    assert!(report.residuals.iter().any(|r| r.reason.contains("does not carry this lab's marker")), "{report:?}");
+
+    // The same name with this lab's marker is deleted.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal
+        .record("abc123", "personas", &Change::Pending {
+            label: "User lab-user1@contoso.onmicrosoft.com".into(),
+            find_url: "https://graph.microsoft.com/v1.0/users/lab-user1%40contoso.onmicrosoft.com?$select=id".into(),
+            name_field: None,
+            name: None,
+            delete_url: "https://graph.microsoft.com/v1.0/users/{id}".into(),
+            purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/{id}".into()),
+        })
+        .unwrap();
+    api.expect(Method::Get, "users/lab-user1%40", 200, json!({"id": "u8"}))
+        .expect(Method::Get, "users/u8?$select=employeeType", 200, json!({"id": "u8", "employeeType": "E7 Lab abc123"}))
+        .expect(Method::Delete, "/v1.0/users/u8", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/u8", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "/v1.0/users/u8").len(), 1, "{report:?}");
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+
+    // A refused delete of a recorded user that lacks the marker keeps its roles.
+    let api = FakeApi::lenient();
+    let change = Change::Created { label: "User x".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u7".into(), purge_url: None };
+    api.expect(Method::Delete, "/v1.0/users/u7", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
+        .expect(Method::Get, "users/u7?$select=employeeType", 200, json!({"id": "u7", "employeeType": ""}));
+    let error = super::undo(&api, Some("abc123"), &change).await.unwrap_err();
+    assert!(error.contains("does not carry this lab's marker"), "{error}");
+    assert!(api.calls_matching(Method::Get, "roleAssignments").is_empty());
+    assert!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").is_empty());
 }
