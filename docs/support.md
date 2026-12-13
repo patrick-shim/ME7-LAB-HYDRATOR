@@ -36,6 +36,14 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 ## If the app does not start
 
+**On a Mac, "damaged" or "cannot be opened":** this is required once after every download, because the app is not signed with an Apple Developer ID. Choose **Cancel** (not Move to Trash), make sure the app is in **Applications** (drag it there from the .dmg first), then run in Terminal:
+
+```
+xattr -cr "/Applications/E7 Lab Hydrator.app"
+```
+
+Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
+
 The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder. `cli prereqs --check-only` reports the same without installing anything.
 
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.
