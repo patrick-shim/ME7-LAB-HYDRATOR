@@ -75,7 +75,8 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 control: Some("Workload settings"),
                 ..item("Open the Roles page, scroll to its top and click")
             },
-            GuideItem { control: Some("Microsoft Defender for Endpoint"), expect: Some("The workload shows Active."), ..item("Turn on at least this workload and confirm Activate. Already on? Change nothing") },
+            GuideItem { control: Some("Microsoft Defender for Endpoint"), expect: Some("The workload shows Active."), ..item("Turn it on and confirm Activate. Already on? Change nothing") },
+            GuideItem { control: Some("Office 365, Identity, Cloud Apps, each Sentinel workspace"), expect: Some("Each shows Active."), ..item("Do the same for every other workload listed, so Perception's agents can read all of them") },
             item("Come back here and choose \"I've done it\"."),
         ],
         "perception-readiness" => vec![

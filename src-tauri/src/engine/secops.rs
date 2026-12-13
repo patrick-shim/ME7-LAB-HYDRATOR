@@ -233,7 +233,8 @@ impl Step for DefenderUrbac {
         // Only when the window that saw it was signed in to this lab's tenant (older records carry no tenant and do not count).
         if let Some((tenant, when)) = ctx.output("defenderUrbacActive")?.as_deref().and_then(|v| v.split_once(' ')) {
             if !tenant.is_empty() && tenant.eq_ignore_ascii_case(&ctx.lab.tenant_id) {
-                return Ok(Inspection::Done { evidence: format!("The Defender portal showed unified RBAC active for Endpoints ({when}).") });
+                let workloads = workload_names(ctx.output("defenderUrbacWorkloads")?.as_deref().unwrap_or("Mde"));
+                return Ok(Inspection::Done { evidence: format!("The Defender portal showed unified RBAC active for {workloads} ({when}).") });
             }
         }
         if ctx.output(&attested_key(ctx.step_id))?.is_none() {
@@ -250,7 +251,7 @@ impl Step for DefenderUrbac {
         }
         attested(ctx, vec![
             "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings".into(),
-            "Activate unified RBAC for at least one workload (Endpoints is a good start)".into(),
+            "Activate unified RBAC for every workload listed (Endpoints, Office 365, Identity, Cloud Apps and each Microsoft Sentinel workspace); Perception needs at least one and works best with all".into(),
             format!("Optional: create a lab role for group LAB-E7-{} with security operations read and respond permissions", ctx.lab.lab_id),
         ])
     }
@@ -267,6 +268,31 @@ impl Step for DefenderUrbac {
     fn self_attested(&self) -> bool {
         true
     }
+}
+
+/// The Defender workloads a unified RBAC record names, in plain words.
+pub fn workload_names(codes: &str) -> String {
+    let names: Vec<&str> = codes
+        .split(',')
+        .filter_map(|c| match c.trim() {
+            "Mde" => Some("Defender for Endpoint"),
+            "Mdo" => Some("Defender for Office 365"),
+            "Mdi" => Some("Defender for Identity"),
+            "Mda" => Some("Defender for Cloud Apps"),
+            _ => None,
+        })
+        .collect();
+    if names.is_empty() { "Defender for Endpoint".into() } else { names.join(", ") }
+}
+
+/// Defender workloads with unified RBAC not yet shown active, from the record the Defender window left.
+pub fn workloads_missing(codes: &str) -> Vec<&'static str> {
+    let have: Vec<&str> = codes.split(',').map(str::trim).collect();
+    [("Mde", "Defender for Endpoint"), ("Mdo", "Defender for Office 365"), ("Mdi", "Defender for Identity"), ("Mda", "Defender for Cloud Apps")]
+        .into_iter()
+        .filter(|(c, _)| !have.contains(c))
+        .map(|(_, n)| n)
+        .collect()
 }
 
 // ---------------------------------------------------------------- Perception
@@ -350,13 +376,24 @@ pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequis
 
     // Unified RBAC on every Defender workload: no API shows the workload switches.
     let urbac = ctx.journal.step_state(&ctx.lab.lab_id, "defender-urbac")? == StepState::Done;
+    let seen = ctx.output("defenderUrbacWorkloads")?;
     list.push(Prerequisite {
         name: "Defender unified RBAC on all workloads",
         ok: if urbac { Some(true) } else { Some(false) },
         detail: if urbac {
-            "Confirmed in the step 'Turn on Defender unified RBAC'. Perception needs every workload Active, not only Endpoints: check Workload settings once more.".into()
+            match seen.as_deref().filter(|s| !s.is_empty()) {
+                Some(codes) => {
+                    let missing = workloads_missing(codes);
+                    if missing.is_empty() {
+                        format!("Active for {}. Check each Microsoft Sentinel workspace in Workload settings too.", workload_names(codes))
+                    } else {
+                        format!("Active for {}; not active for {} (usually not in this tenant's licence; Perception's agents for it then have less to read). Do it for me in 'Activate Defender unified RBAC' tries again.", workload_names(codes), missing.join(", "))
+                    }
+                }
+                None => "Confirmed in the step 'Activate Defender unified RBAC'. Perception works best with every workload Active: Do it for me there activates the rest.".into(),
+            }
         } else {
-            "Finish the step 'Turn on Defender unified RBAC' and activate every workload.".into()
+            "Finish the step 'Activate Defender unified RBAC' and activate every workload.".into()
         },
     });
 
