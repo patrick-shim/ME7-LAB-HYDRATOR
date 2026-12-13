@@ -68,6 +68,8 @@ This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](d
 4. **Hydrate**: review the plan and the monthly cost, agree, and watch it build. When it says **Your turn**, follow the clicks it shows (or press **Do it for me**).
 5. **Use the lab** from **Lab overview**: issue access passes, start the desktop, open the Windows App. When you are done, **Dehydrate**.
 
+**Which browser signs you in.** Sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain), in an **Edge InPrivate window** (nothing saved, so a colleague on a shared or work computer signs in fresh with the lab account), or in the default browser. Choose under **Open sign-ins and portals in** on the Connect page, or with `cli browser-profile --browser-profile inprivate|default|<profile>`. This works on Windows and on a Mac with Edge installed.
+
 ---
 
 ## What the app covers
@@ -350,8 +352,6 @@ npm run desktop          # run from source
 npm test                 # UI tests
 npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 ```
-
-Sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain), in an **Edge InPrivate window** (nothing saved, so a colleague on a shared or work computer signs in fresh with the lab account), or in the default browser. Choose under **Open sign-ins and portals in** on the Connect page, or with `cli browser-profile --browser-profile inprivate|default|<profile>`. This works on Windows and on a Mac with Edge installed.
 
 More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.31.md).
 
