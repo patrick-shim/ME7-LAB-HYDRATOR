@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.8.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.9.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -406,7 +406,7 @@ Dehydrate works from the journal: it undoes what this lab recorded on this compu
 
 **Other labs in this tenant**, also on the Dehydrate page, looks for labs of this app other than the current one: an earlier lab, or one another computer started. It finds them by their lab group, their personas (also in the recycle bin) and their tagged Azure resource groups in every subscription you can read, and lists what it saw of each. **Remove lab <id>'s objects** (you type the id to confirm) removes what carries that lab's marker, the same objects Find leftovers removes for this lab. It refuses a lab another computer is running, and a lab saved on this computer, which you remove with its own Dehydrate. Tenant settings that lab changed are not undone there.
 
-**Remove the tenant setup**, after Dehydrate ends clean, deletes the app registration that tenant setup created (only when you alone own it; one another admin set up or co-owns is left in place and named) and removes the lab from this computer.
+**Remove the tenant setup**, after Dehydrate ends clean, deletes the app registration that tenant setup created (only when you alone own it; one another admin set up or co-owns is left in place and named, and your own consent to it is removed) and removes the lab from this computer. It waits while the last Dehydrate, in the window or the command line, could not remove everything.
 
 ---
 
@@ -522,7 +522,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.8.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.9.md).
 
 ---
 
