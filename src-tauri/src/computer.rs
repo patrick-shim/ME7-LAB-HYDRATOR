@@ -286,11 +286,11 @@ async fn find_pwsh() -> Option<(String, String)> {
         if shell.eq_ignore_ascii_case("powershell.exe") {
             continue;
         }
-        let output = tokio::process::Command::new(&shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"])
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output();
+        let mut command = tokio::process::Command::new(&shell);
+        command.args(["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // no console window flashes up
+        let output = command.output();
         if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), output).await {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if output.status.success() && version.starts_with('7') {

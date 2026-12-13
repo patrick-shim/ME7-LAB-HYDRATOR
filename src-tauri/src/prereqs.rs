@@ -51,6 +51,10 @@ where
             command.arg("-SkipPowerShell");
         }
         command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        // The window's computer check runs this on every start: no console
+        // window may flash up.
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         let Ok(mut child) = command.spawn() else { continue };
         let stdout = child.stdout.take().expect("piped stdout");
         let mut lines = BufReader::new(stdout).lines();
