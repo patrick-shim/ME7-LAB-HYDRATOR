@@ -28,6 +28,10 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
 
+**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, the installer says so and asks first: choose **No**, let the run finish, then run the setup again. Automatic updates never install during a run.
+
+**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins remembered for the command line, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them.
+
 ## First run on Windows
 
 Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:

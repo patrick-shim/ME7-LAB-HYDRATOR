@@ -435,22 +435,79 @@ pub fn readable_message(message: &str) -> String {
     if message.contains("hostname is already used") {
         return "The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Try again: the app replaces the VM under a new name.".into();
     }
-    if message.contains(" returned ") && message.contains('{') {
+    if api_failure(message).is_some() || (message.contains(" returned ") && message.contains('{')) {
         return summarize_error(message);
     }
     message.to_owned()
 }
 
-/// One readable sentence from an API error, without URLs or JSON.
+/// A Microsoft API failure as the API client words it:
+/// "<METHOD> <path> returned <status> (<code>): <message>", maybe after the
+/// caller's own words and "Permission required: " or "Not found: ".
+/// Gives (the caller's words, status, code, message).
+fn api_failure(error: &str) -> Option<(&str, u16, &str, &str)> {
+    let at = ["GET /", "POST /", "PUT /", "PATCH /", "DELETE /"].iter().filter_map(|m| error.find(m)).min()?;
+    let rest = &error[at..];
+    let returned = rest.find(" returned ")?;
+    let after = &rest[returned + " returned ".len()..];
+    let status: u16 = after.get(..3)?.parse().ok().filter(|code| (100..600).contains(code))?;
+    let mut tail = &after[3..];
+    let mut code = "";
+    if let Some(inner) = tail.strip_prefix(" (") {
+        let close = inner.find(')')?;
+        code = &inner[..close];
+        tail = &inner[close + 1..];
+    }
+    let message = tail.strip_prefix(':').unwrap_or(tail).trim();
+    let before = error[..at].trim_end();
+    let before = before.strip_suffix("Permission required:").or_else(|| before.strip_suffix("Not found:")).unwrap_or(before).trim_end();
+    Some((before, status, code, message))
+}
+
+/// The first sentence of a Microsoft message, at most 220 characters.
+fn first_sentence(message: &str) -> String {
+    let first: String = message.split(". ").next().unwrap_or(message).chars().take(220).collect();
+    first.trim_end_matches('.').trim().to_owned()
+}
+
+/// One readable sentence from an API error, without URLs, paths or JSON,
+/// and with the next action for a refused sign-in, a missing permission or
+/// throttling.
 pub fn summarize_error(error: &str) -> String {
+    if let Some((before, status, code, message)) = api_failure(error) {
+        // An older record kept Microsoft's JSON answer whole.
+        let message = match message.find("\"message\":\"") {
+            Some(at) if message.starts_with('{') => message[at + 11..].split('"').next().unwrap_or(message),
+            _ => message,
+        };
+        let (core, details) = match message.split_once(" Details: ") {
+            Some((core, details)) => (core, Some(details)),
+            None => (message, None),
+        };
+        let first = first_sentence(core);
+        let what = if first.is_empty() { if code.is_empty() { String::new() } else { format!(" ({code})") } } else { format!(": {first}") };
+        let mut text = match status {
+            // The client already words a refused token with what to do.
+            401 if code == "SignInRejected" => message.to_owned(),
+            401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Try again."),
+            403 => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Try again."),
+            429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
+            _ => format!("Microsoft answered {status}{what}."),
+        };
+        if let Some(details) = details.filter(|_| ![401, 403, 429].contains(&status)) {
+            let details: String = details.chars().take(240).collect();
+            text = format!("{} Details: {}", text, details.trim_end_matches('.'));
+            text.push('.');
+        }
+        return if before.is_empty() { text } else { format!("{} {text}", before.trim_end_matches(':')) };
+    }
     let message = error
         .find("\"message\":\"")
         .map(|at| &error[at + 11..])
         .and_then(|rest| rest.split('"').next())
         .unwrap_or(error);
     let status = ["400", "401", "403", "404", "409", "429", "500", "503"].iter().find(|code| error.contains(&format!("returned {code}")));
-    let first: String = message.split(". ").next().unwrap_or(message).chars().take(220).collect();
-    let first = first.trim_end_matches('.').trim();
+    let first = first_sentence(message);
     match status {
         Some(code) if first != error => format!("Microsoft answered {code}: {first}."),
         _ => format!("{first}."),

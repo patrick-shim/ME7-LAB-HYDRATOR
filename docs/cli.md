@@ -33,6 +33,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 
 | Window | Command |
 |---|---|
+| Labs: the labs on this computer | `labs` |
 | Connect: add a tenant | `add-lab --tenant <domain>` |
 | Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
 | Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too). When the tenant's lab was made on another computer, `sign-in` continues it here and prints `CONTINUED …` and `LAB <id>`: use that `--lab` from then on (a remembered sign-in moves with it); `NOTE …` when this computer's own lab must be dehydrated first |
@@ -40,7 +41,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
 | Readiness scan | `readiness` |
-| Lab options (personas, license, VM, budget, region, desktop, MCP server) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi] [--mcp on|off]` |
+| Lab options (personas, license, VM, budget, region, desktop, MCP server) | `options [--personas a,b] [--license <sku>\|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single\|multi] [--mcp on\|off]` |
 | License choices / persona list / step list | `licenses` / `personas` / `steps` |
 | Hydrate: Re-check | `plan` |
 | Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
@@ -61,6 +62,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Other labs in this tenant: find / remove one | `other-labs` (prints `OTHER LAB <id>: what was seen`, or `NO OTHER LABS`) / `other-labs --remove-lab <id> --yes` (prints `REMOVED`, `NOT REMOVED` and `CLEAN` or `NOT CLEAN`) |
 | Remove tenant setup | `remove-setup` |
 | Forget a lab on this computer (the tenant is not changed; refused only while the lab runs) | `forget-lab` (prints `FORGOTTEN <id>` and a `NOTE` with what stays in the tenant) |
+| Forget the remembered sign-ins of every lab on this computer (the Windows uninstaller runs it when you delete the app's data) | `forget-sign-ins` (no `--lab`) |
 | Save diagnostics | `diagnostics` |
 | Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes those marked as the lab's and lists the rest for you to check |
 | Open a Microsoft page | `open --url <https://…>` |
@@ -69,7 +71,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Updates: is a newer version out? (installs nothing) | `update --check-only`: prints `UPDATE AVAILABLE <version>` or `UP TO DATE <version>` |
 | Updates: Install updates automatically | `update --auto on` / `update --auto off` |
 
-A test checks this table against the window: a new button without a command fails the build.
+Tests check this table against the window: a window action without a command, or a command missing from this table, fails the build.
 
 The window's **Get this computer ready** check: `prereqs [--check-only] [--only <item>]` checks PowerShell 7, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and the way through to Microsoft sign-in, Microsoft Graph, Azure, the PowerShell Gallery and GitHub, and installs what is missing: PowerShell 7 (Windows asks for administrator approval; on a Mac the app installs Microsoft's signed and notarized .pkg and macOS asks for your password) and the modules for your user. Each item is tried up to three times. It prints an `ITEM` line per change and ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing; `--only <item>` (for example `--only module:ExchangeOnlineManagement` or `--only net:graph`) redoes one row, like its **Try again** button. `--skip-powershell` runs only the module script, as a silent Windows install does. It needs no `--lab`.
 

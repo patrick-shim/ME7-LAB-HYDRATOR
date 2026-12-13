@@ -28,6 +28,10 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
 
+**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, the installer says so and asks first: choose **No**, let the run finish, then run the setup again. Automatic updates never install during a run.
+
+**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins remembered for the command line, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them.
+
 ## First run on Windows
 
 Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:
@@ -41,7 +45,9 @@ Until the installer is code-signed, Edge and Windows each warn about it once. To
 
 ## On a Mac
 
-The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. So the first time you open it, macOS stops it. Once you allow it, it opens normally from then on.
+The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. Your browser marks every file it downloads as "downloaded from the internet", and macOS blocks a marked app that Apple has not notarized. So the Terminal line in step 2 is required on every Mac, once per download. After that the app opens normally.
+
+![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](../docs/img/install/mac-first-run.png)
 
 1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**.
 2. Open **Terminal** (Applications > Utilities) and run this one line:
@@ -50,7 +56,7 @@ The Mac app is signed, but not by an Apple Developer ID, and it is not notarized
    xattr -cr "/Applications/E7 Lab Hydrator.app"
    ```
 
-   This removes the "downloaded from the internet" mark that makes macOS block the app.
+   This removes the "downloaded from the internet" mark that makes macOS block the app. Nothing is printed when it works: the next prompt simply appears. If you see "No such file", the app is not in Applications yet: do step 1 first.
 3. Open **E7 Lab Hydrator** from Applications.
 
 Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"E7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)

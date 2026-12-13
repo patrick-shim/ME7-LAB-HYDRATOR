@@ -1236,7 +1236,9 @@ pub fn main(args: Vec<String>) -> i32 {
 /// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
 /// check not visible yet, built steps waiting on an earlier one).
 fn exit_code(error: &str) -> i32 {
-    if error.starts_with("Waiting for you on:") || error.starts_with("Not confirmed yet:") || error.contains("are not built yet (waiting on an earlier step") {
+    if error.starts_with("Unknown command ") || error.starts_with("Missing --") {
+        2
+    } else if error.starts_with("Waiting for you on:") || error.starts_with("Not confirmed yet:") || error.contains("are not built yet (waiting on an earlier step") {
         3
     } else {
         1
@@ -1290,6 +1292,8 @@ mod tests {
         assert_eq!(super::exit_code("Waiting for you on: defender-portal"), 3);
         assert_eq!(super::exit_code("Not confirmed yet: Finish this step in the portal"), 3);
         assert_eq!(super::exit_code("Failed after 3 attempts: foundry-account"), 1);
+        assert_eq!(super::exit_code("Unknown command hydrat."), 2);
+        assert_eq!(super::exit_code("Missing --lab."), 2);
     }
 
     #[test]
@@ -1321,6 +1325,16 @@ mod tests {
             let name = command.split_whitespace().next().unwrap();
             assert!(cli.contains(&format!("\"{name}\" =>")) || cli.contains(&format!("\"{name}\" |")) || cli.contains(&format!("| \"{name}\"")), "{name} is not a command-line command.");
         }
+    }
+
+    #[test]
+    fn every_command_is_in_the_command_line_guide() {
+        let guide = include_str!("../../docs/cli.md");
+        for (_, command) in PARITY {
+            let name = command.split_whitespace().next().unwrap();
+            assert!(guide.contains(&format!("`{name}")), "docs/cli.md has no row for {name}.");
+        }
+        assert!(guide.contains("`forget-sign-ins`"));
     }
 
     #[test]

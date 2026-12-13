@@ -545,6 +545,31 @@ fn api_errors_become_one_readable_sentence() {
     assert_eq!(crate::engine::summarize_error("Choose a subscription first."), "Choose a subscription first.");
 }
 
+#[test]
+fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
+    use crate::engine::{readable_message, summarize_error};
+    let refused = "Permission required: DELETE /v1.0/devices/abc returned 403 (Authorization_RequestDenied): Insufficient privileges to complete the operation.";
+    let text = readable_message(refused);
+    assert!(text.starts_with("Microsoft refused this (403): Insufficient privileges to complete the operation."), "{text}");
+    assert!(text.contains("Set up this tenant again"), "{text}");
+    assert!(!text.contains("/v1.0/") && !text.contains("DELETE"), "{text}");
+
+    let missing = "Could not read the lab group: Not found: GET /v1.0/groups/x returned 404 (Request_ResourceNotFound): Resource 'x' does not exist. Check the id.";
+    assert_eq!(summarize_error(missing), "Could not read the lab group Microsoft answered 404: Resource 'x' does not exist.");
+
+    let throttled = "GET /v1.0/users returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then choose Try again.";
+    assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.");
+
+    let expired = "Permission required: GET /v1.0/me returned 401 (InvalidAuthenticationToken): Access token has expired or is not yet valid.";
+    assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Sign in again on Connect"));
+
+    let arm = "PUT /subscriptions/s/resourcegroups/rg/providers/Microsoft.Resources/deployments/vm returned 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2";
+    assert_eq!(summarize_error(arm), "Microsoft answered 400: The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2.");
+
+    // Plain messages are left as they are.
+    assert_eq!(readable_message("Intune returned 0 devices so far."), "Intune returned 0 devices so far.");
+}
+
 #[tokio::test]
 async fn a_step_whose_prerequisite_is_still_to_do_is_never_your_turn() {
     let api = FakeApi::lenient();

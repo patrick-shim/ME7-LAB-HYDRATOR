@@ -68,7 +68,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 `.github/workflows/release.yml` builds all three installers and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
-1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
+1. Bump the version in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` changes both), `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
 
    To try the installers of a branch without a release, run the workflow by hand with **build_only** ticked (`gh workflow run release.yml --ref <branch> -f build_only=true`); the installers are then the run's artifacts `windows-x64`, `windows-arm64` and `macos-apple-silicon` (`gh run download <run id> -n windows-arm64`).
@@ -77,7 +77,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 Before tagging, check:
 
 - [ ] `npm test`, `npm run test:rust` and clippy pass (they include the check that a log line never carries a token).
-- [ ] The three version fields and `Cargo.lock` show the new version.
+- [ ] `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml` and `Cargo.lock` show the new version (the release's first job checks all five).
 - [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates.
 - [ ] README, setup.md and support.md describe what changed.
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.

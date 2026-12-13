@@ -17,10 +17,10 @@ Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-la
 **Connect → Set up tenant** runs `templates/bootstrap.ps1` with PowerShell 7 (`pwsh`), falling back to Windows PowerShell. It:
 
 1. Opens a Microsoft sign-in (the app's own, in the browser you chose) for `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant. The script then calls Microsoft Graph directly with that sign-in: it needs no PowerShell module, so it also works where an organisation blocks the PowerShell Gallery.
-2. Creates (or updates) a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret.
+2. Creates a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret. It reuses an existing one, and updates its permissions, only when tenant setup made it (it carries the `e7-lab-hydrator` tag), you are its only owner, and it has no secret, certificate, federated credential or other redirect address. Otherwise it leaves that registration unchanged, says why, and makes a new one.
 3. Grants its delegated permissions **for your account only** (consent type Principal), so teammates in the same tenant each consent for themselves.
 
-Already have a registration? Choose **I already have an app registration** and paste its client ID. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent.
+Already have a registration? Choose **I already have an app registration** and paste its client ID. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent. Tenant setup never changes or grants consent to a registration it did not create, so give that one its permissions and consent yourself.
 
 ### Permissions
 
@@ -34,7 +34,7 @@ Azure Service Management (delegated): user_impersonation.
 
 ## 4. Options
 
-Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, the app picks the first available 4 vCPU / 16 GiB size, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 Korea Standard Time, US$300 monthly budget alert, VM included. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
+Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, the app picks the first available 4 vCPU / 16 GiB size, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 in your computer's time zone when the app recognises it (otherwise Korea Standard Time), US$300 monthly budget alert, VM included, single-session desktop, MCP server behind Azure AI Gateway off. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
 
 ## 5. Hydrate
 
@@ -43,10 +43,10 @@ The plan is read from the tenant without changing anything. **Hydrate lab** runs
 | Mode | Meaning |
 | --- | --- |
 | Automatic | The app makes the change and verifies it. |
-| Waits | The app makes the change and waits for Azure or Intune (the VM deploy usually takes 10 to 15 minutes, sometimes up to 40). |
+| Waits | The app makes the change and waits for Azure or Intune (the VM deploy usually takes 10 to 15 minutes; the app waits up to 50, then stops the step, and **Continue hydrating** checks it again). |
 | Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **Check now**, or **I've done it** for steps only you can confirm. |
 
-You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that the journal did not create blocks the step instead of being taken over.
+You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that carries no marker of this lab blocks the step instead of being taken over. One that carries this lab's marker (made while another computer ran the lab) is continued and recorded here, so Dehydrate on this computer removes it too.
 
 ### Security operations steps
 
@@ -81,6 +81,19 @@ You can close the app mid-run; the journal remembers what was done, and **Contin
 | Activate Agent 365 for the tenant | Your turn | Microsoft 365 admin center > **Agents**: accept the Agent 365 terms as a Global Administrator, then choose **I've done it**. The app checks the Agent 365 catalog for the lab agent and turns the step Done when it is listed; if that read is refused, your confirmation counts. No added charge. |
 | Turn on Purview DSPM for AI policies | Your turn | Purview > **Data Security Posture Management** > **AI observability** > **Recommendations**: turn on the Copilot interactions and AI sites policies. The app reads the audit setting and the policies through read-only PowerShell (Get-* only) and lists what is still missing. It uses the ExchangeOnlineManagement module, installing it from your PC's package feed if it is missing; without the module it makes the same read-only calls itself. If the read is refused, your confirmation counts. Leave pay-as-you-go for non-Microsoft AI apps off; the app never turns it on. |
 
+### MCP server behind Azure AI Gateway (lab option, off by default)
+
+Turn it on under **Lab options** (or `cli options --mcp on`). It adds four steps after the sample agent:
+
+| Step | Mode | What you do |
+| --- | --- | --- |
+| Run the lab's weather MCP server | Automatic | Nothing. Container Apps environment `cae-e7lab-<id>` and Container App `e7lab-<id>-weather` in the lab resource group: one tool, `get_current_weather` (Open-Meteo, no key), scales to zero, answers only requests that carry the random key the app gives it and the gateway. |
+| Publish the weather server through Azure AI Gateway | Automatic | Nothing. Gateway `aigw-e7lab-<id>` in the lab region or the nearest region that offers it, tool server `weather` limited to `weather_get_current_weather` and 200 calls a day, **AI Gateway Tools User** for the lab group and you. |
+| Give the lab agent the weather tool through the gateway | Automatic | Nothing. Foundry connection `e7lab-<id>-weather-mcp`, signed in with the agent's own Entra agent identity, which gets **AI Gateway Tools User** on the tool server; a new version of `e7lab-<id>-helpdesk` with the tool. |
+| Let Agent 365 discover the gateway's MCP servers | Your turn | As a Global Administrator, Microsoft 365 admin center > **Agents > Settings > Gateways**: turn on **Microsoft Azure** and accept the permissions, then choose **I've done it**. Microsoft offers no API for this step, and marks the connection as preview. |
+
+About US$0 a month at lab use (see the README's cost section for the AI Gateway request allowance). Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 gateway connection is tenant-wide and is listed for you to undo in the portal.
+
 For anything that stays manual, see the [follow-up guide](follow-up-guide.md).
 
 Everything is created in the tenant and Azure subscription you chose on **Connect**: the Log Analytics workspace, Microsoft Sentinel, the Defender portal connection and Perception's pay-as-you-go billing. Nothing is taken from another tenant or subscription. If the tenant already has Sentinel or Perception set up elsewhere (for example in another subscription), the app detects it and leaves it as it is.
@@ -92,7 +105,7 @@ The app has run end to end in **one** tenant so far, which already had Microsoft
 **Latest live run (13 December 2026, 0.3.24 and 0.3.25):**
 - **Hydrate:** a full run from the command line built 28 of 32 steps with none failed. The Foundry resource hit one Microsoft error (HTTP 500) and succeeded when retried.
 - **Your steps:** you finished the remaining guided steps yourself: the Defender portal connection, Purview DSPM for AI, and the AI agents on the VM. Defender discovered OpenClaw on the lab desktop.
-- **Dehydrate (0.3.25, 7 minutes):** it removed everything the lab had recorded, and its final check found **nothing of the lab left that costs money**.
+- **Dehydrate (0.3.25, 7 minutes):** it removed everything the lab had recorded, and its final check found **nothing of the lab left that costs money**. (The check covered the lab's Azure resources and lab-named objects; it did not yet look at Perception pay-as-you-go, which in this tenant was on before the lab. From 0.3.26 it does.)
 - **Leftover search:** a search across all earlier runs found two objects from the first lab (an Intune EDR policy and a device record). They were removed, the tenant-wide items were undone, and the app's own registration was removed. A final read-back found nothing the app had made.
 
 The table below shows how each step has been proven:
@@ -111,9 +124,10 @@ The table below shows how each step has been proven:
 | Perception's agents and the final readiness check (1.0.4) | Read live (13 December): the tenant's Perception agents were found by name, and the Recon Agent had none of its Graph permissions or Azure roles and no agent had Security Reader, which is what the new step grants. Granting has not run live yet |
 | Agent 365 activation, Purview DSPM for AI policies | Checked by the app where the read is allowed (Agent 365 package catalog; audit, DLP and collection policies through read-only Exchange and Purview PowerShell), otherwise **confirmed by you**. Checked live in 0.3.20 with the app's own sign-in: the catalog read answers (Agent ID agents are listed), and audit, DLP and collection policies are all read |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
-| Global Secure Access client on the VM | Single-session is the default from 0.3.20; the first live rebuild of the lab VM as single-session is under way. On a multi-session desktop the step is skipped by design |
+| Global Secure Access client on the VM | Created by the app live (13 December, 0.3.24): the app made and assigned the Intune script, and Intune reported it ran successfully on the single-session lab VM. On a multi-session desktop the step is skipped by design |
 | Defender for AI agents (Intune policy) | Created by the app live |
 | Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API. On 13 December the app created the agent itself, Entra agent identity included, and Agent 365 listed it |
+| MCP server behind Azure AI Gateway (lab option, 1.0.7) | Not run live yet. The weather server was tested locally; the Container Apps, AI Gateway and Foundry calls are covered by tests with scripted Azure answers |
 | AI agents on the lab desktop (Defender discovery) | Live on 13 December: you installed OpenClaw on the VM, and the app's check found it in Defender's inventory |
 | Dehydrate, the "nothing billable left" check and the leftover search | Live on 13 December with 0.3.25: every recorded object was removed with none failing, and nothing billable was left |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
@@ -128,7 +142,15 @@ Everything is designed for a brand-new Diamond tenant, and the first run in one 
 
 Before you dehydrate, disconnect the lab workspace in Defender portal > Settings > Microsoft Sentinel > SIEM workspaces and pause or remove Perception agents and pay-as-you-go. The app lists these as portal steps: it connects the workspace for you, but does not disconnect it or change Perception billing. **Save cost** shows the disconnect reminder before it deletes the workspace.
 
-Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line: a second one is refused and names what is running. Type the lab ID to confirm. The app deletes what it created (users and groups are also purged from the recycle bin), removes PIM role assignments, and restores settings it changed. Anything you changed by hand since is left alone and listed with a portal link. An object the app could not delete but that is already gone (for example an Entra device removed with its Intune record) is not listed. Guided steps are listed with what to undo in the portal. When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab.
+Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line: a second one is refused and names what is running. Type the lab ID to confirm.
+
+- **Tenant-wide changes.** Each one is listed with what it affects, with **Undo** or **Leave as is**: your admin roles and subscription Owner, the Temporary Access Pass policy, the Intune enrollment scope, the Defender connection in Intune, unified RBAC, Perception (its second choice reads **Remind me to turn it off**), the Perception agents' access, Global Secure Access and its traffic profiles, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option) and Purview DSPM. Only Perception's pay-as-you-go defaults to **Undo**, because it bills. A policy you keep that also targets other groups stops targeting the deleted lab group.
+- **What it removes.** The app deletes what it created, newest first (users and groups are also purged from the recycle bin, and the lab's Foundry resource is purged), removes PIM role assignments, and restores settings it changed if they still hold the value the lab set. Anything you changed by hand since is left alone and listed with a portal link. A persona that still holds an admin role is released from it first, then deleted. An object that is already gone (for example an Entra device removed with its Intune record) is not listed.
+- **Objects made on another computer.** Dehydrate also removes what carries this lab's marker but is not on this computer's record. When this computer has no record of the lab at all, the section reads **Dehydrate again** and does only that.
+- **The result.** One line: **Clean**, **Clean, apart from** the changes you undo in a portal (marked **You undo in portal**, with the page and what to do), or **Not clean** with each item left and why. A refused delete stays listed for **Try again**.
+- **Permissions.** Deleting the lab desktop's Entra device needs `Directory.AccessAsUser.All` (added in 1.0.8) and a device administrator role (Global Administrator, Intune Administrator, Cloud Device Administrator or Windows 365 Administrator). A tenant set up with an older version shows a warning before Dehydrate: choose **Set up this tenant again** on **Connect** once.
+
+When nothing is left, **Remove tenant setup** deletes the app registration and forgets the lab. **Forget** on the Labs page removes the lab from this computer only and never changes the tenant.
 
 ## Troubleshooting
 

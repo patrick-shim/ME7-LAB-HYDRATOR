@@ -16,6 +16,7 @@ The zip holds:
 |---|---|
 | `status.json` | App version, operating system, what is running now, each step's state and last message, what the lab recorded, and the lab's settings (tenant, app registration ID, options). Recorded values whose names suggest something private (secret, password, token, key, access pass) are left out |
 | `<lab>.jsonl` | The activity log: one line per note, step change, removal and failed Microsoft call |
+| `<lab>.1.jsonl` | The previous activity log, when the log has passed 20 MB once |
 
 It never holds passwords, access passes, tokens or cookies. For a failed Microsoft call the log keeps the method, host and path, the status, Microsoft's request ID and the names of the claims the token carried (for example `aud`, `tid`, `scp`), never their values or the token itself. Anything that looks like a token in a message is replaced with `[redacted]` before it is written.
 
