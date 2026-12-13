@@ -16,6 +16,7 @@ import { areaProgress } from "./journey";
 import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, PRODUCT_NAME, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
 import type { EdgeProfile,
   DesktopAccess, BillablePreview, TenantWideItem, Leftover, SweepResult,
+  OtherLabs,
   LogLine, Operation, ActiveSession, DehydrateReport, JournalEntry, LabOptions, LabProfile, LabStatus,
   LicenseSku, PersonaInfo, SignedIn, StepState, StepUpdate, Subscription, SubscriptionList, TenantLabNotice, UpdateStatus,
 } from "./types";
@@ -889,6 +890,20 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     setSweeping(null);
   }
   const [undo, setUndo] = useState<Record<string, boolean>>({});
+  const [others, setOthers] = useState<OtherLabs | null>(null);
+  const [lookingForOthers, setLookingForOthers] = useState(false);
+  const [confirmOther, setConfirmOther] = useState<Record<string, string>>({});
+  async function findOtherLabs() {
+    setLookingForOthers(true);
+    try { setOthers(await invoke<OtherLabs>("find_other_labs", { labId: lab.labId })); } catch (value) { onError(value); }
+    setLookingForOthers(false);
+  }
+  async function removeOtherLab(otherLabId: string) {
+    setLogFrom(Date.now());
+    await runOperation(lab.labId, "sweep", () => invoke<DehydrateReport>("remove_other_lab", { labId: lab.labId, otherLabId, confirmed: true }));
+    setConfirmOther(previous => ({ ...previous, [otherLabId]: "" }));
+    await findOtherLabs();
+  }
   // Permissions added in later versions that this tenant's lab app lacks.
   const [gaps, setGaps] = useState<string[]>([]);
   useEffect(() => {
@@ -998,6 +1013,24 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
             <button className="button ghost" onClick={() => setConfirmSweep(false)}>Cancel</button></>
           : <button className="button danger" onClick={() => setConfirmSweep(true)} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name={sweeping === "remove" ? "refresh" : "trash"} size={15} spin={sweeping === "remove"} />Remove leftovers</button>)}
       </div>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><Icon name="search" size={19} /><h2>Other labs in this tenant</h2></div>
+      <p className="panel-copy">Labs this app made earlier, or that another computer started, found by their lab group, their personas and their tagged Azure resource groups. Removing one deletes what carries its marker, the way Leftovers does for this lab. Tenant settings that lab changed are not undone here; a lab saved on this computer is removed with its own Dehydrate instead.</p>
+      {others && others.labs.length === 0 && others.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>No other labs: this is the only one in the tenant.</strong></div></div>}
+      {others && others.labs.map(other => <div key={other.labId} className="panel-copy">
+        <div className="mini-head">Lab <strong>{other.labId}</strong></div>
+        <ul className="change-list">{other.seen.map((seen, index) => <li key={index}>{seen}</li>)}</ul>
+        {other.running
+          ? <div className="notice turn"><Icon name="warning" size={17} /><div>In use, so it cannot be removed now. {other.running}</div></div>
+          : <>
+            <label className="field">Type <code>{other.labId}</code> to remove this lab's objects<input value={confirmOther[other.labId] ?? ""} onChange={event => setConfirmOther(previous => ({ ...previous, [other.labId]: event.target.value }))} spellCheck={false} autoComplete="off" /></label>
+            <div className="form-actions"><button className="button danger" onClick={() => removeOtherLab(other.labId)} disabled={locked || (confirmOther[other.labId] ?? "").trim() !== other.labId} title={lockReason}><Icon name="trash" size={15} />Remove lab {other.labId}'s objects</button></div>
+          </>}
+      </div>)}
+      {others && others.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>Not checked, so this list may be incomplete:</strong><ul>{others.unchecked.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
+      <div className="form-actions"><button className="button" onClick={findOtherLabs} disabled={locked || lookingForOthers} title={lockReason}><Icon name={lookingForOthers ? "refresh" : "search"} size={15} spin={lookingForOthers} />{lookingForOthers ? "Looking…" : others ? "Look again" : "Look for other labs"}</button></div>
     </section>
 
     {entries && entries.length === 0 && <section className="panel form-panel">

@@ -307,3 +307,19 @@ export interface ComputerReport {
   items: ComputerItem[];
   checkedAt: string;
 }
+
+/** Another lab of this app found in the tenant (from an earlier lab or another computer). */
+export interface OtherLab {
+  labId: string;
+  /** What carries its marker, in words. */
+  seen: string[];
+  subscriptionId: string;
+  /** Set while another computer runs it; it is then never removed. */
+  running?: string | null;
+}
+
+export interface OtherLabs {
+  labs: OtherLab[];
+  /** Places that could not be read: the list may be incomplete. */
+  unchecked: string[];
+}

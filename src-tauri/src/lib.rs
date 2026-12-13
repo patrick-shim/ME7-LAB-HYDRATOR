@@ -249,6 +249,65 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     Ok(json!({ "leftovers": found, "unchecked": findings.unchecked, "report": report }))
 }
 
+/// Other labs of this app in the tenant (left by another computer or an
+/// earlier lab), with what was seen of each. Read only.
+#[tauri::command]
+async fn find_other_labs(lab_id: String, state: State<'_, AppState>) -> Result<tenantlab::OtherLabs, String> {
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, false);
+    Ok(tenantlab::others(&api, &lab_id, &lab.default_domain).await)
+}
+
+/// Removes what carries another lab's marker, the way Find leftovers does
+/// for this lab. Never implied: the window asks, the command line needs --yes.
+#[tauri::command]
+async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+    if confirmed != Some(true) {
+        return Err("Removing another lab's objects deletes them. Confirm first.".into());
+    }
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the objects of lab {other_lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    remove_other(&lab, &api, &state.journal, &other_lab_id, |message| {
+        activitylog::write(&lab_id, "sweep", "", &message);
+        let _ = app.emit("dehydrate-progress", message);
+    })
+    .await
+}
+
+pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, other: &str, mut notify: F) -> Result<DehydrateReport, String> {
+    let other = other.trim();
+    if other.eq_ignore_ascii_case(&lab.lab_id) {
+        return Err("That is this lab: use Dehydrate.".into());
+    }
+    if !journal.open_entries(other)?.is_empty() {
+        return Err(format!("Lab {other} is saved on this computer with its own record. Open it under Labs and use Dehydrate: that also undoes its tenant-wide changes."));
+    }
+    let found = tenantlab::others(api, &lab.lab_id, &lab.default_domain).await;
+    let target = found
+        .labs
+        .iter()
+        .find(|l| l.lab_id.eq_ignore_ascii_case(other))
+        .ok_or_else(|| format!("No lab {other} was found in this tenant."))?;
+    if let Some(busy) = &target.running {
+        return Err(format!("Lab {other} is in use, so nothing was removed. {busy}"));
+    }
+    let subscription_id = if target.subscription_id.is_empty() { lab.subscription_id.clone() } else { target.subscription_id.clone() };
+    let ctx = LabContext { lab_id: target.lab_id.clone(), subscription_id, other_labs: vec![], ..lab.clone() };
+    let findings = engine::sweep::find(&ctx, api, journal).await?;
+    notify(format!("Removing {} object(s) of lab {}…", findings.leftovers.len(), ctx.lab_id));
+    let swept = engine::sweep::remove(api, &findings.leftovers, &mut notify).await;
+    let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
+    for (label, reason) in swept.left {
+        report.residuals.push(engine::Residual { label, reason, portal_url: None });
+    }
+    for why in findings.unchecked {
+        report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Check again.".into(), portal_url: None });
+    }
+    notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
+    Ok(report)
+}
+
 /// Writes a diagnostics zip (step states, activity log, settings; no
 /// tokens) to the Desktop and returns where it went.
 #[tauri::command]
@@ -1551,6 +1610,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             lab_app_permission_gaps,
+            find_other_labs,
+            remove_other_lab,
             browser_profiles,
             set_browser_profile,
             vm_access,
@@ -1631,6 +1692,63 @@ mod tests {
         assert_eq!(report.removed, vec!["Entra group LAB-E7-abc123".to_string()], "{report:?}");
         assert!(api.calls_matching(Method::Delete, "/users/u9").is_empty(), "never twice");
         assert!(report.residuals.is_empty());
+    }
+
+    fn contoso_lab() -> LabContext {
+        LabContext {
+            lab_id: "abc123".into(),
+            tenant_id: "t".into(),
+            default_domain: "contoso.onmicrosoft.com".into(),
+            operator_id: "op".into(),
+            operator_upn: "admin@contoso.onmicrosoft.com".into(),
+            subscription_id: "sub-1".into(),
+            options: initial_options(),
+            other_labs: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn other_labs_are_found_by_group_persona_and_resource_group_but_this_lab_is_not() {
+        use crate::api::FakeApi;
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "/groups?$filter=startswith", 200, json!({"value": [
+                {"id": "g1", "displayName": "LAB-E7-abc123", "description": engine::sweep::group_marker("abc123")},
+                {"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")},
+                {"id": "g3", "displayName": "LAB-E7-fake11", "description": "someone else's group"}
+            ]}))
+            .expect(Method::Get, "deletedItems/microsoft.graph.user", 200, json!({"value": [{"id": "u7", "userPrincipalName": "x@contoso.onmicrosoft.com", "employeeType": "E7 Lab mac777"}]}))
+            .expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": [
+                {"name": "rg-e7lab-old999", "subscriptionId": "sub-2", "lab": "old999"},
+                {"name": "rg-e7lab-abc123", "subscriptionId": "sub-1", "lab": "abc123"}
+            ]}));
+        let found = tenantlab::others(&api, "abc123", "contoso.onmicrosoft.com").await;
+        let ids: Vec<&str> = found.labs.iter().map(|l| l.lab_id.as_str()).collect();
+        assert_eq!(ids, vec!["old999", "mac777"], "{found:?}");
+        let old = &found.labs[0];
+        assert_eq!(old.subscription_id, "sub-2");
+        assert!(old.seen.iter().any(|s| s.starts_with("lab group LAB-E7-old999")) && old.seen.iter().any(|s| s == "Azure resource group rg-e7lab-old999"), "{old:?}");
+        assert!(found.unchecked.is_empty(), "{:?}", found.unchecked);
+    }
+
+    #[tokio::test]
+    async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_here() {
+        use crate::api::FakeApi;
+        let lab = contoso_lab();
+        let journal = Journal::in_memory().unwrap();
+        let api = FakeApi::lenient();
+        assert!(remove_other(&lab, &api, &journal, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
+        journal.record("saved1", "lab-group", &engine::journal::Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gs".into(), purge_url: None }).unwrap();
+        assert!(remove_other(&lab, &api, &journal, "saved1", |_| {}).await.unwrap_err().contains("saved on this computer"));
+        assert!(remove_other(&lab, &api, &journal, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
+        assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
+
+        api.expect(Method::Get, "/groups?$filter=startswith", 200, json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]}))
+            .expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]}))
+            .expect(Method::Delete, "/groups/g2", 204, json!(null))
+            .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
+        let report = remove_other(&lab, &api, &journal, "old999", |_| {}).await.unwrap();
+        assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
+        assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
     }
 
     #[tokio::test]

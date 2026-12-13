@@ -350,6 +350,114 @@ impl Drop for RunMark {
     }
 }
 
+/// Another lab of this app in the tenant: what was seen of it, where its
+/// Azure resources are, and whether a computer runs it now.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherLab {
+    pub lab_id: String,
+    /// What carries its marker, in words ("lab group LAB-E7-x", "persona ...").
+    pub seen: Vec<String>,
+    /// The subscription of its resource group, when one was found.
+    pub subscription_id: String,
+    /// Set while another computer runs it: it is then never removed.
+    pub running: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherLabs {
+    pub labs: Vec<OtherLab>,
+    /// Sources that could not be read: the list may be incomplete.
+    pub unchecked: Vec<String>,
+}
+
+fn lab_of_marker(marker: &str) -> Option<String> {
+    marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).map(str::to_owned)
+}
+
+/// Labs of this app in the tenant other than `current`, found by their lab
+/// group, their personas (also those in the recycle bin) and their tagged
+/// resource groups in every subscription the account can read. Read only.
+pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> OtherLabs {
+    let mut found = OtherLabs::default();
+    let add = |labs: &mut Vec<OtherLab>, id: &str, seen: String, subscription: &str| {
+        if id.eq_ignore_ascii_case(current) {
+            return;
+        }
+        let lab = match labs.iter_mut().position(|l| l.lab_id.eq_ignore_ascii_case(id)) {
+            Some(i) => &mut labs[i],
+            None => {
+                labs.push(OtherLab { lab_id: id.to_owned(), seen: vec![], subscription_id: String::new(), running: None });
+                labs.last_mut().expect("just pushed")
+            }
+        };
+        if !lab.seen.contains(&seen) {
+            lab.seen.push(seen);
+        }
+        if lab.subscription_id.is_empty() {
+            lab.subscription_id = subscription.to_owned();
+        }
+    };
+    let (me, _) = machine();
+    match find(api).await {
+        Ok(groups) => {
+            for lab in groups {
+                let last = if lab.last_machine.is_empty() { String::new() } else { format!(", last run on {}", lab.last_machine) };
+                add(&mut found.labs, &lab.lab_id, format!("lab group LAB-E7-{}{last}", lab.lab_id), &lab.subscription_id);
+                if let Ok(Some(extension)) = read(api, &lab.group_id).await {
+                    if let Some(busy) = busy_elsewhere(&extension, &me, Utc::now()) {
+                        if let Some(other) = found.labs.iter_mut().find(|l| l.lab_id == lab.lab_id) {
+                            other.running = Some(busy);
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => found.unchecked.push(format!("Entra groups: {e}")),
+    }
+    if !default_domain.is_empty() {
+        for persona in PERSONAS {
+            let upn = format!("{}@{default_domain}", persona.alias);
+            match api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,employeeType")).await {
+                Ok(Some(user)) => {
+                    if let Some(id) = lab_of_marker(&s(&user, "employeeType")) {
+                        add(&mut found.labs, &id, format!("persona {upn}"), "");
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    found.unchecked.push(format!("Entra user {upn}: {e}"));
+                    break;
+                }
+            }
+        }
+    }
+    match api.list(&format!("{GRAPH}/v1.0/directory/deletedItems/microsoft.graph.user?$select=id,userPrincipalName,employeeType")).await {
+        Ok(users) => {
+            for user in users {
+                if let Some(id) = lab_of_marker(&s(&user, "employeeType")) {
+                    add(&mut found.labs, &id, format!("deleted persona {} (recycle bin)", s(&user, "userPrincipalName")), "");
+                }
+            }
+        }
+        Err(e) => found.unchecked.push(format!("Deleted Entra users: {e}")),
+    }
+    let query = json!({ "query": "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(tags['e7lab']) | project name, subscriptionId, lab = tostring(tags['e7lab']) | limit 500" });
+    match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
+        Ok(result) => {
+            for row in result.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
+                let id = s(&row, "lab");
+                if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    add(&mut found.labs, &id, format!("Azure resource group {}", s(&row, "name")), &s(&row, "subscriptionId"));
+                }
+            }
+        }
+        Err(e) => found.unchecked.push(format!("Azure resource groups: {e}")),
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

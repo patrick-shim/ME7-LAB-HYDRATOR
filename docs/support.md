@@ -34,6 +34,16 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 **Stop** on the Hydrate page, `cli stop --lab <lab>` from any terminal, or closing the window (it asks first) ends the run after the change under way. The step goes back to not built, and **Continue hydrating** picks up from there.
 
+## If Dehydrate says Not clean
+
+Each item that is left says why and what to do. The common ones:
+
+- **"Microsoft refused to delete the device record"**: the lab app lacks `Directory.AccessAsUser.All`, which 1.0.8 added. On **Connect**, choose **Set up this tenant again** as a Global Administrator, sign in again, then **Dehydrate** again. `cli permissions --lab <lab>` lists what the lab app lacks. The device record costs nothing meanwhile.
+- **"Still costs money"**: run **Dehydrate** again, or **Find leftovers**; anything only a portal can remove names the portal.
+- **"Could not check"**: a source could not be read (a permission, or Microsoft did not answer). Fix the access and run it again; the result is never shown as clean while a source is unread.
+
+Objects from an earlier lab, or from a lab another computer started, are found under **Other labs in this tenant** on the Dehydrate page (`cli other-labs --lab <lab>`).
+
 ## If the app does not start
 
 **On a Mac, "damaged" or "cannot be opened":** this is required once after every download, because the app is not signed with an Apple Developer ID. Choose **Cancel** (not Move to Trash), make sure the app is in **Applications** (drag it there from the .dmg first), then run in Terminal:

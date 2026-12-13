@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "since", "alias", "action", "undo-tenant-wide"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -285,6 +285,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("dehydrate_preview", "dehydrate-preview"),
     ("dehydrate_lab", "dehydrate --yes"),
     ("lab_app_permission_gaps", "permissions"),
+    ("find_other_labs", "other-labs"),
+    ("remove_other_lab", "other-labs --remove-lab <id> --yes"),
     ("billable_preview", "billable"),
     ("remove_billable", "save-cost --yes [--keep-licenses]"),
     ("remove_tenant_setup", "remove-setup"),
@@ -916,6 +918,42 @@ async fn run(mut args: Args) -> Result<(), String> {
             let api = crate::engine_api(&state, &id, args.flag("write"));
             let response = crate::api::Api::send(&api, crate::api::Method::Get, url, None).await.map_err(|e| e.to_string())?;
             print(&json!({ "status": response.status, "body": response.body }));
+        }
+        "other-labs" => {
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            if let Some(other) = args.value("remove-lab") {
+                if !args.flag("yes") {
+                    return Err(format!("This deletes the objects of lab {other}. Pass --yes."));
+                }
+                let api = crate::engine_api(&state, &id, true);
+                let report = crate::remove_other(&ctx, &api, &state.journal, other, |m| {
+                    crate::activitylog::write(&id, "sweep", "", &m);
+                    println!("SWEEP {m}")
+                })
+                .await?;
+                for label in &report.removed {
+                    println!("REMOVED {label}");
+                }
+                for r in &report.residuals {
+                    println!("NOT REMOVED {}: {}", r.label, r.reason);
+                }
+                println!("{}", if report.residuals.is_empty() { "CLEAN" } else { "NOT CLEAN" });
+                print(&serde_json::to_value(report).unwrap_or_default());
+            } else {
+                let api = crate::engine_api(&state, &id, false);
+                let found = crate::tenantlab::others(&api, &id, &ctx.default_domain).await;
+                for lab in &found.labs {
+                    println!("OTHER LAB {}{}: {}", lab.lab_id, if lab.running.is_some() { " (in use)" } else { "" }, lab.seen.join("; "));
+                }
+                for why in &found.unchecked {
+                    println!("COULD NOT CHECK {why}");
+                }
+                if found.labs.is_empty() && found.unchecked.is_empty() {
+                    println!("NO OTHER LABS");
+                }
+                print(&serde_json::to_value(found).unwrap_or_default());
+            }
         }
         "permissions" => {
             // Permissions added in later versions that this tenant's lab app lacks.

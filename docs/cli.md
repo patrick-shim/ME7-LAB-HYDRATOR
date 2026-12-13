@@ -58,6 +58,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |
 | Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, or `NOT CLEAN` after the `NOT REMOVED` lines that say why. |
 | Dehydrate: the tenant-wide changes and what each affects | `tenant-wide` |
+| Other labs in this tenant: find / remove one | `other-labs` (prints `OTHER LAB <id>: what was seen`, or `NO OTHER LABS`) / `other-labs --remove-lab <id> --yes` (prints `REMOVED`, `NOT REMOVED` and `CLEAN` or `NOT CLEAN`) |
 | Remove tenant setup | `remove-setup` |
 | Forget a lab on this computer (the tenant is not changed; refused only while the lab runs) | `forget-lab` (prints `FORGOTTEN <id>` and a `NOTE` with what stays in the tenant) |
 | Save diagnostics | `diagnostics` |
