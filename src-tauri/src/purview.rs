@@ -117,7 +117,7 @@ mod tests {
                 .arg(mode)
                 .output()
                 .unwrap();
-            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace("\r\n", "\n")
         };
         for shell in &shells {
             let read = run(shell, "direct");
