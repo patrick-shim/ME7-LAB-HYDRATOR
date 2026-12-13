@@ -35,7 +35,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 |---|---|
 | Connect: add a tenant | `add-lab --tenant <domain>` |
 | Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
-| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too) |
+| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too). When the tenant's lab was made on another computer, `sign-in` continues it here and prints `CONTINUED …` and `LAB <id>`: use that `--lab` from then on (a remembered sign-in moves with it); `NOTE …` when this computer's own lab must be dehydrated first |
 | Who is signed in | `session` |
 | Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
@@ -58,7 +58,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. |
 | Dehydrate: the tenant-wide changes and what each affects | `tenant-wide` |
 | Remove tenant setup | `remove-setup` |
-| Forget a dehydrated lab | `forget-lab` |
+| Forget a lab on this computer (the tenant is not changed; refused only while the lab runs) | `forget-lab` (prints `FORGOTTEN <id>` and a `NOTE` with what stays in the tenant) |
 | Save diagnostics | `diagnostics` |
 | Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes those marked as the lab's and lists the rest for you to check |
 | Open a Microsoft page | `open --url <https://…>` |

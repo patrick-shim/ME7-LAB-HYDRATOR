@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.4.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.5.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -88,12 +88,12 @@ The app is one path of seven pages: **Labs → Connect → Readiness → Lab opt
 ### 1. Add the lab tenant
 
 1. On **Labs**, enter the lab tenant's ID or one of its verified domains (for example `contoso-lab.onmicrosoft.com`). Use the lab tenant, not your employee home tenant.
-2. Choose **Add lab**. The app saves the lab on this computer under a six-character lab id, for example `l4bfe4`. Every object the lab creates carries this id in its name, its tag or its marker.
+2. Choose **Add lab**. The app saves the lab on this computer under a six-character lab id, for example `l4bfe4`. Every object the lab creates carries this id in its name, its tag or its marker. If the tenant already has a lab from another of your computers, this computer continues that lab after you sign in: see [One lab from several computers](#one-lab-from-several-computers).
 
 ### 2. Connect
 
 1. **Set up this tenant (once per tenant).** Choose **Set up tenant**. A PowerShell window and a Microsoft sign-in open: sign in as a Global Administrator of the lab tenant. Setup creates an app registration tagged `e7-lab-hydrator` and grants its permissions for your account only (delegated consent for you, not for every user). An existing registration with that tag is reused only if you own it and it has no secrets, certificates, federated credentials or redirect addresses other than `http://localhost`. To use a registration you already have, choose **I already have an app registration** and enter its client ID.
-2. **Sign in.** Choose where sign-ins and portal pages open (**Open sign-ins and portals in**): the Edge profile signed in to the lab tenant, an **Edge InPrivate window** (nothing saved; use it on a shared or work computer), or the default browser. Then choose **Sign in with Microsoft** and complete the sign-in with MFA as usual. The sign-in lasts until you sign out or close the app: each app start needs a new sign-in.
+2. **Sign in.** Choose where sign-ins and portal pages open (**Open sign-ins and portals in**): the Edge profile signed in to the lab tenant, an **Edge InPrivate window** (nothing saved; use it on a shared or work computer), or the default browser. Then choose **Sign in with Microsoft** and complete the sign-in with MFA as usual. The sign-in lasts until you sign out or close the app: each app start needs a new sign-in. The app keeps it in memory only. If the tenant already has a lab made on another of your computers, the app continues that lab here and says so on this page.
 3. **Choose the Azure subscription** that pays for the VM, the logs and Foundry. You need Owner on it. If you are not Owner, the first Hydrate step tries to assign it to you, and stops with the steps for a subscription Owner if Azure refuses.
 
 After an update that needs new permissions (1.0.4 did), choose **Set up this tenant again** on Connect once. It adds the permissions and keeps everything the lab built.
@@ -145,6 +145,17 @@ On **Lab overview**:
 ![Lab lifecycle](docs/img/lifecycle.png)
 
 *From connecting a tenant to taking the lab down again.*
+
+### One lab from several computers
+
+A tenant holds one lab. You can run it from any of your computers, for example a PC and a Mac, and each one continues the same lab.
+
+- **A second computer continues the lab.** Add the same tenant on the other computer, set it up and sign in. After sign-in the app looks for the tenant's lab: the lab the personas belong to (their `employeeType` marker), else the oldest lab group `LAB-E7-<id>` with the app's description. When that lab is not the one saved on this computer, this computer takes over its lab id, its lab options and its subscription, and the Connect page says so. The Labs page then shows **Continued from** with the other computer's name.
+- **What the lab built is reused, not blocked.** Hydrate records the lab group, the personas, the resource group and the Entra log setting that carry this lab's marker as this lab's own, and builds on them. An object with the same name but without the marker still stops the step. A persona that belongs to another lab stops the step and names that lab.
+- **One computer at a time.** While a computer hydrates, dehydrates or saves cost, it marks the lab group with an open extension (`com.e7labhydrator.lab`) that holds the computer's name and what runs. Another computer that starts a run meanwhile is told what runs where, and waits. A mark not refreshed for 15 minutes (the computer closed or lost its network) no longer holds the lab. The same extension keeps the lab options and the subscription of the last run.
+- **Dehydrate from any computer.** Dehydrate removes what this computer recorded, then everything else that carries the lab's marker: the resource group, the lab group, the personas, the lab's Intune scripts and policies, the VM's device records and the Entra log setting. Tenant-wide settings changed from another computer are on that computer's record: undo them there, or leave them.
+- **A computer that started its own lab.** Before 1.0.5 each computer could start its own lab in the same tenant. If this computer's own lab has nothing that costs money, sign-in moves what it recorded onto the tenant's lab, so Dehydrate removes that too. If it still has Azure resources, this computer stays on its own lab and the app asks you to dehydrate it first, so two labs never bill at once.
+- **Forget** on the Labs page removes the lab from this computer only: its saved settings and any sign-in remembered for the command line. Nothing in the tenant changes. If the lab still has something in the tenant, the question says how many changes stay there and what they cost a month, and the button reads **Forget anyway**. This computer keeps its record of the lab, so adding the tenant again and signing in continues it. Forget is refused only while the lab runs.
 
 ---
 
@@ -354,16 +365,17 @@ These are the app's estimates, shown in the cost dialog before Hydrate starts. A
 
 *How Dehydrate takes the lab down, and the live result of 13 December 2026.*
 
-Dehydrate works only from the journal: it undoes what this lab recorded, newest first.
+Dehydrate works from the journal: it undoes what this lab recorded on this computer, newest first, then removes what else carries the lab's marker.
 
 1. **Preview.** The Dehydrate page lists everything it will remove, and each tenant-wide change separately with what it affects.
 2. **Your choice on tenant-wide changes.** For each of your admin roles and subscription Owner, the Temporary Access Pass policy, the Intune enrollment scope, the Defender connection in Intune, unified RBAC, Perception, the Perception agents' access, Global Secure Access and its traffic profiles, Agent 365 and Purview DSPM, choose **Undo** or **Leave as is**. Only Perception's pay-as-you-go is set to **Undo** by default, because it bills; the rest default to **Leave as is**.
 3. **Removal.** Objects are deleted, and the lab's deleted Entra users and groups and its Foundry resource are purged from their recycle bins, so the names are free again. An Azure delete counts as done only when Azure no longer finds the object.
-4. **Settings the app changed are restored only if they still hold the value the lab set.** A setting you changed by hand afterwards is kept and listed.
-5. **Changes only you can undo.** Some changes exist only in a Microsoft portal: the Defender portal connection, unified RBAC, Perception, Agent 365 and Purview DSPM. Dehydrate lists each one with the page and what to do there. Global Secure Access activation cannot be undone; turn off the traffic profiles if you no longer want traffic routed.
-6. **Billing check.** Dehydrate ends by reading the tenant and the subscription back and says whether anything the lab created still costs money, including whether Perception's pay-as-you-go is still on. A source it could not read is reported as "could not check", never as clean.
+4. **Objects not on this computer's record.** Next, Dehydrate removes what still carries this lab's marker but is not on this computer's record, made while another computer ran the lab or left by an interrupted run. These are the same objects **Find leftovers** removes (see below).
+5. **Settings the app changed are restored only if they still hold the value the lab set.** A setting you changed by hand afterwards is kept and listed.
+6. **Changes only you can undo.** Some changes exist only in a Microsoft portal: the Defender portal connection, unified RBAC, Perception, Agent 365 and Purview DSPM. Dehydrate lists each one with the page and what to do there. Global Secure Access activation cannot be undone; turn off the traffic profiles if you no longer want traffic routed.
+7. **Billing check.** Dehydrate ends by reading the tenant and the subscription back and says whether anything the lab created still costs money, including whether Perception's pay-as-you-go is still on. A source it could not read is reported as "could not check", never as clean.
 
-**Find leftovers** on the Dehydrate page searches for objects carrying this lab's id that the journal does not hold, for example from an interrupted run, and removes them only when you ask. It removes only objects named or marked for this lab: the resource group `rg-e7lab-<id>` that also carries the tag `e7lab=<id>`, the lab group with the description the app gives it, users with the lab's `employeeType`, Intune scripts and policies named `E7 Lab <id> …`, and the device records of the lab's VM. Anything that only shares a name is listed for you to check, and nothing found by name alone is purged from a recycle bin.
+**Find leftovers** on the Dehydrate page searches for objects carrying this lab's id that the journal does not hold, for example from an interrupted run, and removes them only when you ask. It removes only objects named or marked for this lab: the resource group `rg-e7lab-<id>` that also carries the tag `e7lab=<id>`, the lab group with the description the app gives it, users with the lab's `employeeType`, Intune scripts and policies named `E7 Lab <id> …`, the Entra log setting `e7lab-<id>`, and the device records of the lab's VM. Anything that only shares a name is listed for you to check, and nothing found by name alone is purged from a recycle bin.
 
 **Remove tenant setup**, after Dehydrate, deletes the app registration that tenant setup created and removes the lab from this computer.
 
@@ -480,7 +492,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.4.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.5.md).
 
 ---
 
