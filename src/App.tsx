@@ -354,27 +354,33 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
 
 // ------------------------------------------------------------------ connect
 
-/** Which Edge profile opens this lab's sign-ins and portal pages (Windows only). */
+/** Where this lab's sign-ins and portal pages open: the default browser, an
+ *  Edge InPrivate window, or one Edge profile (Windows and Mac, when Edge is installed). */
 function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
   const [profiles, setProfiles] = useState<EdgeProfile[]>([]);
   const [using, setUsing] = useState<string | null>(null);
+  const [edge, setEdge] = useState(false);
   useEffect(() => {
     if (!desktop) return;
-    invoke<[EdgeProfile[], string | null]>("browser_profiles", { labId: lab.labId })
-      .then(([list, current]) => { setProfiles(list); setUsing(current); })
-      .catch(() => setProfiles([]));
+    invoke<[EdgeProfile[], string | null, boolean]>("browser_profiles", { labId: lab.labId })
+      .then(([list, current, installed]) => { setProfiles(list); setUsing(current); setEdge(Boolean(installed) || list.length > 0); })
+      .catch(() => { setProfiles([]); setEdge(false); });
   }, [lab.labId, lab.browserProfile, lab.defaultDomain]);
-  if (profiles.length === 0) return null;
+  if (!edge) return null;
   async function choose(directory: string) {
     try { onLab(await invoke<LabProfile>("set_browser_profile", { labId: lab.labId, directory })); } catch (value) { onError(value); }
   }
   const label = (p: EdgeProfile) => p.userName ? `${p.name} (${p.userName})` : p.name;
+  const value = using ?? "default";
   return <label className="field browser-field">Open sign-ins and portals in
-    <select value={using ?? "default"} onChange={event => choose(event.target.value)}>
+    <select value={value} onChange={event => choose(event.target.value)}>
       <option value="default">Default browser</option>
+      <option value="inprivate">Edge InPrivate window (sign in fresh, nothing saved)</option>
       {profiles.map(p => <option key={p.directory} value={p.directory}>Edge: {label(p)}</option>)}
     </select>
-    <span className="field-hint">Pick the Edge profile signed in to this lab tenant, so pages never open in your work profile.</span>
+    <span className="field-hint">{value === "inprivate"
+      ? "Each sign-in opens a new InPrivate window, so no other account or saved sign-in gets in the way. Use it on a shared or work computer."
+      : "Pick the Edge profile signed in to this lab tenant, or an InPrivate window, so pages never open in your work profile."}</span>
   </label>;
 }
 

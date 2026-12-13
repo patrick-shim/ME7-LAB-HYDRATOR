@@ -14,7 +14,7 @@ You don't need any developer tools. You need:
    - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
-2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet.
+2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet. **On a Mac, follow [On a Mac](#on-a-mac) below instead: one Terminal line is a must.**
 3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
    - **PowerShell 7**, the latest long-term release, if it is missing or older. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing.
@@ -49,13 +49,15 @@ brew install --cask powershell
 
 No Homebrew? Download the `.pkg` for Apple silicon from https://aka.ms/powershell-release?tag=lts and open it. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. To check: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` ends with `READY` or says what is missing (it installs the two PowerShell modules for you).
 
-A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet.
+A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again).
+
+The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`. Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
 
 ## First run (about 10 minutes, plus waiting time for the VM)
 
 1. **Labs**: type your lab tenant's domain, for example `contoso-lab.onmicrosoft.com`, and choose **Add lab**.
-2. **Connect → Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. If the installer could not get the Microsoft Graph module, setup downloads it now. This happens once per tenant.
+2. **Connect**: on a shared or work computer, first choose **Edge InPrivate window** under **Open sign-ins and portals in**, so every sign-in starts clean with the lab account. Then **Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. If the installer could not get the Microsoft Graph module, setup downloads it now. This happens once per tenant.
 3. **Sign in with Microsoft**, then pick your Azure subscription.
 4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget.
 5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. Come back and choose **Check now** (or **I've done it** where only you can confirm).

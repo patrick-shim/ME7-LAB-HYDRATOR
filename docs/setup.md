@@ -25,7 +25,7 @@ Azure Service Management (delegated): user_impersonation.
 
 ## 3. Sign in and pick the subscription
 
-**Sign in with Microsoft** opens your browser on this computer. On Windows, sign-ins and portal pages open in the Microsoft Edge profile already signed in to the lab tenant (picked automatically by its domain; change it under **Open sign-ins and portals in**), so they never land in your work profile. After sign-in, choose the subscription. The lab's Azure resources go into a new resource group `rg-e7lab-<id>` in it.
+**Sign in with Microsoft** opens your browser on this computer. Sign-ins and portal pages open in the Microsoft Edge profile already signed in to the lab tenant (picked automatically by its domain), so they never land in your work profile. Under **Open sign-ins and portals in** you can choose another profile, the default browser, or **Edge InPrivate window**: a new private window for each sign-in, with no saved sign-in or cookies from any profile, so colleagues on a shared or work computer authenticate with the lab account. This works on Windows and on a Mac with Edge installed. With InPrivate, Edge does not keep a sign-in between windows, so each portal page you open from the app may ask you to sign in again; the app's own sign-in is not affected. After sign-in, choose the subscription. The lab's Azure resources go into a new resource group `rg-e7lab-<id>` in it.
 
 ## 4. Options
 

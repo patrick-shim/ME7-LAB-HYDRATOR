@@ -1,18 +1,25 @@
-//! Opens sign-in and portal pages. On Windows a lab can use a specific Microsoft
-//! Edge profile (for example the one already signed in as the lab tenant's
-//! admin), so pages never open in the person's work profile by mistake.
-//! Elsewhere, and when no profile applies, the system default browser is used.
+//! Opens sign-in and portal pages. A lab can use a specific Microsoft Edge
+//! profile (for example the one already signed in as the lab tenant's admin),
+//! so pages never open in the person's work profile by mistake, or an Edge
+//! InPrivate window, which keeps no sign-in from any profile. Both work on
+//! Windows and on a Mac with Edge installed. Otherwise, and when no choice
+//! applies, the system default browser is used.
 
 use serde::Serialize;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
-/// The Edge profile directory for pages opened from now on; None = default browser.
+/// The Edge profile directory (or INPRIVATE) for pages opened from now on;
+/// None = default browser.
 static CURRENT: RwLock<Option<String>> = RwLock::new(None);
 
 /// Stored choice meaning "always use the system default browser".
 pub const DEFAULT_BROWSER: &str = "default";
+
+/// Stored choice meaning "a new Edge InPrivate window": no saved sign-in, no
+/// profile's cookies, so each colleague signs in with the lab account.
+pub const INPRIVATE: &str = "inprivate";
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -25,8 +32,14 @@ pub struct EdgeProfile {
     pub user_name: String,
 }
 
+/// Edge's Local State file: %LOCALAPPDATA%\Microsoft\Edge\User Data on
+/// Windows, ~/Library/Application Support/Microsoft Edge on a Mac.
 fn local_state_path() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("Microsoft").join("Edge").join("User Data").join("Local State"))
+    if cfg!(target_os = "macos") {
+        dirs::data_dir().map(|d| d.join("Microsoft Edge").join("Local State"))
+    } else {
+        dirs::data_local_dir().map(|d| d.join("Microsoft").join("Edge").join("User Data").join("Local State"))
+    }
 }
 
 /// Profiles listed in Edge's Local State file.
@@ -51,7 +64,7 @@ pub fn parse_profiles(local_state: &str) -> Vec<EdgeProfile> {
 }
 
 pub fn edge_profiles() -> Vec<EdgeProfile> {
-    if !cfg!(windows) {
+    if !cfg!(any(windows, target_os = "macos")) {
         return vec![];
     }
     local_state_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| parse_profiles(&s)).unwrap_or_default()
@@ -62,6 +75,7 @@ pub fn edge_profiles() -> Vec<EdgeProfile> {
 pub fn choose(profiles: &[EdgeProfile], stored: Option<&str>, tenant_domains: &[&str]) -> Option<String> {
     match stored {
         Some(DEFAULT_BROWSER) => return None,
+        Some(INPRIVATE) => return Some(INPRIVATE.to_owned()),
         Some(dir) if profiles.iter().any(|p| p.directory == dir) => return Some(dir.to_owned()),
         _ => {}
     }
@@ -85,7 +99,15 @@ pub fn current() -> Option<String> {
     CURRENT.read().unwrap().clone()
 }
 
+/// msedge.exe on Windows; the Microsoft Edge app bundle on a Mac.
 fn edge_exe() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let mut apps = vec![PathBuf::from("/Applications/Microsoft Edge.app")];
+        if let Some(home) = dirs::home_dir() {
+            apps.push(home.join("Applications").join("Microsoft Edge.app"));
+        }
+        return apps.into_iter().find(|p| p.exists());
+    }
     ["ProgramFiles(x86)", "ProgramFiles"]
         .iter()
         .filter_map(std::env::var_os)
@@ -93,10 +115,28 @@ fn edge_exe() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
-/// Open a URL in the lab's Edge profile, or the default browser.
+/// Whether Edge is installed, so a profile or InPrivate can be offered.
+pub fn edge_installed() -> bool {
+    edge_exe().is_some()
+}
+
+/// Edge's arguments for a choice: a profile folder, or an InPrivate window.
+pub(crate) fn edge_args(choice: &str, url: &str) -> Vec<String> {
+    let first = if choice == INPRIVATE { "--inprivate".to_owned() } else { format!("--profile-directory={choice}") };
+    vec![first, url.to_owned()]
+}
+
+/// Open a URL in the lab's Edge profile or an InPrivate window, or else the
+/// default browser.
 pub fn open(url: &str) -> Result<(), String> {
-    if let (Some(dir), Some(exe)) = (current(), edge_exe()) {
-        let launched = std::process::Command::new(exe).arg(format!("--profile-directory={dir}")).arg(url).spawn();
+    if let (Some(choice), Some(edge)) = (current(), edge_exe()) {
+        let args = edge_args(&choice, url);
+        let launched = if cfg!(target_os = "macos") {
+            // A new instance hands the window to a running Edge with these arguments.
+            std::process::Command::new("open").arg("-na").arg(&edge).arg("--args").args(&args).spawn()
+        } else {
+            std::process::Command::new(&edge).args(&args).spawn()
+        };
         if launched.is_ok() {
             return Ok(());
         }
@@ -129,5 +169,13 @@ mod tests {
         assert_eq!(choose(&p, Some("Profile 3"), &["lab123.onmicrosoft.com"]), Some("Profile 3".into()), "the stored choice wins");
         assert_eq!(choose(&p, Some(DEFAULT_BROWSER), &["lab123.onmicrosoft.com"]), None);
         assert_eq!(choose(&p, Some("Profile 9"), &["lab123.onmicrosoft.com"]), Some("Profile 1".into()), "a removed profile falls back");
+        assert_eq!(choose(&p, Some(INPRIVATE), &["lab123.onmicrosoft.com"]), Some(INPRIVATE.into()), "InPrivate wins over a matching profile");
+        assert_eq!(choose(&[], Some(INPRIVATE), &[]), Some(INPRIVATE.into()), "InPrivate needs no profile");
+    }
+
+    #[test]
+    fn inprivate_opens_a_private_window_and_a_profile_its_folder() {
+        assert_eq!(edge_args(INPRIVATE, "https://login.microsoftonline.com/x"), vec!["--inprivate".to_owned(), "https://login.microsoftonline.com/x".to_owned()]);
+        assert_eq!(edge_args("Profile 1", "https://x"), vec!["--profile-directory=Profile 1".to_owned(), "https://x".to_owned()]);
     }
 }

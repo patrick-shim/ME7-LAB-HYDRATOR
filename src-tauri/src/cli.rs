@@ -607,7 +607,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 set_browser_profile(&state, &id, wanted)?;
             }
             state.profiles.get(&id)?;
-            print(&serde_json::json!({ "profiles": crate::browser::edge_profiles(), "using": crate::browser::current() }));
+            print(&serde_json::json!({ "profiles": crate::browser::edge_profiles(), "using": crate::browser::current(), "edgeInstalled": crate::browser::edge_installed(), "choices": ["default", "inprivate", "<profile name, folder or account>"] }));
         }
         "sign-in" => {
             let id = lab_id()?;
@@ -615,8 +615,10 @@ async fn run(mut args: Args) -> Result<(), String> {
                 set_browser_profile(&state, &id, wanted)?;
             }
             state.profiles.get(&id)?;
-            if let Some(dir) = crate::browser::current() {
-                eprintln!("Using Edge profile {dir}.");
+            match crate::browser::current() {
+                Some(choice) if choice == crate::browser::INPRIVATE => eprintln!("Using an Edge InPrivate window."),
+                Some(dir) => eprintln!("Using Edge profile {dir}."),
+                None => {}
             }
             eprintln!("Opening the browser for sign-in (5 minute limit)...");
             let auth = auth::sign_in(auth_config(&state, &id)?, CancellationToken::new(), |url| {
@@ -998,10 +1000,16 @@ fn exit_code(error: &str) -> i32 {
     }
 }
 
-/// Save the lab's Edge profile, given by Edge's display name, folder or "default".
+/// Save the lab's Edge profile, given by Edge's display name, folder,
+/// "default" (system browser) or "inprivate" (an Edge InPrivate window).
 fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(), String> {
     let directory = if wanted.eq_ignore_ascii_case(crate::browser::DEFAULT_BROWSER) {
         crate::browser::DEFAULT_BROWSER.to_owned()
+    } else if wanted.eq_ignore_ascii_case(crate::browser::INPRIVATE) {
+        if !crate::browser::edge_installed() {
+            return Err("InPrivate needs Microsoft Edge, which is not installed here.".into());
+        }
+        crate::browser::INPRIVATE.to_owned()
     } else {
         crate::browser::edge_profiles()
             .into_iter()

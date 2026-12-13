@@ -39,7 +39,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.30.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.31.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -351,9 +351,9 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 ```
 
-On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page or with `cli sign-in --browser-profile <name>`).
+Sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain), in an **Edge InPrivate window** (nothing saved, so a colleague on a shared or work computer signs in fresh with the lab account), or in the default browser. Choose under **Open sign-ins and portals in** on the Connect page, or with `cli browser-profile --browser-profile inprivate|default|<profile>`. This works on Windows and on a Mac with Edge installed.
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.30.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.31.md).
 
 ---
 

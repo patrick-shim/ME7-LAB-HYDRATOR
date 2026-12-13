@@ -2,7 +2,7 @@
 
 The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
 
-Sign in to the portals as the lab tenant's admin account. On Windows the app opens them in the Edge profile signed in to the lab tenant.
+Sign in to the portals as the lab tenant's admin account. The app opens them in the Edge profile signed in to the lab tenant, or in an Edge InPrivate window if you chose that on the Connect page.
 
 ## Defender for Endpoint onboarding policy (only if the app's API call is refused)
 

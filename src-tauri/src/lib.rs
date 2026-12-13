@@ -1057,14 +1057,16 @@ fn validate_external_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// Edge profiles on this PC, and the one this lab uses (None = default browser).
+/// Edge profiles on this computer, the choice this lab uses (None = default
+/// browser, "inprivate" = an Edge InPrivate window) and whether Edge is installed.
 #[tauri::command]
-fn browser_profiles(lab_id: String, state: State<'_, AppState>) -> Result<(Vec<browser::EdgeProfile>, Option<String>), String> {
+fn browser_profiles(lab_id: String, state: State<'_, AppState>) -> Result<(Vec<browser::EdgeProfile>, Option<String>, bool), String> {
     state.profiles.get(&lab_id)?;
-    Ok((browser::edge_profiles(), browser::current()))
+    Ok((browser::edge_profiles(), browser::current(), browser::edge_installed()))
 }
 
-/// Pick the Edge profile for a lab's sign-ins and portal pages ("default" = system browser).
+/// Pick the Edge profile for a lab's sign-ins and portal pages ("default" =
+/// system browser, "inprivate" = an Edge InPrivate window).
 #[tauri::command]
 fn set_browser_profile(lab_id: String, directory: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
     let mut profile = state.profiles.get(&lab_id)?;

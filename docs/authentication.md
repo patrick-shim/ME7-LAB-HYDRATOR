@@ -4,7 +4,7 @@
 
 ## Sign-in
 
-- Your system browser (on Windows, the Edge profile signed in to the lab tenant) opens Microsoft sign-in with authorization code flow and PKCE. You complete MFA there as usual.
+- Your browser (the Edge profile signed in to the lab tenant, an Edge InPrivate window if you chose one, or the default browser) opens Microsoft sign-in with authorization code flow and PKCE. You complete MFA there as usual.
 - The callback listens only on the IPv4 loopback address, on a random port, and accepts one matching state. The flow can be cancelled and expires after five minutes.
 - The tenant is a GUID or a domain; `common`, `organizations` and `consumers` are refused. The app checks the signed-in organization matches the lab tenant before it shows anything.
 - Microsoft Graph, Azure Resource Manager and Microsoft Foundry use separate tokens. Tokens never reach the window and are never logged.

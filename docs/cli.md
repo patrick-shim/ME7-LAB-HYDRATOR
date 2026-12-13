@@ -6,6 +6,12 @@ Everything the app window does has a command. Run them as:
 "%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli <command> --lab <lab> [options]
 ```
 
+On a Mac (in Terminal; output appears directly):
+
+```
+"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command> --lab <lab> [options]
+```
+
 In PowerShell the app returns at once (it is a window program); to wait for it and see its output, run `scripts\e7lab.ps1 <command> --lab <lab>` from this repository, or put `Start-Process -NoNewWindow -Wait` around it. In Command Prompt scripts, or when its output is piped or redirected, it waits by itself.
 
 ## With the app open, or without it
@@ -25,7 +31,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
 | Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too) |
 | Who is signed in | `session` |
-| Browser profile for sign-ins | `browser-profile [--browser-profile <name>]` |
+| Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
 | Readiness scan | `readiness` |
 | Lab options (personas, license, VM, budget, region, desktop) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi]` |
