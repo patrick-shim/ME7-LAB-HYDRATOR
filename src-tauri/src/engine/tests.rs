@@ -1042,6 +1042,23 @@ async fn gsa_client_installs_on_a_single_session_desktop() {
 }
 
 #[tokio::test]
+async fn an_assigned_gsa_script_is_done_before_the_vm_has_run_it() {
+    // Intune runs it at the VM's next check-in, up to an hour later: the run must not fail on that.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts?", 200, json!({"value": [{"id": "s1", "displayName": "E7 Lab abc123 Global Secure Access client", "assignments": [{"target": {"groupId": "g1"}}]}]}))
+        .expect(Method::Get, "deviceRunStates", 200, json!({"value": []}));
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "gsa-client" };
+    let inspection = super::gsa::GsaClient.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("next check-in") && evidence.contains("not reported yet")), "{inspection:?}");
+}
+
+#[tokio::test]
 async fn switching_the_desktop_type_rebuilds_the_vm() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();

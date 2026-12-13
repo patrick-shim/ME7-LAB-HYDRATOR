@@ -355,9 +355,10 @@ pub fn summarize_error(error: &str) -> String {
     }
 }
 
-/// Run steps in catalog order until done, a guided step needs the user, or
-/// something fails. Safe to call again: finished steps are re-inspected and
-/// skipped, so a second run creates no duplicates.
+/// Run steps in catalog order until done or something fails. A step that
+/// needs the user does not stop the run: steps that do not depend on it go
+/// on, and those that do wait for it. Safe to call again: finished steps are
+/// re-inspected and skipped, so a second run creates no duplicates.
 pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], mut notify: F) -> Result<(), String>
 where
     F: FnMut(StepUpdate) + Send,
@@ -373,11 +374,14 @@ where
             notify(StepUpdate { step_id: info.id.into(), state, message });
             Ok(())
         };
-        for dep in info.depends_on {
-            if journal.step_state(&lab.lab_id, dep)? != StepState::Done && (selected.is_empty() || selected.iter().any(|s| s == dep)) {
-                update(StepState::Pending, format!("Waiting for '{dep}'."))?;
-                return Ok(());
-            }
+        if let Some(dep) = info
+            .depends_on
+            .iter()
+            .find(|dep| journal.step_state(&lab.lab_id, dep).is_ok_and(|s| s != StepState::Done) && (selected.is_empty() || selected.iter().any(|s| s == *dep)))
+        {
+            // Its prerequisite needs the user (or is not built yet): skip it, go on with the rest.
+            update(StepState::Pending, format!("Waiting for '{dep}'."))?;
+            continue;
         }
         update(StepState::Running, "Checking current state…".into())?;
         let inspection = match step.inspect(&ctx).await {
@@ -405,14 +409,14 @@ where
                 let _ = step.apply(&ctx).await?;
             }
             update(StepState::WaitingForUser, "Finish this step in the portal, then choose Check now.".into())?;
-            return Ok(());
+            continue;
         }
         update(StepState::Running, "Applying…".into())?;
         let applied = match step.apply(&ctx).await {
             Ok(message) => message,
             Err(e) if e.starts_with(NEEDS_PORTAL) => {
                 update(StepState::WaitingForUser, e[NEEDS_PORTAL.len()..].trim().to_owned())?;
-                return Ok(());
+                continue;
             }
             Err(e) => {
                 update(StepState::Failed, e.clone())?;

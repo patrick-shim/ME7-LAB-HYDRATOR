@@ -1,0 +1,66 @@
+# Command line
+
+Everything the app window does has a command. Run them as:
+
+```
+"%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli <command> --lab <lab> [options]
+```
+
+## With the app open, or without it
+
+- **App open:** the commands for the app's buttons (Hydrate, Try again, Check now, I've done it, Do it for me, Access pass, Start VM, Save cost, Dehydrate, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
+- **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Commands that need the window (Do it for me, access passes, VM start/stop) say so.
+- `--local` runs a command in the terminal even while the app is open.
+
+The app listens for these on this PC only (127.0.0.1), with a random key in a file only your Windows account can read. Cookies, tokens and the Defender session never leave the app.
+
+## Every window action and its command
+
+| Window | Command |
+|---|---|
+| Connect: add a tenant | `add-lab --tenant <domain>` |
+| Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
+| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` |
+| Who is signed in | `session` |
+| Browser profile for sign-ins | `browser-profile [--browser-profile <name>]` |
+| Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
+| Readiness scan | `readiness` |
+| Lab options (personas, license, VM, budget, region, desktop) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi]` |
+| License choices / persona list / step list | `licenses` / `personas` / `steps` |
+| Hydrate: Re-check | `plan` |
+| Hydrate / Continue / Try again | `hydrate --yes` (or `retry`) |
+| Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
+| One step only | `retry --step <step>` |
+| Check now / I've done it | `check --step <step>` |
+| Do it for me | `portal --step <step>` |
+| What runs now | `operation` |
+| Lab overview | `status` |
+| Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged) |
+| Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
+| Save cost: preview / run | `billable` / `save-cost --yes [--keep-licenses]` |
+| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` |
+| Remove tenant setup | `remove-setup` |
+| Forget a dehydrated lab | `forget-lab` |
+| Save diagnostics | `diagnostics` |
+| Open a Microsoft page | `open --url <https://…>` |
+| Activity log | `log [--since 30m] [--follow]` |
+
+A test checks this table against the window: a new button without a command fails the build.
+
+## A full run from the terminal
+
+```
+cli hydrate --lab <lab> --yes --until-ready
+```
+
+It runs every step. A step that needs you (a portal sign-in, a cost to agree to in the portal) does not stop the rest: steps that do not depend on it go on. Failed steps are retried twice, after 30 and 90 seconds. It ends with:
+
+- `READY Your lab is ready.`, or
+- `YOUR TURN <step>: <what to do>` for each step that waits on you, and
+- `FAILED <step>: <why>` for each step that still fails.
+
+Without `--yes` it lists the monthly cost it would start and stops, as the window asks before it starts billing.
+
+## Output
+
+Lines start with what they are: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SUMMARY`, `YOUR TURN`, `FAILED`, `READY`, `COST`. Results are printed as JSON. The exit code is 0 only when the command did what it was asked.

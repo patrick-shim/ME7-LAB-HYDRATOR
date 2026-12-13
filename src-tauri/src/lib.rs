@@ -8,6 +8,7 @@ pub mod engine;
 pub mod models;
 pub(crate) mod profiles;
 pub mod activitylog;
+pub mod control;
 mod diagnostics;
 mod lablock;
 mod purview;
@@ -25,7 +26,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -643,16 +644,19 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     let outcome = match portal::run(&app, &tenant, action).await {
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {
+            activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
             return Err(outcome.message);
         }
         Err(e) => {
+            activitylog::write(&lab_id, "portal", &step_id, &format!("Stopped: {e}"));
             // Sign-in timeout or a closed window: the step is still the user's.
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &e);
             let _ = app.emit("lab-progress", StepUpdate { step_id: step_id.clone(), state: engine::journal::StepState::WaitingForUser, message: e.clone() });
             return Err(e);
         }
     };
+    activitylog::write(&lab_id, "portal", &step_id, &outcome.message);
     if let Some(customer_id) = connected_workspace {
         // The portal listed it as connected; keep that for the step's check.
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
@@ -880,6 +884,47 @@ fn open_external(url: String) -> Result<(), String> {
     browser::open(url.as_str())
 }
 
+fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
+    result.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
+}
+
+/// Runs one command-line request in the open app, through the same code as
+/// its buttons, so the window shows it as if clicked.
+async fn control_command(app: tauri::AppHandle, command: String, args: Value) -> Result<Value, String> {
+    let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_owned);
+    let lab = || text("lab").ok_or_else(|| "Missing --lab.".to_string());
+    let step = || text("step").ok_or_else(|| "Missing --step.".to_string());
+    let state = || app.state::<AppState>();
+    match command.as_str() {
+        "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id() })),
+        "operation" => value(Ok(current_operation(state()))),
+        "session" => value(get_session(state()).await),
+        "sign-in" => value(sign_in(lab()?, state()).await),
+        "plan" => value(plan_lab(lab()?, app.clone(), state()).await),
+        "cost" => {
+            let plan = plan_lab(lab()?, app.clone(), state()).await?;
+            Ok(json!(engine::remaining_cost(&plan, &[]).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
+        }
+        "hydrate" => value(hydrate_lab(lab()?, app.clone(), state()).await),
+        "check" => value(verify_guided(lab()?, step()?, state()).await),
+        "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
+        "status" => value(lab_status(lab()?, state())),
+        "access-pass" => value(issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await),
+        "vm" => value(vm_power(lab()?, text("action").ok_or("Missing --action start|deallocate.")?, state()).await),
+        "vm-access" => value(vm_access(lab()?, state()).await),
+        "billable" => value(billable_preview(lab()?, state()).await),
+        "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
+        "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
+        "dehydrate" => value(dehydrate_lab(lab()?, app.clone(), state()).await),
+        "diagnostics" => value(save_diagnostics(lab()?, state())),
+        "licenses" => value(list_license_skus(lab()?, state()).await),
+        "readiness" => value(scan_readiness(text("subscription"), state()).await),
+        "forget-lab" => value(forget_lab(lab()?, state())),
+        "sign-out" => value(sign_out(app.clone(), state()).await),
+        other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -890,6 +935,8 @@ pub fn run() {
             engine::activity::set_sink(Box::new(move |step_id, message| {
                 let _ = handle.emit("lab-activity", json!({ "stepId": step_id, "message": message }));
             }));
+            let control_app = app.handle().clone();
+            control::serve(move |command, args| control_command(control_app.clone(), command, args));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -903,8 +950,13 @@ pub fn run() {
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
             open_external
         ])
-        .run(tauri::generate_context!())
-        .expect("Could not start E7 Lab Hydrator");
+        .build(tauri::generate_context!())
+        .expect("Could not start E7 Lab Hydrator")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                control::forget();
+            }
+        });
 }
 
 #[cfg(test)]

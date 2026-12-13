@@ -210,7 +210,15 @@ impl Step for GsaClient {
             Some("fail") | Some("scriptError") => Inspection::Blocked {
                 reason: format!("The client install script failed on {vm}. Check Intune > Devices > Scripts > {name} > Device status."),
             },
-            _ => Inspection::Needed { changes: vec![format!("Wait for {vm} to run '{name}' at its next Intune check-in (up to an hour)")] },
+            // Assigned is what the lab sets up; Intune delivers it at the VM's
+            // next check-in (up to an hour), so the run does not wait for it.
+            other => Inspection::Done {
+                evidence: format!(
+                    "'{name}' is assigned to {}; Intune installs the client on {vm} at its next check-in (up to an hour). Install status: {}.",
+                    ctx.lab.group_name(),
+                    other.unwrap_or("not reported yet")
+                ),
+            },
         })
     }
 

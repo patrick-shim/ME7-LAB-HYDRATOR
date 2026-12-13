@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 const KEYRING_SERVICE: &str = "E7LabHydrator";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Args {
     pub command: String,
     pub values: HashMap<String, String>,
@@ -33,8 +33,8 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -202,7 +202,212 @@ fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
     Ok(serde_json::to_value(state.journal.steps(lab_id)?).unwrap_or_default())
 }
 
-async fn run(args: Args) -> Result<(), String> {
+/// The open app's command for a command-line command, if it has one. The
+/// window then shows the run as if its button were clicked.
+fn app_command(args: &Args) -> Option<&'static str> {
+    Some(match args.command.as_str() {
+        "plan" => "plan",
+        "hydrate" | "retry" if args.value("only").is_none() && args.value("step").is_none() => "hydrate",
+        "confirm" | "check" => "check",
+        "portal" => "portal",
+        "access-pass" => "access-pass",
+        "vm" => "vm",
+        "vm-access" => "vm-access",
+        "billable" => "billable",
+        "remove-billable" | "save-cost" => "remove-billable",
+        "dehydrate" => "dehydrate",
+        "dehydrate-preview" => "dehydrate-preview",
+        "diagnostics" => "diagnostics",
+        "operation" => "operation",
+        "session" => "session",
+        "licenses" => "licenses",
+        "readiness" => "readiness",
+        "forget-lab" => "forget-lab",
+        _ => return None,
+    })
+}
+
+/// Commands that only the open app can run (they need its Defender window
+/// or simply are its buttons).
+const APP_ONLY: &[&str] = &["portal", "access-pass", "vm", "vm-access", "dehydrate-preview", "operation", "check", "session", "licenses", "readiness", "forget-lab"];
+
+/// Every action of the app window (its commands, as lib.rs registers them)
+/// and the command-line command that does the same. A test fails the build
+/// when the window gains an action without a command here.
+pub(crate) const PARITY: &[(&str, &str)] = &[
+    ("browser_profiles", "browser-profile"),
+    ("set_browser_profile", "browser-profile --browser-profile <name>"),
+    ("vm_access", "vm-access"),
+    ("get_session", "session"),
+    ("current_operation", "operation"),
+    ("save_diagnostics", "diagnostics"),
+    ("list_labs", "labs"),
+    ("start_lab", "add-lab --tenant <domain>"),
+    ("forget_lab", "forget-lab"),
+    ("setup_tenant", "setup"),
+    ("set_client_id", "setup --id <app id>"),
+    ("sign_in", "sign-in"),
+    ("cancel_sign_in", "sign-in (Ctrl+C cancels)"),
+    ("sign_out", "forget-sign-in"),
+    ("list_subscriptions", "subscriptions"),
+    ("select_subscription", "subscription --id <subscription>"),
+    ("list_license_skus", "licenses"),
+    ("persona_catalog", "personas"),
+    ("default_options", "options"),
+    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop"),
+    ("scan_readiness", "readiness"),
+    ("step_catalog", "steps"),
+    ("plan_lab", "plan"),
+    ("hydrate_lab", "hydrate --yes"),
+    ("verify_guided", "check --step <step>"),
+    ("run_in_portal", "portal --step <step>"),
+    ("lab_status", "status"),
+    ("issue_access_pass", "access-pass --alias <persona>"),
+    ("vm_power", "vm --action start|deallocate"),
+    ("dehydrate_preview", "dehydrate-preview"),
+    ("dehydrate_lab", "dehydrate --yes"),
+    ("billable_preview", "billable"),
+    ("remove_billable", "save-cost --yes [--keep-licenses]"),
+    ("remove_tenant_setup", "remove-setup"),
+    ("open_external", "open --url <Microsoft page>"),
+];
+
+/// Runs a command through the open app, printing the lab's activity log
+/// while it works.
+async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
+    let lab = args.value("lab").map(str::to_owned);
+    if matches!(command, "hydrate") && !args.flag("yes") {
+        let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab })).await?;
+        let items = cost.as_array().cloned().unwrap_or_default();
+        if !items.is_empty() {
+            let total: u64 = items.iter().filter_map(|i| i["usd"].as_u64()).sum();
+            for item in &items {
+                println!("COST {}: about US${} a month", item["title"].as_str().unwrap_or(""), item["usd"]);
+            }
+            return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
+        }
+    }
+    if matches!(command, "dehydrate") && !args.flag("yes") {
+        return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
+    }
+    if matches!(command, "remove-billable") && !args.flag("yes") {
+        return Err("Save cost deletes the lab's billable resources. Pass --yes.".into());
+    }
+    let request = json!({
+        "lab": lab,
+        "step": args.value("step"),
+        "alias": args.value("alias"),
+        "action": args.value("action"),
+        "keepLicenses": args.flag("keep-licenses"),
+    });
+    println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
+    let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+    let mut seen = lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
+    let call = crate::control::send(endpoint, command, request);
+    tokio::pin!(call);
+    let result = loop {
+        tokio::select! {
+            result = &mut call => break result,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+                if let Some(l) = lab.as_deref() {
+                    let all = crate::activitylog::read(l, None);
+                    if all.len() < seen { seen = 0; }
+                    all.iter().skip(seen).for_each(print_line);
+                    seen = all.len();
+                }
+            }
+        }
+    };
+    if let Some(l) = lab.as_deref() {
+        crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
+    }
+    let value = result?;
+    // An access pass is shown once and never logged.
+    print(&value);
+    Ok(())
+}
+
+/// Steps in each state, from the lab's journal.
+type StepList = Vec<(String, String)>;
+
+fn summary(lab_id: &str) -> Result<(usize, StepList, StepList), String> {
+    let steps = AppState::new().journal.steps(lab_id)?;
+    let done = steps.iter().filter(|s| s.state == StepState::Done).count();
+    let of = |state: StepState| steps.iter().filter(|s| s.state == state).map(|s| (s.step_id.clone(), s.message.clone())).collect::<Vec<_>>();
+    Ok((done, of(StepState::WaitingForUser), of(StepState::Failed)))
+}
+
+/// hydrate --until-ready: runs, retries failed steps up to three times with
+/// a growing pause, and ends with what is done, what waits for you and
+/// what failed (and why).
+async fn until_ready(mut args: Args) -> Result<(), String> {
+    args.flags.retain(|f| f != "until-ready");
+    let lab = args.require("lab")?.to_owned();
+    const PAUSES: [u64; 2] = [30, 90];
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        println!("RUN attempt {attempt} of {}", PAUSES.len() + 1);
+        let outcome = Box::pin(run(args.clone())).await;
+        if let Err(e) = &outcome {
+            println!("RUN ended: {e}");
+            // A refusal before the run (cost not agreed, another run going) is not retried.
+            if e.contains("--yes") || e.contains("already running") || e.contains("still running") {
+                return outcome;
+            }
+        }
+        let (_, _, failed) = summary(&lab)?;
+        if failed.is_empty() || attempt > PAUSES.len() {
+            break;
+        }
+        let pause = PAUSES[attempt - 1];
+        println!("RETRY in {pause} s: {}", failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", "));
+        tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
+    }
+    let (done, waiting, failed) = summary(&lab)?;
+    println!("SUMMARY {done} steps done, {} waiting for you, {} failed", waiting.len(), failed.len());
+    for (id, message) in &waiting {
+        println!("YOUR TURN {id}: {message}");
+    }
+    for (id, message) in &failed {
+        println!("FAILED {id}: {message}");
+    }
+    if failed.is_empty() && waiting.is_empty() {
+        println!("READY Your lab is ready.");
+        Ok(())
+    } else if failed.is_empty() {
+        Err(format!("Waiting for you on: {}", waiting.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
+    } else {
+        Err(format!("Failed after {attempt} attempts: {}", failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(", ")))
+    }
+}
+
+async fn run(mut args: Args) -> Result<(), String> {
+    if args.command == "hydrate" && args.flag("until-ready") {
+        return until_ready(args).await;
+    }
+    if let Some(command) = app_command(&args) {
+        if !args.flag("local") {
+            if let Some(endpoint) = crate::control::find() {
+                return through_app(&endpoint, &args, command).await;
+            }
+        }
+        if APP_ONLY.contains(&command) && !matches!(args.command.as_str(), "confirm" | "check") {
+            return Err(format!("{} needs the app window: open E7 Lab Hydrator, then run this again.", args.command));
+        }
+    }
+    // Same names as the window's buttons, run here without the window.
+    match args.command.as_str() {
+        "retry" => {
+            args.command = "hydrate".into();
+            if let Some(step) = args.value("step").map(str::to_owned) {
+                args.values.insert("only".into(), step);
+            }
+        }
+        "save-cost" => args.command = "remove-billable".into(),
+        "check" => args.command = "confirm".into(),
+        _ => {}
+    }
     let state = AppState::new();
     crate::engine::activity::set_sink(Box::new(|step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
@@ -212,7 +417,7 @@ async fn run(args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "remove-setup" | "billable"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -401,6 +606,9 @@ async fn run(args: Args) -> Result<(), String> {
                 "outputs": outputs,
             }));
         }
+        "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
+        "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
+        "open" => crate::open_external(args.require("url")?.to_owned())?,
         "diagnostics" => {
             let id = lab_id()?;
             let path = crate::diagnostics::save(&state.journal, &state.profiles, &id, None)?;
@@ -492,7 +700,12 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            eprintln!("Commands: labs, add-lab, setup, sign-in [--remember] [--browser-profile <name|folder|default>], browser-profile [--browser-profile ...], forget-sign-in, subscriptions, subscription, options, plan, hydrate [--only], confirm --step, status, log [--since 30m] [--follow], diagnostics, billable, remove-billable, dehydrate --yes, remove-setup, get --url, check-edr-api. All but labs/add-lab take --lab <id>.");
+            eprintln!("Every app action has a command (all but labs/add-lab/steps/personas take --lab <id>):");
+            for (action, command) in PARITY {
+                eprintln!("  {command:<70} {}", action.replace('_', " "));
+            }
+            eprintln!("Also: hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }
     };
@@ -533,6 +746,36 @@ fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every window action has a command-line command, and every command
+    /// named in the table is one the command line understands.
+    #[test]
+    fn every_window_action_has_a_command_line_command() {
+        let lib = include_str!("lib.rs");
+        let start = lib.find("generate_handler![").expect("handler list") + "generate_handler![".len();
+        let end = start + lib[start..].find(']').unwrap();
+        let actions: Vec<&str> = lib[start..end].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        assert!(actions.len() > 30);
+        for action in &actions {
+            assert!(PARITY.iter().any(|(a, _)| a == action), "The window action {action} has no command-line command: add one and a row to PARITY.");
+        }
+        let cli = include_str!("cli.rs");
+        for (action, command) in PARITY {
+            assert!(actions.contains(action), "PARITY names {action}, which the window no longer has.");
+            let name = command.split_whitespace().next().unwrap();
+            assert!(cli.contains(&format!("\"{name}\" =>")) || cli.contains(&format!("\"{name}\" |")) || cli.contains(&format!("| \"{name}\"")), "{name} is not a command-line command.");
+        }
+    }
+
+    #[test]
+    fn button_names_reach_the_same_commands() {
+        let args = parse_args(&v(&["retry", "--lab", "abc123", "--step", "gsa-client"])).unwrap();
+        assert_eq!(app_command(&args), None, "a single-step retry runs here, not as a full app run");
+        assert_eq!(app_command(&parse_args(&v(&["retry", "--lab", "abc123"])).unwrap()), Some("hydrate"));
+        assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
+        assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
+        assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

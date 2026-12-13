@@ -1,0 +1,160 @@
+//! Drives the open app window from the command line: every button has a
+//! command, and while the app runs they go through it, so the window shows
+//! what happens and its Defender window can do the "Do it for me" steps.
+//!
+//! The app listens on 127.0.0.1 only, on a port chosen at start, and writes
+//! the port and a random key to control.json in its data folder (readable by
+//! this Windows user only, like the rest of that folder). A request without
+//! that key is refused. One JSON line in, one JSON line out.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Serialize, Deserialize)]
+pub struct Endpoint {
+    pub port: u16,
+    pub key: String,
+    pub pid: u32,
+    pub version: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Request {
+    pub key: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Value,
+}
+
+/// The commands the app answers, the same actions as its buttons.
+pub const COMMANDS: &[(&str, &str)] = &[
+    ("ping", "The app's version and process"),
+    ("operation", "What runs in the app now"),
+    ("session", "Who is signed in"),
+    ("sign-in", "Sign in (opens your browser)"),
+    ("plan", "Re-check every step (the Hydrate page's Re-check)"),
+    ("cost", "What a Hydrate run would start billing each month"),
+    ("hydrate", "Hydrate / Continue / Try again"),
+    ("check", "Check now / I've done it on a step (--step)"),
+    ("portal", "Do it for me on a step (--step): runs in the app's Defender window"),
+    ("status", "Lab overview: personas, VM, step history"),
+    ("access-pass", "Access pass for a persona (--alias)"),
+    ("vm", "Start VM / Stop and deallocate (--action start|deallocate)"),
+    ("vm-access", "Whether the desktop is ready to connect"),
+    ("billable", "What Save cost would remove"),
+    ("remove-billable", "Save cost (--keep-licenses keeps the licenses)"),
+    ("dehydrate-preview", "What Dehydrate would remove"),
+    ("dehydrate", "Dehydrate"),
+    ("diagnostics", "Save diagnostics"),
+    ("licenses", "License choices for the lab users"),
+    ("readiness", "The readiness scan (optional --subscription)"),
+    ("forget-lab", "Remove a dehydrated lab from this PC"),
+    ("sign-out", "Sign out"),
+];
+
+pub fn endpoint_path() -> PathBuf {
+    crate::profiles::data_dir().join("control.json")
+}
+
+/// The open app's endpoint, if one answers.
+pub fn find() -> Option<Endpoint> {
+    let text = std::fs::read_to_string(endpoint_path()).ok()?;
+    let endpoint: Endpoint = serde_json::from_str(&text).ok()?;
+    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], endpoint.port)), std::time::Duration::from_millis(500)).ok()?;
+    Some(endpoint)
+}
+
+/// Sends one command to the open app and waits for its answer.
+pub async fn send(endpoint: &Endpoint, command: &str, args: Value) -> Result<Value, String> {
+    let stream = tokio::net::TcpStream::connect(("127.0.0.1", endpoint.port)).await.map_err(|e| format!("The app did not answer: {e}"))?;
+    let (read, mut write) = stream.into_split();
+    let request = serde_json::to_string(&Request { key: endpoint.key.clone(), command: command.into(), args }).map_err(|e| e.to_string())?;
+    write.write_all(format!("{request}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(read).read_line(&mut line).await.map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_str(line.trim()).map_err(|_| "The app closed the connection before answering.".to_string())?;
+    if reply["ok"].as_bool() == Some(true) {
+        Ok(reply["result"].clone())
+    } else {
+        Err(reply["error"].as_str().unwrap_or("The app refused the command.").to_owned())
+    }
+}
+
+fn new_key() -> String {
+    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+}
+
+/// Constant-time comparison, so the key cannot be guessed byte by byte.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Starts listening; `handle` runs one command and returns its result.
+pub fn serve<F, Fut>(handle: F)
+where
+    F: Fn(String, Value) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
+{
+    tauri::async_runtime::spawn(async move {
+        let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await else { return };
+        let Ok(addr) = listener.local_addr() else { return };
+        let key = new_key();
+        let endpoint = Endpoint { port: addr.port(), key: key.clone(), pid: std::process::id(), version: env!("CARGO_PKG_VERSION").into() };
+        let _ = std::fs::create_dir_all(crate::profiles::data_dir());
+        if std::fs::write(endpoint_path(), serde_json::to_string(&endpoint).unwrap_or_default()).is_err() {
+            return;
+        }
+        loop {
+            let Ok((stream, peer)) = listener.accept().await else { continue };
+            if !peer.ip().is_loopback() {
+                continue;
+            }
+            let handle = handle.clone();
+            let key = key.clone();
+            tauri::async_runtime::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                if BufReader::new(read).read_line(&mut line).await.is_err() {
+                    return;
+                }
+                let reply = match serde_json::from_str::<Request>(line.trim()) {
+                    Ok(request) if same(&request.key, &key) => {
+                        crate::activitylog::note("", &format!("Command line: {}", request.command));
+                        match handle(request.command, request.args).await {
+                            Ok(result) => json!({ "ok": true, "result": result }),
+                            Err(error) => json!({ "ok": false, "error": error }),
+                        }
+                    }
+                    _ => json!({ "ok": false, "error": "Refused: wrong or missing key." }),
+                };
+                let _ = write.write_all(format!("{reply}\n").as_bytes()).await;
+            });
+        }
+    });
+}
+
+/// Removes the endpoint file if it is this process's.
+pub fn forget() {
+    if let Ok(text) = std::fs::read_to_string(endpoint_path()) {
+        if serde_json::from_str::<Endpoint>(&text).is_ok_and(|e| e.pid == std::process::id()) {
+            let _ = std::fs::remove_file(endpoint_path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_long_random_and_compared_exactly() {
+        let (a, b) = (new_key(), new_key());
+        assert_eq!(a.len(), 64);
+        assert_ne!(a, b);
+        assert!(same(&a, &a.clone()));
+        assert!(!same(&a, &b));
+        assert!(!same(&a, &a[..63]));
+    }
+}

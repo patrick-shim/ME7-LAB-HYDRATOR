@@ -165,6 +165,25 @@ Anything Microsoft only allows in a portal is listed, with exact clicks and how 
 
 **Lab overview > Save diagnostics** writes one zip to your Desktop: every step's state, the lab's activity log (each note, step change and failed Microsoft call, with times) and its settings, with no passwords or tokens. Send that instead of screenshots. The same log can be followed live with `cli log --lab <lab> --follow`. See [docs/support.md](docs/support.md).
 
+## Command line
+
+Everything the window does has a command, so a whole run can be driven and checked from a terminal. While the app is open, the commands go through its window (you watch them there, and "Do it for me" uses its Defender window); when it is closed they run on their own.
+
+| Window | Command (`e7-lab-hydrator.exe cli …  --lab <lab>`) |
+|---|---|
+| Hydrate / Continue / Try again | `hydrate --yes` |
+| Run until ready, retrying failures | `hydrate --yes --until-ready` |
+| Re-check | `plan` |
+| Check now / I've done it | `check --step <step>` |
+| Do it for me | `portal --step <step>` |
+| Lab overview / what runs now | `status` / `operation` |
+| Access pass | `access-pass --alias <persona>` |
+| Start VM / Stop and deallocate | `vm --action start` / `vm --action deallocate` |
+| Save cost / Dehydrate | `save-cost --yes` / `dehydrate --yes` |
+| Save diagnostics / activity log | `diagnostics` / `log --follow` |
+
+The full list, one row per window action, is in [docs/cli.md](docs/cli.md).
+
 ## Safety
 
 - **Only lab objects.** Everything is created under lab names and recorded; nothing else in the tenant is changed or deleted.
