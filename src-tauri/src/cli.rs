@@ -447,7 +447,7 @@ fn summary(lab_id: &str) -> Result<(usize, StepList, StepList), String> {
     Ok((done, of(StepState::WaitingForUser), of(StepState::Failed)))
 }
 
-/// hydrate --until-ready: runs, retries failed steps up to three times with
+/// hydrate --until-ready: runs up to three times (failed steps retried twice) with
 /// a growing pause, and ends with what is done, what waits for you and
 /// what failed (and why).
 async fn until_ready(mut args: Args) -> Result<(), String> {
