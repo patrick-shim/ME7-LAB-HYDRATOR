@@ -285,23 +285,26 @@ async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Optio
     }
     let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the objects of lab {other_lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
-    let api = engine_api(&state, &lab_id, true);
-    remove_other(&lab, &api, &state.journal, &other_lab_id, |message| {
+    let api: Arc<dyn Api> = Arc::new(engine_api(&state, &lab_id, true));
+    let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
+    remove_other(&lab, api, &state.journal, &saved, &other_lab_id, |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
     .await
 }
 
-pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, other: &str, mut notify: F) -> Result<DehydrateReport, String> {
+/// `saved` lists the labs saved on this computer: those are never removed
+/// here, because Dehydrate also undoes their tenant-wide changes.
+pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api: Arc<dyn Api>, journal: &Journal, saved: &[String], other: &str, mut notify: F) -> Result<DehydrateReport, String> {
     let other = other.trim();
     if other.eq_ignore_ascii_case(&lab.lab_id) {
         return Err("That is this lab: use Dehydrate.".into());
     }
-    if !journal.open_entries(other)?.is_empty() {
-        return Err(format!("Lab {other} is saved on this computer with its own record. Open it under Labs and use Dehydrate: that also undoes its tenant-wide changes."));
+    if !journal.open_entries(other)?.is_empty() || saved.iter().any(|s| s.eq_ignore_ascii_case(other)) {
+        return Err(format!("Lab {other} is saved on this computer. Open it under Labs and use Dehydrate: that also undoes its tenant-wide changes."));
     }
-    let found = tenantlab::others(api, &lab.lab_id, &lab.default_domain).await;
+    let found = tenantlab::others(api.as_ref(), &lab.lab_id, &lab.default_domain).await;
     let target = found
         .labs
         .iter()
@@ -312,15 +315,29 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api:
     }
     let subscription_id = if target.subscription_id.is_empty() { lab.subscription_id.clone() } else { target.subscription_id.clone() };
     let ctx = LabContext { lab_id: target.lab_id.clone(), subscription_id, other_labs: vec![], ..lab.clone() };
-    let findings = engine::sweep::find(&ctx, api, journal).await?;
+    // Marked as running for the whole removal, so that no computer starts
+    // that lab while its objects are being deleted.
+    let profile = LabProfile { lab_id: ctx.lab_id.clone(), subscription_id: ctx.subscription_id.clone(), options: None, ..LabProfile::default() };
+    let mark = tenantlab::begin(api.clone(), &profile, None, "Remove lab objects").await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
+    let findings = match engine::sweep::find(&ctx, api.as_ref(), journal).await {
+        Ok(findings) => findings,
+        Err(e) => {
+            mark.end().await;
+            return Err(e);
+        }
+    };
     notify(format!("Removing {} object(s) of lab {}…", findings.leftovers.len(), ctx.lab_id));
-    let swept = engine::sweep::remove(api, &findings.leftovers, &mut notify).await;
+    let swept = engine::sweep::remove(api.as_ref(), &findings.leftovers, &mut notify).await;
+    mark.end().await;
     let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
     for (label, reason) in swept.left {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
     }
     for why in findings.unchecked {
         report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Check again.".into(), portal_url: None });
+    }
+    for r in &report.residuals {
+        notify(format!("Not removed: {}: {}", r.label, r.reason));
     }
     notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
     Ok(report)
@@ -1806,20 +1823,28 @@ mod tests {
         use crate::api::FakeApi;
         let lab = contoso_lab();
         let journal = Journal::in_memory().unwrap();
-        let api = FakeApi::lenient();
-        assert!(remove_other(&lab, &api, &journal, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
+        let api = Arc::new(FakeApi::lenient());
+        let dyn_api = || api.clone() as Arc<dyn Api>;
+        let saved = vec!["empty7".to_string()];
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
         journal.record("saved1", "lab-group", &engine::journal::Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gs".into(), purge_url: None }).unwrap();
-        assert!(remove_other(&lab, &api, &journal, "saved1", |_| {}).await.unwrap_err().contains("saved on this computer"));
-        assert!(remove_other(&lab, &api, &journal, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "saved1", |_| {}).await.unwrap_err().contains("saved on this computer"));
+        // Saved here with nothing recorded yet (continued here, not hydrated): refused too.
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "EMPTY7", |_| {}).await.unwrap_err().contains("saved on this computer"));
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
         assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
 
-        api.expect(Method::Get, "/groups?$filter=startswith", 200, json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]}))
-            .expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]}))
+        let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+        api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone())
+            .expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group.clone())
+            .expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group)
             .expect(Method::Delete, "/groups/g2", 204, json!(null))
             .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
-        let report = remove_other(&lab, &api, &journal, "old999", |_| {}).await.unwrap();
+        let report = remove_other(&lab, dyn_api(), &journal, &saved, "old999", |_| {}).await.unwrap();
         assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
         assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
+        // Lab old999 was marked as running in the tenant while its objects went.
+        assert!(!api.calls_matching(Method::Patch, "/groups/g2").is_empty(), "run mark written");
     }
 
     #[tokio::test]

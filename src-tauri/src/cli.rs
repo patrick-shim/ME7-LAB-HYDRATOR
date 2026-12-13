@@ -940,8 +940,9 @@ async fn run(mut args: Args) -> Result<(), String> {
                 if !args.flag("yes") {
                     return Err(format!("This deletes the objects of lab {other}. Pass --yes."));
                 }
-                let api = crate::engine_api(&state, &id, true);
-                let report = crate::remove_other(&ctx, &api, &state.journal, other, |m| {
+                let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(&state, &id, true));
+                let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
+                let report = crate::remove_other(&ctx, api, &state.journal, &saved, other, |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("SWEEP {m}")
                 })
