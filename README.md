@@ -54,7 +54,7 @@ The installers are not code-signed. On Windows choose **More info → Run anyway
 **On a Mac** (the app is not yet signed with an Apple Developer ID or notarized, so macOS blocks it the first time):
 1. Open the `.dmg` and drag **E7 Lab Hydrator** into **Applications**.
 2. In **Terminal**, run `xattr -cr "/Applications/E7 Lab Hydrator.app"`, then open the app. Or open it once, then choose **System Settings > Privacy & Security > Open Anyway**.
-3. Install PowerShell 7 for tenant setup: `brew install --cask powershell` (or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts).
+3. On first start the app checks for PowerShell 7 and the two PowerShell modules tenant setup needs. If they are missing it opens **Get this computer ready**: choose **Fix everything** and macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first).
 
 If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and run the Terminal line in step 2. Step by step: [install guide](docs/install-for-colleagues.md#on-a-mac). To build it yourself instead, see [docs/build.md](docs/build.md).
 
@@ -208,6 +208,7 @@ The app is one straight path of seven pages: **Labs → Connect → Readiness �
 - **A live activity log**, for example *"Azure is joining the VM to Entra (4 min so far). Next check in 30 s."*
 - **A failed step** says why in one sentence; **Try again** on the step, or **Continue hydrating** in the status bar, re-checks it and carries on.
 - **A desktop notification** when it needs you, stops or finishes, so you can leave it in the background.
+- **This computer**, at the bottom of the sidebar, says whether PowerShell 7, the two Microsoft PowerShell modules and the way through to Microsoft and GitHub are in place. **Get this computer ready** shows each as a live row, **Fix everything** installs what is missing (three tries each), and a row that still fails says why and has **Try again**. It opens by itself on start when something is missing.
 
 ---
 
