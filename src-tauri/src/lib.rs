@@ -631,7 +631,17 @@ async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, stat
     let api = engine_api(&state, &lab_id, true);
     let catalog = engine::steps::catalog();
     let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
-    engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done.unwrap_or(false)).await
+    let done = done.unwrap_or(false);
+    let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
+    // Every check and confirmation is in the lab's log, whoever asked for it.
+    let what = if done { "I've done it" } else { "Check now" };
+    let line = match &result {
+        Ok(true) => format!("{what}: done."),
+        Ok(false) => format!("{what}: not visible yet."),
+        Err(e) => format!("{what}: {e}"),
+    };
+    activitylog::write(&lab_id, "check", &step_id, &line);
+    result
 }
 
 /// Steps the app can finish in its own Defender window.

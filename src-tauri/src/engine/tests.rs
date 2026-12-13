@@ -242,6 +242,9 @@ async fn defender_portal_step_verifies_through_xdr_connector() {
     assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
     api.expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}));
     assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // Microsoft later drops the connector from the listing: once seen, the step stays connected.
+    api.expect(Method::Get, "dataConnectors", 200, json!({"value": []}));
+    assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
 }
 
 #[tokio::test]

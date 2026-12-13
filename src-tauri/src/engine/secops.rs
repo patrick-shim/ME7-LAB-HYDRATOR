@@ -155,8 +155,16 @@ impl Step for DefenderPortalConnect {
         // Defender window records the workspace it saw connected in the portal.
         let seen = ctx.output("defenderPortalWorkspace")?;
         let current = if xdr || seen.is_none() { None } else { workspace_customer_id(ctx).await? };
+        // Seen once in this lab: the workspace listing has been seen to drop the XDR connector
+        // again later while the portal still shows the workspace connected (l4bfe4, 11:21 and 12:36).
+        let verified = ctx.output("defenderPortalVerified")?;
+        if xdr && verified.is_none() {
+            ctx.set_output("defenderPortalVerified", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        }
         Ok(if xdr {
             Inspection::Done { evidence: "The Defender XDR connector is on, so the workspace is connected to the Defender portal.".into() }
+        } else if let Some(when) = verified {
+            Inspection::Done { evidence: format!("Connected to the Defender portal (the XDR connector was seen on {when}; it is not listed on the workspace right now). Choose Do it for me to read the portal directly.") }
         } else if seen.is_some() && seen == current {
             Inspection::Done { evidence: "The Defender portal lists the lab workspace as connected (checked in the app's Defender window).".into() }
         } else {
