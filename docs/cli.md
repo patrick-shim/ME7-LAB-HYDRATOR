@@ -54,6 +54,8 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 
 A test checks this table against the window: a new button without a command fails the build.
 
+Not a window button: `prereqs [--check-only] [--skip-powershell]` runs the installer's prerequisites check again and installs what is missing: PowerShell 7 (Windows only; Windows asks for administrator approval) and the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules for your user. It ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing. It needs no `--lab`.
+
 ## A full run from the terminal
 
 ```

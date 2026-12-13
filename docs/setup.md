@@ -126,7 +126,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 | Symptom | Next action |
 | --- | --- |
-| Tenant setup says PowerShell was not found | Run the Windows installer again (it installs PowerShell 7 when missing), or: `winget install --id Microsoft.PowerShell --source winget`. On a Mac: `brew install powershell/tap/powershell` |
+| Tenant setup says PowerShell was not found | Run `cli prereqs` or the Windows installer again (both install PowerShell 7 when missing), or: `winget install --id Microsoft.PowerShell --source winget`. On a Mac: `brew install powershell/tap/powershell` |
 | Sign-in: redirect URI mismatch | The registration needs Mobile and desktop redirect `http://localhost` only. Rerun tenant setup. |
 | Step blocked: "Missing lab value" | An earlier step has not finished. Hydrate again. |
 | Step blocked: object exists but not created by this lab | Rename or remove the existing object, or forget this lab and start a new one (new lab ID). |

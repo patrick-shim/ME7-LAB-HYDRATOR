@@ -8,6 +8,19 @@ $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $out = [ordered]@{}
 if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
+    # The installer normally put it here; if not, add it for this user once.
+    try {
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
+                Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+            }
+        }
+        Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Repository PSGallery -Force -AllowClobber
+        $out.moduleInstalled = $true
+    } catch {}
+}
+if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
     $out.moduleMissing = $true
     Write-Output ('E7LAB-RESULT:' + ($out | ConvertTo-Json -Compress))
     exit 0

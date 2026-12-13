@@ -20,7 +20,7 @@ You don't need any developer tools. You need:
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing.
    - The Microsoft Edge WebView2 runtime, if your PC lacks it (rare on Windows 11).
 
-   The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`.
+   The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add the modules only. To check again later without reinstalling, run `"%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli prereqs` (add `--check-only` to only look); it ends with `READY` or what is still missing.
 4. Start **E7 Lab Hydrator** from the Start menu.
 
 ## First run (about 10 minutes, plus waiting time for the VM)

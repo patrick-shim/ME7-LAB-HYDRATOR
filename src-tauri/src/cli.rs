@@ -34,7 +34,7 @@ impl Args {
 }
 
 const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "since", "alias", "action", "undo-tenant-wide"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -518,6 +518,14 @@ async fn run(mut args: Args) -> Result<(), String> {
     if matches!(args.command.as_str(), "hydrate" | "retry") && args.flag("until-ready") {
         return until_ready(args).await;
     }
+    if args.command == "prereqs" {
+        // PowerShell 7 and the modules, as the Windows installer sets them up.
+        let result = crate::prereqs::run(args.flag("check-only"), args.flag("skip-powershell"), |line| eprintln!("PREREQS: {line}")).await?;
+        print(&result);
+        let (ready, line) = crate::prereqs::summary(&result, cfg!(windows));
+        println!("{} {line}", if ready { "READY" } else { "NOT READY" });
+        return if ready { Ok(()) } else { Err(format!("Not ready: {line}")) };
+    }
     if let Some(command) = app_command(&args) {
         if !args.flag("local") {
             if let Some(endpoint) = crate::control::find() {
@@ -958,7 +966,7 @@ pub fn main(args: Vec<String>) -> i32 {
             for (action, command) in PARITY {
                 eprintln!("  {command:<70} {}", action.replace('_', " "));
             }
-            eprintln!("Also: hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("Also: prereqs [--check-only] [--skip-powershell] (PowerShell 7 and modules), hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
             eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }

@@ -11,6 +11,7 @@ pub mod activitylog;
 pub mod control;
 mod diagnostics;
 mod lablock;
+mod prereqs;
 mod purview;
 mod readiness;
 

@@ -513,7 +513,16 @@ Section Install
     ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
       StrCpy $R8 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
     ${EndIf}
-    nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1"'
+    ; Silent and passive installs must not show a prompt: they get the
+    ; modules only, never the PowerShell 7 install (which asks Windows for
+    ; administrator approval).
+    ${If} $PassiveMode = 1
+    ${OrIf} ${Silent}
+      DetailPrint "Unattended install: PowerShell 7 itself is not installed here (it needs an administrator prompt)."
+      nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -SkipPowerShell'
+    ${Else}
+      nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1"'
+    ${EndIf}
     Pop $R7
   ${EndIf}
 

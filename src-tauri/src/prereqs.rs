@@ -1,0 +1,165 @@
+//! Gets the computer ready for tenant setup: PowerShell 7 and the PowerShell
+//! modules the app uses (installer/prereqs.ps1). The Windows installer runs
+//! the same script after it installs the app (installer/installer.nsi);
+//! `cli prereqs` runs it again, on Windows or a Mac.
+
+use serde_json::Value;
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+
+pub const SCRIPT: &str = include_str!("../installer/prereqs.ps1");
+const TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// The script's result line.
+pub(crate) fn parse(stdout: &str) -> Option<Value> {
+    stdout.lines().rev().find_map(|line| line.trim().strip_prefix("E7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
+}
+
+/// The shell that runs the script. On Windows that is Windows PowerShell,
+/// which every PC has, so the script can install PowerShell 7 itself.
+fn shells() -> Vec<String> {
+    if cfg!(windows) {
+        vec!["powershell.exe".to_owned()]
+    } else {
+        crate::bootstrap::shells()
+    }
+}
+
+/// Runs the script. `progress` receives each step it reports.
+pub async fn run<F>(check_only: bool, skip_powershell: bool, mut progress: F) -> Result<Value, String>
+where
+    F: FnMut(String) + Send,
+{
+    let dir = std::env::temp_dir().join(format!("e7lab-prereqs-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder for the PowerShell check.")?;
+    let script = dir.join("prereqs.ps1");
+    tokio::fs::write(&script, SCRIPT).await.map_err(|_| "Could not write the PowerShell check script.")?;
+    let mut outcome = Err(if cfg!(windows) {
+        "Windows PowerShell was not found.".to_owned()
+    } else {
+        "PowerShell 7 is not installed. Install it from https://aka.ms/powershell-release?tag=lts (the .pkg for your Mac), then run this again.".to_owned()
+    });
+    for shell in shells() {
+        let mut command = Command::new(&shell);
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
+        if check_only {
+            command.arg("-CheckOnly");
+        }
+        if skip_powershell {
+            command.arg("-SkipPowerShell");
+        }
+        command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        let Ok(mut child) = command.spawn() else { continue };
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut lines = BufReader::new(stdout).lines();
+        let mut result = None;
+        let reader = async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                let line = line.trim();
+                if line.starts_with("E7LAB-RESULT:") {
+                    result = parse(line);
+                } else if !line.is_empty() {
+                    progress(line.to_owned());
+                }
+            }
+        };
+        outcome = match tokio::time::timeout(TIMEOUT, async {
+            reader.await;
+            child.wait().await
+        })
+        .await
+        {
+            Err(_) => Err("The PowerShell check took longer than 20 minutes.".into()),
+            Ok(_) => result.ok_or_else(|| "The PowerShell check gave no result.".to_owned()),
+        };
+        break;
+    }
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    outcome
+}
+
+/// One line for a person: what is ready and what is not. On Windows the app
+/// also runs tenant setup in the Windows PowerShell built into Windows, so
+/// only the modules decide there.
+pub(crate) fn summary(result: &Value, windows: bool) -> (bool, String) {
+    let powershell = result["powershell"].as_str().unwrap_or("");
+    let mut ready = windows || powershell != "missing";
+    let mut parts = vec![format!("PowerShell 7: {}", if powershell.is_empty() { "not checked" } else { powershell })];
+    if let Some(modules) = result["modules"].as_object() {
+        for (name, state) in modules {
+            let state = state.as_str().unwrap_or("");
+            ready &= matches!(state, "present" | "installed");
+            parts.push(format!("{name}: {state}"));
+        }
+    } else {
+        ready = false;
+    }
+    (ready, parts.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pwsh() -> Option<String> {
+        crate::bootstrap::shells().into_iter().find(|shell| std::process::Command::new(shell).args(["-NoProfile", "-Command", "exit 0"]).output().is_ok())
+    }
+
+    #[test]
+    fn the_installer_runs_the_script_and_never_prompts_when_unattended() {
+        let nsi = include_str!("../installer/installer.nsi");
+        assert!(nsi.contains("$INSTDIR\\prereqs.ps1\" -SkipPowerShell"), "silent and passive installs skip the PowerShell 7 install");
+        assert!(nsi.contains("${OrIf} ${Silent}"));
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["bundle"]["resources"]["installer/prereqs.ps1"], "prereqs.ps1", "the script is installed next to the app");
+    }
+
+    #[test]
+    fn the_script_installs_only_from_microsoft_and_the_gallery_with_fallbacks() {
+        for module in ["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"] {
+            assert!(SCRIPT.contains(&format!("'{module}'")), "{module}");
+        }
+        assert!(SCRIPT.contains("O=Microsoft Corporation"), "the downloaded installer must be signed by Microsoft");
+        assert!(SCRIPT.contains("tools/metadata.json"), "a lookup without the API rate limit");
+        assert!(SCRIPT.contains("--id Microsoft.PowerShell --exact --source winget"), "winget as the last resort");
+        assert!(SCRIPT.contains("-Scope CurrentUser") && !SCRIPT.contains("-Scope AllUsers"));
+        assert!(SCRIPT.contains("exit 0") && !SCRIPT.contains("exit 1"), "the install never fails because of this check");
+        assert!(SCRIPT.contains("E7LAB-RESULT:"));
+    }
+
+    #[test]
+    fn summary_says_what_is_missing() {
+        let ready: Value = serde_json::json!({"powershell": "7.6.11", "modules": {"A": "present", "B": "installed"}});
+        assert!(summary(&ready, false).0);
+        let not: Value = serde_json::json!({"powershell": "7.6.11", "modules": {"A": "failed"}});
+        assert_eq!(summary(&not, true), (false, "PowerShell 7: 7.6.11; A: failed".to_owned()));
+        let no_pwsh = serde_json::json!({"powershell": "missing", "modules": {"A": "present"}});
+        assert!(summary(&no_pwsh, true).0, "Windows PowerShell runs setup on Windows");
+        assert!(!summary(&no_pwsh, false).0, "a Mac needs PowerShell 7");
+    }
+
+    /// Runs the real script with -CheckOnly: it reports and installs nothing.
+    #[test]
+    fn a_check_only_run_reports_every_module_and_changes_nothing() {
+        let Some(shell) = pwsh() else {
+            eprintln!("PowerShell not found; skipped");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("e7lab-prereqs-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("prereqs.ps1");
+        std::fs::write(&script, SCRIPT).unwrap();
+        let out = std::process::Command::new(&shell).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).arg("-CheckOnly").output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{text}");
+        let result = parse(&text).unwrap_or_else(|| panic!("no result: {text}"));
+        assert!(!result["powershell"].as_str().unwrap_or("").is_empty(), "{text}");
+        for module in ["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"] {
+            assert!(matches!(result["modules"][module].as_str(), Some("present" | "missing")), "{text}");
+        }
+        assert!(!text.contains(" installed.") || text.contains("already installed"), "a check installs nothing: {text}");
+    }
+}
