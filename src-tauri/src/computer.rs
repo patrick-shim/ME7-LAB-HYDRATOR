@@ -417,6 +417,11 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
             "present" => (State::Ready, version.unwrap_or_else(|| "Installed".into())),
             "installed" => (State::Ready, version.map(|v| format!("{v} installed")).unwrap_or_else(|| "Installed now".into())),
             "missing" => (State::Missing, format!("Not installed. Fix everything installs it for your user account. {}", module_purpose(module))),
+            // The organisation blocks the PowerShell Gallery: nothing to retry
+            // and nothing wrong with this computer.
+            _ if details[module].as_str().is_some_and(|d| d.contains("blocks the PowerShell Gallery")) => {
+                (State::Skipped, format!("Your organisation blocks the PowerShell Gallery. {}", module_purpose(module)))
+            }
             _ => (State::Failed, format!("{} {} {GALLERY_HINT}", details[module].as_str().unwrap_or("Could not be installed. See the log below."), module_purpose(module))),
         };
         run.set(&id, state, detail);
@@ -628,6 +633,18 @@ mod tests {
         // Tenant setup needs no module, so neither decides whether the computer is ready.
         assert!(run.items.iter().filter(|i| i.id.starts_with("module:")).all(|i| !i.needed));
         assert!(!needed("module:ExchangeOnlineManagement") && needed("webview2") && needed("net:graph"));
+        let blocked = serde_json::json!({
+            "powershell": "7.4.6",
+            "modules": {"Microsoft.Graph.Authentication": "failed", "ExchangeOnlineManagement": "failed"},
+            "details": {
+                "Microsoft.Graph.Authentication": "Your organisation blocks the PowerShell Gallery. Optional: the app works without it.",
+                "ExchangeOnlineManagement": "Your organisation blocks the PowerShell Gallery. Optional: the app works without it."
+            }
+        });
+        settle(&mut run, &blocked, false);
+        let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
+        assert_eq!(exo.state, State::Skipped, "a blocked Gallery is not retried: {}", exo.detail);
+        assert!(exo.detail.contains("Purview"), "{}", exo.detail);
         assert!(!run.items.iter().any(|i| i.id == "webview2"), "no WebView2 row unless the script reports one");
         assert!(ENDPOINTS.iter().any(|(id, _, _, needed)| *id == "net:github" && !needed), "updates are not needed to set up a tenant");
         assert!(ENDPOINTS.iter().filter(|(_, _, _, needed)| *needed).count() == 3);
