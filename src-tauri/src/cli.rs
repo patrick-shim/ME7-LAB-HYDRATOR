@@ -440,8 +440,8 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
 /// Steps in each state, from the lab's journal.
 type StepList = Vec<(String, String)>;
 
-fn summary(lab_id: &str) -> Result<(usize, StepList, StepList), String> {
-    let steps = AppState::new().journal.steps(lab_id)?;
+fn summary(journal: &crate::engine::journal::Journal, lab_id: &str) -> Result<(usize, StepList, StepList), String> {
+    let steps = journal.steps(lab_id)?;
     let done = steps.iter().filter(|s| s.state == StepState::Done).count();
     let of = |state: StepState| steps.iter().filter(|s| s.state == state).map(|s| (s.step_id.clone(), s.message.clone())).collect::<Vec<_>>();
     Ok((done, of(StepState::WaitingForUser), of(StepState::Failed)))
@@ -453,6 +453,7 @@ fn summary(lab_id: &str) -> Result<(usize, StepList, StepList), String> {
 async fn until_ready(mut args: Args) -> Result<(), String> {
     args.flags.retain(|f| f != "until-ready");
     let lab = args.require("lab")?.to_owned();
+    let state = AppState::new()?;
     const PAUSES: [u64; 2] = [30, 90];
     let mut attempt = 0;
     let mut last_error: Option<String>;
@@ -468,7 +469,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
                 return outcome;
             }
         }
-        let (_, _, failed) = summary(&lab)?;
+        let (_, _, failed) = summary(&state.journal, &lab)?;
         // A run error that left no failed step (sign-in, network, app did not answer) is a failed attempt too.
         let retry = !failed.is_empty() || last_error.is_some();
         if !retry || attempt > PAUSES.len() {
@@ -479,7 +480,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
         println!("RETRY in {pause} s: {what}");
         tokio::time::sleep(std::time::Duration::from_secs(pause)).await;
     }
-    let (done, waiting, failed) = summary(&lab)?;
+    let (done, waiting, failed) = summary(&state.journal, &lab)?;
     let total = crate::engine::steps::catalog().len();
     println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len(), failed.len());
     for (id, message) in &waiting {
@@ -550,7 +551,7 @@ async fn run(mut args: Args) -> Result<(), String> {
         }
         _ => {}
     }
-    let state = AppState::new();
+    let state = AppState::new()?;
     crate::engine::activity::set_sink(Box::new(|step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
     if let Some(l) = &lab {
@@ -953,6 +954,7 @@ pub fn main(args: Vec<String>) -> i32 {
             return 1;
         }
     };
+    crate::install_panic_log();
     match runtime.block_on(run(parsed)) {
         Ok(()) => 0,
         Err(error) => {

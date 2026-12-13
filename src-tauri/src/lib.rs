@@ -61,9 +61,11 @@ pub(crate) struct Operation {
 }
 
 impl AppState {
-    pub(crate) fn new() -> Self {
+    /// Fails (never panics) when the local journal or the HTTP client cannot
+    /// be set up, so the window or the command line can say why.
+    pub(crate) fn new() -> Result<Self, String> {
         let dir = profiles::data_dir();
-        Self {
+        Ok(Self {
             session: Arc::new(Mutex::new(None)),
             auth_cancel: Mutex::new(None),
             generation: AtomicU64::new(0),
@@ -72,11 +74,13 @@ impl AppState {
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .expect("HTTP client initialization failed"),
+                .map_err(|e| format!("The secure HTTP client could not start: {e}"))?,
             profiles: ProfileStore::new(&dir),
-            journal: Journal::open(&dir.join("journal.db")).expect("Could not open the local lab journal"),
+            journal: Journal::open(&dir.join("journal.db")).map_err(|e| {
+                format!("{e}. The lab journal is {}. Check that the folder can be written to and the disk is not full; if the file is damaged, move it aside (the app starts a new one) and contact support with Save diagnostics.", dir.join("journal.db").display())
+            })?,
             busy: std::sync::Mutex::new(None),
-        }
+        })
     }
 
     fn ensure_current(&self, generation: u64) -> Result<(), String> {
@@ -1084,9 +1088,62 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Writes a panic to the log folder (crash.log), with secrets removed, so a
+/// crash leaves a trace even when no window could show it.
+pub fn install_panic_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let what = info.payload().downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+        let line = format!("{} panic at {place}: {}\n", chrono::Local::now().to_rfc3339(), activitylog::redact(&what));
+        let dir = activitylog::dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+            use std::io::Write;
+            let _ = f.write_all(line.as_bytes());
+        }
+        previous(info);
+    }));
+}
+
+/// A message box for errors before any window exists.
+fn startup_error(message: &str) {
+    let text = format!("E7 Lab Hydrator could not start.\n\n{message}");
+    let _ = std::fs::create_dir_all(activitylog::dir());
+    let _ = std::fs::write(activitylog::dir().join("startup-error.txt"), &text);
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (body, caption) = (wide(&text), wide("E7 Lab Hydrator"));
+        // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
+        unsafe {
+            MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x10);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &format!("display alert \"E7 Lab Hydrator could not start\" message {:?} as critical", message)])
+            .status();
+        eprintln!("{text}");
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
-        .manage(AppState::new())
+    install_panic_log();
+    let state = match AppState::new() {
+        Ok(state) => state,
+        Err(e) => {
+            startup_error(&e);
+            std::process::exit(1);
+        }
+    };
+    let built = tauri::Builder::default()
+        .manage(state)
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1108,9 +1165,15 @@ pub fn run() {
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
             open_external
         ])
-        .build(tauri::generate_context!())
-        .expect("Could not start E7 Lab Hydrator")
-        .run(|_, event| {
+        .build(tauri::generate_context!());
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            startup_error(&format!("The window could not be created: {e}"));
+            std::process::exit(1);
+        }
+    };
+    app.run(|_, event| {
             if let tauri::RunEvent::Exit = event {
                 control::forget();
             }
