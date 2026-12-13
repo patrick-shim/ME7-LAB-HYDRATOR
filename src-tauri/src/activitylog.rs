@@ -36,30 +36,77 @@ fn current() -> Option<String> {
 
 /// Removes anything that looks like a token: JWTs (they start with "eyJ"),
 /// bearer values and refresh-token fields.
+/// Names whose value is a secret, wherever it appears (query, header, JSON, cookie).
+const SECRET_KEYS: &[&str] = &["refresh_token", "access_token", "id_token", "client_secret", "password", "xsrf-token", "x-xsrf-token", "sccauth", "sig", "temporaryaccesspass", "code", "authorization", "cookie", "set-cookie", "bearer"];
+
+fn value_end(bytes: &[u8], start: usize) -> usize {
+    let mut end = start;
+    while end < bytes.len() && !matches!(bytes[end], b' ' | b'\t' | b'\n' | b'\r' | b'\\' | b'"' | b'\'' | b',' | b';' | b'&' | b'}' | b')' | b']') {
+        end += 1;
+    }
+    end
+}
+
+/// Removes secrets from a log line: JWTs anywhere, and the value after any
+/// secret name, whether written key=value, key: value, \"key\":\"value\" or
+/// as a header or cookie.
 pub fn redact(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut skip_next = false;
-    for (i, word) in text.split(' ').enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        if skip_next {
-            out.push_str("[redacted]");
-            skip_next = false;
-            continue;
-        }
-        if word.eq_ignore_ascii_case("bearer") {
-            out.push_str(word);
-            skip_next = true;
-            continue;
-        }
-        let lower = word.to_ascii_lowercase();
-        if word.contains("eyJ") || lower.contains("refresh_token") || lower.contains("access_token") || lower.contains("x-xsrf") || lower.contains("xsrf-token") {
-            out.push_str("[redacted]");
-        } else {
-            out.push_str(word);
+    let lower = text.to_ascii_lowercase();
+    let bytes = text.as_bytes();
+    let lb = lower.as_bytes();
+    let mut cut: Vec<(usize, usize)> = Vec::new();
+    // JWTs (header.payload.signature, base64url starting eyJ).
+    let mut from = 0;
+    while let Some(at) = text[from..].find("eyJ") {
+        let start = from + at;
+        let end = value_end(bytes, start);
+        cut.push((start, end));
+        from = end.max(start + 3);
+    }
+    for key in SECRET_KEYS {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(key) {
+            let key_start = from + at;
+            let mut i = key_start + key.len();
+            from = i;
+            // A whole name only: not \"signal\" for \"sig\" or \"codes\" for \"code\".
+            let before_ok = key_start == 0 || !lb[key_start - 1].is_ascii_alphanumeric() && lb[key_start - 1] != b'_';
+            let after_ok = i >= lb.len() || !(lb[i].is_ascii_alphanumeric() || lb[i] == b'_');
+            if !before_ok || !after_ok {
+                continue;
+            }
+            let mut separator = false;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\"' | b'\'' | b':' | b'=' | b'\\') {
+                separator |= matches!(bytes[i], b':' | b'=') || (*key == "bearer" && bytes[i] == b' ');
+                i += 1;
+            }
+            // \"Bearer\" is followed by the token itself; any other name needs a : or =.
+            if !separator {
+                continue;
+            }
+            // Authorization: Bearer <token>, Cookie: a=b; c=d: the scheme word stays, its value goes.
+            if (*key == "authorization") && lower[i..].starts_with("bearer ") {
+                i += "bearer ".len();
+            }
+            let end = if matches!(*key, "cookie" | "set-cookie") { lower[i..].find('\n').map(|n| i + n).unwrap_or(bytes.len()) } else { value_end(bytes, i) };
+            if end > i {
+                cut.push((i, end));
+            }
         }
     }
+    cut.sort();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in cut {
+        if end <= at {
+            continue;
+        }
+        let start = start.max(at);
+        out.push_str(&text[at..start]);
+        out.push_str("[redacted]");
+        at = end;
+    }
+    out.push_str(&text[at..]);
     out
 }
 
@@ -136,6 +183,27 @@ pub fn read(lab_id: &str, minutes: Option<i64>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_redacted_in_json_headers_cookies_and_queries() {
+        let cases = [
+            (r#"{"refresh_token": "0.AXoA-secret", "scope": "x"}"#, "0.AXoA-secret"),
+            ("Cookie: sccauth=AbCd123; XSRF-TOKEN=xyz%3D", "AbCd123"),
+            ("Cookie: sccauth=AbCd123; XSRF-TOKEN=xyz%3D", "xyz%3D"),
+            ("GET https://x.blob.core.windows.net/a?sv=1&sig=S1gn4ture%2B&se=2", "S1gn4ture"),
+            ("password: Hunter2!", "Hunter2!"),
+            ("client_secret=abc~def", "abc~def"),
+            (r#"{"temporaryAccessPass":"K7#pass"}"#, "K7#pass"),
+            ("Authorization: Bearer abc.def", "abc.def"),
+        ];
+        for (line, secret) in cases {
+            let out = redact(line);
+            assert!(!out.contains(secret), "{line} -> {out}");
+            assert!(out.contains("[redacted]"), "{out}");
+        }
+        assert_eq!(redact("signal codes passwordless sign-in"), "signal codes passwordless sign-in");
+        assert_eq!(redact("returned 500 (request-id 30f2aabb)"), "returned 500 (request-id 30f2aabb)");
+    }
 
     #[test]
     fn a_log_line_never_carries_a_token() {

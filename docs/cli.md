@@ -10,8 +10,8 @@ In PowerShell the app returns at once (it is a window program); to wait for it a
 
 ## With the app open, or without it
 
-- **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Only Do it for me (it needs the Defender window), the session, license and readiness checks need the window and say so.
-- **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Commands that need the window (Do it for me, access passes, VM start/stop) say so.
+- **App open:** the commands for the app's buttons (Hydrate, Continue hydrating, Check now, I've done it, Do it for me, Access pass, Start VM, Save cost, Dehydrate, Leftovers, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
+- **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Only Do it for me (it needs the Defender window) and the session, license and readiness checks need the window, and say so. `check` and `confirm` run here too.
 - `--local` runs a command in the terminal even while the app is open.
 - Exit codes: 0 done or ready, 1 failed, 2 wrong command or option, 3 waiting for you.
 
