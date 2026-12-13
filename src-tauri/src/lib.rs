@@ -1732,6 +1732,8 @@ pub fn run() {
     app.run(|_, event| {
             if let tauri::RunEvent::Exit = event {
                 control::forget();
+                // A copied access pass never outlives the app.
+                secretclip::clear_pending();
             }
         });
 }

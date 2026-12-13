@@ -1064,10 +1064,16 @@ async fn run(mut args: Args) -> Result<(), String> {
             if args.flag("copy") {
                 // Copied, never printed or logged, and cleared after a minute.
                 crate::secretclip::copy(pass)?;
-                println!("COPIED the access pass for {alias}. It is cleared from the clipboard in {} seconds; keep this window open until then.", crate::secretclip::CLEAR_AFTER.as_secs());
-                tokio::time::sleep(crate::secretclip::CLEAR_AFTER).await;
-                crate::secretclip::clear_if_unchanged(pass);
-                println!("CLEARED");
+                println!("COPIED the access pass for {alias}. It is cleared from the clipboard in {} seconds (or at once with Ctrl+C); keep this window open until then.", crate::secretclip::CLEAR_AFTER.as_secs());
+                tokio::select! {
+                    _ = tokio::time::sleep(crate::secretclip::CLEAR_AFTER) => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                if crate::secretclip::clear_if_unchanged(pass) {
+                    println!("CLEARED");
+                } else {
+                    return Err("Could not clear the clipboard: copy something else over the access pass now.".into());
+                }
             } else {
                 // Shown here once; never written to the log.
                 println!("{pass}");

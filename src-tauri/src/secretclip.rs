@@ -5,7 +5,11 @@
 //! Windows clipboard history and cloud sync, and macOS clipboard managers
 //! that honour the concealed type, are asked not to keep a copy.
 
+use std::sync::Mutex;
 use std::time::Duration;
+
+/// Secrets copied and not yet cleared: cleared at once when the app exits.
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How long a copied secret stays on the clipboard.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(60);
@@ -32,12 +36,24 @@ fn put(board: &mut arboard::Clipboard, value: &str) -> Result<(), arboard::Error
 }
 
 /// Clears the clipboard if it still holds `value`. Something the user copied
-/// since is left alone.
-pub fn clear_if_unchanged(value: &str) {
-    if let Ok(mut board) = open() {
-        if board.get_text().ok().as_deref() == Some(value) {
-            let _ = board.clear();
-        }
+/// since is left alone. False only when the clipboard could not be read or
+/// cleared, so the secret may still be there.
+pub fn clear_if_unchanged(value: &str) -> bool {
+    match open() {
+        Ok(mut board) => match board.get_text() {
+            Ok(text) if text == value => board.clear().is_ok(),
+            Ok(_) | Err(arboard::Error::ContentNotAvailable) => true,
+            Err(_) => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// On exit: clears every secret copied less than a minute ago.
+pub fn clear_pending() {
+    let pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    for value in pending {
+        clear_if_unchanged(&value);
     }
 }
 
@@ -51,9 +67,15 @@ pub fn copy(value: &str) -> Result<(), String> {
 /// Copies `value` and clears it after [`CLEAR_AFTER`] on a background thread.
 pub fn copy_then_clear(value: String) -> Result<(), String> {
     copy(&value)?;
+    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(value.clone());
     std::thread::spawn(move || {
         std::thread::sleep(CLEAR_AFTER);
-        clear_if_unchanged(&value);
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = pending.iter().position(|v| *v == value) {
+            pending.remove(at);
+            drop(pending);
+            clear_if_unchanged(&value);
+        }
     });
     Ok(())
 }
