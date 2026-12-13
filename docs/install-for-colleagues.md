@@ -41,7 +41,9 @@ Until the installer is code-signed, Edge and Windows each warn about it once. To
 
 ## On a Mac
 
-The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. So the first time you open it, macOS stops it. Once you allow it, it opens normally from then on.
+The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. Your browser marks every file it downloads as "downloaded from the internet", and macOS blocks a marked app that Apple has not notarized. So the Terminal line in step 2 is required on every Mac, once per download. After that the app opens normally.
+
+![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](img/install/mac-first-run.png)
 
 1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**.
 2. Open **Terminal** (Applications > Utilities) and run this one line:
@@ -50,7 +52,7 @@ The Mac app is signed, but not by an Apple Developer ID, and it is not notarized
    xattr -cr "/Applications/E7 Lab Hydrator.app"
    ```
 
-   This removes the "downloaded from the internet" mark that makes macOS block the app.
+   This removes the "downloaded from the internet" mark that makes macOS block the app. Nothing is printed when it works: the next prompt simply appears. If you see "No such file", the app is not in Applications yet: do step 1 first.
 3. Open **E7 Lab Hydrator** from Applications.
 
 Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"E7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)

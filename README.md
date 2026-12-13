@@ -62,9 +62,18 @@ Each release also carries the same files with the version in their names, instal
 3. Open the installer. When **Windows protected your PC** appears, choose **More info**.
 4. Check that the app is **E7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
 
-**On a Mac** (the app is not yet signed with an Apple Developer ID or notarized, so macOS blocks it the first time):
+**On a Mac.** The app is not yet signed with an Apple Developer ID or notarized by Apple. Your browser marks every file it downloads as "downloaded from the internet", and macOS blocks a marked app that Apple has not notarized. So step 2 below is required on every Mac, once per download:
+
+![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](docs/img/install/mac-first-run.png)
+
 1. Open the `.dmg`. Its window shows the app and the Applications folder side by side: drag **E7 Lab Hydrator** onto **Applications**.
-2. In **Terminal**, run `xattr -cr "/Applications/E7 Lab Hydrator.app"`, then open the app. Or open it once, then choose **System Settings > Privacy & Security > Open Anyway**.
+2. Open **Terminal** (Applications > Utilities) and run this line once:
+
+   ```
+   xattr -cr "/Applications/E7 Lab Hydrator.app"
+   ```
+
+   It removes the download mark from the app. Nothing is printed when it works: the next prompt simply appears. Then open the app. Without Terminal: open the app once, then choose **System Settings > Privacy & Security > Open Anyway**.
 3. On first start the app checks for PowerShell 7, which tenant setup needs, and two optional PowerShell modules (installed from your Mac's own package feed first, and not needed by tenant setup). If PowerShell 7 is missing it opens **Get this computer ready**: choose **Fix everything** and macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first).
 
 If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and run the Terminal line in step 2. Step by step: [install guide](docs/install-for-colleagues.md#on-a-mac). To build it yourself instead, see [docs/build.md](docs/build.md).
