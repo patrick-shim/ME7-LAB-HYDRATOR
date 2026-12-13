@@ -102,6 +102,12 @@ jobs:
             windows-*) cp "$bundle"/nsis/*-setup.exe "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" ;;
             macos-*)   cp "$bundle"/dmg/*.dmg "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" ;;
           esac
+          # The same file without the version: releases/latest/download/<name>
+          # then always gives the newest one, so the docs never go stale.
+          case "${{ matrix.name }}" in
+            windows-*) cp "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" "out/E7-Lab-Hydrator-${{ matrix.name }}-setup.exe" ;;
+            macos-*)   cp "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" "out/E7-Lab-Hydrator-${{ matrix.name }}.dmg" ;;
+          esac
           ls -la out
       - uses: actions/upload-artifact@v4
         with:
@@ -132,9 +138,9 @@ jobs:
 
           | Your computer | File |
           | --- | --- |
-          | Windows, Intel or AMD | \`E7-Lab-Hydrator-$version-windows-x64-setup.exe\` |
-          | Windows on ARM (Snapdragon, Surface Pro X, Parallels on Mac) | \`E7-Lab-Hydrator-$version-windows-arm64-setup.exe\` |
-          | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-$version-macos-apple-silicon.dmg\` |
+          | Windows, Intel or AMD | \`E7-Lab-Hydrator-windows-x64-setup.exe\` (or the same with $version in its name) |
+          | Windows on ARM (Snapdragon, Surface Pro X, Parallels on Mac) | \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (or the same with $version in its name) |
+          | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
 
           The installers are not code-signed.
 
@@ -143,6 +149,8 @@ jobs:
           - Tenant setup needs PowerShell 7 (Windows: \`winget install Microsoft.PowerShell\`; macOS: \`brew install powershell/tap/powershell\`).
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
+
+          What changed: [docs/releases/$version.md](https://github.com/${GITHUB_REPOSITORY}/blob/v$version/docs/releases/$version.md).
 
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES

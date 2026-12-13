@@ -2,7 +2,7 @@
 
 ![E7 Lab Hydrator: from identity to iSOC. One tenant, one run.](docs/img/hero.png)
 
-[![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?include_prereleases&label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
 
 **From identity to iSOC. One tenant, one run.**
 
@@ -39,13 +39,15 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the repository's **Releases** page:
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.27.md).
 
-| Your computer | File |
+| Your computer | Download (always the newest version) |
 | --- | --- |
-| Windows, Intel or AMD | `E7-Lab-Hydrator-<version>-windows-x64-setup.exe` |
-| Windows on ARM | `E7-Lab-Hydrator-<version>-windows-arm64-setup.exe` |
-| Mac with Apple silicon | `E7-Lab-Hydrator-<version>-macos-apple-silicon.dmg` |
+| Windows, Intel or AMD | [E7-Lab-Hydrator-windows-x64-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe) |
+| Windows on ARM | [E7-Lab-Hydrator-windows-arm64-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe) |
+| Mac with Apple silicon | [E7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg) |
+
+Each release also carries the same files with the version in their names, and `SHA256SUMS` to check a download.
 
 The installers are not code-signed. On Windows choose **More info → Run anyway** if SmartScreen warns you. On a Mac, right-click the app and choose **Open** the first time. Tenant setup needs PowerShell 7 on either platform. To build it yourself instead, see [docs/build.md](docs/build.md).
 

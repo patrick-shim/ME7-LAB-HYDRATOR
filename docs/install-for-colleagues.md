@@ -8,7 +8,12 @@ You don't need any developer tools. You need:
 
 ## Install
 
-1. Download the installer for your PC from the latest release (https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest): **E7-Lab-Hydrator-<version>-windows-x64-setup.exe**, **…-windows-arm64-setup.exe**, or the **.dmg** for a Mac. Run it.
+1. Download the installer for your PC. These links always give the newest version:
+   - Windows, Intel or AMD: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe
+   - Windows on ARM: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe
+   - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg
+
+   Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
 2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet.
 3. Click through the installer. It installs for your user only, with no admin prompt. If your PC lacks the Microsoft Edge WebView2 runtime (rare on Windows 11), the installer fetches it.
 4. Start **E7 Lab Hydrator** from the Start menu.
