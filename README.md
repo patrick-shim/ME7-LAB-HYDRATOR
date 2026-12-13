@@ -170,6 +170,8 @@ Microsoft Perception is the agentic security experience in the Microsoft Defende
 
 Perception is the part of the lab that leadership asks about most, so the app treats "Perception works" as the finish line of a run. It does not stop at turning Perception on. It checks every prerequisite first, gives the agents the access Microsoft's setup leaves to an administrator, and ends with a check that says plainly whether Perception is ready.
 
+![Microsoft Perception: how the app gets it ready, the agents and the access the app adds, cost and the final check](docs/img/perception.png)
+
 ### How the app gets Perception ready
 
 | Step | Who does it | What happens |
