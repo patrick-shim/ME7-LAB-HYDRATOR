@@ -166,9 +166,11 @@ The agents, what each one needs and what Perception costs are in [Microsoft Perc
 
 ## Microsoft Perception
 
-Microsoft Perception is the agentic security experience in the Microsoft Defender portal, generally available since 17 November 2026. Its agents work like a security team that never sleeps: they triage alerts, reconstruct attacks, turn threat reports into detections, scout the environment the way an attacker would, and plan fixes for a person to approve. Each agent signs in with its own Microsoft Entra agent identity, so everything it does is visible and governed like any other identity. Use is billed per agent outcome through pay-as-you-go on an Azure subscription.
+**What it is.** Microsoft Perception is the set of AI security agents in the Microsoft Defender portal. The agents triage alerts, investigate incidents, turn threat reports into detections, look for attack paths, and plan fixes that a person approves. Each agent signs in with its own Microsoft Entra agent identity. Use is billed per agent outcome through pay-as-you-go on an Azure subscription.
 
-Perception is the part of the lab that leadership asks about most, so the app treats "Perception works" as the finish line of a run. It does not stop at turning Perception on. It checks every prerequisite first, gives the agents the access Microsoft's setup leaves to an administrator, and ends with a check that says plainly whether Perception is ready.
+**What the app sets up.** It checks Perception's prerequisites, activates Defender unified RBAC for every workload, guides you through Perception's setup wizard after showing you the cost, grants the agents the access that setup leaves out, and ends with a read-only check that Perception is ready.
+
+**Why the lab needs it.** Perception is the part of E7 security operations that works on the lab's own signals: the personas, the managed desktop, Sentinel and Defender XDR. Its setup wizard alone is not enough. It needs unified RBAC and pay-as-you-go in place first, and some agents, such as the Recon Agent, show "Configuration needed" until an administrator grants them more access. The app does that work, so Perception is usable at the end of a run.
 
 ![Microsoft Perception: how the app gets it ready, the agents and the access the app adds, cost and the final check](docs/img/perception.png)
 
