@@ -1068,7 +1068,18 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
             return;
         }
     };
-    let removable: Vec<_> = findings.leftovers.into_iter().filter(|l| l.delete_url.is_some()).collect();
+    // Still on the record (its undo failed): Dehydrate has reported it already.
+    let recorded: std::collections::HashSet<String> = match journal.open_entries(&lab.lab_id) {
+        Ok(entries) => entries
+            .into_iter()
+            .filter_map(|e| match e.change {
+                engine::journal::Change::Created { delete_url, .. } | engine::journal::Change::Pending { delete_url, .. } => Some(engine::sweep::key(&delete_url)),
+                _ => None,
+            })
+            .collect(),
+        Err(_) => Default::default(),
+    };
+    let removable: Vec<_> = findings.leftovers.into_iter().filter(|l| l.delete_url.as_deref().is_some_and(|u| !recorded.contains(&engine::sweep::key(u)))).collect();
     if removable.is_empty() {
         return;
     }
@@ -1553,6 +1564,34 @@ mod tests {
             busy: std::sync::Mutex::new(None),
         };
         (state, dir)
+    }
+
+    #[tokio::test]
+    async fn dehydrate_also_removes_the_labs_objects_made_on_another_computer_but_not_what_it_reported() {
+        use crate::api::FakeApi;
+        let lab = LabContext {
+            lab_id: "abc123".into(),
+            tenant_id: "t".into(),
+            default_domain: "contoso.onmicrosoft.com".into(),
+            operator_id: "op".into(),
+            operator_upn: "admin@contoso.onmicrosoft.com".into(),
+            subscription_id: String::new(),
+            options: initial_options(),
+            other_labs: vec![],
+        };
+        let journal = Journal::in_memory().unwrap();
+        // A user whose delete failed: still on the record, reported by Dehydrate already.
+        journal.record("abc123", "personas", &engine::journal::Change::Created { label: "User lab-user1".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u9".into(), purge_url: None }).unwrap();
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g5", "displayName": "LAB-E7-abc123", "description": engine::sweep::group_marker("abc123")}]}))
+            .expect(Method::Get, "/users/lab-user1@", 200, json!({"id": "u9", "employeeType": "E7 Lab abc123"}))
+            .expect(Method::Delete, "/groups/g5", 204, json!(null))
+            .expect(Method::Delete, "deletedItems/g5", 204, json!(null));
+        let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+        remove_unrecorded(&lab, &api, &journal, &mut report, |_| {}).await;
+        assert_eq!(report.removed, vec!["Entra group LAB-E7-abc123".to_string()], "{report:?}");
+        assert!(api.calls_matching(Method::Delete, "/users/u9").is_empty(), "never twice");
+        assert!(report.residuals.is_empty());
     }
 
     #[tokio::test]

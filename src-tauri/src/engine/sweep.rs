@@ -59,7 +59,7 @@ pub fn undo_failed_key(entry_id: i64) -> String {
 
 /// Compares URLs by path: no query, no trailing slash, any case, and the
 /// same object whether Graph is addressed as v1.0 or beta.
-fn key(url: &str) -> String {
+pub fn key(url: &str) -> String {
     url.split('?')
         .next()
         .unwrap_or(url)
