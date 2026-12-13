@@ -46,7 +46,7 @@ The plan is read from the tenant without changing anything. **Hydrate lab** runs
 | Waits | The app makes the change and waits for Azure or Intune (the VM deploy usually takes 10 to 15 minutes; the app waits up to 50, then stops the step, and **Continue hydrating** checks it again). |
 | Guided | Microsoft has no supported API. The app pauses, you do it in the portal (link and docs on the step), then choose **Check now**, or **I've done it** for steps only you can confirm. |
 
-You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that carries no marker of this lab blocks the step instead of being taken over. One that carries this lab's marker (made while another computer ran the lab) is continued and recorded here, so Dehydrate on this computer removes it too.
+You can close the app mid-run; the journal remembers what was done, and **Continue hydrating** picks up where it stopped without creating duplicates. An existing object with a lab name that carries no marker of this lab blocks the step instead of being taken over. One that carries this lab's marker (made while another computer ran the lab) is continued and recorded here, so Dehydrate on this computer removes it too. Your directory roles and the Perception agents' Graph permissions and Entra roles carry no marker, so the lab keeps a short list of them on the lab group; Dehydrate on any computer reads it and offers **Undo** or **Leave as is** for those that still exist.
 
 ### Security operations steps
 

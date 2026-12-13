@@ -1208,7 +1208,13 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
     let profile = state.profiles.get(lab_id)?;
     let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));
     let group = state.journal.output(lab_id, "groupId")?;
-    tenantlab::begin(api, &profile, group, op).await
+    let mark = tenantlab::begin(api.clone(), &profile, group, op).await?;
+    // The grants on this computer's record that carry no mark of their own
+    // go on the lab's list in the tenant, so any computer can undo them.
+    if let Err(e) = engine::ledger::remember(lab_id, api.as_ref(), &state.journal).await {
+        activitylog::write(lab_id, "note", "", &e);
+    }
+    Ok(mark)
 }
 
 /// After Dehydrate: what still carries this lab's name and marker but is
@@ -1277,7 +1283,7 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     // so Dehydrate stops and asks again instead of keeping it unasked.
     let offered: Vec<String> = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
     if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
-        activitylog::write(&lab_id, "undo", "", &format!("Could not read the lab subscription's role assignments: {e}"));
+        activitylog::write(&lab_id, "undo", "", &format!("Could not read every grant this lab made on another computer: {e}"));
     }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let unasked: Vec<&str> = items.iter().filter(|i| !offered.contains(&i.step_id)).map(|i| i.title.as_str()).collect();
@@ -1352,7 +1358,7 @@ async fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Resu
         if let Ok(lab) = lab_context(&state, &lab_id).await {
             let api = engine_api(&state, &lab_id, false);
             if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
-                activitylog::write(&lab_id, "undo", "", &format!("Could not read the lab subscription's role assignments: {e}"));
+                activitylog::write(&lab_id, "undo", "", &format!("Could not read every grant this lab made on another computer: {e}"));
             }
         }
     }

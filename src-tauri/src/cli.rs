@@ -1182,8 +1182,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             // the tenant-wide choice, so they are listed and chosen like the rest.
             match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
                 Ok(0) => {}
-                Ok(n) => println!("NOTE {n} Azure role assignment(s) this lab made on another computer are now on this computer's record."),
-                Err(e) => println!("WARN Could not read the lab subscription's role assignments: {e}"),
+                Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
+                Err(e) => println!("WARN Could not read every grant this lab made on another computer: {e}"),
             }
             let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));

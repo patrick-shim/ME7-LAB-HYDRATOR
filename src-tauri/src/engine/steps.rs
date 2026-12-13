@@ -518,7 +518,7 @@ async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<
     Ok(find_one(api, &url).await?.map(|d| s(&d, "id")))
 }
 
-async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
+pub(super) async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
     let url = format!(
         "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
     );

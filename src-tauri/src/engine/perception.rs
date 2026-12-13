@@ -212,7 +212,7 @@ impl Missing {
 }
 
 /// Microsoft Graph's service principal in this tenant: its id and app role ids by name.
-async fn graph_app(api: &dyn Api) -> Result<(String, Vec<(String, String)>), String> {
+pub(super) async fn graph_app(api: &dyn Api) -> Result<(String, Vec<(String, String)>), String> {
     let sp = api
         .get(&format!("{GRAPH}/v1.0/servicePrincipals(appId='{GRAPH_APP_ID}')?$select=id,appRoles"))
         .await

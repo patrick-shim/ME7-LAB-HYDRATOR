@@ -26,6 +26,7 @@ pub mod activity {
     }
 }
 pub mod journal;
+pub mod ledger;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
@@ -558,6 +559,11 @@ where
     // still counts: the caller clears old requests when it takes the lab.
     mark_interrupted(journal, &lab.lab_id)?;
     let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
+    // Grants that carry no mark of their own go on the lab's list in the
+    // tenant, so Dehydrate on another computer can find them.
+    if let Err(e) = ledger::remember(&lab.lab_id, api, journal).await {
+        activity::note(&lab.lab_id, "", &e);
+    }
     stop::clear(&lab.lab_id);
     result
 }
@@ -1087,11 +1093,24 @@ where
     teardown.finish(lab, api, journal).await
 }
 
-/// The Azure roles this lab gave on the lab subscription itself (your Owner
-/// and Perception's agents' reader roles), found by their lab-made names,
-/// so a computer that did not make them records them too and Dehydrate
-/// offers them as tenant-wide changes. Read before the choice is offered.
+/// The grants this lab made on another computer, recorded here too so
+/// Dehydrate offers them as tenant-wide changes: the Azure roles on the lab
+/// subscription (your Owner and Perception's agents' reader roles), found by
+/// their lab-made names, and your directory roles and the agents' Graph
+/// permissions and Entra roles, found on the lab's list in the tenant. Read
+/// before the choice is offered.
 pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
+    let azure = adopt_azure_grants(lab, api, journal).await;
+    let listed = ledger::adopt(lab, api, journal).await;
+    match (azure, listed) {
+        (Ok(a), Ok(b)) => Ok(a + b),
+        (Err(e), Ok(_)) => Err(format!("Could not read the lab subscription's role assignments: {e}")),
+        (Ok(_), Err(e)) => Err(e),
+        (Err(a), Err(b)) => Err(format!("Could not read the lab subscription's role assignments: {a} {b}")),
+    }
+}
+
+async fn adopt_azure_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
     if lab.subscription_id.is_empty() {
         return Ok(0);
     }
