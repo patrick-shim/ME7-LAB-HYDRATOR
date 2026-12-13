@@ -197,6 +197,16 @@ async fn readable_rbac_roles_do_not_prove_unified_rbac_is_active() {
 }
 
 #[tokio::test]
+async fn unified_rbac_is_done_when_the_defender_window_saw_it_active() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "defenderUrbacActive", "2026-12-13 11:40").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
 async fn unified_rbac_is_done_by_itself_when_perception_is_already_set_up() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();

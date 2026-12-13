@@ -611,7 +611,7 @@ async fn verify_guided(lab_id: String, step_id: String, state: State<'_, AppStat
 }
 
 /// Steps the app can finish in its own Defender window.
-const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal"];
+const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal", "defender-urbac"];
 
 /// Runs a portal-only step in the app's own Defender window, then re-checks
 /// it through supported APIs and continues the step.
@@ -625,6 +625,8 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     let api = engine_api(&state, &lab_id, true);
     let action = if step_id == "defender-intune" {
         portal::Action::IntuneConnection
+    } else if step_id == "defender-urbac" {
+        portal::Action::UnifiedRbac
     } else {
         let workspace_id = state.journal.output(&lab_id, "workspaceId")?.ok_or("Run the Sentinel step first.")?;
         let record = api::Api::send(&api, api::Method::Get, &format!("{}{workspace_id}?api-version=2023-09-01", api::ARM), None)
@@ -635,8 +637,9 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     let tenant = state.profiles.get(&lab_id)?.tenant;
     let connected_workspace = match &action {
         portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
-        portal::Action::IntuneConnection => None,
+        portal::Action::IntuneConnection | portal::Action::UnifiedRbac => None,
     };
+    let urbac = matches!(action, portal::Action::UnifiedRbac);
     let outcome = match portal::run(&app, &tenant, action).await {
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {
@@ -653,6 +656,10 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     if let Some(customer_id) = connected_workspace {
         // The portal listed it as connected; keep that for the step's check.
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
+    }
+    if urbac {
+        // The portal showed Endpoints as active; the step's check reads this.
+        state.journal.set_output(&lab_id, "defenderUrbacActive", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
     }
     engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));

@@ -29,7 +29,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 ## Defender unified RBAC
 
-Open https://security.microsoft.com/mtp_roles.
+**Do it for me** does this in the app's Defender window: it imports Defender for Endpoint's existing roles (so nobody loses access), activates the Endpoints workload and waits until Defender shows it active. If it cannot, it changes nothing it is unsure of and leaves these steps. If you prefer the portal, open https://security.microsoft.com/mtp_roles.
 
 1. Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles**. Scroll to the top of the page and choose **Workload settings** (or **Settings** > **Microsoft Defender XDR** > **Permissions and roles**).
 2. Turn on **Microsoft Defender for Endpoint** and confirm **Activate**. If it is already on, change nothing.

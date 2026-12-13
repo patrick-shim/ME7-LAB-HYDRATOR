@@ -5,7 +5,7 @@ import { clock, fillGuide, groupByStage, minutesText, monthlyUsdText, remainingC
 import { Icon, openLink } from "./ui";
 import type { LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
-const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal"];
+const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urbac"];
 
 interface Props {
   lab: LabProfile;

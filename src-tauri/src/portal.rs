@@ -38,6 +38,9 @@ pub enum Action {
     /// Defender > Settings > Microsoft Sentinel > Connect. Secondary when the
     /// tenant already has a primary workspace; primary only when it has none.
     ConnectWorkspace(Workspace),
+    /// Defender > Permissions > Roles > Workload settings: unified RBAC for
+    /// Defender for Endpoint, importing its existing roles first.
+    UnifiedRbac,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,14 +54,56 @@ pub struct Outcome {
 /// anti-forgery header, and the title-based reply.
 const PRELUDE: &str = r#"
 const __xsrf = () => decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/) || [])[1] || "");
-const __call = async (method, path, body) => {
-  const r = await fetch(path, { method, credentials: "include", headers: { "X-XSRF-TOKEN": __xsrf(), "Accept": "application/json", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+const __call = async (method, path, body, extra) => {
+  const r = await fetch(path, { method, credentials: "include", headers: Object.assign({ "X-XSRF-TOKEN": __xsrf(), "Accept": "application/json", "Content-Type": "application/json" }, extra || {}), body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let data = null; try { data = JSON.parse(text); } catch (_) { data = text; }
   if (r.status >= 400) throw new Error(method + " " + path.split("?")[0] + " returned " + r.status);
   return data;
 };
 const __reply = (id, value) => { const t = "E7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
+"#;
+
+/// Unified RBAC for Defender for Endpoint. The portal's own calls (also
+/// described in community write-ups); field names are read tolerantly and the
+/// reply lists key names only, never values, so a changed shape is visible.
+const URBAC_SCRIPT: &str = r#"
+  const BASE = "/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration";
+  const on = x => x === true || /^(enabled|active|on|true)$/i.test(String(x));
+  const enabledFor = (info, code) => {
+    let hit = false;
+    const walk = v => {
+      if (hit || v === null || typeof v !== "object") return;
+      if (Array.isArray(v)) { v.forEach(walk); return; }
+      const name = String(v.workload ?? v.workloadName ?? v.name ?? v.id ?? "").toLowerCase();
+      if (name === code && [v.enabled, v.isEnabled, v.isActive, v.status, v.state].some(on)) { hit = true; return; }
+      for (const [k, x] of Object.entries(v)) {
+        if (k.toLowerCase() === code && (on(x) || (x && typeof x === "object" && [x.enabled, x.isEnabled, x.isActive, x.status].some(on)))) { hit = true; return; }
+        walk(x);
+      }
+    };
+    walk(info);
+    return hit;
+  };
+  const keys = info => { const w = info && info.workloads; const first = Array.isArray(w) ? w[0] : w; return Object.keys(first || info || {}).slice(0, 12).join(", "); };
+  const read = async () => __call("GET", BASE + "/tenantinfo/", undefined, { "api-version": "1.0" });
+  const before = await read();
+  if (enabledFor(before, "mde")) return { ok: true, changed: false, message: "Unified RBAC was already active for Defender for Endpoint." };
+  // Import Defender for Endpoint's existing roles first, so nobody loses access.
+  const pending = await __call("GET", BASE + "/migration/importedRoleDefinitions/?workloadsToImportFrom[0]=Mde", undefined, { "api-version": "1.0" });
+  const items = [];
+  const collect = v => { if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") { if (v.originalRoleId || v.originalId) items.push(v); else Object.values(v).forEach(collect); } };
+  collect(pending);
+  const ids = items.filter(i => !on(i.isImported) && !on(i.imported)).map(i => String(i.originalRoleId || i.originalId));
+  const listed = Array.isArray(pending) ? pending.length : Array.isArray(pending && pending.value) ? pending.value.length : 0;
+  if (listed > 0 && items.length === 0) return { ok: false, message: "Defender lists Endpoint roles to import in a form the app does not recognise, so it changed nothing. Use the steps below (Workload settings > Microsoft Defender for Endpoint > Activate)." };
+  if (ids.length) await __call("POST", BASE + "/migration/importedRoleDefinitions/", { originalRoleIdsPerWorkload: { Mde: ids } }, { "api-version": "1.0" });
+  await __call("POST", BASE + "/enablement/?workload=Mde", undefined, { "api-version": "2.0" });
+  for (let i = 0; i < 12; i++) {
+    if (enabledFor(await read(), "mde")) return { ok: true, changed: true, message: "Activated unified RBAC for Defender for Endpoint" + (ids.length ? " after importing its " + ids.length + " existing role(s)." : ".") };
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  return { ok: false, message: "Defender accepted the change but does not show Endpoints as active yet (it reports: " + keys(await read()) + "). Check Workload settings in a few minutes." };
 "#;
 
 pub fn script(id: &str, action: &Action) -> String {
@@ -70,6 +115,7 @@ pub fn script(id: &str, action: &Action) -> String {
   return (await status()) ? { ok: true, changed: true, message: "Turned on Microsoft Intune connection." } : { ok: false, message: "Defender accepted the change but the connection is not on yet." };
 "#
         .to_owned(),
+        Action::UnifiedRbac => URBAC_SCRIPT.to_owned(),
         Action::ConnectWorkspace(ws) => {
             let params = json!({
                 "name": ws.name, "id": ws.customer_id, "sub": ws.subscription_id, "rg": ws.resource_group, "region": ws.region
@@ -207,7 +253,7 @@ mod tests {
     #[test]
     fn scripts_reply_through_the_title_and_never_reveal_the_session() {
         let ws = Workspace { name: "law\"x".into(), customer_id: "c1".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "eastus2".into() };
-        for action in [Action::IntuneConnection, Action::ConnectWorkspace(ws)] {
+        for action in [Action::IntuneConnection, Action::ConnectWorkspace(ws), Action::UnifiedRbac] {
             let s = script("abc", &action);
             assert!(s.contains("__reply(\"abc\""));
             // Values are JSON-encoded, so a name cannot break out of the script.
@@ -215,6 +261,17 @@ mod tests {
             // The session never leaves the page: only same-origin relative paths.
             assert!(!s.contains("https://"));
         }
+    }
+
+    #[test]
+    fn unified_rbac_imports_existing_roles_before_it_activates_and_turns_nothing_off() {
+        let s = script("id", &Action::UnifiedRbac);
+        let import = s.find("/migration/importedRoleDefinitions/\", { originalRoleIdsPerWorkload").expect("imports roles");
+        let enable = s.find("/enablement/?workload=Mde").expect("activates Endpoints");
+        assert!(import < enable);
+        // Already active: nothing is sent.
+        assert!(s.find("already active").unwrap() < import);
+        assert!(!s.to_lowercase().contains("disable") && !s.contains("\"DELETE\""));
     }
 
     #[test]

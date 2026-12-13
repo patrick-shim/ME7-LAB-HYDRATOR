@@ -207,6 +207,9 @@ impl Step for DefenderUrbac {
         // workload is activated. Two things prove it: your confirmation, or
         // Perception already set up in the tenant (Perception setup stops
         // unless unified RBAC is active for a workload).
+        if let Some(when) = ctx.output("defenderUrbacActive")? {
+            return Ok(Inspection::Done { evidence: format!("The Defender portal showed unified RBAC active for Endpoints ({when}).") });
+        }
         if ctx.output(&attested_key(ctx.step_id))?.is_none() {
             if let Ok(page) = ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
                 if page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()) {
