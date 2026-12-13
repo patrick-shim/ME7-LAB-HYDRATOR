@@ -1,6 +1,6 @@
 [package]
 name = "e7-lab-hydrator"
-version = "0.3.31"
+version = "0.3.32"
 authors = ["Patrick Shim <patrickshim@microsoft.com>"]
 repository = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR"
 license = "MIT"

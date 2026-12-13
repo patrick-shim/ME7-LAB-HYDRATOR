@@ -101,16 +101,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # The bundler removes bundle/macos/*.app once the disk image is made,
+          # so check the app people actually get: the one inside the .dmg.
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
-          app=$(ls -d "$bundle"/macos/*.app | head -n 1)
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv "$app" 2>&1 | tee sig.txt
-          grep -q "Signature=adhoc" sig.txt
           dmg=$(ls "$bundle"/dmg/*.dmg | head -n 1)
           mnt=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
-          codesign --verify --deep --strict --verbose=2 "$mnt"/*.app
+          app=$(ls -d "$mnt"/*.app | head -n 1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | tee sig.txt
           hdiutil detach "$mnt"
+          grep -q "Signature=adhoc" sig.txt
       - name: Collect the installer under a clear name
         shell: bash
         run: |
