@@ -44,6 +44,7 @@ Var E7Start
 Var E7Frame
 Var E7Finished
 Var E7Shown
+Var E7Seen
 Var E7Units
 Var E7Failed
 Var E7Optional
@@ -230,6 +231,7 @@ FunctionEnd
 Function E7Launch
   StrCpy $E7Finished 0
   StrCpy $E7Shown 0
+  StrCpy $E7Seen 0
   StrCpy $E7P1 ""
   StrCpy $E7P2 ""
   StrCpy $E7P3 ""
@@ -296,9 +298,15 @@ Function E7Tick
   ${NSD_SetText} $E7Clock "$1:$2"
 
   ReadINIStr $3 $E7Ini "run" "state"
+  ; Once the script has written its status, a moment without the file (it
+  ; is rewritten on every step) is not a script that never started.
+  ${If} $3 != ""
+    StrCpy $E7Seen 1
+  ${EndIf}
   ${If} $3 == "done"
     Call E7Finish
   ${ElseIf} $3 == ""
+  ${AndIf} $E7Seen != 1
   ${AndIf} $0 > 90
     ; The script never started (for example a policy allows only signed
     ; scripts): say so instead of waiting the full time.

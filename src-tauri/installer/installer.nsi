@@ -423,15 +423,36 @@ Section Install
 
   ; A Hydrate, Dehydrate or cleanup that runs now (in the window or the
   ; command line) would be cut off in the middle of a change when the app is
-  ; closed below. Asked only when someone watches the install; the file can
-  ; also be left over from a crash, so Yes goes on.
+  ; closed below. Asked only when someone watches the install. A run holds
+  ; its lab's .lock file open; a .running note whose .lock opens alone was
+  ; left by a crash and is removed, so it never warns again.
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
+    StrCpy $R7 0
     ClearErrors
     FindFirst $R5 $R6 "$LOCALAPPDATA\E7LabHydrator\locks\*.running"
-    ${IfNot} ${Errors}
-      FindClose $R5
-      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "A lab run may still be working (Hydrate, Dehydrate or a cleanup). Installing now closes the app and stops it in the middle of a change.$\r$\n$\r$\nYes: install anyway.$\r$\nNo: cancel, let the run finish, then run this setup again." IDYES e7_run_check_done
+    ${DoUntil} ${Errors}
+      ${If} $R6 != ""
+        StrCpy $R8 $R6 -8
+        System::Call 'kernel32::CreateFileW(w "$LOCALAPPDATA\E7LabHydrator\locks\$R8.lock", i 0x40000000, i 0, p 0, i 3, i 0x80, p 0) p .R9 ?e'
+        Pop $R4
+        ${If} $R9 == -1
+          ${If} $R4 == 2
+            Delete "$LOCALAPPDATA\E7LabHydrator\locks\$R6"
+          ${Else}
+            StrCpy $R7 1
+          ${EndIf}
+        ${Else}
+          System::Call 'kernel32::CloseHandle(p R9)'
+          Delete "$LOCALAPPDATA\E7LabHydrator\locks\$R6"
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
+      FindNext $R5 $R6
+    ${Loop}
+    FindClose $R5
+    ${If} $R7 == 1
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "A lab run is working now (Hydrate, Dehydrate or a cleanup). Installing now closes the app and stops it in the middle of a change.$\r$\n$\r$\nYes: install anyway.$\r$\nNo: cancel, let the run finish, then run this setup again." IDYES e7_run_check_done
       Abort
       e7_run_check_done:
     ${EndIf}
