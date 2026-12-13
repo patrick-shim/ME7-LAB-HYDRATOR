@@ -11,7 +11,49 @@ permissions:
   contents: write
 
 jobs:
+  # Nothing is built unless the tag names the version in every file that
+  # carries it, and the tests and lints pass on the tagged commit.
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: The tag matches every version
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=$(node -p "require('./package.json').version")
+          lock=$(node -p "require('./package-lock.json').version")
+          conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1 | tr -d "\r")
+          cargolock=$(awk '/^name = "e7-lab-hydrator"\r?$/{getline; print}' src-tauri/Cargo.lock | sed 's/version = "\(.*\)"/\1/' | tr -d "\r")
+          echo "package.json $package, package-lock.json $lock, tauri.conf.json $conf, Cargo.toml $cargo, Cargo.lock $cargolock"
+          for v in "$lock" "$conf" "$cargo" "$cargolock"; do
+            [ "$v" = "$package" ] || { echo "::error::Versions differ"; exit 1; }
+          done
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            [ "$GITHUB_REF_NAME" = "v$package" ] || { echo "::error::Tag $GITHUB_REF_NAME is not v$package"; exit 1; }
+          fi
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Rust tests and lints
+        working-directory: src-tauri
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
   build:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +142,9 @@ jobs:
           - **macOS:** drag the app to Applications, then **right-click it → Open → Open** the first time. Or in Terminal: \`xattr -d com.apple.quarantine "/Applications/E7 Lab Hydrator.app"\`.
           - Tenant setup needs PowerShell 7 (Windows: \`winget install Microsoft.PowerShell\`; macOS: \`brew install powershell/tap/powershell\`).
 
+          Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
+
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES
+          (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
