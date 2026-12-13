@@ -353,4 +353,48 @@ $redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @
         assert!(SCRIPT.contains("signInAudience         = 'AzureADMyOrg'"));
         assert!(SCRIPT.contains("e7-lab-hydrator"));
     }
+
+    /// The app's own sign-in is enough: with the token the script makes plain
+    /// Graph web calls, never looks for or installs the Graph PowerShell
+    /// module (some organisations block the PowerShell Gallery), shows Graph's
+    /// own reason when a call is refused, and never prints the token. Runs
+    /// the real script against a stand-in for Graph in every PowerShell found.
+    #[test]
+    fn tenant_setup_needs_no_powershell_module() {
+        let shells: Vec<String> = shells().into_iter().filter(|shell| std::process::Command::new(shell).args(["-NoProfile", "-Command", "exit 0"]).output().is_ok()).collect();
+        if shells.is_empty() {
+            eprintln!("PowerShell not found; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("e7lab-bootstrap-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("bootstrap.ps1");
+        let mock = dir.join("mock.ps1");
+        std::fs::write(&script, SCRIPT).unwrap();
+        std::fs::write(&mock, include_str!("testdata/bootstrap-mock.ps1")).unwrap();
+        let run = |shell: &str, mode: &str| {
+            let out = std::process::Command::new(shell)
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&mock)
+                .arg("-Script")
+                .arg(&script)
+                .arg("-Mode")
+                .arg(mode)
+                .output()
+                .unwrap();
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        };
+        for shell in &shells {
+            let made = run(shell, "create");
+            assert!(made.contains(r#"E7LAB-RESULT:{"appId":"new-app""#) || made.contains(r#""appId":"new-app""#), "{shell}: {made}");
+            assert!(made.contains("ENV LEFT: []"), "{shell}: the token leaves the environment: {made}");
+            assert!(!made.contains("Installing the Microsoft.Graph"), "{shell}: {made}");
+            let removed = run(shell, "remove");
+            assert!(removed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: the tenant comes from the token: {removed}");
+            let refused = run(shell, "error");
+            assert!(refused.contains("E7LAB-ERROR: Microsoft Graph refused GET v1.0/applications: Insufficient privileges"), "{shell}: {refused}");
+            assert!(!refused.contains("eyJhbGciOiJub25lIn0"), "{shell}: the token is never printed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

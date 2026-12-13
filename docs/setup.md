@@ -10,10 +10,9 @@ Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-la
 
 **Connect → Set up tenant** runs `templates/bootstrap.ps1` with PowerShell 7 (`pwsh`), falling back to Windows PowerShell. It:
 
-1. Installs the `Microsoft.Graph.Authentication` module for your user if it is missing.
-2. Opens a Microsoft sign-in for `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant.
-3. Creates (or updates) a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret.
-4. Grants its delegated permissions **for your account only** (consent type Principal), so teammates in the same tenant each consent for themselves.
+1. Opens a Microsoft sign-in (the app's own, in the browser you chose) for `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant. The script then calls Microsoft Graph directly with that sign-in: it needs no PowerShell module, so it also works where an organisation blocks the PowerShell Gallery.
+2. Creates (or updates) a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret.
+3. Grants its delegated permissions **for your account only** (consent type Principal), so teammates in the same tenant each consent for themselves.
 
 Already have a registration? Choose **I already have an app registration** and paste its client ID. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent.
 
@@ -127,7 +126,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 | Symptom | Next action |
 | --- | --- |
 | macOS: "E7 Lab Hydrator is damaged and can't be opened" | Choose **Cancel**, then in Terminal: `xattr -cr "/Applications/E7 Lab Hydrator.app"`. See [install guide](install-for-colleagues.md#on-a-mac) |
-| Tenant setup says PowerShell was not found | Open **This computer** in the sidebar and choose **Fix everything**, or run `cli prereqs` (both install PowerShell 7 and its modules when missing, on Windows and on a Mac). By hand: `winget install --id Microsoft.PowerShell --source winget`; on a Mac `brew install --cask powershell` |
+| Tenant setup says PowerShell was not found | Open **This computer** in the sidebar and choose **Fix everything**, or run `cli prereqs` (both install PowerShell 7 when missing, and the two optional modules, on Windows and on a Mac). By hand: `winget install --id Microsoft.PowerShell --source winget`; on a Mac `brew install --cask powershell` |
 | Sign-in: redirect URI mismatch | The registration needs Mobile and desktop redirect `http://localhost` only. Rerun tenant setup. |
 | Step blocked: "Missing lab value" | An earlier step has not finished. Hydrate again. |
 | Step blocked: object exists but not created by this lab | Rename or remove the existing object, or forget this lab and start a new one (new lab ID). |

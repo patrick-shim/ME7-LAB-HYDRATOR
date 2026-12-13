@@ -11,8 +11,10 @@ param(
 # Creates (or reuses) a single-tenant public-client app registration named
 # "E7 Lab Hydrator" in YOUR tenant, and grants the delegated permissions it
 # needs to YOU only (consentType Principal), not to every user in the tenant.
-# Uses the Microsoft Graph PowerShell module's own sign-in, so no client ID
-# has to exist beforehand. Run with -RemoveAppId to delete the registration.
+# The app signs the admin in and passes the token in E7LAB_GRAPH_TOKEN; the
+# script then uses plain Graph web calls. Run by hand without it, the Microsoft
+# Graph PowerShell module's own sign-in is used, so no client ID has to exist
+# beforehand. Run with -RemoveAppId to delete the registration.
 #
 # Output: one JSON line on stdout, prefixed with "E7LAB-RESULT:".
 $ErrorActionPreference = 'Stop'
@@ -29,31 +31,70 @@ trap {
     exit 1
 }
 
-if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) {
-    Write-Step 'Installing the Microsoft.Graph.Authentication module for the current user...'
+if ($env:E7LAB_GRAPH_TOKEN) {
+    # The app signed the admin in already (its own browser flow), so plain
+    # Graph web calls do. No PowerShell module and nothing from the PowerShell
+    # Gallery, which some organisations block.
+    $script:GraphToken = $env:E7LAB_GRAPH_TOKEN
+    Remove-Item Env:E7LAB_GRAPH_TOKEN
     if ($PSVersionTable.PSVersion.Major -lt 6) {
-        # Windows PowerShell 5.1 (built into Windows): needs TLS 1.2 and the
-        # NuGet provider before Install-Module can run without prompting.
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
-            Write-Step 'Installing the NuGet package provider for the current user...'
-            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+    }
+    # The two Graph PowerShell commands this script uses, as web calls.
+    function Invoke-MgGraphRequest([string]$Method = 'GET', [string]$Uri, [string]$Body) {
+        $request = @{
+            Method          = $Method
+            Uri             = "https://graph.microsoft.com/$Uri"
+            Headers         = @{ Authorization = "Bearer $script:GraphToken" }
+            UseBasicParsing = $true
+        }
+        if ($Body) {
+            $request.Body = [Text.Encoding]::UTF8.GetBytes($Body)
+            $request.ContentType = 'application/json'
+        }
+        try {
+            Invoke-RestMethod @request
+        } catch {
+            # Graph's own reason (for example "Insufficient privileges"), not
+            # just the HTTP status. The token is never part of it.
+            $reason = $null
+            if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+                try { $reason = (ConvertFrom-Json $_.ErrorDetails.Message).error.message } catch { }
+            }
+            if ($reason) { throw "Microsoft Graph refused $Method $($Uri.Split('?')[0]): $reason" }
+            throw
         }
     }
-    if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
-    Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -Repository PSGallery
-}
-Import-Module Microsoft.Graph.Authentication
-
-if ($env:E7LAB_GRAPH_TOKEN) {
-    # The app signed the admin in already (its own browser flow).
-    Connect-MgGraph -AccessToken (ConvertTo-SecureString $env:E7LAB_GRAPH_TOKEN -AsPlainText -Force) -NoWelcome
-    Remove-Item Env:E7LAB_GRAPH_TOKEN
+    function Disconnect-MgGraph { $script:GraphToken = $null }
+    # The tenant the token was issued for (its tid claim).
+    $claims = $script:GraphToken.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    $claims += '=' * ((4 - $claims.Length % 4) % 4)
+    $context = [pscustomobject]@{ TenantId = [string](ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($claims)))).tid }
 } else {
+    # Run by hand, without the app: the Microsoft Graph PowerShell module signs in.
+    if (-not (Get-Module -ListAvailable -Name Microsoft.Graph.Authentication)) {
+        Write-Step 'Installing the Microsoft.Graph.Authentication module for the current user...'
+        if ($PSVersionTable.PSVersion.Major -lt 6) {
+            # Windows PowerShell 5.1 (built into Windows): needs TLS 1.2 and the
+            # NuGet provider before Install-Module can run without prompting.
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
+                Write-Step 'Installing the NuGet package provider for the current user...'
+                Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
+            }
+        }
+        if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
+        try {
+            Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -Repository PSGallery
+        } catch {
+            throw "Could not download the Microsoft Graph module from the PowerShell Gallery ($($_.Exception.Message)). If your organisation blocks the PowerShell Gallery, run tenant setup from the app instead: it needs no module."
+        }
+    }
+    Import-Module Microsoft.Graph.Authentication
     Write-Step 'Sign in as a Global Administrator of the lab tenant in the browser window...'
     Connect-MgGraph -TenantId $TenantId -Scopes 'Application.ReadWrite.All', 'DelegatedPermissionGrant.ReadWrite.All' -NoWelcome
+    $context = Get-MgContext
 }
-$context = Get-MgContext
 $tag = 'e7-lab-hydrator'
 
 function Get-Sp([string]$AppId) {

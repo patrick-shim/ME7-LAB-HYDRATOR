@@ -80,12 +80,35 @@ pub enum Event {
 
 pub const MODULES: &[&str] = &["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"];
 
+/// Said when a module could not be installed: often the PowerShell Gallery is
+/// blocked by the organisation, which only its IT can change.
+const GALLERY_HINT: &str = "If your organisation blocks the PowerShell Gallery, ask IT for it, or carry on without it.";
+
 /// The names installer/prereqs.ps1 shows for the modules.
 fn module_label(module: &str) -> &str {
     match module {
         "Microsoft.Graph.Authentication" => "Microsoft Graph module",
         "ExchangeOnlineManagement" => "Exchange Online module",
         other => other,
+    }
+}
+
+/// Whether a row must be right before a lab run. Tenant setup signs in and
+/// calls Microsoft Graph without any PowerShell module (some organisations
+/// block the PowerShell Gallery), so the modules only add extras.
+fn needed(id: &str) -> bool {
+    match id {
+        "powershell" => !cfg!(windows),
+        id if id.starts_with("module:") => false,
+        _ => true,
+    }
+}
+
+/// What a missing module costs.
+fn module_purpose(module: &str) -> &'static str {
+    match module {
+        "ExchangeOnlineManagement" => "Optional: lets the app check the Purview audit log and policies itself; without it you confirm that step.",
+        _ => "Optional: only for running tenant setup by hand, outside the app.",
     }
 }
 
@@ -110,7 +133,7 @@ pub fn last() -> Option<Report> {
 fn starting_items() -> Vec<Item> {
     let mut items = vec![Item::new("powershell", "PowerShell 7", !cfg!(windows))];
     for module in MODULES {
-        items.push(Item::new(&format!("module:{module}"), module_label(module), true));
+        items.push(Item::new(&format!("module:{module}"), module_label(module), needed(&format!("module:{module}"))));
     }
     for (id, label, _, needed) in ENDPOINTS {
         items.push(Item::new(id, label, *needed));
@@ -393,8 +416,8 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
         let (state, detail) = match result["modules"][module].as_str().unwrap_or("") {
             "present" => (State::Ready, version.unwrap_or_else(|| "Installed".into())),
             "installed" => (State::Ready, version.map(|v| format!("{v} installed")).unwrap_or_else(|| "Installed now".into())),
-            "missing" => (State::Missing, "Not installed. Fix everything installs it for your user account.".into()),
-            _ => (State::Failed, details[module].as_str().unwrap_or("Could not be installed. See the log below.").to_owned()),
+            "missing" => (State::Missing, format!("Not installed. Fix everything installs it for your user account. {}", module_purpose(module))),
+            _ => (State::Failed, format!("{} {} {GALLERY_HINT}", details[module].as_str().unwrap_or("Could not be installed. See the log below."), module_purpose(module))),
         };
         run.set(&id, state, detail);
     }
@@ -431,7 +454,7 @@ pub(crate) fn parse_item(line: &str, check_only: bool) -> Option<Item> {
     }
     Some(Item {
         label: json["label"].as_str().unwrap_or(&id).to_owned(),
-        needed: id != "powershell" || !cfg!(windows),
+        needed: needed(&id),
         id,
         state,
         detail,
@@ -599,7 +622,12 @@ mod tests {
         let graph = run.items.iter().find(|i| i.id == "module:Microsoft.Graph.Authentication").unwrap();
         assert_eq!((graph.state, graph.detail.as_str()), (State::Ready, "Version 2.25.0"));
         let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
-        assert_eq!((exo.state, exo.detail.as_str()), (State::Failed, "The PowerShell Gallery did not answer."));
+        assert_eq!(exo.state, State::Failed);
+        assert!(exo.detail.starts_with("The PowerShell Gallery did not answer. Optional:"), "{}", exo.detail);
+        assert!(exo.detail.contains("ask IT"), "{}", exo.detail);
+        // Tenant setup needs no module, so neither decides whether the computer is ready.
+        assert!(run.items.iter().filter(|i| i.id.starts_with("module:")).all(|i| !i.needed));
+        assert!(!needed("module:ExchangeOnlineManagement") && needed("webview2") && needed("net:graph"));
         assert!(!run.items.iter().any(|i| i.id == "webview2"), "no WebView2 row unless the script reports one");
         assert!(ENDPOINTS.iter().any(|(id, _, _, needed)| *id == "net:github" && !needed), "updates are not needed to set up a tenant");
         assert!(ENDPOINTS.iter().filter(|(_, _, _, needed)| *needed).count() == 3);

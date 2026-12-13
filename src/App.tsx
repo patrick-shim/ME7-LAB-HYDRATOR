@@ -512,7 +512,7 @@ function PowerShellNote() {
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
   return <p className="field-hint">{mac
     ? <>Needs PowerShell 7 on this Mac. If <b>This computer</b> in the sidebar is not Ready, open it and choose <b>Fix everything</b>.</>
-    : <>Uses PowerShell, which is built into Windows. The Microsoft Graph sign-in module is installed for your user the first time.</>}</p>;
+    : <>Uses PowerShell, which is built into Windows. No PowerShell module is needed.</>}</p>;
 }
 
 // ------------------------------------------------------------------ options

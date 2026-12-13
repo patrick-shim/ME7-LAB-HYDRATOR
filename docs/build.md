@@ -123,5 +123,5 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-ar
 
 ## Notes
 
-- **Tenant setup needs PowerShell 7** on every platform (it runs the Microsoft Graph module once per tenant).
+- **Tenant setup needs PowerShell**: PowerShell 7 on a Mac; on Windows PowerShell 7 or the built-in Windows PowerShell. It calls Microsoft Graph directly with the app's sign-in and needs no PowerShell module.
 - **npm registry:** `package-lock.json` points at the public npm registry. If your network uses an internal mirror, set it in your user `.npmrc`; npm uses it in place of the public registry automatically.
