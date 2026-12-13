@@ -1299,6 +1299,10 @@ pub fn run() {
             }));
             let control_app = app.handle().clone();
             control::serve(move |command, args| control_command(control_app.clone(), command, args));
+            // The version in the title bar, so it is never a guess which one runs.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(&format!("E7 Lab Hydrator {}", env!("CARGO_PKG_VERSION")));
+            }
             updater::on_start(app.handle().clone());
             Ok(())
         })

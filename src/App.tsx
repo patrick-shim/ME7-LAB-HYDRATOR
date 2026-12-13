@@ -247,6 +247,7 @@ export default function App() {
     <div className="workspace">
       <header className="topbar">
         <div className="breadcrumb">{lab ? labLabel(lab) : "Labs"}<Icon name="chevron" size={11} /><strong>{current.name}</strong></div>
+        <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
         <StatusPill operation={operation} titles={titles} step={currentStep} onOpen={() => operation && reachable.has(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : "Not signed in"}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? `${operation.label} is running` : undefined}><Icon name="logout" size={13} />Sign out</button>}</div>

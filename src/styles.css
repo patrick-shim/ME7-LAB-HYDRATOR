@@ -66,6 +66,7 @@ a { color: var(--accent-text); }
 .status-pill.working i { background: var(--j-signals); animation: beacon 1.6s ease-out infinite; }
 .status-pill span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
 .status-pill span::before { content: "Now: "; }
+.version-pill { flex: none; font-size: 11.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; font-variant-numeric: tabular-nums; }
 .tenant-pill { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--muted); min-width: 0; }
 .tenant-pill > span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); display: inline-block; flex-shrink: 0; }
