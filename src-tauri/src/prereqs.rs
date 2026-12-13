@@ -167,6 +167,18 @@ mod tests {
         assert!(!text.contains(" installed.") || text.contains("already installed"), "a check installs nothing: {text}");
     }
 
+    /// One Windows installer for both chips, built from the two per-chip
+    /// setups; installed apps keep updating with the setup for their own chip.
+    #[test]
+    fn the_release_makes_one_windows_installer_for_both_chips() {
+        let release = include_str!("../../.github/workflows/release.yml");
+        assert!(release.contains("windows-universal:") && release.contains("needs: [build, windows-universal]"), "the release waits for the combined installer");
+        assert!(release.contains("src-tauri/installer/universal.nsi") && release.contains("/DX64_SETUP=") && release.contains("/DARM64_SETUP="), "the combined installer is built from both setups");
+        assert!(release.contains("E7-Lab-Hydrator-windows-setup.exe"), "the release notes offer the one Windows file");
+        let latest = include_str!("../../scripts/latest-json.mjs");
+        assert!(latest.contains("windows-x64-setup.exe") && latest.contains("windows-arm64-setup.exe") && !latest.contains("windows-setup.exe`"), "updates stay per chip");
+    }
+
     /// macOS calls a downloaded app with no bundle signature "damaged".
     #[test]
     fn the_mac_app_is_signed_ad_hoc_and_the_release_checks_it() {
