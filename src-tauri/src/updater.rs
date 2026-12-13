@@ -1,0 +1,481 @@
+//! Automatic updates from the published GitHub release.
+//!
+//! The release build signs every installer with the project's update key and
+//! publishes `latest.json` next to it. When the app starts and no lab
+//! operation runs anywhere, it reads that file, and if a newer version is out
+//! it downloads it, checks the signature against the public key built into
+//! the app (tauri.conf.json, plugins.updater.pubkey), installs it and
+//! restarts. Drafts are never seen: `releases/latest` is the newest
+//! *published* release. The next start shows what changed.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+/// The repository's release downloads. `latest.json` must sit under
+/// `releases/latest/download/`, and every installer it names under
+/// `releases/download/v<that version>/`.
+pub const REPO: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR";
+
+/// Seconds to wait after start before checking, so the window has drawn.
+const START_DELAY_SECS: u64 = 4;
+
+/// What the app knows about updates now, for the window and the command line.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub current: String,
+    /// Install updates by themselves at start (the default).
+    pub auto: bool,
+    /// Set right after an update: the version it came from and what changed.
+    pub just_updated: Option<JustUpdated>,
+    /// The last check: "up-to-date", "available", "installing", "failed" or "skipped".
+    pub last: Option<String>,
+    /// A sentence for the window (the newer version, why it was skipped, the error).
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct JustUpdated {
+    pub from: String,
+    pub to: String,
+    pub notes: String,
+}
+
+/// Stored next to the labs: `%LOCALAPPDATA%\E7LabHydrator\updates.json`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    #[serde(default = "yes")]
+    auto: bool,
+    #[serde(default)]
+    pending: Option<JustUpdated>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Stored {
+    fn default() -> Self {
+        Self { auto: true, pending: None }
+    }
+}
+
+fn file() -> PathBuf {
+    crate::profiles::data_dir().join("updates.json")
+}
+
+fn load_from(path: &Path) -> Stored {
+    std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+fn save_to(path: &Path, stored: &Stored) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not save the update setting: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("Could not save the update setting: {e}"))
+}
+
+/// One line in `logs/updates.jsonl` (`cli log --lab updates` reads it).
+pub fn log(kind: &str, text: &str) {
+    crate::activitylog::write("updates", kind, "", text);
+}
+
+pub fn auto_enabled() -> bool {
+    load_from(&file()).auto
+}
+
+pub fn set_auto(on: bool) -> Result<(), String> {
+    let mut stored = load_from(&file());
+    stored.auto = on;
+    save_to(&file(), &stored)?;
+    log("setting", if on { "Updates install by themselves: on" } else { "Updates install by themselves: off" });
+    Ok(())
+}
+
+/// "Updated to ..." for this run of the app: taken from the file once, at
+/// start, so it shows once and never again.
+static JUST_UPDATED: std::sync::OnceLock<Option<JustUpdated>> = std::sync::OnceLock::new();
+
+fn take_just_updated() -> Option<JustUpdated> {
+    JUST_UPDATED
+        .get_or_init(|| {
+            let mut stored = load_from(&file());
+            let pending = stored.pending.take()?;
+            let _ = save_to(&file(), &stored);
+            // Shown only when this version is the one the update installed.
+            (pending.to == env!("CARGO_PKG_VERSION")).then(|| {
+                log("installed", &format!("Now running {} (updated from {})", pending.to, pending.from));
+                pending
+            })
+        })
+        .clone()
+}
+
+/// What the window shows.
+pub fn status() -> Status {
+    Status { current: env!("CARGO_PKG_VERSION").to_owned(), auto: auto_enabled(), just_updated: JUST_UPDATED.get().cloned().flatten(), ..Default::default() }
+}
+
+fn remember_pending(from: &str, to: &str, notes: &str) {
+    let mut stored = load_from(&file());
+    stored.pending = Some(JustUpdated { from: from.into(), to: to.into(), notes: notes.into() });
+    let _ = save_to(&file(), &stored);
+}
+
+fn forget_pending() {
+    let mut stored = load_from(&file());
+    if stored.pending.take().is_some() {
+        let _ = save_to(&file(), &stored);
+    }
+}
+
+/// The endpoint and the public key, as tauri.conf.json carries them: one
+/// source for the window (through the updater plugin) and the command line.
+pub fn config() -> (String, String) {
+    let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap_or_default();
+    let updater = &conf["plugins"]["updater"];
+    let endpoint = updater["endpoints"].get(0).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let pubkey = updater["pubkey"].as_str().unwrap_or_default().to_owned();
+    (endpoint, pubkey)
+}
+
+/// An installer must come from this repository's release for exactly the
+/// version `latest.json` announces. The signature proves the file is ours;
+/// this proves it is the version it claims to be, so an old, validly signed
+/// build cannot be offered as a new one.
+pub fn url_matches(url: &str, version: &str) -> bool {
+    let version = version.trim_start_matches('v');
+    let prefix = format!("{REPO}/releases/download/v{version}/");
+    url.starts_with(&prefix) && url.len() > prefix.len() && !url[prefix.len()..].contains('/') && !url.contains("..")
+}
+
+/// Newer than this build (semantic versions; anything unreadable is not newer).
+pub fn is_newer(remote: &str, current: &str) -> bool {
+    match (semver::Version::parse(remote.trim_start_matches('v')), semver::Version::parse(current.trim_start_matches('v'))) {
+        (Ok(remote), Ok(current)) => remote > current,
+        _ => false,
+    }
+}
+
+/// Lab operations that would be cut off by an install: one in this window,
+/// or one another app window or the command line runs.
+fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
+    use tauri::Manager;
+    let state = app.state::<crate::AppState>();
+    if let Some(op) = state.busy.lock().ok().and_then(|slot| slot.clone()) {
+        return Some(op.label);
+    }
+    crate::lablock::held_elsewhere().into_iter().next().map(|(_, held)| format!("{} (another app window or the command line)", held.label))
+}
+
+/// The updater for this app: endpoints and key from tauri.conf.json, plus
+/// the checks above.
+fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    app.updater_builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .version_comparator(|current, release| is_newer(&release.version.to_string(), &current.to_string()))
+        // Windows: the installer replaces the app; take the control channel down first.
+        .on_before_exit(crate::control::forget)
+        .build()
+        .map_err(|e| format!("The updater could not start: {e}"))
+}
+
+/// Looks for a newer published version. None when this one is the newest.
+pub async fn check(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    let update = updater(app)?.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
+    match update {
+        Some(update) if !url_matches(update.download_url.as_str(), &update.version) => {
+            let text = format!("Update {} refused: its download is not this repository's release for that version ({}).", update.version, update.download_url);
+            log("refused", &text);
+            Err(text)
+        }
+        other => Ok(other),
+    }
+}
+
+/// Downloads, checks and installs `update`, then restarts. Takes the app's
+/// operation slot first, so no lab run can start meanwhile. On Windows the
+/// installer takes over and this process ends inside the call.
+pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Update) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    let state = app.state::<crate::AppState>();
+    let label = format!("Installing update {}", update.version);
+    {
+        let mut slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
+        if let Some(running) = slot.as_ref() {
+            return Err(format!("{} is still running. The update installs when it ends.", running.label));
+        }
+        if let Some((_, held)) = crate::lablock::held_elsewhere().into_iter().next() {
+            return Err(format!("{} is still running in another app window or on the command line. The update installs when it ends.", held.label));
+        }
+        let op = crate::Operation { lab_id: String::new(), kind: "update".into(), label: label.clone(), started_at: chrono::Utc::now(), place: "here" };
+        *slot = Some(op.clone());
+        let _ = app.emit("operation", Some(op));
+    }
+    let release = |app: &tauri::AppHandle| {
+        if let Ok(mut slot) = app.state::<crate::AppState>().busy.lock() {
+            *slot = None;
+        }
+        let _ = app.emit("operation", Option::<crate::Operation>::None);
+    };
+    let from = update.current_version.clone();
+    let notes = update.body.clone().unwrap_or_default();
+    log("install", &format!("{label} (from {from}): downloading {}", update.download_url));
+    remember_pending(&from, &update.version, &notes);
+    let progress = app.clone();
+    let mut received: u64 = 0;
+    let mut last_percent = 0u64;
+    let result = update
+        .download_and_install(
+            move |chunk, total| {
+                received += chunk as u64;
+                if let Some(total) = total.filter(|t| *t > 0) {
+                    let percent = received * 100 / total;
+                    if percent >= last_percent + 5 || percent == 100 {
+                        last_percent = percent;
+                        let _ = progress.emit("update-progress", json!({ "percent": percent }));
+                    }
+                }
+            },
+            || log("install", "Download complete; signature checked; installing"),
+        )
+        .await;
+    match result {
+        Ok(()) => {
+            // macOS (and Linux): the new app is in place; start it.
+            log("install", &format!("Installed {}; restarting", update.version));
+            app.restart();
+        }
+        Err(e) => {
+            forget_pending();
+            release(app);
+            let text = format!("Update {} could not be installed: {e}", update.version);
+            log("failed", &text);
+            Err(text)
+        }
+    }
+}
+
+/// At start: check, and install when nothing runs. Never interrupts a run;
+/// the next start tries again. Errors only go to the log and the window's
+/// update line: a failed check must never stop the app.
+pub fn on_start(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        use tauri::Emitter;
+        let report = |last: &str, message: String| {
+            let mut status = status();
+            status.last = Some(last.into());
+            status.message = Some(message);
+            let _ = app.emit("update-status", status);
+        };
+        take_just_updated();
+        if cfg!(debug_assertions) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(START_DELAY_SECS)).await;
+        if !auto_enabled() {
+            log("check", "Automatic updates are off; not checking at start.");
+            return;
+        }
+        match check(&app).await {
+            Ok(None) => log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION"))),
+            Ok(Some(update)) => {
+                if let Some(reason) = busy_reason(&app) {
+                    let text = format!("Version {} is available. It installs at the next start, after {reason} ends.", update.version);
+                    log("skipped", &text);
+                    report("skipped", text);
+                    return;
+                }
+                if let Err(e) = install(&app, update).await {
+                    report("failed", e);
+                }
+            }
+            Err(e) => {
+                log("failed", &e);
+                report("failed", e);
+            }
+        }
+    });
+}
+
+/// The window's "Check for updates": installs at once when a newer version
+/// is out and nothing runs (the person chose automatic installs).
+pub async fn check_now(app: &tauri::AppHandle) -> Result<Status, String> {
+    let mut status = status();
+    match check(app).await? {
+        None => {
+            log("check", &format!("Up to date ({})", status.current));
+            status.last = Some("up-to-date".into());
+            status.message = Some(format!("You have the newest version, {}.", status.current));
+            Ok(status)
+        }
+        Some(update) => {
+            if let Some(reason) = busy_reason(app) {
+                status.last = Some("skipped".into());
+                status.message = Some(format!("Version {} is available. It installs when {reason} ends: check again then.", update.version));
+                return Ok(status);
+            }
+            let version = update.version.clone();
+            install(app, update).await?;
+            status.last = Some("installing".into());
+            status.message = Some(format!("Installing {version}; the app restarts."));
+            Ok(status)
+        }
+    }
+}
+
+/// `latest.json`, read directly (the command line has no window).
+#[derive(Debug, Deserialize)]
+pub struct Latest {
+    pub version: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub platforms: std::collections::BTreeMap<String, Platform>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Platform {
+    pub signature: String,
+    pub url: String,
+}
+
+/// This computer's key in `latest.json` (as the updater plugin names it).
+pub fn platform_key() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => "windows-aarch64",
+        ("windows", _) => "windows-x86_64",
+        ("macos", "aarch64") => "darwin-aarch64",
+        ("macos", _) => "darwin-x86_64",
+        _ => "linux-x86_64",
+    }
+}
+
+pub async fn fetch_latest(client: &reqwest::Client) -> Result<Latest, String> {
+    let (endpoint, _) = config();
+    let response = client.get(&endpoint).send().await.map_err(|e| format!("Could not reach {endpoint}: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("{endpoint} answered {}.", response.status()));
+    }
+    response.json::<Latest>().await.map_err(|e| format!("{endpoint} is not a valid update file: {e}"))
+}
+
+/// The same check the updater plugin makes: a minisign signature by the
+/// project's key over the exact bytes.
+pub fn verify(bytes: &[u8], signature_b64: &str, pubkey_b64: &str) -> Result<(), String> {
+    use base64::Engine;
+    let decode = |text: &str| -> Result<String, String> {
+        let raw = base64::engine::general_purpose::STANDARD.decode(text.trim()).map_err(|e| format!("Not base64: {e}"))?;
+        String::from_utf8(raw).map_err(|_| "Not text.".to_string())
+    };
+    let key = minisign_verify::PublicKey::decode(&decode(pubkey_b64)?).map_err(|e| format!("The app's update key is unreadable: {e}"))?;
+    let signature = minisign_verify::Signature::decode(&decode(signature_b64)?).map_err(|e| format!("The update's signature is unreadable: {e}"))?;
+    key.verify(bytes, &signature, true).map_err(|_| "The download is not signed with the project's update key. Nothing was installed.".to_string())
+}
+
+/// `cli update` without the window (Windows): download, check the signature,
+/// start the installer unattended and end, so it can replace this program.
+pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Result<String, String> {
+    let platform = latest.platforms.get(platform_key()).ok_or_else(|| format!("Version {} has no update for {}.", latest.version, platform_key()))?;
+    if !url_matches(&platform.url, &latest.version) {
+        return Err(format!("Update {} refused: its download is not this repository's release for that version.", latest.version));
+    }
+    if !cfg!(windows) {
+        return Err("On a Mac, open the app: it installs updates by itself when it starts.".into());
+    }
+    let (_, pubkey) = config();
+    log("install", &format!("Command line: downloading {}", platform.url));
+    let bytes = client.get(&platform.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("Download failed: {e}"))?.bytes().await.map_err(|e| format!("Download failed: {e}"))?;
+    verify(&bytes, &platform.signature, &pubkey)?;
+    let path = std::env::temp_dir().join(format!("E7-Lab-Hydrator-{}-setup.exe", latest.version));
+    std::fs::write(&path, &bytes).map_err(|e| format!("Could not save the installer: {e}"))?;
+    remember_pending(env!("CARGO_PKG_VERSION"), &latest.version, &latest.notes);
+    // /P passive (progress only), /UPDATE keeps settings; no /R: the user starts the app.
+    std::process::Command::new(&path).args(["/P", "/UPDATE"]).spawn().map_err(|e| format!("Could not start the installer: {e}"))?;
+    log("install", &format!("Command line: installer for {} started", latest.version));
+    Ok(format!("Installing {} (signature checked). The installer finishes in under a minute; then open the app.", latest.version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_this_repositorys_release_for_the_announced_version_is_accepted() {
+        let good = format!("{REPO}/releases/download/v0.3.34/E7-Lab-Hydrator-0.3.34-windows-x64-setup.exe");
+        assert!(url_matches(&good, "0.3.34"));
+        assert!(url_matches(&good, "v0.3.34"));
+        assert!(!url_matches(&good, "0.3.35"), "an old build offered as a newer version");
+        assert!(!url_matches(&format!("{REPO}/releases/download/v0.3.34/"), "0.3.34"));
+        assert!(!url_matches(&format!("{REPO}/releases/download/v0.3.34/../v0.3.20/x.exe"), "0.3.34"));
+        assert!(!url_matches("https://github.com/someone/else/releases/download/v0.3.34/x.exe", "0.3.34"));
+        assert!(!url_matches(&format!("{REPO}/releases/download/v0.3.34.evil/x.exe"), "0.3.34"));
+        assert!(!url_matches("http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/download/v0.3.34/x.exe", "0.3.34"));
+    }
+
+    #[test]
+    fn only_a_newer_version_is_installed() {
+        assert!(is_newer("0.3.34", "0.3.33"));
+        assert!(is_newer("0.4.0", "0.3.99"));
+        assert!(!is_newer("0.3.33", "0.3.33"));
+        assert!(!is_newer("0.3.20", "0.3.33"));
+        assert!(!is_newer("garbage", "0.3.33"));
+    }
+
+    #[test]
+    fn the_setting_defaults_to_on_and_the_notice_shows_once_for_the_new_version() {
+        let dir = std::env::temp_dir().join(format!("e7lab-updates-{}", std::process::id()));
+        let path = dir.join("updates.json");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_from(&path).auto, "automatic updates are on by default");
+        save_to(&path, &Stored { auto: false, pending: Some(JustUpdated { from: "0.3.33".into(), to: "0.3.34".into(), notes: "n".into() }) }).unwrap();
+        let back = load_from(&path);
+        assert!(!back.auto);
+        assert_eq!(back.pending.unwrap().to, "0.3.34");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(load_from(&path).auto, "a damaged file falls back to the default");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_app_carries_the_projects_update_key_and_the_release_endpoint() {
+        let (endpoint, pubkey) = config();
+        assert_eq!(endpoint, format!("{REPO}/releases/latest/download/latest.json"));
+        use base64::Engine;
+        let key = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(&pubkey).expect("pubkey is base64")).unwrap();
+        assert!(key.starts_with("untrusted comment: minisign public key:"), "{key}");
+        assert!(minisign_verify::PublicKey::decode(&key).is_ok());
+    }
+
+    #[test]
+    fn a_signature_by_the_key_is_accepted_and_changed_bytes_are_not() {
+        // A throwaway key pair (not the project's) and its signature over "hello\n".
+        let pubkey = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE4NkRENjc5RDI4NEFDOEUKUldTT3JJVFNlZFp0cUNWYVBPU0ExQ0tMME1iWk1wcU55MVdwUDhYek9oSUFxT1o4Qm5FMDRERzIK";
+        let signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTT3JJVFNlZFp0cVBDay80L1l1TXQ2OUpsWGxxc091MmxhR1BVdm52am9xR2FDdmpoN0wrckJSWlJONE5iZGljNnN1RnJvaVBQQ1dNUTNQY0I1STAyTkw1WVF2cVZhTndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTYyMjA2CWZpbGU6ZgpXU1dvZFAyUC82UTQ5Z3prSWtsL29DOXJVL2UxTTNGQWpORW1xVGJhUi9XQ1Q0TnlXNzV5NUFIWHFZQUpaaGxOWkZzSE9QY0QzTHA4eVQ5dVRmWVlBUT09Cg==";
+        assert!(verify(b"hello\n", signature, pubkey).is_ok());
+        assert!(verify(b"hello!\n", signature, pubkey).is_err());
+    }
+
+    #[test]
+    fn a_signature_from_another_key_is_refused() {
+        let (_, pubkey) = config();
+        // A real minisign signature, made with a throwaway key that is not the project's.
+        let other = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTT3JJVFNlZFp0cVBDay80L1l1TXQ2OUpsWGxxc091MmxhR1BVdm52am9xR2FDdmpoN0wrckJSWlJONE5iZGljNnN1RnJvaVBQQ1dNUTNQY0I1STAyTkw1WVF2cVZhTndJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MTYyMjA2CWZpbGU6ZgpXU1dvZFAyUC82UTQ5Z3prSWtsL29DOXJVL2UxTTNGQWpORW1xVGJhUi9XQ1Q0TnlXNzV5NUFIWHFZQUpaaGxOWkZzSE9QY0QzTHA4eVQ5dVRmWVlBUT09Cg==";
+        let err = verify(b"hello\n", other, &pubkey).unwrap_err();
+        assert!(err.contains("not signed with the project's update key"), "{err}");
+    }
+
+    #[test]
+    fn platform_keys_match_what_the_release_publishes() {
+        let release = include_str!("../../scripts/latest-json.mjs");
+        for key in ["windows-x86_64", "windows-aarch64", "darwin-aarch64"] {
+            assert!(release.contains(key), "latest.json does not carry {key}");
+        }
+        assert!(["windows-x86_64", "windows-aarch64", "darwin-aarch64", "darwin-x86_64", "linux-x86_64"].contains(&platform_key()));
+    }
+}

@@ -46,4 +46,8 @@ Or open it once and choose **System Settings > Privacy & Security > Open Anyway*
 
 The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder. `cli prereqs --check-only` reports the same without installing anything.
 
+## Updates
+
+The app checks for a newer published version each time it starts and installs it when no lab run is going on. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update keeps failing, the sidebar's **Updates** line says why; `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
+
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.

@@ -23,6 +23,8 @@ You don't need any developer tools. You need:
    The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add the modules only. To check again later without reinstalling, run `"%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli prereqs` (add `--check-only` to only look); it ends with `READY` or what is still missing.
 4. Start **E7 Lab Hydrator** from the Start menu.
 
+**You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
+
 ## On a Mac
 
 The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. So the first time you open it, macOS stops it. Once you allow it, it opens normally from then on.
@@ -49,7 +51,7 @@ brew install --cask powershell
 
 No Homebrew? Download the `.pkg` for Apple silicon from https://aka.ms/powershell-release?tag=lts and open it. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. To check: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` ends with `READY` or says what is missing (it installs the two PowerShell modules for you).
 
-A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again).
+A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again). Updates the app installs itself (0.3.33 and later) are not downloaded by a browser, so macOS does not mark them and they should open without it.
 
 The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`. Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 

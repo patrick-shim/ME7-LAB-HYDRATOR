@@ -14,6 +14,7 @@ mod lablock;
 mod prereqs;
 mod purview;
 mod readiness;
+mod updater;
 
 use api::{Api, ApiError, Audience, HttpApi, Method, TokenSource, GRAPH};
 use async_trait::async_trait;
@@ -1080,6 +1081,26 @@ fn open_external(url: String) -> Result<(), String> {
     browser::open(url.as_str())
 }
 
+/// The version, whether updates install by themselves, and "Updated to ..."
+/// right after an update.
+#[tauri::command]
+fn update_status() -> updater::Status {
+    updater::status()
+}
+
+/// "Check for updates": installs at once when a newer version is out and no
+/// lab operation runs (the app then restarts).
+#[tauri::command]
+async fn check_for_updates(app: tauri::AppHandle) -> Result<updater::Status, String> {
+    updater::check_now(&app).await
+}
+
+#[tauri::command]
+fn set_auto_update(on: bool) -> Result<updater::Status, String> {
+    updater::set_auto(on)?;
+    Ok(updater::status())
+}
+
 fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
     result.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
 }
@@ -1094,6 +1115,8 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
     match command.as_str() {
         "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id() })),
         "operation" => value(Ok(current_operation(state()))),
+        "update" => value(check_for_updates(app.clone()).await),
+        "update-status" => value(Ok(update_status())),
         "session" => value(get_session(state()).await),
         "sign-in" => value(sign_in(lab()?, state()).await),
         "plan" => value(plan_lab(lab()?, app.clone(), state()).await),
@@ -1256,11 +1279,13 @@ pub fn run() {
     let built = tauri::Builder::default()
         .manage(state)
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle().clone();
                 let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());
-                if let Some(op) = running {
+                // An update download may simply stop: the next start tries again.
+                if let Some(op) = running.filter(|op| op.kind != "update") {
                     // Never close in the middle of a change without asking.
                     api.prevent_close();
                     std::thread::spawn(move || close_during_run(app, op));
@@ -1274,6 +1299,7 @@ pub fn run() {
             }));
             let control_app = app.handle().clone();
             control::serve(move |command, args| control_command(control_app.clone(), command, args));
+            updater::on_start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1285,7 +1311,8 @@ pub fn run() {
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
-            open_external, stop_operation
+            open_external, stop_operation,
+            update_status, check_for_updates, set_auto_update
         ])
         .build(tauri::generate_context!());
     let app = match built {

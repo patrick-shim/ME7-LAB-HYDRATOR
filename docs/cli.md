@@ -57,10 +57,15 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes those marked as the lab's and lists the rest for you to check |
 | Open a Microsoft page | `open --url <https://…>` |
 | Activity log | `log [--since 30m] [--follow]` |
+| Updates: check for updates (installs at once when a newer version is out and no run is going on) | `update` (with the app open it installs there and the window restarts; without it, Windows downloads, checks the signature and starts the installer; on a Mac open the app) |
+| Updates: is a newer version out? (installs nothing) | `update --check-only`: prints `UPDATE AVAILABLE <version>` or `UP TO DATE <version>` |
+| Updates: Install updates automatically | `update --auto on` / `update --auto off` |
 
 A test checks this table against the window: a new button without a command fails the build.
 
 Not a window button: `prereqs [--check-only] [--skip-powershell]` runs the installer's prerequisites check again and installs what is missing: PowerShell 7 (Windows only; Windows asks for administrator approval) and the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules for your user. It ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing. It needs no `--lab`.
+
+`update` needs no `--lab` either. Every check and install is logged to `logs/updates.jsonl` (`log --lab updates`).
 
 ## A full run from the terminal
 

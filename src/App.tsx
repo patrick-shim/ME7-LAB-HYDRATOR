@@ -15,7 +15,7 @@ import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, PRODUCT_NAME, PRODUCT_SUBLINE,
 import type { EdgeProfile,
   DesktopAccess, BillablePreview, TenantWideItem, Leftover, SweepResult,
   LogLine, Operation, ActiveSession, DehydrateReport, JournalEntry, LabOptions, LabProfile, LabStatus,
-  LicenseSku, PersonaInfo, StepState, StepUpdate, Subscription, SubscriptionList,
+  LicenseSku, PersonaInfo, StepState, StepUpdate, Subscription, SubscriptionList, UpdateStatus,
 } from "./types";
 
 const VERSION: string = pkg.version;
@@ -71,6 +71,11 @@ export default function App() {
   const reachable = reachablePages(lab, signedIn);
   const fail = useCallback((value: unknown) => setError(errorText(value)), []);
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [updates, setUpdates] = useState<UpdateStatus | null>(null);
+  const [updateSeen, setUpdateSeen] = useState(false);
+  useEffect(() => { if (desktop) invoke<UpdateStatus>("update_status").then(setUpdates).catch(() => {}); }, []);
+  // The check at start reports here when it could not install (a run going on, no network).
+  useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
   // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
   useEffect(() => {
@@ -133,7 +138,8 @@ export default function App() {
   useEvent<string>("setup-progress", useCallback(message => addLog("info", message), [addLog]));
   const lastOperation = useRef<Operation | null>(null);
   useEffect(() => {
-    if (operation && !lastOperation.current) {
+    if (operation && !lastOperation.current && operation.kind === "update") addLog("info", `${operation.label}. The app restarts by itself.`);
+    else if (operation && !lastOperation.current) {
       addLog("info", `${operation.label} started.`); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setEnded(null);
       const tracked = command.current;
       if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
@@ -160,7 +166,8 @@ export default function App() {
       pendingEnd.current = null;
       if (command.current === mine) command.current = null;
       // A leftover search reports on its own page; no end notice or notification for it.
-      if (was.kind === "sweep") return;
+      // An update restarts the app; if it fails, the Updates line says why.
+      if (was.kind === "sweep" || was.kind === "update") return;
       const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id);
       setEnded({ ...next, labId: was.labId, kind: was.kind });
       if (desktop) isPermissionGranted().then(granted => {
@@ -232,6 +239,7 @@ export default function App() {
         <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}>
           <Icon name={theme === "dark" ? "sun" : "moon"} size={15} /><span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
         </button>
+        <UpdatesPanel status={updates} onStatus={setUpdates} busy={!!operation} />
         <div className="credit">Designed and built by <strong>{AUTHOR}</strong><span>Version {VERSION}</span></div>
       </div>
     </aside>
@@ -245,7 +253,11 @@ export default function App() {
       </header>
       <main>
         {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>Desktop runtime required.</strong> This browser preview cannot reach a tenant. Start the app with <code>npm run desktop</code>.</div></div>}
-        {operation && page !== "hydrate" && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
+        {updates?.justUpdated && !updateSeen && <div className="notice success" role="status"><Icon name="check" size={17} /><div>
+          <strong>Updated to {updates.justUpdated.to}</strong> (from {updates.justUpdated.from}). Your labs, sign-ins and logs are as they were.
+          {updates.justUpdated.notes && <details className="update-notes"><summary>What changed</summary><pre>{updates.justUpdated.notes}</pre></details>}
+        </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label="Dismiss"><Icon name="cross" size={15} /></button></div>}
+        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
         {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
@@ -620,12 +632,38 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
 // ------------------------------------------------------------------ operation
 
 /** Shown on every page but Hydrate while a long lab operation runs, with its elapsed time. */
+/** Sidebar: install updates by themselves (on by default) and Check for updates. */
+function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null; onStatus: (next: UpdateStatus) => void; busy: boolean }) {
+  const [checking, setChecking] = useState(false);
+  const [percent, setPercent] = useState<number | null>(null);
+  useEvent<{ percent: number }>("update-progress", useCallback(next => setPercent(next.percent), []));
+  if (!desktop || !status) return null;
+  async function check() {
+    setChecking(true);
+    try { onStatus(await invoke<UpdateStatus>("check_for_updates")); }
+    catch (value) { onStatus({ ...status!, last: "failed", message: errorText(value) }); }
+    finally { setChecking(false); }
+  }
+  async function toggle(on: boolean) {
+    try { onStatus(await invoke<UpdateStatus>("set_auto_update", { on })); } catch (value) { onStatus({ ...status!, last: "failed", message: errorText(value) }); }
+  }
+  const installing = percent !== null && percent < 100;
+  return <div className="updates" aria-label="Updates">
+    <label className="updates-auto" title="When the app starts and no lab run is going on, it installs the newest published version and restarts.">
+      <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} />Install updates automatically</label>
+    <button className="theme-toggle" onClick={check} disabled={checking || busy} title={busy ? "Wait for the running operation to end." : undefined}>
+      <Icon name="refresh" size={14} spin={checking} /><span>{installing ? `Downloading update, ${percent}%` : checking ? "Checking…" : "Check for updates"}</span></button>
+    {status.message && <p className={`updates-note ${status.last === "failed" ? "bad" : ""}`} role="status">{status.message}</p>}
+  </div>;
+}
+
 function OperationBanner({ operation, step, titles }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string> }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
   const clock = (value: number) => `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
-  const hint = operation.kind === "hydrate" ? "Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running."
+  const hint = operation.kind === "update" ? "The app closes and opens again by itself in a moment. Lab runs wait until it is back."
+    : operation.kind === "hydrate" ? "Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running."
     : operation.kind === "portal" ? "Sign in to the Defender window if it asks; the app does the rest." : "You can switch pages; it keeps running.";
   const stepSeconds = step ? Math.max(0, Math.floor((now - step.since) / 1000)) : 0;
   return <div className="notice running" role="status"><span className="orb-mini" aria-hidden="true" /><div>

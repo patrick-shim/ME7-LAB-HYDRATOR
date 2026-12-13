@@ -275,6 +275,9 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("remove_tenant_setup", "remove-setup"),
     ("open_external", "open --url <Microsoft page>"),
     ("stop_operation", "stop"),
+    ("update_status", "update --check-only"),
+    ("check_for_updates", "update"),
+    ("set_auto_update", "update --auto on|off"),
 ];
 
 /// Runs a command through the open app, printing the lab's activity log
@@ -514,9 +517,67 @@ fn is_refusal(e: &str) -> bool {
         || crate::engine::stop::is_stopped(e)
 }
 
+/// `update`: the window's "Check for updates" and its "Install updates by
+/// themselves" switch. With the app open it installs there (the window
+/// restarts); without it, Windows downloads, checks the signature and starts
+/// the installer.
+async fn update(args: &Args) -> Result<(), String> {
+    use crate::updater;
+    let action = if args.value("auto").is_some() { "auto" } else if args.flag("check-only") { "check" } else { "install" };
+    match action {
+        "auto" => {
+            let on = match args.value("auto").unwrap_or_default() {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                other => return Err(format!("--auto takes on or off, not '{other}'.")),
+            };
+            updater::set_auto(on)?;
+            print(&serde_json::to_value(updater::status()).unwrap_or_default());
+            println!("AUTO UPDATE {}", if on { "ON" } else { "OFF" });
+            Ok(())
+        }
+        "check" => {
+            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+            let latest = updater::fetch_latest(&client).await?;
+            let current = env!("CARGO_PKG_VERSION");
+            let newer = updater::is_newer(&latest.version, current);
+            print(&json!({ "current": current, "latest": latest.version, "newer": newer, "auto": updater::auto_enabled(), "platform": updater::platform_key() }));
+            println!("{} {}", if newer { "UPDATE AVAILABLE" } else { "UP TO DATE" }, if newer { latest.version.as_str() } else { current });
+            Ok(())
+        }
+        "update" | "install" => {
+            if !args.flag("local") {
+                if let Some(endpoint) = crate::control::find() {
+                    let status = crate::control::send(&endpoint, "update", json!({})).await?;
+                    print(&status);
+                    if let Some(message) = status.get("message").and_then(Value::as_str) {
+                        println!("{message}");
+                    }
+                    return Ok(());
+                }
+            }
+            if let Some((_, held)) = crate::lablock::held_elsewhere().into_iter().next() {
+                return Err(format!("{} is still running. Update when it ends.", held.label));
+            }
+            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
+            let latest = updater::fetch_latest(&client).await?;
+            if !updater::is_newer(&latest.version, env!("CARGO_PKG_VERSION")) {
+                println!("UP TO DATE {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            println!("{}", updater::install_headless(&client, &latest).await?);
+            Ok(())
+        }
+        _ => unreachable!(),
+    }
+}
+
 async fn run(mut args: Args) -> Result<(), String> {
     if matches!(args.command.as_str(), "hydrate" | "retry") && args.flag("until-ready") {
         return until_ready(args).await;
+    }
+    if args.command == "update" {
+        return update(&args).await;
     }
     if args.command == "prereqs" {
         // PowerShell 7 and the modules, as the Windows installer sets them up.
@@ -968,7 +1029,7 @@ pub fn main(args: Vec<String>) -> i32 {
             for (action, command) in PARITY {
                 eprintln!("  {command:<70} {}", action.replace('_', " "));
             }
-            eprintln!("Also: prereqs [--check-only] [--skip-powershell] (PowerShell 7 and modules), hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("Also: prereqs [--check-only] [--skip-powershell] (PowerShell 7 and modules), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
             eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }

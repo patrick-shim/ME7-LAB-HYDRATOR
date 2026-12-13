@@ -68,16 +68,23 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, then tag and push: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab).
-3. Check the draft release, then publish it.
+3. Check the draft release, then publish it. Publishing is what ships it: installed apps read `releases/latest/download/latest.json` when they start and update themselves.
 
 Before tagging, check:
 
 - [ ] `npm test`, `npm run test:rust` and clippy pass (they include the check that a log line never carries a token).
 - [ ] The three version fields and `Cargo.lock` show the new version.
+- [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates.
 - [ ] README, setup.md and support.md describe what changed.
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
 Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. They are not code-signed; the release notes tell people how to open them.
+
+**Updates.** The release build also signs every installer, and the Mac `.app.tar.gz`, with the project's update key (minisign, through Tauri's updater): `src-tauri/tauri.release.conf.json` turns on the update packages, and the build reads the key from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. `scripts/latest-json.mjs` then writes `latest.json` (version, the release notes from `docs/releases/<version>.md`, and a URL and signature for `windows-x86_64`, `windows-aarch64` and `darwin-aarch64`); a missing platform fails the release. The app accepts an update only if the signature matches the public key in `tauri.conf.json` (`plugins.updater.pubkey`) and the URL is this repository's release for exactly the announced version.
+
+- The private key and its password are kept offline by the maintainer. **If they are lost, no update can be signed again**: a new key means a new public key in the app, and everyone reinstalls once by hand.
+- A local `tauri build` without `--config src-tauri/tauri.release.conf.json` makes no update packages and needs no key.
+- Debug builds (`npm run desktop`) never check for updates.
 
 `.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.
 

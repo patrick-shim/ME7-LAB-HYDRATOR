@@ -39,7 +39,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.32.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.33.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -57,6 +57,8 @@ The installers are not code-signed. On Windows choose **More info → Run anyway
 3. Install PowerShell 7 for tenant setup: `brew install --cask powershell` (or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts).
 
 If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and run the Terminal line in step 2. Step by step: [install guide](docs/install-for-colleagues.md#on-a-mac). To build it yourself instead, see [docs/build.md](docs/build.md).
+
+**Updates install themselves.** From 0.3.33 on, the app checks this repository's latest published release each time it starts. When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key, installs it and restarts, then shows what changed. Your labs, sign-ins and logs stay as they are. Turn it off with **Install updates automatically** in the sidebar (or `cli update --auto off`); **Check for updates** next to it checks at once. Versions before 0.3.33 update once by hand.
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 
@@ -339,7 +341,8 @@ Exit codes: `0` done, `1` failed or stopped, `2` wrong command or option, `3` wa
 - **Stop is safe.** **Stop**, `cli stop` and closing the window during a run all end the run after the change under way, never in the middle of one. Closing the window asks first.
 - **Your own app registration.** Tenant setup reuses only the app registration this lab made. Another app carrying the same tag is reused only if you own it and it has no secrets, certificates or extra redirect addresses.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender portal is signed in to any tenant other than the lab's.
-- **Nothing leaves your PC** except calls to Microsoft's own sign-in and APIs.
+- **Signed updates only.** The app installs an update only when its signature matches the project's update key built into the app, and only from this repository's release for exactly the version announced. Draft releases never reach anyone.
+- **Nothing leaves your PC** except calls to Microsoft's own sign-in and APIs, and the update check (`latest.json` and the installer, from GitHub).
 
 ---
 
@@ -353,7 +356,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 ```
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.32.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.33.md).
 
 ---
 

@@ -40,6 +40,14 @@ a { color: var(--accent-text); }
 .sidebar-note .glyph { color: var(--j-network); margin-top: 1px; }
 .theme-toggle { display: flex; align-items: center; gap: 8px; border: 1px solid var(--side-line); background: transparent; color: var(--side-text); padding: 7px 11px; border-radius: 9px; font-size: 12px; cursor: pointer; width: fit-content; }
 .theme-toggle:hover { background: rgba(255, 255, 255, 0.05); }
+.updates { display: grid; gap: 7px; }
+.updates-auto { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--side-text); cursor: pointer; padding: 0 4px; }
+.updates-auto input { accent-color: var(--accent, #3d8bff); margin: 0; }
+.updates-note { margin: 0; padding: 0 4px; font-size: 11px; line-height: 1.45; color: var(--side-muted); }
+.updates-note.bad { color: #ff9b9b; }
+.update-notes { margin-top: 6px; }
+.update-notes summary { cursor: pointer; font-weight: 600; }
+.update-notes pre { white-space: pre-wrap; font: inherit; font-size: 12.5px; max-height: 260px; overflow: auto; margin: 6px 0 0; }
 .credit { font-size: 11.5px; color: var(--side-muted); padding: 0 4px; line-height: 1.5; }
 .credit strong { color: #fff; font-weight: 600; }
 .credit span { display: block; font-size: 10.5px; opacity: 0.8; }
@@ -509,7 +517,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 @media (max-width: 1040px) {
   .app { grid-template-columns: 76px minmax(0, 1fr); }
   .sidebar { padding: 18px 10px; align-items: center; }
-  .brand-name, .nav-caption, .nav-text, .sidebar-note, .credit, .theme-toggle span, .nav-step { display: none; }
+  .brand-name, .nav-caption, .nav-text, .sidebar-note, .credit, .theme-toggle span, .nav-step, .updates-auto, .updates-note { display: none; }
   .nav-item { grid-template-columns: 1fr; justify-items: center; padding: 11px; }
   .nav-item.selected::before { left: -10px; }
   .theme-toggle { padding: 9px; }

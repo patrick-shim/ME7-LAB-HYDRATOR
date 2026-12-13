@@ -241,7 +241,8 @@ export interface BillablePreview {
 /** The one long lab operation running now (hydrate, cleanup, portal step). */
 export interface Operation {
   labId: string;
-  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal" | "sweep";
+  /** "update": the app installs a newer version and restarts (no lab). */
+  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal" | "sweep" | "update";
   label: string;
   startedAt: string;
 }
@@ -257,4 +258,14 @@ export interface DesktopAccess {
   host: string;
   status: string;
   assignedUser: string | null;
+}
+
+/** Automatic updates: the version, the switch, and "Updated to ..." after an update. */
+export interface UpdateStatus {
+  current: string;
+  auto: boolean;
+  justUpdated: { from: string; to: string; notes: string } | null;
+  /** The last check: up-to-date, available, installing, failed or skipped. */
+  last: string | null;
+  message: string | null;
 }

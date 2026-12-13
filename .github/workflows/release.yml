@@ -1,7 +1,10 @@
 name: Release
 
 # Push a tag like v0.3.9 (or run it by hand) to build the installers and
-# attach them to a draft GitHub Release. Builds are unsigned.
+# attach them to a draft GitHub Release. The installers are not code-signed,
+# but every one is signed with the project's update key (repository secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and
+# latest.json tells installed apps about the release once it is published.
 on:
   push:
     tags: ["v*"]
@@ -71,7 +74,8 @@ jobs:
           - name: macos-apple-silicon
             runner: macos-latest
             target: aarch64-apple-darwin
-            bundles: dmg
+            # app: the updater archive (.app.tar.gz); dmg: the first install.
+            bundles: app,dmg
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -90,8 +94,13 @@ jobs:
         if: matrix.target == 'aarch64-pc-windows-msvc'
         shell: bash
         run: echo 'C:\Program Files\LLVM\bin' >> $GITHUB_PATH
+      # tauri.release.conf.json adds the update packages and their .sig
+      # files, signed with the update key. The build fails without the key.
       - name: Build
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json -- --locked
       # An unsigned app bundle is reported as "damaged" by macOS once it has
       # been downloaded. tauri.conf.json signs it ad hoc (signingIdentity
       # "-"); fail the build if the app, or the app inside the disk image,
@@ -119,8 +128,14 @@ jobs:
           mkdir -p out
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.name }}" in
-            windows-*) cp "$bundle"/nsis/*-setup.exe "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" ;;
-            macos-*)   cp "$bundle"/dmg/*.dmg "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" ;;
+            windows-*)
+              cp "$bundle"/nsis/*-setup.exe "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe"
+              # The update package is the installer itself; its signature covers these bytes.
+              cp "$bundle"/nsis/*-setup.exe.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe.sig" ;;
+            macos-*)
+              cp "$bundle"/dmg/*.dmg "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
+              cp "$bundle"/macos/*.app.tar.gz "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz"
+              cp "$bundle"/macos/*.app.tar.gz.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz.sig" ;;
           esac
           # The same file without the version: releases/latest/download/<name>
           # then always gives the newest one, so the docs never go stale.
@@ -166,6 +181,7 @@ jobs:
 
           - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
           - **macOS:** drag the app to Applications, then in Terminal run \`xattr -cr "/Applications/E7 Lab Hydrator.app"\` and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.
+          - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). Turn it off under **Updates** in the sidebar, or \`cli update --auto off\`.
           - Tenant setup needs PowerShell 7. The Windows installer adds it; on a Mac run \`brew install --cask powershell\`.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
@@ -174,5 +190,7 @@ jobs:
 
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES
+          # The update file for windows-x86_64, windows-aarch64 and darwin-aarch64.
+          node scripts/latest-json.mjs out "$version"
           (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
           gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
