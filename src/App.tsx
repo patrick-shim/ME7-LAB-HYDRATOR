@@ -171,9 +171,11 @@ export default function App() {
       if (pendingEnd.current !== was) return;
       pendingEnd.current = null;
       if (command.current === mine) command.current = null;
-      // A leftover search reports on its own page; no end notice or notification for it.
+      // A leftover search reports on its own page; no end notice or notification for it,
+      // but a refusal (another computer runs the lab, for example) is shown.
       // An update restarts the app; if it fails, the Updates line says why.
-      if (was.kind === "sweep" || was.kind === "update") return;
+      if (was.kind === "sweep") { if (mine?.result && !mine.result.ok) fail(mine.result.error); return; }
+      if (was.kind === "update") return;
       const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id);
       setEnded({ ...next, labId: was.labId, kind: was.kind });
       if (desktop) isPermissionGranted().then(granted => {
@@ -184,7 +186,7 @@ export default function App() {
     if (!mine || mine.result) { finish(); return; }
     const timer = window.setTimeout(finish, 10000);
     return () => window.clearTimeout(timer);
-  }, [settled, operation, titles]);
+  }, [settled, operation, titles, fail]);
 
   const refreshLabs = useCallback(async () => {
     const list = await invoke<LabProfile[]>("list_labs");
@@ -903,14 +905,16 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   const [others, setOthers] = useState<OtherLabs | null>(null);
   const [lookingForOthers, setLookingForOthers] = useState(false);
   const [confirmOther, setConfirmOther] = useState<Record<string, string>>({});
+  const [otherResult, setOtherResult] = useState<{ labId: string; report: DehydrateReport } | null>(null);
   async function findOtherLabs() {
     setLookingForOthers(true);
     try { setOthers(await invoke<OtherLabs>("find_other_labs", { labId: lab.labId })); } catch (value) { onError(value); }
     setLookingForOthers(false);
   }
   async function removeOtherLab(otherLabId: string) {
-    setLogFrom(Date.now());
-    await runOperation(lab.labId, "sweep", () => invoke<DehydrateReport>("remove_other_lab", { labId: lab.labId, otherLabId, confirmed: true }));
+    setLogFrom(Date.now()); setOtherResult(null);
+    const result = await runOperation(lab.labId, "sweep", () => invoke<DehydrateReport>("remove_other_lab", { labId: lab.labId, otherLabId, confirmed: true }));
+    if (result.ok) setOtherResult({ labId: otherLabId, report: result.value as DehydrateReport });
     setConfirmOther(previous => ({ ...previous, [otherLabId]: "" }));
     await findOtherLabs();
   }
@@ -955,6 +959,9 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   const verdict = report ? cleanupVerdict(report, reportKind) : null;
   const stillBilling = !!report && report.residuals.some(item => residualKind(item) === "bad");
   const unchecked = !!report && report.residuals.some(item => residualKind(item) === "unknown");
+  // Removing the setup takes away the access a retry needs.
+  const notClean = !!report && report.residuals.some(item => residualKind(item) === "failed");
+  const otherVerdict = otherResult ? cleanupVerdict(otherResult.report, null) : null;
   const kinds = { created: "Delete", patched: "Restore setting", role_assigned: "Remove role", manual: "You undo in portal" } as const;
   const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
   return <>
@@ -1041,16 +1048,23 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
             <div className="form-actions"><button className="button danger" onClick={() => removeOtherLab(other.labId)} disabled={locked || (confirmOther[other.labId] ?? "").trim() !== other.labId} title={lockReason}><Icon name="trash" size={15} />Remove lab {other.labId}'s objects</button></div>
           </>}
       </div>)}
+      {otherResult && otherVerdict && <section className={`verdict ${otherVerdict.tone} slim`} role="status">
+        <Icon name={otherVerdict.tone === "bad" ? "warning" : otherVerdict.tone === "unknown" ? "help" : "check"} size={18} />
+        <div><strong>Lab {otherResult.labId}: {otherVerdict.tone === "ok" ? "Clean: its objects are removed." : otherVerdict.headline}</strong><span>{otherResult.report.removed.length} item(s) removed.</span></div>
+      </section>}
+      {otherResult && otherResult.report.residuals.length > 0 && <ul className="residuals">{otherResult.report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
+        <strong>{residual.label}</strong> <span>{residual.reason}</span>
+      </li>)}</ul>}
       {others && others.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>Not checked, so this list may be incomplete:</strong><ul>{others.unchecked.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
       <div className="form-actions"><button className="button" onClick={findOtherLabs} disabled={locked || lookingForOthers} title={lockReason}><Icon name={lookingForOthers ? "refresh" : "search"} size={15} spin={lookingForOthers} />{lookingForOthers ? "Looking…" : others ? "Look again" : "Look for other labs"}</button></div>
     </section>
 
     {entries && entries.length === 0 && <section className="panel form-panel">
-      <div className="panel-title"><Icon name="check" size={19} /><h2>Nothing left to undo</h2></div>
-      <p className="panel-copy">The lab has no recorded changes in this tenant. To finish a full teardown, remove the sign-in app registration this tool created. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
-      {(stillBilling || unchecked) && <div className="notice turn"><Icon name="warning" size={17} /><div>Removing the setup also removes the app's access to check the bill. Clear the items above first.</div></div>}
+      <div className="panel-title"><Icon name="trash" size={19} /><h2>Remove the tenant setup</h2></div>
+      <p className="panel-copy">This computer has no recorded changes of this lab left. Once Dehydrate ends Clean, finish a full teardown by removing the sign-in app registration this tool created. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
+      {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.</div></div>}
       <label className="field">Type <code>remove</code> to confirm<input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
-      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || stillBilling || unchecked || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
+      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
     </section>}
   </>;
 }
