@@ -29,12 +29,12 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 ## Defender unified RBAC
 
-**Do it for me** does this in the app's Defender window: it imports Defender for Endpoint's existing roles (so nobody loses access), activates the Endpoints workload and waits until Defender shows it active. If it cannot, it changes nothing it is unsure of and leaves these steps. If you prefer the portal, open https://security.microsoft.com/mtp_roles.
+**Do it for me** does this in the app's Defender window: for each workload (Defender for Endpoint, Office 365, Identity and Cloud Apps) that is not active yet, it imports that workload's existing roles (so nobody loses access), activates it and waits until Defender shows it active. A workload the tenant cannot activate, usually because it is not licensed, is reported and the others go on. Perception's agents read every active workload, so activate them all. If it cannot, it changes nothing it is unsure of and leaves these steps. If you prefer the portal, open https://security.microsoft.com/mtp_roles.
 
 1. Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles**. Scroll to the top of the page and choose **Workload settings** (or **Settings** > **Microsoft Defender XDR** > **Permissions and roles**).
-2. Turn on **Microsoft Defender for Endpoint** and confirm **Activate**. If it is already on, change nothing.
+2. Turn on each workload that is off (**Microsoft Defender for Endpoint**, **Microsoft Defender for Office 365**, **Microsoft Defender for Identity**, **Microsoft Defender for Cloud Apps**) and confirm **Activate**. Leave a workload that is already on as it is.
 
-**Done when:** the workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active. The app marks this step done by itself when Microsoft Perception is already set up in the tenant (Perception setup requires unified RBAC); otherwise choose **I've done it**.
+**Done when:** every workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active. The app marks this step done by itself when Microsoft Perception is already set up in the tenant (Perception setup requires unified RBAC); otherwise choose **I've done it**.
 
 ## Perception readiness (before the wizard)
 
@@ -56,10 +56,32 @@ Open https://security.microsoft.com/ (Perception is on the home page).
 3. Pick only the agents you want; billing is per agent outcome.
 4. Give `lab-analyst` run and view access.
 
-5. If you set up the **Recon** agent: give its agent identity the eight Microsoft Graph application permissions the wizard lists, and Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription (Azure portal > the subscription > **Access control (IAM)** > **Add role assignment** > **Members**: select the agent's identity). Listing agent identities needs the Agent ID Administrator role.
-6. If you set up **Attack Investigation**: give its agent user **Microsoft Sentinel Reader** on the lab workspace, and add it to a security group that is a member of the device group it investigates.
+5. Set up the **Recon Agent** too (Perception > **Agents** > **Recon Agent** > **Set up**, which creates its agent identity). You do not need to run Microsoft's `ReconAgent-Permissions.ps1` script: the next step does that.
+6. If you set up **Attack Investigation**, choose **Allow agents to access all device groups** and **Allow agents to access Sentinel data** in the wizard.
 
 **Done when:** Perception lists your agents as running. The app then finds the pay-as-you-go entitlement itself.
+
+## Perception's agents: the access setup leaves out
+
+In the app: the step **Give Perception's agents the access setup leaves out**, right after Perception's setup. It is automatic. It finds each agent's Entra agent identity by name and grants only what is missing:
+
+| Agent | What the app grants | Why |
+| --- | --- | --- |
+| Recon Agent (its agent identity) | Microsoft Graph application permissions User.Read.All, Organization.Read.All, GroupMember.Read.All, Application.Read.All, DelegatedPermissionGrant.Read.All, Policy.Read.All, RoleManagement.Read.Directory and AuditLog.Read.All; Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription | It maps attack paths across the directory and the subscription. Without these Perception shows it as **Configuration needed** |
+| Risk Reduction Agent (its agent identity) | Entra Security Reader | Microsoft requires it on the agent identity itself |
+| Attack Investigation Agent (its agent user) | Entra Security Reader | Reads app governance alerts in its investigations |
+
+The app needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, and the two permissions that **Set up this tenant again** adds in 1.0.4 (AgentIdentity.Read.All and AppRoleAssignment.ReadWrite.All). If a grant is refused, the step says which role is missing.
+
+To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linked from the Recon Agent's setup page) for the Graph permissions; Azure portal > the lab subscription > **Access control (IAM)** > **Add role assignment** > **Members**: select the agent's identity, for the four Azure roles; Entra admin center > **Roles and administrators** > **Security Reader** > **Add assignments** for Security Reader.
+
+**Done when:** the step shows Done. In Perception > **Agents** the Recon Agent no longer says **Configuration needed**.
+
+## Perception is ready: the final check
+
+In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, the agents are set up and enabled in Entra, the Recon and Attack Investigation agents are set up, every agent has the access above, and no enabled Conditional Access policy blocks agents. Each line that fails says where to fix it. Fix it, then choose **Continue hydrating**.
+
+If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
 
 ## Global Secure Access
 

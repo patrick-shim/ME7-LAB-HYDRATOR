@@ -27,7 +27,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 | <img src="docs/img/brand/log-analytics-workspaces.svg" width="20" alt=""> **Signals** | Every log, one workspace. | Log Analytics, Entra sign-in and audit logs, Microsoft Sentinel |
 | <img src="docs/img/brand/security.svg" width="20" alt=""> **Defender** | One portal, one set of roles. | Workspace in the Defender portal, unified RBAC |
 | <img src="docs/img/brand/foundry-agent-service.svg" width="20" alt=""> **AI agents** | Agents with an identity, not a secret. | Foundry resource, project, model and access; an agent with its own Entra Agent ID, listed in Agent 365 |
-| ✦ **Perception** | Security that reasons. | Microsoft Perception, after you agree to its cost |
+| ✦ **Perception** | Security that reasons. | Microsoft Perception ready to use: prerequisites checked, unified RBAC on every workload, setup after you agree to its cost, every agent given its access, and a final readiness check ([details](#microsoft-perception)) |
 | <img src="docs/img/brand/microsoft-sentinel.svg" width="20" alt=""> **iSOC** | The whole SOC in one pane. | Sentinel, Defender XDR and Perception together in the Defender portal, with AI agents on the desktop visible to it |
 
 E7 brings identity, devices, network access, security operations and AI governance together. Learning it hands-on needs a tenant where all of those are switched on, connected to each other, and populated with users, a managed device, live security data and real AI agents. Done by hand, that is a day or more of work across a dozen admin portals, and just as long to clean up.
@@ -138,11 +138,13 @@ The lab follows the E7 story from end to end: who the users are, the devices the
 | --- | --- |
 | A Log Analytics workspace and Microsoft Sentinel on it | Use a real SIEM on the lab's own data |
 | The workspace connected to the Defender portal for unified security operations | Work incidents, hunting and Sentinel in one portal: the unified SOC |
-| Defender unified RBAC for Endpoints, existing roles imported first | Manage SOC permissions in one model |
+| Defender unified RBAC for every workload (Endpoint, Office 365, Identity, Cloud Apps), each workload's existing roles imported first | Manage SOC permissions in one model, and give Perception's agents all of Defender to read |
 | A Perception readiness check: Security Administrator, unified RBAC, the workspace in the Defender portal, the right to grant the agents their Azure roles, the Defender for Cloud plans and pay-as-you-go, each listed as Done, Missing or your choice, with costs | Open the setup wizard knowing it will go through |
 | Microsoft Perception, after the app shows its cost and you agree | Run Perception's agents on the lab's signals |
 | The access Perception's setup leaves out: the Recon Agent's eight Microsoft Graph read permissions and four Azure reader roles on the lab subscription, and Entra Security Reader for the Risk Reduction and Attack Investigation agents. Grants that already exist are left alone | Run every agent, Recon included, without "Configuration needed" or empty results |
 | A final "Perception is ready" check: pay-as-you-go on, Perception answering with its playbooks, every agent set up, enabled and given its access, and no Conditional Access policy blocking the agents | Know Perception works before you open it, with anything missing listed and where to fix it |
+
+The agents, what each one needs and what Perception costs are in [Microsoft Perception](#microsoft-perception) below.
 
 ### AI platform: Microsoft Foundry, Entra Agent ID and Agent 365
 
@@ -159,6 +161,62 @@ The lab follows the E7 story from end to end: who the users are, the devices the
 | An Intune policy that turns on Defender's runtime protection for AI agents on the lab devices | Inspect prompts and agent network traffic (audit mode) |
 | Purview DSPM for AI policies (audit, DLP and collection) | See what data your AI apps and agents touch |
 | A check that Defender discovers the AI agents running on the lab desktop, such as OpenClaw | Prove that local agents are visible to the SOC |
+
+---
+
+## Microsoft Perception
+
+Microsoft Perception is the agentic security experience in the Microsoft Defender portal, generally available since 17 November 2026. Its agents work like a security team that never sleeps: they triage alerts, reconstruct attacks, turn threat reports into detections, scout the environment the way an attacker would, and plan fixes for a person to approve. Each agent signs in with its own Microsoft Entra agent identity, so everything it does is visible and governed like any other identity. Use is billed per agent outcome through pay-as-you-go on an Azure subscription.
+
+Perception is the part of the lab that leadership asks about most, so the app treats "Perception works" as the finish line of a run. It does not stop at turning Perception on. It checks every prerequisite first, gives the agents the access Microsoft's setup leaves to an administrator, and ends with a check that says plainly whether Perception is ready.
+
+### How the app gets Perception ready
+
+| Step | Who does it | What happens |
+| --- | --- | --- |
+| 1. Check Perception's prerequisites | The app, read only | Security Administrator for your admin account, unified RBAC, the lab workspace in the Defender portal, the right to grant the agents Azure roles, the Defender for Cloud plans and pay-as-you-go. Each is listed as **Done**, **Missing** or **Your choice** with its cost. Nothing is changed |
+| 2. Activate Defender unified RBAC | The app, **Do it for me** in its Defender window | Activates Defender for Endpoint, Office 365, Identity and Cloud Apps, each after importing that workload's existing roles so nobody loses access. A workload the tenant cannot activate is reported and the rest go on |
+| 3. Set up Microsoft Perception | You, guided, after the app shows the cost and you agree | Perception's own wizard in the Defender portal: **Enable pay as you go** (bill it to the lab subscription and `rg-e7lab-<id>`), pick the agents, **Start Perception**. Microsoft offers no API for this wizard, so the app opens it and shows the exact clicks |
+| 4. Give Perception's agents the access setup leaves out | The app, automatic | Finds each agent's Entra agent identity by name and grants only what is missing (see the table below). This replaces the script Microsoft asks administrators to run for the Recon Agent |
+| 5. Check that Perception is ready to use | The app, read only | The final check below. The run waits, with each missing item and where to fix it, until every line passes |
+
+### The agents
+
+Microsoft groups the agents into blue team (defend), red team (attack, to find weaknesses first) and green team (harden).
+
+| Agent | Team | What it does | Access the app adds beyond Microsoft's setup |
+| --- | --- | --- | --- |
+| Triage Agent | Blue | Classifies alerts as true or false positives and resolves them, on every new alert of the types you pick or on demand. Replaces the older Phishing Triage Agent | None: setup gives it what it needs |
+| Attack Investigation Agent | Blue | Reconstructs the full attack story from one alert or incident, up to 30 days back | Entra Security Reader on its agent user |
+| Threat Intelligence Agent | Blue | Extracts attack patterns and indicators from threat reports, and starts the "Protect against a threat" playbook | None |
+| Detection Authoring Agent | Blue | Finds gaps in detection coverage and drafts rules, tested against up to 14 days of your own data. It never turns a rule on by itself | None |
+| Recon Agent | Red | Scouts the tenant as an attacker would: attack paths, choke points, valuable assets, configuration issues and excess permissions. Read only | Eight Microsoft Graph read permissions (users, organization, group members, applications, permission grants, policies, directory roles, audit and sign-in logs) and Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription. Without them Perception shows it as "Configuration needed" |
+| Posture Prioritization Agent | Green | Ranks posture issues by real-world risk, exposure and asset criticality. Recommends; changes nothing | None |
+| Identity Risk Reduction Agent (preview) | Green | Recommends Conditional Access changes for an administrator to review and approve | None |
+| Risk Reduction Agent (preview) | Green | Plans remediation and protection, with explicit approval for high-impact actions | Entra Security Reader on its agent identity |
+| Web App Pen Test Agent (preview) | Red | Tests an internet-reachable web app whose domain you have verified you own | None. The lab has no web app; targets are approved in Perception |
+| Web App Risk Reduction Agent | Green | Plans protections, such as Azure Front Door WAF, after a web app pen test | Not granted by the app: it reads the subscriptions that host the web app, and the lab has none |
+
+Every grant is read-only. The app grants only what is missing, leaves grants that already exist alone, and records each one so that **Dehydrate** can take it back. Because the grants are tenant-wide, Dehydrate asks first (**Undo** or **Leave as is**). Granting needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, which the app gives your admin account earlier in the run.
+
+### The "Perception is ready" check
+
+The last Perception step reads the tenant and passes only when every line is true:
+
+- Pay-as-you-go billing for Perception is on.
+- Perception answers: its API lists its playbooks.
+- Perception's agents are set up in Entra and enabled.
+- The Recon Agent and the Attack Investigation Agent are set up (they are the ones that need extra access).
+- Every agent has the access in the table above.
+- No enabled Conditional Access policy blocks the agents.
+
+The check changes nothing. Anything missing is listed with where to fix it, and **Continue hydrating** checks again.
+
+### What it costs, and how to stop it
+
+- **Billing.** Perception bills per agent outcome through pay-as-you-go on the Azure subscription you pick in its wizard. Microsoft publishes no rate card; the wizard has a cost estimator. Budgets only notify, they do not stop charges. For a lab, set up few agents: the Triage Agent runs on every new alert of the types you pick.
+- **Your consent first.** The app shows the cost and waits for your agreement before the setup step, and lists pay-as-you-go as **Your choice** in the prerequisites.
+- **Stopping it.** In the Defender portal, open **Perception** > **Agents** and pause or remove each agent, then turn off pay-as-you-go in Perception's settings. Dehydrate lists Perception's pay-as-you-go with these steps and keeps reminding you while it is still on. Its final billing check says whether Perception still bills.
 
 ---
 
@@ -186,7 +244,7 @@ Everything the lab creates carries the lab id (for example `l4bfe4`) in its name
 
 ![The Hydrate steps, in eight stages](docs/img/steps.png)
 
-*The steps in eight stages, with how each runs. 0.3.27 adds the Perception readiness check before Perception's setup.*
+*The steps in eight stages, with how each runs. 1.0.4 adds the Perception agents' access and the final "Perception is ready" check after Perception's setup.*
 
 **Hydrate** runs 35 steps in eight stages. Every step follows the same loop:
 
@@ -203,7 +261,7 @@ This is why the app works the same in a brand-new tenant and in one that is alre
 
 | How a step runs | What it means | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end by API | 25 steps |
+| **Automatic** | The app does it end to end by API | 27 steps |
 | **Waits on Microsoft** | The app checks every 30–60 seconds and tells you what Azure or Intune is doing | VM build (10–15 min), Intune enrollment (5–20 min) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks it is your lab's tenant, makes the change and verifies it. You sign in there once | Workspace in the Defender portal, unified RBAC |
 | **Guided, you confirm** | The app opens the exact page, shows the clicks, and checks the result itself where Microsoft allows a read | Perception (after you agree to its cost), Agent 365, Purview DSPM for AI, AI agents on the VM |
@@ -309,16 +367,17 @@ The app has run end to end in one tenant so far. That tenant already had Microso
 | Windows 11 desktop, Intune enrollment, Defender ↔ Intune, EDR onboarding | Proven live: created by the app; the VM onboarded with its sensor running |
 | Global Secure Access client on the VM | Proven live: installed by the app through Intune |
 | Defender portal connection | Partly proven: live as a **secondary** workspace with **Do it for me**; connecting as **primary** in a tenant without Sentinel has not run live yet |
-| Defender unified RBAC | Partly proven: counted as done when Perception is already set up (Perception requires it); **Do it for me** activation not yet run live |
+| Defender unified RBAC | Partly proven: counted as done when Perception is already set up (Perception requires it); **Do it for me** activation of every workload (1.0.4) not yet run live |
 | Microsoft Perception | Partly proven: checked live by the app; it was already on, so the guided setup has not yet been walked through in a new tenant |
+| Perception's agents and the "Perception is ready" check (1.0.4) | Read live on 13 December: the agents were found by name, and the Recon Agent had none of its permissions or roles, which is what the new step grants. Granting has not run live yet |
 | Microsoft Foundry resource, project, model, access and agent with Entra Agent ID | Proven live: created by the app; Agent 365 listed the agent |
 | Defender for AI agents policy, and AI agents discovered on the VM | Proven live: created and checked; Defender discovered OpenClaw |
 | Purview DSPM for AI | Proven live: read through Purview and Exchange PowerShell; confirmed in the app |
 | Dehydrate, the nothing-billable check and the leftover search | Proven live with 0.3.25 (billing check extended to Perception in 0.3.26) |
 | Windows on ARM and macOS installers | Not yet run live: built by the release workflow; not yet installed and run on those machines |
 
-**Next (0.3.26):**
-- **Perception, fully configured.** The app will check every prerequisite and set up each Perception agent's permissions, so Perception is ready at the end of a run.
+**Next:**
+- **Perception, proven live.** Run the 1.0.4 agent grants and the "Perception is ready" check on the test tenant, and walk Perception's setup wizard in a new tenant.
 - **Leftover search across labs.** The search will also cover labs that are no longer on this PC.
 
 Anything Microsoft only allows in a portal is listed, with the exact clicks and how to check it, in the [follow-up guide](docs/follow-up-guide.md).
