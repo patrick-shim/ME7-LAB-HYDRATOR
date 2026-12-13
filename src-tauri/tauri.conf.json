@@ -27,7 +27,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "shortDescription": "Guided Microsoft E7 lab hydration and dehydration",
+    "shortDescription": "From identity to iSOC. One tenant, one run.",
+    "longDescription": "A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC. Built by the app, taken down by the app, with nothing left on the bill.",
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",

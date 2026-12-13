@@ -2,7 +2,7 @@
   "name": "e7-lab-hydrator",
   "private": true,
   "version": "0.3.25",
-  "description": "Build, learn, tear down: hydrate and dehydrate a Microsoft 365 E7 security lab in your own tenant",
+  "description": "From identity to iSOC. One tenant, one run. A complete Microsoft 365 E7 lab in your own tenant, built by the app, taken down by the app, with nothing left on the bill.",
   "author": "Patrick Shim <patrickshim@microsoft.com>",
   "license": "MIT",
   "repository": {
