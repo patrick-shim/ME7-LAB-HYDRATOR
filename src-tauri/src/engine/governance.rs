@@ -17,7 +17,9 @@ pub const DSPM_POLICIES: &[&str] = &["DSPM for AI - Capture interactions for Cop
 
 /// What the Purview read shows is still missing; None when it could not tell.
 pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
-    if read.get("moduleMissing").is_some() || read.get("complianceError").is_some() || read.get("policies").is_none() {
+    // The DSPM for AI policies are collection policies (Get-FeatureConfiguration);
+    // without that read the answer is unknown, not "missing".
+    if read.get("moduleMissing").is_some() || read.get("complianceError").is_some() || read.get("featureError").is_some() || read.get("policies").is_none() {
         return None;
     }
     let mut missing = Vec::new();

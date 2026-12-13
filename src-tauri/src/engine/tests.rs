@@ -1093,5 +1093,8 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
     api.expect(Method::Get, "ps://purview/read", 200, json!({"audit": true, "complianceError": "UnAuthorized"}));
     assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
     assert!(governance::dspm_missing(&json!({"moduleMissing": true})).is_none());
+    // DLP policies were read but the collection policies were not: unknown, not missing.
+    assert!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "Seoul Tourist DLP", "enabled": true}], "featureError": "FeatureScenario is required"})).is_none());
+    assert!(crate::purview::SCRIPT.contains("Get-FeatureConfiguration -FeatureScenario KnowYourData"));
     assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
 }

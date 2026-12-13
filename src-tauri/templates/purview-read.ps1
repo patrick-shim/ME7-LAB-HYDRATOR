@@ -5,6 +5,7 @@
 param([Parameter(Mandatory)][string]$Organization)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $out = [ordered]@{}
 if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
     $out.moduleMissing = $true
@@ -21,7 +22,7 @@ try {
     Connect-IPPSSession -AccessToken $env:E7LAB_COMPLIANCE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-DlpCompliancePolicy, Get-FeatureConfiguration -WarningAction SilentlyContinue | Out-Null
     $out.policies = @(Get-DlpCompliancePolicy | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
     try {
-        $out.policies += @(Get-FeatureConfiguration | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
+        $out.policies += @(Get-FeatureConfiguration -FeatureScenario KnowYourData | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
     } catch { $out.featureError = [string]$_.Exception.Message }
 } catch { $out.complianceError = [string]$_.Exception.Message }
 try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
