@@ -188,6 +188,8 @@ jobs:
 
           What changed: [docs/releases/$version.md](https://github.com/${GITHUB_REPOSITORY}/blob/v$version/docs/releases/$version.md).
 
+          Code signing policy and privacy: see the README sections [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#code-signing-policy) and [Privacy](https://github.com/${GITHUB_REPOSITORY}#privacy).
+
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES
           # The update file for windows-x86_64, windows-aarch64 and darwin-aarch64.

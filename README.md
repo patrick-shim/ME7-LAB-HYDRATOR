@@ -364,6 +364,23 @@ More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) 
 
 <sub>The billing check covers everything the lab created; pay-as-you-go switches such as Perception are listed for you to turn off.</sub>
 
+## Privacy
+
+E7 Lab Hydrator collects no telemetry. It talks only to:
+- **Microsoft's sign-in and APIs** (Microsoft Entra ID, Microsoft Graph, Azure Resource Manager, Defender, Purview, Intune and the other services in [What the app covers](#what-the-app-covers)), for the tenant and subscription you sign in to, when you run setup, Hydrate, Dehydrate or a check.
+- **GitHub**, to look for a newer published version of this app when it starts, and to download it. Untick **Install updates automatically** in the sidebar (or run `cli update --auto off`) to stop this.
+
+Your sign-in stays in the system credential store (Windows Credential Manager, macOS Keychain). Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
+
+## Code signing policy
+
+Windows releases: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [Patrick Shim](https://github.com/patrick-shim)
+- Approvers: [Patrick Shim](https://github.com/patrick-shim)
+
+Only installers built by this repository's GitHub Actions release workflow, from the tagged source, are signed, and each signing request is approved by hand. Updates are also signed with the project's own update key, which the app checks before installing anything.
+
 ## Author
 
 E7 Lab Hydrator is designed, written and maintained solely by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
