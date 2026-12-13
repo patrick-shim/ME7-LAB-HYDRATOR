@@ -13,7 +13,7 @@ In PowerShell the app returns at once (it is a window program); to wait for it a
 - **App open:** the commands for the app's buttons (Hydrate, Continue hydrating, Check now, I've done it, Do it for me, Access pass, Start VM, Save cost, Dehydrate, Leftovers, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
 - **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Only Do it for me (it needs the Defender window) and the session, license and readiness checks need the window, and say so. `check` and `confirm` run here too.
 - `--local` runs a command in the terminal even while the app is open.
-- Exit codes: 0 done or ready, 1 failed, 2 wrong command or option, 3 waiting for you.
+- Exit codes: 0 done or ready, 1 failed or stopped, 2 wrong command or option, 3 waiting for you (also from a plain `hydrate` that leaves steps waiting).
 
 The app listens for these on this PC only (127.0.0.1), with a random key in a file only your Windows account can read. Cookies, tokens and the Defender session never leave the app.
 
@@ -23,7 +23,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 |---|---|
 | Connect: add a tenant | `add-lab --tenant <domain>` |
 | Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
-| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` |
+| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too) |
 | Who is signed in | `session` |
 | Browser profile for sign-ins | `browser-profile [--browser-profile <name>]` |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
@@ -33,6 +33,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Hydrate: Re-check | `plan` |
 | Hydrate / Continue / Try again | `hydrate --yes` (or `retry`) |
 | Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
+| Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |
 | Check now (only checks; exits non-zero while not visible) | `check --step <step>` |
 | I've done it (your word, on steps Microsoft offers no way to check) | `confirm --step <step>` |
@@ -47,7 +48,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Remove tenant setup | `remove-setup` |
 | Forget a dehydrated lab | `forget-lab` |
 | Save diagnostics | `diagnostics` |
-| Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes them |
+| Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes those marked as the lab's and lists the rest for you to check |
 | Open a Microsoft page | `open --url <https://…>` |
 | Activity log | `log [--since 30m] [--follow]` |
 

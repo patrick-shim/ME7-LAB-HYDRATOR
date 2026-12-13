@@ -31,7 +31,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 | | |
 | --- | --- |
 | **What you get** | A working E7 environment in your own tenant: 8 role-based personas, a managed and protected Windows 11 desktop, Microsoft Sentinel in the Defender portal, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID listed in Agent 365, Defender protection for AI agents, and the Purview and Perception setup the AI scenarios need |
-| **How much it covers** | 32 steps across 15+ Microsoft services, in dependency order. 24 run automatically, 2 more wait on Azure and Intune, the app does 2 in its own Defender portal window, and 4 are guided |
+| **How much it covers** | 33 steps across 15+ Microsoft services, in dependency order. 25 run automatically, 2 more wait on Azure and Intune, the app does 2 in its own Defender portal window, and 4 are guided |
 | **How long** | About 35 minutes of hands-off build in our live run, most of it Azure building the VM and Intune enrolling it, then a few minutes of guided clicks |
 | **What it costs** | About **US$83 a month** in Azure while the lab is up (E7 licenses and Perception pay-as-you-go usage not included). **Save cost** removes the billable parts in one click. The app never buys licenses |
 | **How it ends** | **Dehydrate** removes everything the app made, asks you about every tenant-wide change, and checks that nothing the lab created still bills |
@@ -67,7 +67,7 @@ This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](d
 
 *Every area of the E7 story, the steps that build it, and how each one runs.*
 
-The lab follows the E7 story from end to end: who the users are, the devices they use, how they reach the network, how the SOC sees what happens, and how AI agents are built, governed and protected. Each area below lists what the app sets up and what you can do with it afterwards. Hydrate runs these as 32 steps in eight stages (see below), across 15+ services: Entra ID, PIM, Intune, Azure Virtual Desktop, Log Analytics, Sentinel, Defender XDR, Defender for Endpoint, Global Secure Access, Foundry, Entra Agent ID, Agent 365, Purview, Perception and Cost Management.
+The lab follows the E7 story from end to end: who the users are, the devices they use, how they reach the network, how the SOC sees what happens, and how AI agents are built, governed and protected. Each area below lists what the app sets up and what you can do with it afterwards. Hydrate runs these as 33 steps in eight stages (see below), across 15+ services: Entra ID, PIM, Intune, Azure Virtual Desktop, Log Analytics, Sentinel, Defender XDR, Defender for Endpoint, Global Secure Access, Foundry, Entra Agent ID, Agent 365, Purview, Perception and Cost Management.
 
 ### Identity: Microsoft Entra ID
 
@@ -111,6 +111,7 @@ The lab follows the E7 story from end to end: who the users are, the devices the
 | A Log Analytics workspace and Microsoft Sentinel on it | Use a real SIEM on the lab's own data |
 | The workspace connected to the Defender portal for unified security operations | Work incidents, hunting and Sentinel in one portal: the unified SOC |
 | Defender unified RBAC for Endpoints, existing roles imported first | Manage SOC permissions in one model |
+| A Perception readiness check: Security Administrator, unified RBAC, the workspace in the Defender portal, the right to grant the agents their Azure roles, the Defender for Cloud plans and pay-as-you-go, each listed as Done, Missing or your choice, with costs | Open the setup wizard knowing it will go through |
 | Microsoft Perception, after the app shows its cost and you agree | Run Perception's agents on the lab's signals |
 
 ### AI platform: Microsoft Foundry, Entra Agent ID and Agent 365
@@ -153,11 +154,11 @@ Everything the lab creates carries the lab id (for example `l4bfe4`) in its name
 
 ## How Hydrate builds it
 
-![The 32 Hydrate steps, in eight stages](docs/img/steps.png)
+![The Hydrate steps, in eight stages](docs/img/steps.png)
 
-*The 32 steps in eight stages, with how each runs.*
+*The steps in eight stages, with how each runs. 0.3.27 adds the Perception readiness check before Perception's setup.*
 
-**Hydrate** runs 32 steps in eight stages. Every step follows the same loop:
+**Hydrate** runs 33 steps in eight stages. Every step follows the same loop:
 
 ![How Hydrate runs each step](docs/img/hydrate-flow.png)
 
@@ -172,7 +173,7 @@ This is why the app works the same in a brand-new tenant and in one that is alre
 
 | How a step runs | What it means | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end by API | 24 steps |
+| **Automatic** | The app does it end to end by API | 25 steps |
 | **Waits on Microsoft** | The app checks every 30–60 seconds and tells you what Azure or Intune is doing | VM build (10–15 min), Intune enrollment (5–20 min) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks it is your lab's tenant, makes the change and verifies it. You sign in there once | Workspace in the Defender portal, unified RBAC |
 | **Guided, you confirm** | The app opens the exact page, shows the clicks, and checks the result itself where Microsoft allows a read | Perception (after you agree to its cost), Agent 365, Purview DSPM for AI, AI agents on the VM |
@@ -228,7 +229,7 @@ The app knows everything it created, so taking the lab down is as reliable as bu
 - **Your choice for every tenant-wide change.** Changes that affect the whole tenant, such as your admin roles, the Intune enrollment scope, Global Secure Access, unified RBAC, Purview DSPM and Perception pay-as-you-go, are listed one by one with **Undo** or **Leave as is**. Anything that bills is set to Undo by default.
 - **Drift check.** A setting is restored only if it still holds the value the lab applied; anything you changed by hand afterwards is kept and listed.
 - **Billing check.** Dehydrate finishes by reading the tenant back and says plainly whether anything the lab created still costs money. Perception pay-as-you-go is listed as a tenant-wide change for you to undo. Anything it cannot read is reported as "could not check", never as clean.
-- **Leftovers.** **Find leftovers** searches for lab-named objects that the journal does not know about, for example from an interrupted run, and removes them only when you ask.
+- **Leftovers.** **Find leftovers** searches for lab-named objects that the journal does not know about, for example from an interrupted run, and removes them only when you ask. It removes only what is marked as the lab's: a resource group named `rg-e7lab-<id>` that also carries the tag `e7lab=<id>`, the lab group with the description the app gives it, and users carrying the lab's marker. Anything that only shares a name is listed for you to check, and nothing found by name alone is purged from a recycle bin.
 
 ![Lab lifecycle](docs/img/lifecycle.png)
 
@@ -304,6 +305,7 @@ Everything the window does has a command, so a whole run can be driven and check
 | Window | Command (`e7-lab-hydrator.exe cli … --lab <lab>`) |
 | --- | --- |
 | Hydrate / Continue / Try again | `hydrate --yes` |
+| Stop (after the change under way) | `stop` |
 | Run until ready, retrying failures | `hydrate --yes --until-ready` |
 | Re-check | `plan` |
 | Check now / I've done it | `check --step <step>` / `confirm --step <step>` |
@@ -315,7 +317,7 @@ Everything the window does has a command, so a whole run can be driven and check
 | Tenant-wide changes / leftovers | `tenant-wide` / `sweep` |
 | Save diagnostics / activity log | `diagnostics` / `log --follow` |
 
-Exit codes: `0` done, `1` failed, `2` wrong command or option, `3` waiting for you. The full list is in [docs/cli.md](docs/cli.md).
+Exit codes: `0` done, `1` failed or stopped, `2` wrong command or option, `3` waiting for you. The full list is in [docs/cli.md](docs/cli.md).
 
 ## Safety and privacy
 
@@ -323,6 +325,8 @@ Exit codes: `0` done, `1` failed, `2` wrong command or option, `3` waiting for y
 - **Drift check.** A setting is restored only if it still holds the value the lab applied.
 - **No purchases.** The app never buys licenses. Pay-as-you-go is turned on only after it shows the cost and you agree in the app.
 - **No passwords.** Personas use Temporary Access Passes, valid 8 hours, shown once and never stored. A copied pass is cleared from the clipboard after a minute; Windows clipboard history may still keep it.
+- **Stop is safe.** **Stop**, `cli stop` and closing the window during a run all end the run after the change under way, never in the middle of one. Closing the window asks first.
+- **Your own app registration.** Tenant setup reuses only the app registration this lab made. Another app carrying the same tag is reused only if you own it and it has no secrets, certificates or extra redirect addresses.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender portal is signed in to any tenant other than the lab's.
 - **Nothing leaves your PC** except calls to Microsoft's own sign-in and APIs.
 
@@ -340,7 +344,7 @@ npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 
 On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page or with `cli sign-in --browser-profile <name>`).
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.26.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.27.md).
 
 ---
 

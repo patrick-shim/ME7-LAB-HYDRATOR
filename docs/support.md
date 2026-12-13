@@ -28,4 +28,12 @@ The activity log is kept at `%LOCALAPPDATA%\E7LabHydrator\logs\<lab>.jsonl` on W
 - `cli log --lab <lab> --follow`: keeps printing new lines while a run goes on, in the app or elsewhere. Stop with Ctrl+C.
 - `cli status --lab <lab>`: the app version, what is running on the lab now, and each step's state.
 
-Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line; `cli status` names it.
+Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every app window and the command line; `cli status` names it. The window shows a run held by another window or the command line as running there.
+
+## Stop a run
+
+**Stop** on the Hydrate page, `cli stop --lab <lab>` from any terminal, or closing the window (it asks first) ends the run after the change under way. The step goes back to not built, and **Continue hydrating** picks up from there.
+
+## If the app does not start
+
+If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.
