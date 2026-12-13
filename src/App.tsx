@@ -594,7 +594,7 @@ const TIME_ZONES: [windows: string, label: string, iana: string][] = [
 const REGIONS = ["eastus", "eastus2", "westus2", "westus3", "centralus", "northeurope", "westeurope", "uksouth", "swedencentral", "koreacentral", "japaneast", "southeastasia", "australiaeast"];
 const VM_SIZES = ["Standard_D4s_v5", "Standard_D4s_v3", "Standard_D2s_v5", "Standard_D8s_v5"];
 /** Calls a day the gateway lets through to the weather server (engine/mcp.rs DAILY_LIMIT). */
-const MCP_DAILY_LIMIT = 300;
+const MCP_DAILY_LIMIT = 200;
 
 function localWindowsZone(): string | null {
   try {
@@ -677,7 +677,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agent" /><h2>MCP server behind Azure AI Gateway</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.mcpGateway} onChange={event => set("mcpGateway", event.target.checked)} />Run a weather MCP server, publish it through Azure AI Gateway, and give the lab agent its tool</label>
       <p className="panel-copy">The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App that scales to zero. Azure AI Gateway allows only that tool and at most {MCP_DAILY_LIMIT} calls a day. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents &gt; Settings &gt; Gateways; the app shows you where.</p>
-      <span className="field-hint">Cost: about US$0 a month. Container Apps stay within Azure's free monthly allowance at lab use, and the gateway is free up to 10,000 requests a month; the daily limit keeps the lab under that. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Dehydrate removes all of it.</span>
+      <span className="field-hint">Cost: about US$0 a month. Container Apps stay within Azure's free monthly allowance at lab use. Azure AI Gateway gives 10,000 free requests a month per subscription, counted across all its gateways; the daily limit keeps this lab's gateway at about 6,200, and the plan names any other gateway the subscription has. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Dehydrate removes the server and the gateway; the Agent 365 connection is tenant-wide and Dehydrate asks about it.</span>
     </section>
 
     <section className="panel form-panel">

@@ -35,8 +35,9 @@ pub const TOOL: &str = "get_current_weather";
 /// The tool's name at the gateway: `<namespace>_<tool>`.
 pub const GATEWAY_TOOL: &str = "weather_get_current_weather";
 /// Calls a day the gateway lets through to the weather server: at most about
-/// 9,300 a month, under the gateway's 10,000 free requests.
-pub const DAILY_LIMIT: u32 = 300;
+/// 6,200 a month, well under the 10,000 free requests a month that Microsoft
+/// counts per subscription, across all its AI gateways.
+pub const DAILY_LIMIT: u32 = 200;
 /// Built-in role "AI Gateway Tools User": call the tools of a tool server.
 pub const TOOLS_USER: &str = "dce03f8d-857f-4e40-a90d-67770fa6ecd2";
 pub const GATEWAY_AUDIENCE: &str = "https://ai.gateway.azure.com";
@@ -302,6 +303,31 @@ async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> R
     Err(format!("{what} is still being created. Hydrate again in a few minutes."))
 }
 
+/// Whether an ARM resource must be written: it is missing, or its last
+/// create ended as Failed or Canceled (writing it again retries).
+fn needs_put(existing: Option<&Value>) -> bool {
+    match existing {
+        None => true,
+        Some(v) => matches!(state(v).as_str(), "Failed" | "Canceled"),
+    }
+}
+
+fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
+/// Inspection while the option is off: nothing to do, but say so when an
+/// earlier run built this part and it is still there.
+fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Inspection, String> {
+    Ok(Inspection::Done {
+        evidence: if ctx.recorded(url)? {
+            format!("{NOT_CHOSEN} {what} from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.")
+        } else {
+            NOT_CHOSEN.into()
+        },
+    })
+}
+
 async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
     let secrets = ctx.api.call(Method::Post, &format!("{}/listSecrets?{APP_API}", app_base(ctx)), None).await?;
     secrets
@@ -313,10 +339,73 @@ async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
         .ok_or_else(|| format!("The weather server {} has no key. Hydrate again: the app sets a new one.", app_name(&ctx.lab.lab_id)))
 }
 
+/// Where the lab keeps a fingerprint of the key it gave the gateway, to notice
+/// when the server's key changed. The key itself is never stored.
+const KEY_PRINT: &str = "mcpGatewayKeyPrint";
+
+fn fingerprint(key: &str) -> String {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, key.as_bytes()).simple().to_string()[..12].to_owned()
+}
+
+/// The weather server's MCP address, read from its Container App (so it is
+/// known on any computer), or None while it has none.
+async fn server_address(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    Ok(ctx
+        .api
+        .get_opt(&app_url(ctx))
+        .await?
+        .map(|app| text(&app, "/properties/configuration/ingress/fqdn"))
+        .filter(|fqdn| !fqdn.is_empty())
+        .map(|fqdn| format!("https://{fqdn}/mcp")))
+}
+
+/// The address the gateway's tool server sends calls to.
+fn held_url(tool_server: &Value) -> String {
+    text(tool_server, "/properties/endpoints/0/mcp/endpoint/url")
+}
+
+/// The gateway's MCP address for the weather tool, read from the gateway and
+/// its tool server, or None while either is missing.
+async fn gateway_endpoint(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    let Some(gateway) = ctx.api.get_opt(&gateway_url(ctx)).await? else { return Ok(None) };
+    let Some(tool_server) = ctx.api.get_opt(&tool_server_url(ctx)).await? else { return Ok(None) };
+    Ok(mcp_endpoint(&gateway, &tool_server))
+}
+
+/// The subscription's other AI gateways. Microsoft counts the free monthly
+/// requests across all of them, so the lab says when there are others.
+async fn other_gateways(ctx: &StepCtx<'_>) -> Vec<String> {
+    let url = format!("{}/subscriptions/{}/providers/Microsoft.ApiManagement/aigateways?{GATEWAY_API}", crate::api::ARM, ctx.lab.subscription_id);
+    let own = gateway_name(&ctx.lab.lab_id);
+    match ctx.api.get_opt(&url).await {
+        Ok(Some(list)) => list
+            .get("value")
+            .and_then(Value::as_array)
+            .map(|all| all.iter().map(|g| text(g, "/name")).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&own)).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+fn shared_allowance(others: &[String]) -> Option<String> {
+    (!others.is_empty()).then(|| {
+        format!(
+            "This subscription already has {} other AI gateway(s) ({}). Microsoft counts the 10,000 free requests a month across all of them, so their requests count too.",
+            others.len(),
+            others.join(", ")
+        )
+    })
+}
+
 /// Asks the weather server for its tools, the way the gateway will.
 #[cfg(not(test))]
 async fn probe(url: &str, key: &str) -> Result<(), String> {
-    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(60)).build().map_err(|e| e.to_string())?;
+    // No redirects: the key goes to the server's own address only.
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
     let reply = client
         .post(url)
         .header("x-e7lab-key", key)
@@ -359,7 +448,7 @@ impl Step for McpServer {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
+            return not_chosen(ctx, &app_url(ctx), "The weather MCP server");
         }
         let name = app_name(&ctx.lab.lab_id);
         Ok(match ctx.api.get_opt(&app_url(ctx)).await? {
@@ -385,16 +474,18 @@ impl Step for McpServer {
         let env = match ctx.api.get_opt(&env_url).await? {
             Some(env) if state(&env) == "Succeeded" => env,
             existing => {
-                let entry = if existing.is_none() && !ctx.recorded(&env_url)? {
-                    Some(ctx.record_first(&Change::Created { label: format!("Container Apps environment {}", environment_name(&id)), delete_url: env_url.clone(), purge_url: None })?)
-                } else {
-                    None
-                };
-                if let Err(e) = ctx.api.call(Method::Put, &env_url, Some(environment_body(&id, &region))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
+                if needs_put(existing.as_ref()) {
+                    let entry = if existing.is_none() && !ctx.recorded(&env_url)? {
+                        Some(ctx.record_first(&Change::Created { label: format!("Container Apps environment {}", environment_name(&id)), delete_url: env_url.clone(), purge_url: None })?)
+                    } else {
+                        None
+                    };
+                    if let Err(e) = ctx.api.call(Method::Put, &env_url, Some(environment_body(&id, &region))).await {
+                        if let Some(entry) = entry {
+                            ctx.abandon(entry, &e)?;
+                        }
+                        return Err(e.to_string());
                     }
-                    return Err(e.to_string());
                 }
                 wait_ready(ctx, &env_url, "The Container Apps environment", 20).await?
             }
@@ -405,16 +496,23 @@ impl Step for McpServer {
         let app = match ctx.api.get_opt(&url).await? {
             Some(app) if state(&app) == "Succeeded" => app,
             existing => {
-                let entry = if existing.is_none() && !ctx.recorded(&url)? {
-                    Some(ctx.record_first(&Change::Created { label: format!("Weather MCP server {}", app_name(&id)), delete_url: url.clone(), purge_url: None })?)
-                } else {
-                    None
-                };
-                if let Err(e) = ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &new_key()))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
+                if needs_put(existing.as_ref()) {
+                    let entry = if existing.is_none() && !ctx.recorded(&url)? {
+                        Some(ctx.record_first(&Change::Created { label: format!("Weather MCP server {}", app_name(&id)), delete_url: url.clone(), purge_url: None })?)
+                    } else {
+                        None
+                    };
+                    // A server written again keeps its key, so the gateway's copy stays valid.
+                    let key = match existing {
+                        Some(_) => read_key(ctx).await.unwrap_or_else(|_| new_key()),
+                        None => new_key(),
+                    };
+                    if let Err(e) = ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &key))).await {
+                        if let Some(entry) = entry {
+                            ctx.abandon(entry, &e)?;
+                        }
+                        return Err(e.to_string());
                     }
-                    return Err(e.to_string());
                 }
                 wait_ready(ctx, &url, "The weather MCP server", 15).await?
             }
@@ -462,7 +560,7 @@ impl Step for McpGateway {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-gateway", stage: "AI agents", title: "Publish the weather server through Azure AI Gateway",
-            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 300 a day, and Agent 365 can discover and block it. The gateway is free up to 10,000 requests a month (Microsoft's pricing note counts them per subscription, across all its gateways); the daily limit keeps the lab under that. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month.",
+            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 200 a day, and Agent 365 can discover and block it. Microsoft's pricing gives 10,000 free requests a month per subscription, counted across all its AI gateways; the daily limit keeps this lab's gateway at about 6,200 a month, leaving room for other gateways and refused calls. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month, so the app tells you when the subscription has other gateways.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-gateway/",
             portal_url: Some(GATEWAY_PORTAL),
@@ -472,35 +570,49 @@ impl Step for McpGateway {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
+            return not_chosen(ctx, &gateway_url(ctx), "The Azure AI Gateway");
         }
         let region = gateway_region(&ctx.lab.options.region);
         let gateway = match ctx.api.get_opt(&gateway_url(ctx)).await? {
             Some(g) if matches!(state(&g).as_str(), "Succeeded" | "Active") => g,
             Some(g) => return Ok(Inspection::Needed { changes: vec![format!("Finish gateway {} (now {})", gateway_name(&ctx.lab.lab_id), state(&g))] }),
             None => {
-                return Ok(Inspection::Needed {
-                    changes: vec![
-                        format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month)", gateway_name(&ctx.lab.lab_id)),
-                        format!("Register the weather server as tool server '{TOOL_SERVER}': only {GATEWAY_TOOL}, at most {DAILY_LIMIT} calls a day"),
-                        format!("AI Gateway Tools User on it for {} and you", ctx.lab.group_name()),
-                    ],
-                })
+                let mut changes = vec![
+                    format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month per subscription)", gateway_name(&ctx.lab.lab_id)),
+                    format!("Register the weather server as tool server '{TOOL_SERVER}': only {GATEWAY_TOOL}, at most {DAILY_LIMIT} calls a day"),
+                    format!("AI Gateway Tools User on it for {} and you", ctx.lab.group_name()),
+                ];
+                changes.extend(shared_allowance(&other_gateways(ctx).await));
+                return Ok(Inspection::Needed { changes });
             }
         };
-        let Some(server) = ctx.api.get_opt(&tool_server_url(ctx)).await? else {
+        let Some(tool_server) = ctx.api.get_opt(&tool_server_url(ctx)).await? else {
             return Ok(Inspection::Needed { changes: vec![format!("Register the weather server as tool server '{TOOL_SERVER}' ({GATEWAY_TOOL} only, {DAILY_LIMIT} calls a day)")] });
         };
-        let mut missing = Vec::new();
-        for (id, _, label) in Self::callers(ctx).await? {
-            if ctx.api.get_opt(&role_url(ctx, &id)).await?.is_none() {
-                missing.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → {label}"));
+        let mut needed = Vec::new();
+        if matches!(state(&tool_server).as_str(), "Failed" | "Canceled") {
+            needed.push(format!("Register tool server '{TOOL_SERVER}' again (now {})", state(&tool_server)));
+        }
+        let held = held_url(&tool_server);
+        if let Some(server) = server_address(ctx).await? {
+            if !held.is_empty() && !same_url(&held, &server) {
+                needed.push(format!("Point tool server '{TOOL_SERVER}' at the weather server's current address {server}"));
+            }
+            if let Some(print) = ctx.output(KEY_PRINT)? {
+                if print != fingerprint(&read_key(ctx).await?) {
+                    needed.push(format!("Give tool server '{TOOL_SERVER}' the weather server's current key"));
+                }
             }
         }
-        if !missing.is_empty() {
-            return Ok(Inspection::Needed { changes: missing });
+        for (id, _, label) in Self::callers(ctx).await? {
+            if ctx.api.get_opt(&role_url(ctx, &id)).await?.is_none() {
+                needed.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → {label}"));
+            }
         }
-        let endpoint = mcp_endpoint(&gateway, &server).unwrap_or_default();
+        if !needed.is_empty() {
+            return Ok(Inspection::Needed { changes: needed });
+        }
+        let endpoint = mcp_endpoint(&gateway, &tool_server).unwrap_or_default();
         Ok(Inspection::Done { evidence: format!("Azure AI Gateway {} publishes the weather tool at {endpoint}.", gateway_name(&ctx.lab.lab_id)) })
     }
 
@@ -513,12 +625,17 @@ impl Step for McpGateway {
         let gateway = match ctx.api.get_opt(&url).await? {
             Some(g) if matches!(state(&g).as_str(), "Succeeded" | "Active") => g,
             existing => {
-                let entry = if existing.is_none() && !ctx.recorded(&url)? {
-                    Some(ctx.record_first(&Change::Created { label: format!("Azure AI Gateway {}", gateway_name(&id)), delete_url: url.clone(), purge_url: None })?)
-                } else {
-                    None
-                };
-                if existing.is_none() {
+                if needs_put(existing.as_ref()) {
+                    if existing.is_none() {
+                        if let Some(shared) = shared_allowance(&other_gateways(ctx).await) {
+                            ctx.note(shared);
+                        }
+                    }
+                    let entry = if existing.is_none() && !ctx.recorded(&url)? {
+                        Some(ctx.record_first(&Change::Created { label: format!("Azure AI Gateway {}", gateway_name(&id)), delete_url: url.clone(), purge_url: None })?)
+                    } else {
+                        None
+                    };
                     if let Err(e) = ctx.api.call(Method::Put, &url, Some(gateway_body(&id, region))).await {
                         if let Some(entry) = entry {
                             ctx.abandon(entry, &e)?;
@@ -531,27 +648,59 @@ impl Step for McpGateway {
             }
         };
 
-        // The tool server is written every time, so it always carries the server's current address and key.
-        let server = ctx.require_output("mcpServerUrl")?;
+        // The tool server is written when it is missing, failed, or holds an
+        // old address or key; otherwise it is left as it is.
+        let server = server_address(ctx)
+            .await?
+            .ok_or_else(|| format!("Weather MCP server {} has no address yet. Hydrate again: its step runs first.", app_name(&id)))?;
         let key = read_key(ctx).await?;
+        let print = fingerprint(&key);
         let server_url = tool_server_url(ctx);
-        if !ctx.recorded(&server_url)? {
-            ctx.record(Change::Created { label: format!("AI Gateway tool server '{TOOL_SERVER}'"), delete_url: server_url.clone(), purge_url: None })?;
-        }
-        let written = match ctx.api.call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, false))).await {
-            Ok(v) => v,
-            // An older gateway API spells the rate limit differently.
-            Err(ApiError::Failed(m)) if m.contains(" 400") => ctx.api.call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, true))).await.map_err(|e| e.to_string())?,
-            Err(e) => return Err(e.to_string()),
-        };
-        let tool_server = if state(&written).is_empty() || matches!(state(&written).as_str(), "Succeeded" | "Active") {
-            match ctx.api.get_opt(&server_url).await? {
-                Some(t) => t,
-                None => written,
+        let existing = ctx.api.get_opt(&server_url).await?;
+        let same_key = ctx.output(KEY_PRINT)?.is_none_or(|p| p == print);
+        let current = existing.as_ref().is_some_and(|t| {
+            !matches!(state(t).as_str(), "Failed" | "Canceled") && (held_url(t).is_empty() || same_url(&held_url(t), &server))
+        }) && same_key;
+        let tool_server = match existing {
+            Some(t) if current => t,
+            existing => {
+                let entry = if existing.is_none() && !ctx.recorded(&server_url)? {
+                    Some(ctx.record_first(&Change::Created { label: format!("AI Gateway tool server '{TOOL_SERVER}'"), delete_url: server_url.clone(), purge_url: None })?)
+                } else {
+                    None
+                };
+                let written = match ctx.api.call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, false))).await {
+                    Ok(v) => Ok(v),
+                    // An older gateway API spells the rate limit differently.
+                    Err(ApiError::Failed(first)) if first.contains(" 400") => ctx
+                        .api
+                        .call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, true)))
+                        .await
+                        .map_err(|e| (e, Some(first))),
+                    Err(e) => Err((e, None)),
+                };
+                let written = match written {
+                    Ok(v) => v,
+                    Err((e, first)) => {
+                        if let Some(entry) = entry {
+                            ctx.abandon(entry, &e)?;
+                        }
+                        let message = match first {
+                            Some(first) => format!("{first} (the older rate-limit form was refused too: {e})"),
+                            None => e.to_string(),
+                        };
+                        // Never let an error that quotes the request carry the key into the log.
+                        return Err(message.replace(&key, "(the server key)"));
+                    }
+                };
+                if state(&written).is_empty() || matches!(state(&written).as_str(), "Succeeded" | "Active") {
+                    ctx.api.get_opt(&server_url).await?.unwrap_or(written)
+                } else {
+                    wait_ready(ctx, &server_url, "The AI Gateway tool server", 10).await?
+                }
             }
-        } else {
-            wait_ready(ctx, &server_url, "The AI Gateway tool server", 10).await?
         };
+        ctx.set_output(KEY_PRINT, &print)?;
         let endpoint = mcp_endpoint(&gateway, &tool_server).ok_or("The AI Gateway did not return its address. Hydrate again in a few minutes.")?;
         ctx.set_output("mcpEndpoint", &endpoint)?;
 
@@ -578,6 +727,11 @@ impl Step for McpGateway {
 
 pub struct McpAgentTool;
 
+/// The agent's Entra agent identity, read from the agent itself.
+fn agent_identity(agent: &Value) -> Option<String> {
+    agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 #[async_trait]
 impl Step for McpAgentTool {
     fn info(&self) -> StepInfo {
@@ -593,25 +747,36 @@ impl Step for McpAgentTool {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
+            return not_chosen(ctx, &connection_url(ctx), "The lab agent's connection to the gateway");
         }
-        let Some(endpoint) = ctx.output("mcpEndpoint")? else {
+        let Some(endpoint) = gateway_endpoint(ctx).await? else {
             return Ok(Inspection::Needed { changes: vec!["Connect the lab agent to the gateway's weather tool".into()] });
         };
         let mut needed = Vec::new();
-        if ctx.api.get_opt(&connection_url(ctx)).await?.is_none() {
-            needed.push(format!("Create Foundry connection {} to the gateway, signed in as the agent", connection_name(&ctx.lab.lab_id)));
-        }
-        if let Some(identity) = ctx.output("agentIdentityId")? {
-            if ctx.api.get_opt(&role_url(ctx, &identity)).await?.is_none() {
-                needed.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → the agent's Entra agent identity"));
+        match ctx.api.get_opt(&connection_url(ctx)).await? {
+            None => needed.push(format!("Create Foundry connection {} to the gateway, signed in as the agent", connection_name(&ctx.lab.lab_id))),
+            Some(c) if !same_url(&text(&c, "/properties/target"), &endpoint) => {
+                needed.push(format!("Point Foundry connection {} at the gateway's address {endpoint}", connection_name(&ctx.lab.lab_id)))
             }
+            Some(_) => {}
         }
+        let add_tool = format!("Add the weather tool to agent {}", agent_name(&ctx.lab.lab_id));
         match ctx.api.get_opt(&format!("{}?api-version=v1", agent_base(ctx))).await {
-            Ok(Some(agent)) if agent_has_tool(&agent, &endpoint) => {}
-            Ok(_) => needed.push(format!("Add the weather tool to agent {}", agent_name(&ctx.lab.lab_id))),
-            // The agent step reports Foundry permission problems itself.
-            Err(ApiError::Permission(_)) => needed.push(format!("Add the weather tool to agent {}", agent_name(&ctx.lab.lab_id))),
+            Ok(Some(agent)) => {
+                match agent_identity(&agent) {
+                    Some(identity) => {
+                        if ctx.api.get_opt(&role_url(ctx, &identity)).await?.is_none() {
+                            needed.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → the agent's Entra agent identity"));
+                        }
+                    }
+                    None => needed.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → the agent's Entra agent identity, once Foundry has made it")),
+                }
+                if !agent_has_tool(&agent, &endpoint) {
+                    needed.push(add_tool);
+                }
+            }
+            // The agent step creates the agent and reports Foundry permission problems itself.
+            Ok(None) | Err(ApiError::Permission(_)) => needed.push(add_tool),
             Err(e) => return Err(e.to_string()),
         }
         Ok(if needed.is_empty() {
@@ -623,15 +788,36 @@ impl Step for McpAgentTool {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
-        let endpoint = ctx.require_output("mcpEndpoint")?;
+        let endpoint = gateway_endpoint(ctx)
+            .await?
+            .ok_or_else(|| format!("Azure AI Gateway {} is not ready yet. Hydrate again: its step runs first.", gateway_name(&id)))?;
+        ctx.set_output("mcpEndpoint", &endpoint)?;
 
         let connection = connection_url(ctx);
-        if ctx.api.get_opt(&connection).await?.is_none() {
-            ctx.api.call(Method::Put, &connection, Some(connection_body(&endpoint))).await?;
-            ctx.record(Change::Created { label: format!("Foundry connection {}", connection_name(&id)), delete_url: connection, purge_url: None })?;
+        let existing = ctx.api.get_opt(&connection).await?;
+        if existing.as_ref().is_none_or(|c| !same_url(&text(c, "/properties/target"), &endpoint)) {
+            let entry = if existing.is_none() && !ctx.recorded(&connection)? {
+                Some(ctx.record_first(&Change::Created { label: format!("Foundry connection {}", connection_name(&id)), delete_url: connection.clone(), purge_url: None })?)
+            } else {
+                None
+            };
+            if let Err(e) = ctx.api.call(Method::Put, &connection, Some(connection_body(&endpoint))).await {
+                if let Some(entry) = entry {
+                    ctx.abandon(entry, &e)?;
+                }
+                return Err(e.to_string());
+            }
         }
 
-        let identity = ctx.require_output("agentIdentityId")?;
+        let agent = ctx
+            .api
+            .get_opt(&format!("{}?api-version=v1", agent_base(ctx)))
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Agent {} is not there yet. Hydrate again: its step creates it first.", agent_name(&id)))?;
+        let identity = agent_identity(&agent).ok_or_else(|| {
+            format!("Agent {} has no Entra agent identity yet. Foundry makes it a few minutes after the agent; Hydrate again then.", agent_name(&id))
+        })?;
         let role = role_url(ctx, &identity);
         if ctx.api.get_opt(&role).await?.is_none() {
             ctx.api
@@ -643,8 +829,7 @@ impl Step for McpAgentTool {
             ctx.record(Change::Created { label: format!("AI Gateway Tools User for agent {}", agent_name(&id)), delete_url: role, purge_url: None })?;
         }
 
-        let agent = ctx.api.get_opt(&format!("{}?api-version=v1", agent_base(ctx))).await.map_err(|e| e.to_string())?;
-        if !agent.as_ref().is_some_and(|a| agent_has_tool(a, &endpoint)) {
+        if !agent_has_tool(&agent, &endpoint) {
             // A new agent version; Dehydrate removes the agent with all its versions.
             ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)), Some(agent_version_body(&id, &endpoint))).await.map_err(|e| e.to_string())?;
         }
@@ -735,7 +920,7 @@ mod tests {
         assert_eq!(p["policies"][0], json!({ "type": "requestRateLimit", "count": DAILY_LIMIT, "period": "day", "counterKey": [] }));
         let legacy = tool_server_body("abc123", "https://srv/mcp", "k", true);
         assert_eq!(legacy["properties"]["policies"][0]["periodSeconds"], 86400);
-        const { assert!(DAILY_LIMIT * 31 < 10_000, "a month of calls stays under the free allowance") };
+        const { assert!(DAILY_LIMIT * 31 < 7_000, "a month of calls leaves room under the free allowance") };
     }
 
     #[test]

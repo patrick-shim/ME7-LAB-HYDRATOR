@@ -903,6 +903,7 @@ fn affects(step_id: &str) -> (&'static str, bool) {
         "gsa-profiles" => ("Microsoft and Internet traffic forwarding: the traffic of every user who runs the Global Secure Access client.", false),
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
         "purview-dspm" => ("Purview DSPM for AI policies: capture of every user's AI interactions.", false),
+        "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
         _ => ("A tenant setting other work may rely on.", false),
     }
 }
@@ -1155,7 +1156,7 @@ fn is_arm_resource(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
     path.starts_with(crate::api::ARM)
         && (is_resource_group(url)
-            || ["/Microsoft.Compute/", "/Microsoft.CognitiveServices/", "/Microsoft.OperationalInsights/workspaces/", "/Microsoft.DesktopVirtualization/", "/Microsoft.Network/"]
+            || ["/Microsoft.Compute/", "/Microsoft.CognitiveServices/", "/Microsoft.OperationalInsights/workspaces/", "/Microsoft.DesktopVirtualization/", "/Microsoft.Network/", "/Microsoft.App/", "/Microsoft.ApiManagement/"]
                 .iter()
                 .any(|p| path.to_ascii_lowercase().contains(&p.to_ascii_lowercase()))
             // the resource itself, not an extension resource under it

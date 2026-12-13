@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 KEY = os.environ.get("MCP_KEY", "")
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
+LIMIT = 1_000_000  # bytes in one request
 TOOL = {
     "name": "get_current_weather",
     "title": "Current weather",
@@ -64,10 +65,21 @@ def weather(city):
 
 
 def handle(message):
-    """The reply to one JSON-RPC message, or None for a notification."""
+    """The reply to one JSON-RPC message, or None for a notification. Never raises."""
+    try:
+        return answer(message)
+    except Exception as error:  # a bug here must still answer, not drop the connection
+        if message.get("id") is None:
+            return None
+        return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32603, "message": f"Internal error: {error}"}}
+
+
+def answer(message):
     method, ident, params = message.get("method"), message.get("id"), message.get("params") or {}
     if ident is None:
         return None
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "params must be an object"}}
     if method == "initialize":
         asked = params.get("protocolVersion")
         result = {
@@ -82,7 +94,10 @@ def handle(message):
     elif method == "tools/call":
         if params.get("name") != TOOL["name"]:
             return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "Unknown tool"}}
-        city = str((params.get("arguments") or {}).get("city") or "").strip()
+        arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32602, "message": "arguments must be an object"}}
+        city = str(arguments.get("city") or "").strip()
         if not city:
             result = {"content": [{"type": "text", "text": "Give a city name."}], "isError": True}
         else:
@@ -108,6 +123,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def body(self):
+        """The request body, sent with Content-Length or in chunks; at most LIMIT bytes."""
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            data = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass  # trailers
+                    return data
+                if len(data) + size > LIMIT:
+                    raise ValueError("request too large")
+                data += self.rfile.read(size)
+                self.rfile.readline()  # the line end after each chunk
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > LIMIT:
+            raise ValueError("request too large")
+        return self.rfile.read(length)
+
     def do_GET(self):
         if self.path == "/healthz":
             return self.reply(200, {"status": "ok"})
@@ -126,8 +160,7 @@ class Handler(BaseHTTPRequestHandler):
         if not KEY or not hmac.compare_digest(self.headers.get("x-e7lab-key", ""), KEY):
             return self.reply(401, {"error": "Unauthorized"})
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-            message = json.loads(self.rfile.read(min(length, 1_000_000)) or b"null")
+            message = json.loads(self.body() or b"null")
         except (ValueError, json.JSONDecodeError):
             return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
         if isinstance(message, list):

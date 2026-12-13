@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
 
-E7 Lab Hydrator is a desktop app for Windows and macOS that builds a Microsoft 365 E7 lab in a test tenant you administer, and takes it down again. It creates the lab's users and roles, a managed Windows 11 desktop, a Log Analytics workspace with Microsoft Sentinel, the Defender connections, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID, and what Microsoft Perception needs. It runs 35 steps in dependency order and records every change on your computer, so that **Dehydrate** can undo it.
+E7 Lab Hydrator is a desktop app for Windows and macOS that builds a Microsoft 365 E7 lab in a test tenant you administer, and takes it down again. It creates the lab's users and roles, a managed Windows 11 desktop, a Log Analytics workspace with Microsoft Sentinel, the Defender connections, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID, and what Microsoft Perception needs. It runs 35 steps in dependency order (39 with the MCP server lab option) and records every change on your computer, so that **Dehydrate** can undo it.
 
 Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
 
@@ -28,7 +28,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 | | |
 | --- | --- |
-| **Steps** | 35, in eight stages. 27 run by API, 2 wait on Azure and Intune, 2 run in the app's own Defender portal window (**Do it for me**), and 4 are guided: you make the change in a Microsoft portal and the app checks it where Microsoft allows a read |
+| **Steps** | 35, in eight stages, and 4 more with the MCP server lab option (3 by API, 1 guided). Of the 35, 27 run by API, 2 wait on Azure and Intune, 2 run in the app's own Defender portal window (**Do it for me**), and 4 are guided: you make the change in a Microsoft portal and the app checks it where Microsoft allows a read |
 | **Time** | In the live run on 13 December 2026, about 35 minutes of unattended build, most of it Azure building the VM and Intune enrolling it, then a few minutes for the guided steps |
 | **Azure cost** | About **US$83 a month** while the lab exists (the app's estimate, shown before you start). E7 licenses and Perception's pay-as-you-go usage are not included. The app never buys licenses |
 | **Removal** | **Save cost** deletes only the billable Azure resources. **Dehydrate** undoes everything the app recorded, asks about each tenant-wide change, and then reads the tenant back to check that nothing the lab created still bills |
@@ -173,7 +173,7 @@ A tenant holds one lab. You can run it from any of your computers, for example a
 
 ![The Hydrate steps, in eight stages](docs/img/steps.png)
 
-*The 35 steps in eight stages, and how each one runs.*
+*The 35 steps in eight stages, and how each one runs. The MCP server lab option adds four more under AI agents.*
 
 Every step runs the same loop:
 
@@ -190,7 +190,7 @@ How a step runs:
 
 | | What happens | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end through Microsoft's APIs | 27 |
+| **Automatic** | The app does it end to end through Microsoft's APIs | 27, and 3 more with the MCP server option |
 | **Waits on Microsoft** | The app starts the work, then checks on Azure or Intune and says what it is waiting for and when it checks next | The VM build (checked every 30 seconds, for up to 50 minutes) and Intune enrollment (checked every 60 seconds, for up to 30 minutes) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You can also make the change yourself, following the clicks the step shows | Workspace in the Defender portal, unified RBAC |
 | **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM for AI, AI agents on the desktop |
@@ -291,11 +291,11 @@ Off by default; turn it on under **Lab options**. It gives the lab one real MCP 
 | Step | How | What it does |
 | --- | --- | --- |
 | Run the lab's weather MCP server | Automatic | Creates the Container Apps environment `cae-e7lab-<id>` and the Container App `e7lab-<id>-weather` in the lab resource group. It runs a small MCP server (one tool, `get_current_weather`, which reads Open-Meteo; no key needed) on Microsoft's Python image `mcr.microsoft.com/azurelinux/base/python:3.12`, using only Python's standard library. It scales to zero, and it answers only requests that carry a random key that the app gives it and the gateway. The step asks the server for its tools to check that it runs |
-| Publish the weather server through Azure AI Gateway | Automatic | Creates the gateway `aigw-e7lab-<id>` in the lab region, or the nearest region that has Azure AI Gateway (for example `japaneast` for `koreacentral`). Registers the server as the tool server `weather`, which allows only `weather_get_current_weather` and at most 300 calls a day, and sends the server's key in a header. Gives the lab group and you **AI Gateway Tools User** on it |
+| Publish the weather server through Azure AI Gateway | Automatic | Creates the gateway `aigw-e7lab-<id>` in the lab region, or the nearest region that has Azure AI Gateway (for example `japaneast` for `koreacentral`). Registers the server as the tool server `weather`, which allows only `weather_get_current_weather` and at most 200 calls a day, and sends the server's key in a header. Gives the lab group and you **AI Gateway Tools User** on it |
 | Give the lab agent the weather tool through the gateway | Automatic | Creates the Foundry connection `e7lab-<id>-weather-mcp` to the gateway, signed in with the agent's own Entra agent identity (no key), gives that identity **AI Gateway Tools User** on the tool server, and adds a new version of `e7lab-<id>-helpdesk` with the weather tool |
 | Let Agent 365 discover the gateway's MCP servers | Guided | As a Global Administrator, in the Microsoft 365 admin center: **Agents > Settings > Gateways**, turn on **Microsoft Azure** and accept the permissions (an AI Administrator can't). After a few minutes, **Agents > Tools** lists the weather server with publisher **AI Gateway**. Microsoft offers no API for this, so you confirm with **I've done it**. Microsoft marks this connection as preview |
 
-Cost: about US$0 a month. The Container App scales to zero and stays within Azure's free monthly Container Apps allowance at lab use. Azure AI Gateway is free up to 10,000 requests a month (Microsoft's pricing note counts them per subscription, across all its gateways); 300 calls a day keeps the lab under that. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 connection is tenant-wide and stays, listed under **Changes only you can undo**.
+Cost: about US$0 a month. The Container App scales to zero and stays within Azure's free monthly Container Apps allowance at lab use. Microsoft's pricing gives Azure AI Gateway 10,000 free requests a month per subscription, counted across all its AI gateways. 200 calls a day keeps this lab's gateway at about 6,200 a month, which leaves headroom, and the plan names any other AI gateway the subscription already has, since its requests count too. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 connection is tenant-wide and stays, listed under **Changes only you can undo**. Turning the option off later removes nothing by itself: the steps say what an earlier run left, and Dehydrate removes it.
 
 ---
 
@@ -376,7 +376,7 @@ Everything is created in the tenant and the Azure subscription you chose on **Co
 | **Model deployment** gpt-5.4-mini | Global Standard, billed per token used | ~US$1 |
 | **Microsoft Foundry** `aif-e7lab-<id>` | The resource and project `lab-<id>` with the sample agent | no standing charge |
 | **Azure roles and budget alert** | Role assignments scoped to the lab resource group, and the budget alert | free |
-| **Weather MCP server and Azure AI Gateway** (lab option, off by default) | Container App `e7lab-<id>-weather` that scales to zero, and gateway `aigw-e7lab-<id>` limited to 300 calls a day | ~US$0 |
+| **Weather MCP server and Azure AI Gateway** (lab option, off by default) | Container App `e7lab-<id>-weather` that scales to zero, and gateway `aigw-e7lab-<id>` limited to 200 calls a day | ~US$0 |
 | **Total** | | **~US$83** |
 
 These are the app's estimates, shown in the cost dialog before Hydrate starts. Actual charges depend on how long the VM runs and how much data the workspace takes in. Not included: E7 licenses (the app assigns licenses the tenant already has and never buys any) and Perception's pay-as-you-go usage, which Microsoft bills per agent outcome ([details](#what-it-costs-and-how-to-stop-it)). To stop the Azure charges, use **Save cost** or **Dehydrate**.
@@ -492,7 +492,7 @@ The app has run end to end in one tenant so far. That tenant already had Microso
 | Microsoft Perception | Partly proven: checked live by the app; it was already on, so the guided setup has not yet been walked through in a new tenant |
 | Perception's agents and the "Perception is ready" check (1.0.4) | Read live on 13 December: the agents were found by name, and the Recon Agent had none of its permissions or roles, which is what the new step grants. Granting has not run live yet |
 | Microsoft Foundry resource, project, model, access and agent with Entra Agent ID | Proven live: created by the app; Agent 365 listed the agent |
-| MCP server behind Azure AI Gateway (lab option, 1.0.7) | Not run live yet. The weather server was tested locally; the Container Apps, AI Gateway and Foundry calls follow Microsoft's published API and are covered by tests against recorded answers |
+| MCP server behind Azure AI Gateway (lab option, 1.0.7) | Not run live yet. The weather server was tested locally; the Container Apps, AI Gateway and Foundry calls are covered by tests with scripted Azure answers. The AI Gateway requests follow the Azure CLI's AI Gateway extension, as Microsoft has no REST reference for it yet |
 | Defender for AI agents policy, and AI agents discovered on the VM | Proven live: created and checked; Defender discovered OpenClaw |
 | Purview DSPM for AI | Proven live: read through Purview and Exchange PowerShell; confirmed in the app |
 | Dehydrate, the nothing-billable check and the leftover search | Proven live with 0.3.25 (billing check extended to Perception in 0.3.26) |
