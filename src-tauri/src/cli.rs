@@ -231,7 +231,7 @@ fn app_command(args: &Args) -> Option<&'static str> {
 
 /// Commands that only the open app can run (they need its Defender window
 /// or simply are its buttons).
-const APP_ONLY: &[&str] = &["portal", "access-pass", "vm", "vm-access", "dehydrate-preview", "operation", "check", "session", "licenses", "readiness", "forget-lab"];
+const APP_ONLY: &[&str] = &["portal", "check", "session", "licenses", "readiness"];
 
 /// Every action of the app window (its commands, as lib.rs registers them)
 /// and the command-line command that does the same. A test fails the build
@@ -486,7 +486,7 @@ async fn run(mut args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -716,6 +716,52 @@ async fn run(mut args: Args) -> Result<(), String> {
             } else {
                 println!("Run again with --remove --yes to delete them.");
             }
+        }
+        "dehydrate-preview" => print(&serde_json::to_value(engine::dehydrate_preview(&state.journal, &lab_id()?)?).unwrap_or_default()),
+        "operation" => print(&json!({ "running": crate::lablock::holder(&lab_id()?) })),
+        "forget-lab" => {
+            let id = lab_id()?;
+            let _lock = crate::lablock::acquire(&id, &format!("Removing lab {id} from this PC"))?;
+            if !state.journal.open_entries(&id)?.is_empty() {
+                return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
+            }
+            let _ = forget_refresh(&id);
+            state.profiles.remove(&id)?;
+            println!("FORGOTTEN {id}");
+        }
+        "access-pass" => {
+            let id = lab_id()?;
+            let alias = args.require("alias")?;
+            let user_id = state.journal.output(&id, &format!("user:{alias}"))?.ok_or("That persona has not been created yet.")?;
+            let api = crate::engine_api(&state, &id, true);
+            let tap = crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods", crate::api::GRAPH), Some(json!({ "lifetimeInMinutes": 480, "isUsableOnce": false })))
+                .await
+                .map_err(|e| e.to_string())?;
+            // Shown here once; never written to the log.
+            println!("{}", tap.get("temporaryAccessPass").and_then(Value::as_str).ok_or("Microsoft did not return an access pass. Check the Temporary Access Pass policy step.")?);
+        }
+        "vm" => {
+            let id = lab_id()?;
+            let verb = match args.require("action")? {
+                "start" => "start",
+                "deallocate" => "deallocate",
+                _ => return Err("--action is start or deallocate.".into()),
+            };
+            let _lock = crate::lablock::acquire(&id, &format!("Changing the power of lab {id}'s VM"))?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, false);
+            let vm_name = state.journal.output(&id, "vmName")?.unwrap_or_else(|| ctx.vm_name());
+            crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", ctx.rg_url()), None)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!("{}", if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." });
+        }
+        "vm-access" => {
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, false);
+            let vm_name = state.journal.output(&id, "vmName")?.unwrap_or_else(|| ctx.vm_name());
+            print(&serde_json::to_value(engine::steps::desktop_access(&api, &ctx, &vm_name).await?).unwrap_or_default());
         }
         "tenant-wide" => print(&serde_json::to_value(engine::tenant_wide_items(&state.journal, &lab_id()?, &engine::steps::catalog())?).unwrap_or_default()),
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
