@@ -464,6 +464,9 @@ fn api_failure(error: &str) -> Option<(&str, u16, &str, &str)> {
     Some((before, status, code, message))
 }
 
+/// 403 codes that mean the account or the lab app lacks a permission.
+const PERMISSION_CODES: [&str; 6] = ["Authorization_RequestDenied", "AuthorizationFailed", "Forbidden", "accessDenied", "InsufficientPermissions", "LinkedAuthorizationFailed"];
+
 /// The first sentence of a Microsoft message, at most 220 characters.
 fn first_sentence(message: &str) -> String {
     let first: String = message.split(". ").next().unwrap_or(message).chars().take(220).collect();
@@ -486,20 +489,29 @@ pub fn summarize_error(error: &str) -> String {
         };
         let first = first_sentence(core);
         let what = if first.is_empty() { if code.is_empty() { String::new() } else { format!(" ({code})") } } else { format!(": {first}") };
+        // Only these 403s mean a missing permission: others (an Azure Policy
+        // deny, a disabled subscription, Conditional Access) need what
+        // Microsoft says, Details included.
+        let permission = status == 403 && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
         let mut text = match status {
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
             401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Try again."),
-            403 => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Try again."),
+            403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Try again."),
+            403 => format!("Microsoft refused this (403, {code}){what}."),
             429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
             _ => format!("Microsoft answered {status}{what}."),
         };
-        if let Some(details) = details.filter(|_| ![401, 403, 429].contains(&status)) {
+        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission)) {
             let details: String = details.chars().take(240).collect();
             text = format!("{} Details: {}", text, details.trim_end_matches('.'));
             text.push('.');
         }
         return if before.is_empty() { text } else { format!("{} {text}", before.trim_end_matches(':')) };
+    }
+    // Not an API failure and no JSON: already the app's own words, with the next step.
+    if !error.contains("\"message\":\"") && !error.contains(" returned ") {
+        return error.to_owned();
     }
     let message = error
         .find("\"message\":\"")
@@ -576,7 +588,7 @@ where
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
-                failures.push(format!("{}: {e}", info.title));
+                failures.push(format!("{}: {}", info.title, readable_message(&e)));
                 continue;
             }
         };
@@ -600,7 +612,7 @@ where
                     if stop::is_stopped(&e) {
                         return Err(e);
                     }
-                    failures.push(format!("{}: {e}", info.title));
+                    failures.push(format!("{}: {}", info.title, readable_message(&e)));
                     continue;
                 }
             }
@@ -619,7 +631,7 @@ where
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
-                failures.push(format!("{}: {e}", info.title));
+                failures.push(format!("{}: {}", info.title, readable_message(&e)));
                 continue;
             }
         };
@@ -631,7 +643,7 @@ where
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
-                failures.push(format!("{}: {e}", info.title));
+                failures.push(format!("{}: {}", info.title, readable_message(&e)));
                 continue;
             }
         };

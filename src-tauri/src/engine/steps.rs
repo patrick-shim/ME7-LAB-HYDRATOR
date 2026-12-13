@@ -397,8 +397,9 @@ impl Step for Licenses {
                 // Microsoft answers 400 with "does not have any available licenses".
                 return Err(if e.contains("available licenses") || e.contains("CountViolation") {
                     format!(
-                        "No free license left for {} ({count} persona(s) licensed so far). Free up or buy licenses in the Microsoft 365 admin center, or pick fewer personas in Lab options, then choose Try again. ({e})",
-                        upn(ctx, persona)
+                        "No free license left for {} ({count} persona(s) licensed so far). {} Free up or buy licenses in the Microsoft 365 admin center, or pick fewer personas in Lab options, then choose Try again.",
+                        upn(ctx, persona),
+                        super::summarize_error(&e)
                     )
                 } else {
                     e
@@ -1856,6 +1857,13 @@ impl Step for MdeOnboardingPolicy {
             // Made for this lab (on another computer, or before a failed
             // assignment): on this computer's record from now on.
             ctx.adopt("Intune EDR onboarding policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id")), None)?;
+            // Made in the portal after an earlier run asked for it: Dehydrate
+            // now deletes it through this record, so the portal reminder goes.
+            for entry in ctx.journal.open_entries(&ctx.lab.lab_id)? {
+                if entry.step_id == ctx.step_id && matches!(entry.change, Change::Manual { .. }) {
+                    ctx.journal.mark_undone(entry.id)?;
+                }
+            }
             assign(s(p, "id")).await?;
             return Ok(format!("Assigned the existing EDR policy '{name}' to {}.", ctx.lab.group_name()));
         }

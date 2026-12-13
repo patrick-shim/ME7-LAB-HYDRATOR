@@ -976,7 +976,7 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
     let api = engine_api(&state, &lab_id, true);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
-        let _ = app.emit("lab-progress", update);
+        let _ = app.emit("lab-progress", shown(update));
     })
     .await;
     mark.end().await;
@@ -1077,7 +1077,7 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     }
     engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
-        let _ = app.emit("lab-progress", update);
+        let _ = app.emit("lab-progress", shown(update));
     })
     .await?;
     portal_result(&state.journal, &lab_id, &step_id, outcome.message)
@@ -1196,6 +1196,15 @@ async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<Option<
 /// The lab runs on this computer from now until `end`: marked in the tenant
 /// (see `tenantlab`), so another computer of the owner waits instead of
 /// working on the same lab. Refuses while another computer runs it.
+/// A step update as the window shows it: a failure in one readable
+/// sentence with the next action (the activity log keeps Microsoft's words).
+fn shown(mut update: StepUpdate) -> StepUpdate {
+    if update.state == engine::journal::StepState::Failed {
+        update.message = engine::readable_message(&update.message);
+    }
+    update
+}
+
 pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result<tenantlab::RunMark, String> {
     let profile = state.profiles.get(lab_id)?;
     let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));

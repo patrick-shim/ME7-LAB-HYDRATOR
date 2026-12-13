@@ -566,6 +566,19 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let arm = "PUT /subscriptions/s/resourcegroups/rg/providers/Microsoft.Resources/deployments/vm returned 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2";
     assert_eq!(summarize_error(arm), "Microsoft answered 400: The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2.");
 
+    // A 403 that is not a missing permission keeps Microsoft's reason and Details.
+    let policy = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy. Details: Policy 'Allowed locations' denies eastus2";
+    let text = summarize_error(policy);
+    assert!(text.starts_with("Microsoft refused this (403, RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy."), "{text}");
+    assert!(text.contains("Allowed locations") && !text.contains("Set up this tenant again"), "{text}");
+    // The app's own words, with their next step, stay whole.
+    let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection and choose Try again.";
+    assert_eq!(summarize_error(own), own);
+    // The license message reads in order, without stray brackets.
+    let license = format!("No free license left for a@contoso.com (0 persona(s) licensed so far). {} Free up licenses, then choose Try again.", summarize_error("POST /v1.0/users/u/assignLicense returned 400 (Request_BadRequest): License assignment failed because service plans are not available. Details: x"));
+    assert_eq!(readable_message(&license), license);
+    assert!(!license.contains("(POST") && !license.contains(".."), "{license}");
+
     // Plain messages are left as they are.
     assert_eq!(readable_message("Intune returned 0 devices so far."), "Intune returned 0 devices so far.");
 }
@@ -761,11 +774,19 @@ async fn mde_onboarding_retry_assigns_the_existing_lab_policy_instead_of_creatin
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 EDR onboarding",
             "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
             "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": "g1"}}]}]}));
+    // An earlier run asked for the policy in the portal.
+    journal
+        .record("abc123", "mde-onboarding", &Change::Manual { label: "Intune EDR onboarding policy".into(), undo_hint: "Delete it".into(), portal_url: "https://intune".into() })
+        .unwrap();
     let steps: Vec<Box<dyn Step>> = vec![Box::new(MdeOnboardingPolicy)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "mde-onboarding").unwrap(), StepState::Done);
     assert!(api.calls_matching(Method::Post, "createCopy").is_empty());
     assert_eq!(api.calls_matching(Method::Post, "configurationPolicies").len(), 1, "only the assign");
+    // Dehydrate deletes the adopted policy; no portal reminder is left for it.
+    let open = journal.open_entries("abc123").unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(matches!(&open[0].change, Change::Created { .. }), "{open:?}");
 }
 
 #[test]
