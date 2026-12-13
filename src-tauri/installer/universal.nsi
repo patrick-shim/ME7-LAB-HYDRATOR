@@ -74,6 +74,12 @@ Section
   ClearErrors
   ExecWait '"$PLUGINSDIR\E7-Lab-Hydrator-setup.exe" $R0' $R1
   ${If} ${Errors}
+    ; For example antivirus removed the setup it had just unpacked.
+    ClearErrors
+    ${GetOptions} $R0 "/S" $R2
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "The setup for this processor could not start. Your antivirus may have stopped it.$\r$\n$\r$\nDownload the setup for your processor instead (E7-Lab-Hydrator-windows-x64-setup.exe or E7-Lab-Hydrator-windows-arm64-setup.exe) from the release page."
+    ${EndIf}
     SetErrorLevel 2
   ${Else}
     SetErrorLevel $R1

@@ -57,11 +57,20 @@ where
         command.creation_flags(0x0800_0000);
         let Ok(mut child) = command.spawn() else { continue };
         let stdout = child.stdout.take().expect("piped stdout");
-        let mut lines = BufReader::new(stdout).lines();
+        let mut reader_in = BufReader::new(stdout);
         let mut result = None;
         let reader = async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                let line = line.trim();
+            // Read bytes, not text: Windows PowerShell may print a line in the
+            // console's code page, and one such line must not end the reading.
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader_in.read_until(b'\n', &mut raw).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let line = text.trim();
                 if line.starts_with("E7LAB-RESULT:") {
                     result = parse(line);
                 } else if !line.is_empty() {
@@ -86,19 +95,22 @@ where
 
 /// One line for a person: what is ready and what is not. On Windows the app
 /// also runs tenant setup in the Windows PowerShell built into Windows, so
-/// only the modules decide there.
+/// nothing here is required there; a Mac needs PowerShell 7.
 pub(crate) fn summary(result: &Value, windows: bool) -> (bool, String) {
     let powershell = result["powershell"].as_str().unwrap_or("");
     let mut ready = windows || powershell != "missing";
     let mut parts = vec![format!("PowerShell 7: {}", if powershell.is_empty() { "not checked" } else { powershell })];
-    if let Some(modules) = result["modules"].as_object() {
-        for (name, state) in modules {
-            let state = state.as_str().unwrap_or("");
-            ready &= matches!(state, "present" | "installed");
-            parts.push(format!("{name}: {state}"));
+    // The modules are optional: tenant setup and the Purview check work
+    // without them, so they are reported but do not decide readiness.
+    match result["modules"].as_object() {
+        Some(modules) => {
+            for (name, state) in modules {
+                let state = state.as_str().unwrap_or("");
+                let optional = if matches!(state, "present" | "installed") { "" } else { " (optional)" };
+                parts.push(format!("{name}: {state}{optional}"));
+            }
         }
-    } else {
-        ready = false;
+        None => ready = false,
     }
     (ready, parts.join("; "))
 }
@@ -137,8 +149,9 @@ mod tests {
     fn summary_says_what_is_missing() {
         let ready: Value = serde_json::json!({"powershell": "7.6.11", "modules": {"A": "present", "B": "installed"}});
         assert!(summary(&ready, false).0);
-        let not: Value = serde_json::json!({"powershell": "7.6.11", "modules": {"A": "failed"}});
-        assert_eq!(summary(&not, true), (false, "PowerShell 7: 7.6.11; A: failed".to_owned()));
+        let blocked: Value = serde_json::json!({"powershell": "7.6.11", "modules": {"A": "failed"}});
+        assert_eq!(summary(&blocked, true), (true, "PowerShell 7: 7.6.11; A: failed (optional)".to_owned()), "a blocked Gallery does not make the PC not ready");
+        assert!(!summary(&serde_json::json!({"powershell": "7.6.11"}), true).0, "no result for the modules: the check did not finish");
         let no_pwsh = serde_json::json!({"powershell": "missing", "modules": {"A": "present"}});
         assert!(summary(&no_pwsh, true).0, "Windows PowerShell runs setup on Windows");
         assert!(!summary(&no_pwsh, false).0, "a Mac needs PowerShell 7");

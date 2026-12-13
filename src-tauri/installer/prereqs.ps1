@@ -27,7 +27,14 @@
 param([switch]$SkipPowerShell, [switch]$CheckOnly, [string]$StatusFile)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+# Each of these can be refused where a policy limits PowerShell (constrained
+# language); the check still runs without them.
+# UTF-8 output, so a name such as a user folder with accents reaches the app intact.
+try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
+# A company proxy that asks for the Windows sign-in gets it.
+try { [Net.WebRequest]::DefaultWebProxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials } catch { }
+if ($PSVersionTable.PSVersion.Major -ge 6) { try { [System.Net.Http.HttpClient]::DefaultProxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials } catch { } }
 
 $OnWindows = $env:OS -eq 'Windows_NT'
 $dataRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($HOME) { Join-Path $HOME 'Library/Application Support' } else { [IO.Path]::GetTempPath() }
@@ -348,7 +355,7 @@ function Install-PowerShell7 {
 # Runs a short script in another PowerShell (pwsh or Windows PowerShell);
 # encoded, so no quoting is lost between the two.
 function Invoke-In([string]$Shell, [string]$Code) {
-    $prelude = "`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; if (`$PSStyle) { `$PSStyle.OutputRendering = 'PlainText' }; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12`n"
+    $prelude = "`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; if (`$PSStyle) { `$PSStyle.OutputRendering = 'PlainText' }; try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }; try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }; try { [Net.WebRequest]::DefaultWebProxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials } catch { }; if (`$PSVersionTable.PSVersion.Major -ge 6) { try { [System.Net.Http.HttpClient]::DefaultProxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials } catch { } }`n"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($prelude + $Code))
     try {
         $ErrorActionPreference = 'Continue'
@@ -407,7 +414,9 @@ foreach (`$repo in `$ordered) {
 # organisations block the PowerShell Gallery (a proxy, or Windows Security's
 # network protection); then installing cannot work, however often it is tried.
 $GalleryBlockedText = 'Your organisation blocks the PowerShell Gallery. Optional: the app works without it.'
-$BlockedPattern = 'failed to download|unable to download|blocked|\(403\)|forbidden|\(407\)|proxy authentication|forcibly closed'
+# A proxy that asks for a sign-in (407) is not a block: the Windows sign-in is
+# offered to it above, and a retry may get through.
+$BlockedPattern = 'failed to download|unable to download|blocked|\(403\)|forbidden|forcibly closed'
 $script:GalleryBlocked = $false
 # The Gallery did not answer at all (offline, or no route to it).
 $DownPattern = 'resolve package source|no match was found|could not be resolved|unable to connect|timed out|did not answer'

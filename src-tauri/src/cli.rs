@@ -704,6 +704,15 @@ async fn run(mut args: Args) -> Result<(), String> {
     }
     match args.command.as_str() {
         "labs" => print(&serde_json::to_value(state.profiles.load()?).unwrap_or_default()),
+        // The uninstaller runs this when you choose to delete the app's data:
+        // no remembered sign-in stays in Credential Manager or the Keychain.
+        "forget-sign-ins" => {
+            let labs = state.profiles.load()?;
+            for lab in &labs {
+                forget_refresh(&lab.lab_id)?;
+            }
+            println!("FORGOTTEN the remembered sign-in of {} lab(s) on this computer.", labs.len());
+        }
         "add-lab" => {
             let tenant = args.require("tenant")?;
             let checked = AuthConfig { tenant: tenant.into(), client_id: "12345678-1234-4321-9876-123456789abc".into() }.validate()?;

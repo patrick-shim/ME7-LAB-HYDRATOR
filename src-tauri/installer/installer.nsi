@@ -223,7 +223,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
 !define MUI_WELCOMEPAGE_TITLE "Welcome to ${PRODUCTNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it checks PowerShell 7 and the two Microsoft modules the app uses to set up your tenant, and installs what is missing.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it checks PowerShell 7 and two optional Microsoft PowerShell modules, and installs what is missing. Tenant setup works without them.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -421,6 +421,22 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
+  ; A Hydrate, Dehydrate or cleanup that runs now (in the window or the
+  ; command line) would be cut off in the middle of a change when the app is
+  ; closed below. Asked only when someone watches the install; the file can
+  ; also be left over from a crash, so Yes goes on.
+  ${IfNot} ${Silent}
+  ${AndIf} $PassiveMode <> 1
+    ClearErrors
+    FindFirst $R5 $R6 "$LOCALAPPDATA\E7LabHydrator\locks\*.running"
+    ${IfNot} ${Errors}
+      FindClose $R5
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "A lab run may still be working (Hydrate, Dehydrate or a cleanup). Installing now closes the app and stops it in the middle of a change.$\r$\n$\r$\nYes: install anyway.$\r$\nNo: cancel, let the run finish, then run this setup again." IDYES e7_run_check_done
+      Abort
+      e7_run_check_done:
+    ${EndIf}
+  ${EndIf}
+
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
@@ -509,15 +525,18 @@ Section Install
     Call CreateOrUpdateDesktopShortcut
   ${EndIf}
 
-  ; PowerShell 7 and the PowerShell modules tenant setup needs, installed
+  ; PowerShell 7 and the optional PowerShell modules, installed
   ; when missing (prereqs.ps1). It never fails the installation. Skip it
   ; with /NOPREREQS. Unattended installs run it here; an install someone
   ; watches runs it on the "Getting your PC ready" page (prereqs-page.nsh).
+  ; An app update (the app's own updater, /UPDATE) skips it: the app checks
+  ; this computer itself when it starts, and the update stays quick.
   ClearErrors
   ${GetOptions} $CMDLINE "/NOPREREQS" $R9
   ${If} ${Errors}
+  ${AndIf} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\prereqs.ps1"
-    DetailPrint "Checking PowerShell 7 and the PowerShell modules tenant setup needs..."
+    DetailPrint "Checking PowerShell 7 and the optional PowerShell modules..."
     ; 64-bit Windows PowerShell where there is one (this installer is 32-bit).
     StrCpy $R8 "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
     ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -597,6 +616,8 @@ FunctionEnd
 Var DeepLinkCommand
 {{/if}}
 
+Var E7KeepLabs
+
 Section Uninstall
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
@@ -604,6 +625,23 @@ Section Uninstall
   !endif
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  ; Deleting the app's data: the remembered sign-ins go too (they live in
+  ; Credential Manager, not in the data folder), while the app is still here
+  ; to remove them. Labs still saved on this computer are kept unless you say
+  ; otherwise: their record is what Dehydrate undoes the tenant from.
+  StrCpy $E7KeepLabs 0
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    nsExec::Exec '"$INSTDIR\${MAINBINARYNAME}.exe" cli forget-sign-ins'
+    Pop $R0
+    ${If} ${FileExists} "$LOCALAPPDATA\E7LabHydrator\labs.json"
+    ${AndIfNot} ${Silent}
+      MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Labs are still saved on this computer. Their record of changes is what Dehydrate uses to undo the tenant settings a lab changed; dehydrate them first if they are still built.$\r$\n$\r$\nYes: delete the labs and their record too.$\r$\nNo: keep them (in %LOCALAPPDATA%\E7LabHydrator), so a new install continues them." IDYES e7_delete_labs
+      StrCpy $E7KeepLabs 1
+      e7_delete_labs:
+    ${EndIf}
+  ${EndIf}
 
   ; Delete the app directory and its content from disk
   ; Copy main executable
@@ -706,7 +744,9 @@ Section Uninstall
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
     ; Labs and their journal live here (profiles.rs data_dir)
-    RmDir /r "$LOCALAPPDATA\E7LabHydrator"
+    ${If} $E7KeepLabs <> 1
+      RmDir /r "$LOCALAPPDATA\E7LabHydrator"
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

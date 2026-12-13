@@ -2,7 +2,8 @@
 # so setup no longer offers to "uninstall" a version it cannot find.
 # Keeps the lab list (%LOCALAPPDATA%\E7LabHydrator) and the stored sign-in.
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\E7 Lab Hydrator'
-$productKey = 'HKCU:\Software\E7 Lab Hydrator'
+# Tauri's install record: Software\<publisher>\<product>.
+$productKey = 'HKCU:\Software\Patrick Shim\E7 Lab Hydrator'
 $appDir = Join-Path $env:LOCALAPPDATA 'E7 Lab Hydrator'
 
 Write-Host "Before:"

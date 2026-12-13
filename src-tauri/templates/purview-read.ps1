@@ -108,9 +108,17 @@ function Invoke-AdminCmdlet([string[]]$Endpoints, [string]$Token, [string]$Cmdle
     throw $last
 }
 
+# The module when it is there and loads; otherwise (not installed, or left
+# broken by a blocked or cut-off install) the direct calls below.
+$useModule = $false
 if (Get-Module -ListAvailable ExchangeOnlineManagement) {
+    try {
+        Import-Module ExchangeOnlineManagement -WarningAction SilentlyContinue -ErrorAction Stop
+        $useModule = $true
+    } catch { $out.moduleError = [string]$_.Exception.Message }
+}
+if ($useModule) {
     $out.via = 'module'
-    Import-Module ExchangeOnlineManagement -WarningAction SilentlyContinue
     try {
         Connect-ExchangeOnline -AccessToken $env:E7LAB_EXCHANGE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-AdminAuditLogConfig -WarningAction SilentlyContinue | Out-Null
         $out.audit = [bool](Get-AdminAuditLogConfig).UnifiedAuditLogIngestionEnabled

@@ -312,7 +312,8 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
   (Test-LabAppSafe $secret @('me') 0 $me),
   (Test-LabAppSafe $ok @('me') 1 $me),
   (Test-LabAppSafe $redirect @('me') 0 $me),
-  (Test-LabAppSafe $mine @('me') 0 $me)
+  (Test-LabAppSafe $mine @('me') 0 $me),
+  (Test-LabAppSafe $ok @('me', 'someone') 0 $me)
 ) | ForEach-Object { "R:[$_]" }
 "#;
         let code = format!("{function}
@@ -332,7 +333,8 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
                 "[it has secrets or certificates]",
                 "[it has federated credentials]",
                 "[it has other redirect addresses]",
-                "[tenant setup did not create it (it has no e7-lab-hydrator tag)]"
+                "[tenant setup did not create it (it has no e7-lab-hydrator tag)]",
+                "[other accounts also own it]"
             ],
             "{text}{}",
             String::from_utf8_lossy(&out.stderr)

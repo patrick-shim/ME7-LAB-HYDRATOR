@@ -298,6 +298,14 @@ Function E7Tick
   ReadINIStr $3 $E7Ini "run" "state"
   ${If} $3 == "done"
     Call E7Finish
+  ${ElseIf} $3 == ""
+  ${AndIf} $0 > 90
+    ; The script never started (for example a policy allows only signed
+    ; scripts): say so instead of waiting the full time.
+    WriteINIStr $E7Ini "run" "state" "done"
+    WriteINIStr $E7Ini "powershell" "state" "failed"
+    WriteINIStr $E7Ini "powershell" "detail" "The check could not run: PowerShell scripts may be blocked on this PC. The app checks again when it starts."
+    Call E7Finish
   ${ElseIf} $0 > ${E7_TIMEOUT}
     Call E7Finish
     ${NSD_SetText} $E7Summary "Still working in the background. The app checks again when it starts."

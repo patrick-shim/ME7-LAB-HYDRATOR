@@ -505,7 +505,15 @@ pub(crate) const ADMIN_INSTALL: &str = r#"on run argv
 do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "E7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
 end run"#;
 
-async fn install_pwsh_mac<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<(), String> {
+async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<(), String> {
+    // GitHub serves release files through a redirect to its download host,
+    // which the app's own client (no redirects, for tokens) would not follow.
+    // Only public files are fetched here, and pkgutil checks what arrives.
+    let client = &reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .https_only(true)
+        .build()
+        .map_err(|_| "Could not start a download.".to_owned())?;
     run.set("powershell", State::Installing, "Looking up the latest PowerShell 7 (LTS)...");
     let metadata: serde_json::Value = client.get(METADATA).timeout(Duration::from_secs(30)).send().await.map_err(|e| network_reason(&e))?.json().await.map_err(|_| "PowerShell's release information could not be read.".to_owned())?;
     let tag = lts_tag(&metadata).ok_or("PowerShell's release information has no LTS version.")?;

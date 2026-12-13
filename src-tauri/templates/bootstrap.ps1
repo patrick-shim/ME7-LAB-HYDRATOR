@@ -207,6 +207,7 @@ if ($foundryScope) {
 function Test-LabAppSafe($App, [string[]]$OwnerIds, [int]$FederatedCount, [string]$MeId) {
     if (-not (@($App.tags) -contains 'e7-lab-hydrator')) { return 'tenant setup did not create it (it has no e7-lab-hydrator tag)' }
     if (-not ($OwnerIds -contains $MeId)) { return 'you are not an owner' }
+    if (@($OwnerIds | Where-Object { $_ -ne $MeId }).Count -gt 0) { return 'other accounts also own it' }
     if (@($App.passwordCredentials).Count -gt 0 -or @($App.keyCredentials).Count -gt 0) { return 'it has secrets or certificates' }
     if ($FederatedCount -gt 0) { return 'it has federated credentials' }
     $redirects = @($App.publicClient.redirectUris) + @($App.web.redirectUris) + @($App.spa.redirectUris) | Where-Object { $_ }
