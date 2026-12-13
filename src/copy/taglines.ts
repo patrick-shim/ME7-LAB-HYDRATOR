@@ -1,6 +1,6 @@
 /**
- * The product's lines. The README, the Word and PDF overview and the window use
- * these exact words; change them in all three together.
+ * The product's lines, shown in the window only. The README and the Word and
+ * PDF overview stay plain and instructive and do not use them.
  */
 export const PRODUCT_NAME = "E7 Lab Hydrator";
 export const PRODUCT_TAGLINE = "From identity to iSOC. One tenant, one run.";

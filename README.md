@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.5.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.6.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -163,7 +163,7 @@ A tenant holds one lab. You can run it from any of your computers, for example a
 - **What the lab built is reused, not blocked.** Hydrate records the lab group, the personas, the resource group and the Entra log setting that carry this lab's marker as this lab's own, and builds on them. An object with the same name but without the marker still stops the step. A persona that belongs to another lab stops the step and names that lab.
 - **One computer at a time.** While a computer hydrates, dehydrates or saves cost, it marks the lab group with an open extension (`com.e7labhydrator.lab`) that holds the computer's name and what runs. Another computer that starts a run meanwhile is told what runs where, and waits. A mark not refreshed for 15 minutes (the computer closed or lost its network) no longer holds the lab. The same extension keeps the lab options and the subscription of the last run.
 - **Dehydrate from any computer.** Dehydrate removes what this computer recorded, then everything else that carries the lab's marker: the resource group, the lab group, the personas, the lab's Intune scripts and policies, the VM's device records and the Entra log setting. Tenant-wide settings changed from another computer are on that computer's record: undo them there, or leave them.
-- **A computer that started its own lab.** Before 1.0.5 each computer could start its own lab in the same tenant. If this computer's own lab has nothing that costs money, sign-in moves what it recorded onto the tenant's lab, so Dehydrate removes that too. If it still has Azure resources, this computer stays on its own lab and the app asks you to dehydrate it first, so two labs never bill at once.
+- **A computer that started its own lab.** Before 1.0.6 each computer could start its own lab in the same tenant. If this computer's own lab has nothing that costs money, sign-in moves what it recorded onto the tenant's lab, so Dehydrate removes that too. If it still has Azure resources, this computer stays on its own lab and the app asks you to dehydrate it first, so two labs never bill at once.
 - **Forget** on the Labs page removes the lab from this computer only: its saved settings and any sign-in remembered for the command line. Nothing in the tenant changes. If the lab still has something in the tenant, the question says how many changes stay there and what they cost a month, and the button reads **Forget anyway**. This computer keeps its record of the lab, so adding the tenant again and signing in continues it. Forget is refused only while the lab runs.
 
 ---
@@ -501,7 +501,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.5.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.6.md).
 
 ---
 

@@ -25,9 +25,9 @@ describe("journey", () => {
     for (const id of listed) expect(stepIds, id).toContain(id);
   });
 
-  it("uses the same words as the README", () => {
-    for (const line of [PRODUCT_TAGLINE, DEHYDRATE_TAGLINE, CLOSING_LINE]) expect(readme).toContain(line);
-    for (const area of JOURNEY) expect(readme, area.name).toContain(area.phrase);
+  it("keeps the window's taglines out of the README, which stays plain and instructive", () => {
+    for (const line of [PRODUCT_TAGLINE, DEHYDRATE_TAGLINE, CLOSING_LINE]) expect(readme).not.toContain(line);
+    for (const area of JOURNEY) expect(readme, area.name).not.toContain(area.phrase);
   });
 
   it("ends in iSOC, which lights only when signals, Defender and Perception are in place", () => {
