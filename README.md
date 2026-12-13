@@ -340,7 +340,7 @@ npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 
 On Windows, sign-ins and portal pages open in the Edge profile signed in to the lab tenant (detected by domain, or chosen on the Connect page or with `cli sign-in --browser-profile <name>`).
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.25.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.26.md).
 
 ---
 

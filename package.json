@@ -1,7 +1,7 @@
 {
   "name": "e7-lab-hydrator",
   "private": true,
-  "version": "0.3.25",
+  "version": "0.3.26",
   "description": "From identity to iSOC. One tenant, one run. A complete Microsoft 365 E7 lab in your own tenant, built by the app, taken down by the app, with nothing left on the bill.",
   "author": "Patrick Shim <patrickshim@microsoft.com>",
   "license": "MIT",
