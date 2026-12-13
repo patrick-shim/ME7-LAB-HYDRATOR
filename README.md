@@ -137,7 +137,15 @@ Most steps are fully automatic. A few depend on Microsoft or on you:
 
 ## Verified so far
 
-As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run. So:
+The app has run end to end in **one** tenant so far, which already had Microsoft Sentinel (a primary workspace in another subscription), Defender unified RBAC, Perception pay-as-you-go and Global Secure Access before the first run.
+
+**Latest live run (13 December 2026, 0.3.24 and 0.3.25):**
+- **Hydrate:** a full run from the command line built 28 of 32 steps with none failed. The Foundry resource hit one Microsoft error (HTTP 500) and succeeded when retried.
+- **Your steps:** you finished the remaining guided steps yourself: the Defender portal connection, Purview DSPM for AI, and the AI agents on the VM. Defender discovered OpenClaw on the lab desktop.
+- **Dehydrate (0.3.25, 7 minutes):** it removed everything the lab had recorded, and its final check found **nothing of the lab left that costs money**.
+- **Leftover search:** a search across all earlier runs found two objects from the first lab (an Intune EDR policy and a device record). They were removed, the tenant-wide items were undone, and the app's own registration was removed. A final read-back found nothing the app had made.
+
+The table below shows how each step has been proven:
 
 | Step | Status |
 | --- | --- |
@@ -147,17 +155,27 @@ As of 0.3.17 (December 2026) the app has run end to end in **one** tenant, which
 | Shared Windows 11 desktop, Intune enrollment, Defender ↔ Intune | Created by the app live; the admin account signs in through Windows App |
 | Defender for Endpoint onboarding (EDR policy) | Created by the app live by API; the VM onboarded (sensor running) |
 | Your admin account's directory roles | Checked live; they were already held, so the assign path has not run live |
-| Defender portal connection | Live as a **secondary** workspace; connecting as **primary** in a tenant without Sentinel has not run live |
+| Defender portal connection | Live as a **secondary** workspace (confirmed again in the 13 December run, with **Do it for me** and your sign-in); connecting as **primary** in a tenant without Sentinel has not run live |
 | Defender unified RBAC | **Confirmed by you, or by Perception:** Microsoft has no API that shows whether a workload is active. From 0.3.24 the app counts it as done when Perception is already set up in the tenant, since Perception requires it. **Do it for me** reads and activates it through the Defender portal's own calls (community-documented, not yet checked live); otherwise you choose I've done it. Microsoft is turning it on in all tenants from late 2026, so new tenants mostly pass |
 | Microsoft Perception | Checked live by the app (its pay-as-you-go entitlement); it was already on, so the guided setup has not been walked through in a new tenant |
 | Agent 365 activation, Purview DSPM for AI policies | Checked by the app where the read is allowed (Agent 365 package catalog; audit, DLP and collection policies through read-only Exchange and Purview PowerShell), otherwise **confirmed by you**. Checked live in 0.3.20 with the app's own sign-in: the catalog read answers (Agent ID agents are listed), and audit, DLP and collection policies are all read |
 | Global Secure Access activation and traffic profiles | Checked live; both were already on, so activation by the app has not run live |
 | Global Secure Access client on the VM | Single-session is the default from 0.3.20; the first live rebuild of the lab VM as single-session is under way. On a multi-session desktop the step is skipped by design |
 | Defender for AI agents (Intune policy) | Created by the app live |
-| Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API |
+| Microsoft Foundry resource, project, model and access | Created by the app live; agent creation with an Entra agent identity proven live through the same API. On 13 December the app created the agent itself, Entra agent identity included, and Agent 365 listed it |
+| AI agents on the lab desktop (Defender discovery) | Live on 13 December: you installed OpenClaw on the VM, and the app's check found it in Defender's inventory |
+| Dehydrate, the "nothing billable left" check and the leftover search | Live on 13 December with 0.3.25: every recorded object was removed with none failing, and nothing billable was left |
 | Windows ARM64 and macOS installers | Built by the release workflow; not yet installed and run on those machines |
 
 Everything is designed for a brand-new Diamond tenant, and the first run in one is the real test of the rows above that are not yet "created live".
+
+**Known gaps (being fixed in 0.3.26):**
+- **Kept tenant-wide changes.** A tenant-wide change you chose to leave as is in Dehydrate cannot yet be undone later from the app.
+- **Leftover search.** The search covers only the lab that is open on this PC. It cannot yet clean up after a lab that has been forgotten or set up on another PC.
+- **Removing the tenant setup.** `remove-setup` on the command line does not also forget the lab; run `forget-lab` after it.
+- **Perception.** The app checks only that Perception billing is on. It does not yet set up the prerequisites or each Perception agent's permissions.
+
+On 13 December these gaps were covered by hand with Microsoft Graph PowerShell.
 
 Anything Microsoft only allows in a portal is listed, with exact clicks and how to check it, in the [follow-up guide](docs/follow-up-guide.md).
 
