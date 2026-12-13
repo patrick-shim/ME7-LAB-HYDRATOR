@@ -467,8 +467,9 @@ where
     F: FnMut(StepUpdate) + Send,
 {
     // This run holds the lab: a step still marked running was cut off.
+    // A stop asked for while the run was getting ready (sign-in, run mark)
+    // still counts: the caller clears old requests when it takes the lab.
     mark_interrupted(journal, &lab.lab_id)?;
-    stop::clear(&lab.lab_id);
     let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
     stop::clear(&lab.lab_id);
     result
@@ -937,26 +938,28 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 /// Steps whose changes are tenant settings every lab relies on.
 const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm"];
 
-/// Keep the change if another lab still uses it, handing it to that lab.
-async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {
-    let Some(other) = still_used_by(lab, journal, entry)? else { return Ok(false) };
-    // The policy stays on for the other lab, but this lab's group leaves it.
+/// A policy that stays on (kept, or handed to another lab) no longer targets
+/// this lab's group, which Dehydrate deletes. Left as is when the lab group is
+/// its only target: Microsoft needs at least one.
+async fn drop_lab_group_target(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry) -> Result<(), String> {
     if let Change::Patched { url, applied, .. } = &entry.change {
         if let (Some(_), Some(group)) = (applied.get("includeTargets"), journal.output(&lab.lab_id, "groupId")?) {
             let current = api.get(url).await?;
-            let targets: Vec<serde_json::Value> = current
-                .get("includeTargets")
-                .and_then(serde_json::Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|t| t.get("id").and_then(serde_json::Value::as_str) != Some(group.as_str()))
-                .collect();
-            if !targets.is_empty() {
+            let all = current.get("includeTargets").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+            let targets: Vec<serde_json::Value> = all.iter().filter(|t| t.get("id").and_then(serde_json::Value::as_str) != Some(group.as_str())).cloned().collect();
+            if !targets.is_empty() && targets.len() < all.len() {
                 api.call(Method::Patch, url, Some(serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": targets }))).await?;
             }
         }
     }
+    Ok(())
+}
+
+/// Keep the change if another lab still uses it, handing it to that lab.
+async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {
+    let Some(other) = still_used_by(lab, journal, entry)? else { return Ok(false) };
+    // The policy stays on for the other lab, but this lab's group leaves it.
+    drop_lab_group_target(lab, api, journal, entry).await?;
     journal.transfer(entry.id, &other)?;
     report.residuals.push(Residual {
         label: entry.change.label().to_owned(),
@@ -976,7 +979,12 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     let touched: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
-    for entry in dehydrate_preview(journal, &lab.lab_id)? {
+    let mut order = dehydrate_preview(journal, &lab.lab_id)?;
+    // Perception's billing is checked last: when it bills to the lab's
+    // resource group, deleting that group ends it, so an earlier check would
+    // report billing that is about to stop.
+    order.sort_by_key(|e| e.step_id == "perception");
+    for entry in order {
         match keep_for_other_lab(lab, api, journal, &entry, &mut report).await {
             Ok(true) => continue,
             Ok(false) => {}
@@ -988,6 +996,9 @@ where
             }
         }
         if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
+            if let Err(e) = drop_lab_group_target(lab, api, journal, &entry).await {
+                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not take the lab group out of {}: {e}", entry.change.label()));
+            }
             // Perception keeps billing: its reminder stays open while it is enabled.
             if entry.step_id == "perception" && !matches!(secops::perception_billing(api).await, Ok(None)) {
                 report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None });
@@ -1276,7 +1287,27 @@ fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: bool) -> Re
 async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
-            match api.delete(delete_url).await {
+            // 404: already deleted (by the other computer, the leftover search
+            // or an earlier run). Then only a copy still in the recycle bin
+            // needs purging, and its absence there is final.
+            let mut gone_already = false;
+            let deleted = match api.send(Method::Delete, delete_url, None).await {
+                Ok(r) if r.status == 404 => {
+                    gone_already = true;
+                    Ok(())
+                }
+                Ok(r) if r.ok() => Ok(()),
+                Ok(r) => crate::api::classify(Method::Delete, delete_url, r).map(|_| ()),
+                Err(e) => Err(e),
+            };
+            if gone_already {
+                if let Some(purge) = purge_url {
+                    if api.get_opt(purge).await?.is_none() {
+                        return Ok(UndoOutcome::Removed);
+                    }
+                }
+            }
+            match deleted {
                 Ok(()) => {}
                 // The account that held this agent is already gone (for
                 // example its resource group was deleted): so is the agent.

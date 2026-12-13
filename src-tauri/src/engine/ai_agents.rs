@@ -89,7 +89,10 @@ impl Step for DefenderAiProtection {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = match Self::find(ctx).await? {
-            Some(p) => s(&p, "id"),
+            Some(p) => {
+                ctx.adopt("Intune AI agent protection policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(&p, "id")), None)?;
+                s(&p, "id")
+            }
             None => {
                 let label = "Intune AI agent protection policy";
                 let name = protection_policy_name(&ctx.lab.lab_id);

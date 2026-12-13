@@ -198,11 +198,18 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             &mut unchecked,
         );
         for account in deleted.iter().filter(|a| s(a, "name").to_ascii_lowercase().contains(&format!("e7lab-{}", id.to_ascii_lowercase()))) {
+            // A purge cannot be undone, so only the lab's own account is
+            // purged: its exact name, in the lab's resource group, and not
+            // tagged for anything else. A look-alike is listed for the portal.
+            let path = s(account, "id");
+            let own = s(account, "name") == super::foundry::account_name(id)
+                && path.to_ascii_lowercase().contains(&format!("/resourcegroups/rg-e7lab-{}/deletedaccounts/", id.to_ascii_lowercase()))
+                && path.starts_with(&format!("/subscriptions/{}/", lab.subscription_id))
+                && account.pointer("/tags/e7lab").and_then(Value::as_str).is_none_or(|tag| tag == id);
             add(Leftover {
-                // Found by name only, so never purged here: a purge cannot be undone.
-                kind: "Deleted Foundry account (recycle bin; purge it in the portal if it is the lab's)".into(),
+                kind: if own { "Deleted Foundry account (recycle bin; purged so the name is free)".into() } else { "Deleted Foundry account (recycle bin; purge it in the portal if it is the lab's)".into() },
                 name: s(account, "name"),
-                delete_url: None,
+                delete_url: own.then(|| format!("{ARM}{path}?api-version=2024-10-01")),
                 purge_url: None,
                 billable: false,
             });

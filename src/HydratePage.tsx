@@ -256,7 +256,11 @@ export function RunDeck(props: {
       break;
     case "blocked":
       detail = step?.inspection.status === "blocked" ? step.inspection.reason : step?.message ?? "";
-      action = <button className="button primary" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={15} />Re-check</button>;
+      if (run.canContinue) detail += " The other steps can be built now; this one, and the steps that need it, wait until it is fixed.";
+      action = <>
+        {run.canContinue && <button className="button primary" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={15} />{run.done === 0 ? "Hydrate the rest" : "Continue hydrating"}</button>}
+        <button className={run.canContinue ? "button" : "button primary"} onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={15} />Re-check</button>
+      </>;
       break;
     case "portal":
       detail = stepMessage || `The app is waiting for you to sign in there${title ? ` to finish: ${title}` : ""}. It gives up after 5 minutes.`;
@@ -330,7 +334,7 @@ export function RunDeck(props: {
         {counts.failed > 0 && <button className="chip bad" onClick={() => counts.first.failed && props.onJump(counts.first.failed)}><Icon name="warning" size={13} />{counts.failed} failed</button>}
         {counts.blocked > 0 && <button className="chip turn" onClick={() => counts.first.blocked && props.onJump(counts.first.blocked)}>{counts.blocked} blocked</button>}
       </>}
-      {operation && (operation.kind === "hydrate" || operation.kind === "remove-billable") && <StopButton labId={operation.labId} />}
+      {operation && operation.kind === "hydrate" && <StopButton labId={operation.labId} />}
       <span className="deck-clock" aria-hidden="true">
         {operation && <>
           {step && stepSeconds > 0 && <span><Icon name="clock" size={13} />This step {clock(stepSeconds)}</span>}

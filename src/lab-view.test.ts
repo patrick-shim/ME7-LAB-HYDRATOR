@@ -155,6 +155,12 @@ describe("operation outcome", () => {
     expect(notificationTitle(notice.tone)).toBe("Stopped");
   });
 
+  it("is not an error when the user stopped the run", () => {
+    const notice = operationOutcome("Hydrating", [], { ok: false, error: "Stopped at your request before 'Create the VM'. Nothing was left half done; Continue hydrating picks up from here." });
+    expect(notice.tone).toBe("turn");
+    expect(notice.text).toContain("as you asked");
+  });
+
   it("names a failed step first", () => {
     const notice = operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "Quota" }], { ok: false, error: "x" }, id => id.toUpperCase());
     expect(notice.text).toBe("Hydrating stopped at VM: Quota");

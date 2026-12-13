@@ -236,7 +236,10 @@ impl Step for GsaClient {
             Err(e) => return Err(e.to_string()),
         };
         let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
-            Some(existing) => s(existing, "id"),
+            Some(existing) => {
+                ctx.adopt(&format!("Intune script {name}"), &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(existing, "id")), None)?;
+                s(existing, "id")
+            }
             None => {
                 let label = format!("Intune script {name}");
                 let delete_tpl = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{{id}}");

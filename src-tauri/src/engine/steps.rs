@@ -385,12 +385,25 @@ impl Step for Licenses {
         let mut count = 0;
         for persona in selected_personas(ctx) {
             let id = ctx.require_output(&format!("user:{}", persona.alias))?;
-            ctx.api
+            if let Err(e) = ctx
+                .api
                 .call(Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(json!({
                     "addLicenses": [{ "skuId": sku, "disabledPlans": [] }],
                     "removeLicenses": []
                 })))
-                .await?;
+                .await
+            {
+                let e = e.to_string();
+                // Microsoft answers 400 with "does not have any available licenses".
+                return Err(if e.contains("available licenses") || e.contains("CountViolation") {
+                    format!(
+                        "No free license left for {} ({count} persona(s) licensed so far). Free up or buy licenses in the Microsoft 365 admin center, or pick fewer personas in Lab options, then choose Try again. ({e})",
+                        upn(ctx, persona)
+                    )
+                } else {
+                    e
+                });
+            }
             count += 1;
         }
         // No journal entry: licenses return to the pool when the user is deleted.
@@ -1827,6 +1840,9 @@ impl Step for MdeOnboardingPolicy {
         // 0. A retry after a failed assignment: the lab's policy already exists.
         let existing = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await?;
         if let Some(p) = existing.iter().find(|p| s(p, "name") == name) {
+            // Made for this lab (on another computer, or before a failed
+            // assignment): on this computer's record from now on.
+            ctx.adopt("Intune EDR onboarding policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id")), None)?;
             assign(s(p, "id")).await?;
             return Ok(format!("Assigned the existing EDR policy '{name}' to {}.", ctx.lab.group_name()));
         }

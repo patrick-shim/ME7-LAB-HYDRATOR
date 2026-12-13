@@ -844,6 +844,8 @@ async fn run(mut args: Args) -> Result<(), String> {
         "hydrate" => {
             let id = lab_id()?;
             let _lock = crate::lablock::acquire(&id, &format!("Hydrating lab {id}"))?;
+            // An old stop request must not stop this run.
+            engine::stop::clear(&id);
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
@@ -990,7 +992,17 @@ async fn run(mut args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Looking for leftovers of lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let findings = crate::engine::sweep::find(&ctx, &api, &state.journal).await?;
+            // Refused while another computer runs the lab (see the window's sweep).
+            let mark = if remove { Some(crate::mark_run(&state, &id, "Remove leftovers").await?) } else { None };
+            let findings = match crate::engine::sweep::find(&ctx, &api, &state.journal).await {
+                Ok(findings) => findings,
+                Err(e) => {
+                    if let Some(mark) = mark {
+                        mark.end().await;
+                    }
+                    return Err(e);
+                }
+            };
             crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
             let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
             if remove && !findings.leftovers.is_empty() {
@@ -1000,6 +1012,9 @@ async fn run(mut args: Args) -> Result<(), String> {
                 })
                 .await;
                 value["report"] = serde_json::to_value(&report).unwrap_or_default();
+            }
+            if let Some(mark) = mark {
+                mark.end().await;
             }
             print(&value);
             headlines("sweep", &value)?;

@@ -81,6 +81,8 @@ export default function App() {
   // The check at start reports here when it could not install (a run going on, no network).
   useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
+  const [closing, setClosing] = useState<string | null>(null);
+  useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
   useEffect(() => {
     if (!desktop) return;
@@ -290,6 +292,7 @@ export default function App() {
             })()}</div>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button>
         </div>}
+        {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>The window closes by itself when <strong>{closing}</strong> ends.</div></div>}
         {error && <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
 
         {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
@@ -649,6 +652,13 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
         <option value="">Don't assign licenses</option>
         {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{sku.skuPartNumber}, {sku.available} available{sku.recommended ? " (recommended)" : ""}</option>)}
       </select><span className="field-hint">{skus === null ? "Loading the tenant's licenses…" : "E7 (or E5 plus add-ons) unlocks Defender, Purview, Intune and Agent 365 features for the personas."}</span></label>
+      {(() => {
+        if (skus === null) return null;
+        if (!options.licenseSkuId) return <div className="notice turn"><Icon name="warning" size={17} /><div>Personas get no license, so Defender, Purview, Intune and Agent 365 features stay off for them. Choose a license if the tenant has one.</div></div>;
+        const sku = skus.find(item => item.skuId === options.licenseSkuId);
+        if (sku && sku.available < options.personas.length) return <div className="notice turn"><Icon name="warning" size={17} /><div>Only {sku.available} {sku.skuPartNumber} license(s) are free for {options.personas.length} personas. Personas that already hold it keep theirs; for the others, free up or buy licenses, or pick fewer personas.</div></div>;
+        return null;
+      })()}
     </section>
 
     <section className="panel form-panel">

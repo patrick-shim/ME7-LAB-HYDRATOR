@@ -111,6 +111,8 @@ export type RunKind = "reading" | "error" | "ready" | "blocked" | "running" | "m
 
 export interface RunStatus {
   kind: RunKind;
+  /** Blocked: other steps can still be built, so the run may go on. */
+  canContinue?: boolean;
   /** The step this is about (running, waiting for you, failed). */
   step: PlannedStep | null;
   done: number;
@@ -168,8 +170,9 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   // A step blocked for its own reason (a role, a license, a read error) needs the user first;
   // one that only waits for an earlier step is cleared by the run itself.
   const ownBlock = statuses.find(item => item.status === "blocked" && !isDependencyBlock(item.step));
-  if (ownBlock) return { ...base, kind: "blocked", step: ownBlock.step };
   const todo = statuses.find(item => item.status === "todo");
+  // The run builds what it can and leaves the blocked step (and what needs it) for later.
+  if (ownBlock) return { ...base, kind: "blocked", step: ownBlock.step, canContinue: !!todo };
   // Only blocked steps left: say what blocks them instead of offering to continue.
   if (!todo) return { ...base, kind: "blocked", step: find("blocked") };
   return { ...base, kind: "ready", step: todo.step };
@@ -229,6 +232,8 @@ function isReport(value: unknown): value is DehydrateReport {
 export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id): EndNotice {
   const failed = steps.find(item => item.state === "failed");
   if (failed) return { tone: "error", text: `${label} stopped at ${name(failed.stepId)}: ${failed.message}`, items: [] };
+  // The user's own Stop is not a failure.
+  if (result && !result.ok && /^Stopped at your request/.test(result.error)) return { tone: "turn", text: `${label} stopped, as you asked. Continue hydrating picks up from there.`, items: [] };
   if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
   if (result && isReport(result.value) && result.value.residuals.length > 0) {
     const count = result.value.residuals.length;

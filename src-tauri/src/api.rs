@@ -155,13 +155,17 @@ fn origin_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-fn classify(method: Method, url: &str, response: ApiResponse) -> Result<Value, ApiError> {
+pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Result<Value, ApiError> {
     if response.ok() {
         return Ok(response.body);
     }
     let path = url::Url::parse(url).map(|u| u.path().to_owned()).unwrap_or_default();
     let detail = error_message(&response.body);
-    let what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
+    let mut what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
+    if response.status == 429 {
+        // Already retried with Microsoft's own waits.
+        what.push_str(". Microsoft is throttling requests to this tenant: wait a few minutes, then choose Try again.");
+    }
     Err(match response.status {
         401 | 403 => ApiError::Permission(what),
         404 => ApiError::NotFound(what),
@@ -364,7 +368,7 @@ impl Api for HttpApi {
             }
             if status == 401 {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
-                let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b)).unwrap_or_default();
+                let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
                 let message = format!(
                     "Microsoft refused the sign-in token, also a fresh one{}. If your sign-in expired or was revoked, sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then choose Try again.",
                     if detail.is_empty() { String::new() } else { format!(" ({detail})") }

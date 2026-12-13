@@ -1365,8 +1365,9 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
     assert_eq!(kept_steps(&items, None), ["tap-policy"]);
     assert_eq!(kept_steps(&items, Some(&["tap-policy".to_owned()])), ["perception"]);
 
-    // Keep the TAP policy: no call touches it; Perception is read (off now), the group is still deleted.
-    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []})).expect(Method::Delete, "/groups/g1", 204, json!(null));
+    // Keep the TAP policy: no call touches it; the group is still deleted, and
+    // Perception is read last (off now), after the lab's own objects are gone.
+    api.expect(Method::Delete, "/groups/g1", 204, json!(null)).expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
     let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
     assert!(api.calls_matching(Method::Get, "TemporaryAccessPass").is_empty());
@@ -2093,4 +2094,53 @@ async fn a_persona_that_still_holds_an_admin_role_is_released_and_deleted() {
     api.expect(Method::Delete, "/v1.0/users/u2", 403, json!({"error": {"message": "Insufficient privileges"}})).expect(Method::Get, "roleAssignments", 200, json!({"value": []}));
     let error = super::remove_object(&api, "https://graph.microsoft.com/v1.0/users/u2", None).await.unwrap_err();
     assert!(error.contains("403"), "{error}");
+}
+
+#[tokio::test]
+async fn a_kept_policy_no_longer_targets_the_deleted_lab_group() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let tap = "https://graph.microsoft.com/beta/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass";
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.record("abc123", "lab-group", &Change::Created { label: "Group LAB-E7-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None }).unwrap();
+    journal
+        .record("abc123", "tap-policy", &Change::Patched {
+            label: "TAP policy".into(), url: tap.into(), restore_method: "PATCH".into(),
+            prior: json!({"state": "enabled", "includeTargets": [{"id": "helpdesk"}]}),
+            applied: json!({"@odata.type": "#microsoft.graph.temporaryAccessPassAuthenticationMethodConfiguration", "state": "enabled", "includeTargets": [{"id": "helpdesk"}, {"id": "g1"}]}),
+            compare_keys: vec!["state".into()],
+        })
+        .unwrap();
+    api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "enabled", "includeTargets": [{"id": "helpdesk"}, {"id": "g1"}]}))
+        .expect(Method::Patch, "TemporaryAccessPass", 204, json!(null))
+        .expect(Method::Delete, "/groups/g1", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
+    let patches = api.calls_matching(Method::Patch, "TemporaryAccessPass");
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].clone().unwrap()["includeTargets"], json!([{"id": "helpdesk"}]));
+    assert!(report.residuals.iter().any(|r| r.label == "TAP policy" && r.reason.starts_with("Kept: you chose")));
+}
+
+#[tokio::test]
+async fn an_object_already_deleted_and_purged_is_not_waited_for() {
+    let api = FakeApi::lenient();
+    super::remove_object(&api, "https://graph.microsoft.com/v1.0/users/u3", Some("https://graph.microsoft.com/v1.0/directory/deletedItems/u3")).await.unwrap();
+    // One delete (404), one read of the recycle bin (404): no purge retries.
+    assert_eq!(api.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_labs_own_deleted_foundry_account_is_purged_after_dehydrate() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    let sub = lab().subscription_id;
+    api.expect(Method::Get, "deletedAccounts", 200, json!({"value": [
+        {"id": format!("/subscriptions/{sub}/providers/Microsoft.CognitiveServices/locations/eastus2/resourceGroups/rg-e7lab-abc123/deletedAccounts/aif-e7lab-abc123"), "name": "aif-e7lab-abc123", "tags": {"e7lab": "abc123"}},
+        {"id": format!("/subscriptions/{sub}/providers/Microsoft.CognitiveServices/locations/eastus2/resourceGroups/rg-team/deletedAccounts/aif-e7lab-abc123x"), "name": "aif-e7lab-abc123x"}
+    ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    let own = found.iter().find(|l| l.name == "aif-e7lab-abc123").unwrap();
+    assert!(own.delete_url.as_deref().is_some_and(|u| u.contains("/resourceGroups/rg-e7lab-abc123/deletedAccounts/aif-e7lab-abc123?")));
+    let other = found.iter().find(|l| l.name == "aif-e7lab-abc123x").unwrap();
+    assert!(other.delete_url.is_none(), "not the lab's exact name and group: only listed");
 }

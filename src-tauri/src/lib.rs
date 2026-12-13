@@ -213,6 +213,9 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
     }
     // Another app window or a command may be working on this lab.
     let lab = lablock::acquire(lab_id, &label)?;
+    // A stop request left by an earlier run must not stop this one; a Stop
+    // pressed from now on (also while it signs in) does.
+    engine::stop::clear(lab_id);
     activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
     let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now(), place: "here" };
     *slot = Some(op.clone());
@@ -232,7 +235,18 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Looking for leftovers of lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
-    let findings = engine::sweep::find(&lab, &api, &state.journal).await?;
+    // Removing is refused while another computer runs this lab: what it is
+    // building is not on this computer's record and would look left over.
+    let mark = if remove { Some(mark_run(&state, &lab_id, "Remove leftovers").await?) } else { None };
+    let findings = match engine::sweep::find(&lab, &api, &state.journal).await {
+        Ok(findings) => findings,
+        Err(e) => {
+            if let Some(mark) = mark {
+                mark.end().await;
+            }
+            return Err(e);
+        }
+    };
     let found = &findings.leftovers;
     activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| format!("{} {}", l.kind, l.name)).collect::<Vec<_>>().join("; ")));
     for why in &findings.unchecked {
@@ -246,6 +260,9 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
         let _ = app.emit("dehydrate-progress", message);
     })
     .await;
+    if let Some(mark) = mark {
+        mark.end().await;
+    }
     activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}", report.removed.len(), report.left.len()));
     Ok(json!({ "leftovers": found, "unchecked": findings.unchecked, "report": report }))
 }
@@ -654,9 +671,16 @@ async fn lab_app_permission_gaps(lab_id: String, state: State<'_, AppState>) -> 
 /// Before a run you started in the window: Graph write access, with one
 /// browser sign-in if Microsoft refuses it silently. A run itself never opens
 /// a sign-in (see `SessionTokens`).
-async fn ensure_write_access(state: &AppState) -> Result<(), String> {
+async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle, lab_id: &str) -> Result<(), String> {
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("Sign in before hydrating.")?;
+    if session.auth.cached(Resource::GraphWrite).is_none() {
+        // Usually silent; Microsoft may ask for a browser sign-in instead
+        // (Conditional Access, a new permission), and then it waits for you.
+        let message = "Getting write access to Microsoft Graph. If a browser window opens, sign in there with the same account: the app waits up to 5 minutes.";
+        activitylog::note(lab_id, "", message);
+        let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
+    }
     session.auth.access_token(Resource::GraphWrite).await.map(|_| ())
 }
 
@@ -925,8 +949,13 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
         None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
     }
     let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state).await?;
+    ensure_write_access(&state, &app, &lab_id).await?;
     let mark = mark_run(&state, &lab_id, "Hydrate").await?;
+    if let Err(stopped) = engine::stop::check(&lab_id, "the first step") {
+        engine::stop::clear(&lab_id);
+        mark.end().await;
+        return Err(stopped);
+    }
     let api = engine_api(&state, &lab_id, true);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
@@ -1504,17 +1533,32 @@ pub fn install_panic_log() {
 /// The window was asked to close while a run works: stop it safely and close
 /// once it has stopped, or keep the window open.
 fn close_during_run(app: tauri::AppHandle, op: Operation) {
-    let question = format!(
-        "{} is still running.\n\nYes: stop it safely (after the change under way) and close.\nNo: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
-        op.label
-    );
+    // Only Hydrate stops part-way; a cleanup finishes what it started.
+    let stoppable = op.kind == "hydrate";
+    let question = if stoppable {
+        format!(
+            "{} is still running.\n\nYes: stop it safely (after the change under way) and close.\nNo: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
+            op.label
+        )
+    } else {
+        format!(
+            "{} is still running and cannot be stopped part-way.\n\nYes: close the window by itself as soon as it finishes.\nNo: keep the window open.",
+            op.label
+        )
+    };
     if !ask_yes_no(&question) {
         return;
     }
-    if engine::stop::request(&op.lab_id).is_err() {
+    if stoppable && engine::stop::request(&op.lab_id).is_err() {
         return;
     }
-    activitylog::write(&op.lab_id, "decision", "", "Window closed during the run: stopping after the change under way, then closing.");
+    let _ = app.emit("closing-after-run", op.label.clone());
+    activitylog::write(
+        &op.lab_id,
+        "decision",
+        "",
+        if stoppable { "Window closed during the run: stopping after the change under way, then closing." } else { "Window closed during the run: closing when it finishes." },
+    );
     // Close once the run has let go of the lab (at most a few minutes: steps
     // check for a stop at every wait).
     loop {
