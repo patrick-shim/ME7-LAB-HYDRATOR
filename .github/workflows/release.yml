@@ -284,10 +284,89 @@ jobs:
           name: ${{ matrix.name }}
           path: out/*
 
-  release:
+  # One Windows installer for both chips: a small outer installer that carries
+  # the x64 and ARM64 setups and runs the one that matches the PC
+  # (src-tauri/installer/universal.nsi), passing its command line through.
+  # The per-chip setups stay in the release, and latest.json keeps pointing
+  # installed apps at the setup for their own chip.
+  windows-universal:
     needs: build
+    runs-on: windows-latest
+    env:
+      SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      # The two per-chip setups (signed already when signing is on).
+      - uses: actions/download-artifact@v4
+        with:
+          path: setups
+          pattern: windows-*
+          merge-multiple: true
+      - name: Build the installer for both chips
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
+          if (-not (Test-Path $makensis)) {
+            choco install nsis --no-progress -y | Out-Null
+            $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          }
+          $x64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-x64-setup.exe").Path
+          $arm64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-arm64-setup.exe").Path
+          New-Item -ItemType Directory -Force out | Out-Null
+          $outfile = Join-Path $PWD "out/E7-Lab-Hydrator-$version-windows-setup.exe"
+          & $makensis /V2 "/DVERSION=$version" "/DX64_SETUP=$x64" "/DARM64_SETUP=$arm64" "/DOUTFILE=$outfile" src-tauri/installer/universal.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis ended with code $LASTEXITCODE" }
+      - name: Hand the unsigned installer to SignPath
+        id: unsigned
+        if: env.SIGNPATH_READY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-input-windows-universal
+          path: out/*-windows-setup.exe
+          if-no-files-found: error
+      - name: Sign the installer (SignPath, waits for approval)
+        if: env.SIGNPATH_READY == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Use the signed installer
+        if: env.SIGNPATH_READY == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $built = Get-ChildItem out/*-windows-setup.exe | Select-Object -First 1
+          $signed = Get-ChildItem -Recurse signed -Filter $built.Name | Select-Object -First 1
+          if (-not $signed) { throw "SignPath returned no $($built.Name)" }
+          $sig = Get-AuthenticodeSignature $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "The signed installer's signature is $($sig.Status)" }
+          Copy-Item $signed.FullName $built.FullName -Force
+      - name: Collect it under a clear name
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          Copy-Item "out/E7-Lab-Hydrator-$version-windows-setup.exe" "out/E7-Lab-Hydrator-windows-setup.exe"
+          Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-universal
+          path: out/*
+
+  release:
+    needs: [build, windows-universal]
     # A hand-started run with build_only leaves the installers as artifacts
-    # (windows-x64, windows-arm64, macos-apple-silicon) and makes no release.
+    # (windows-universal, windows-x64, windows-arm64, macos-apple-silicon) and
+    # makes no release.
     if: ${{ !inputs.build_only }}
     runs-on: ubuntu-latest
     # Explicit, whatever the repository default for workflow tokens is.
@@ -328,9 +407,10 @@ jobs:
 
           | Your computer | File |
           | --- | --- |
-          | Windows, Intel or AMD | \`E7-Lab-Hydrator-windows-x64-setup.exe\` (or the same with $version in its name) |
-          | Windows on ARM (Snapdragon, Surface Pro X, Parallels on Mac) | \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (or the same with $version in its name) |
+          | Windows (Intel, AMD or ARM) | \`E7-Lab-Hydrator-windows-setup.exe\` (or the same with $version in its name). It installs the version for your PC's chip by itself. |
           | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
+
+          Installers for one Windows chip only are attached too: \`E7-Lab-Hydrator-windows-x64-setup.exe\` (Intel or AMD) and \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (ARM).
 
           $signing
 

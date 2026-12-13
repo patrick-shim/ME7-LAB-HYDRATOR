@@ -43,11 +43,10 @@ Get the installer for your computer from the **[latest release](https://github.c
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
-| Windows, Intel or AMD | [E7-Lab-Hydrator-windows-x64-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe) |
-| Windows on ARM | [E7-Lab-Hydrator-windows-arm64-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe) |
+| Windows (Intel, AMD or ARM) | [E7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe): installs the version for your PC's chip by itself |
 | Mac with Apple silicon | [E7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg) |
 
-Each release also carries the same files with the version in their names, and `SHA256SUMS` to check a download.
+Each release also carries the same files with the version in their names, installers for one Windows chip only ([Intel or AMD](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe), [ARM](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe)), and `SHA256SUMS` to check a download.
 
 **On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and two optional PowerShell modules, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. Windows asks for administrator approval for PowerShell 7 only. If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
 
