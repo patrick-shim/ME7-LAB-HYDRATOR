@@ -1312,3 +1312,15 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
     assert!(report.residuals.iter().any(|r| r.label == "TAP policy" && r.reason.starts_with("Kept: you chose")));
     assert!(report.removed.iter().any(|r| r.contains("LAB-E7")));
 }
+
+#[tokio::test]
+async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licensed_user_is() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+            {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "state": "Deleting"}
+        ]}))
+        .expect(Method::Get, "users/lab-user2@", 200, json!({"id": "u2", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "x"}]}));
+    let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(left, ["Entra user (holds a license) lab-user2@contoso.onmicrosoft.com"]);
+}

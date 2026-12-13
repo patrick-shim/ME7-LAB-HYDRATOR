@@ -76,8 +76,8 @@ pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<
         let query = json!({
             "subscriptions": [lab.subscription_id],
             "query": format!(
-                "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (name =~ '{rg}' or tags['e7lab'] =~ '{id}') | project id, name, type, resourceGroup = name \
-                 | union (resources | where tags['e7lab'] =~ '{id}' or resourceGroup =~ '{rg}' | project id, name, type, resourceGroup) | limit 500",
+                "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (name =~ '{rg}' or tags['e7lab'] =~ '{id}') | project id, name, type, resourceGroup = name, state = tostring(properties.provisioningState) \
+                 | union (resources | where tags['e7lab'] =~ '{id}' or resourceGroup =~ '{rg}' | project id, name, type, resourceGroup, state = tostring(properties.provisioningState)) | limit 500",
                 rg = quote(&rg),
                 id = quote(id)
             )
@@ -90,7 +90,7 @@ pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<
                     .filter(|r| s(r, "type").eq_ignore_ascii_case("microsoft.resources/subscriptions/resourcegroups"))
                     .map(|r| s(r, "name").to_ascii_lowercase())
                     .collect();
-                for row in &rows {
+                for row in rows.iter().filter(|r| !s(r, "state").eq_ignore_ascii_case("deleting")) {
                     let kind = s(row, "type");
                     if kind.eq_ignore_ascii_case("microsoft.resources/subscriptions/resourcegroups") {
                         add(Leftover {
@@ -202,6 +202,13 @@ pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<
         }
     }
     Ok(found)
+}
+
+/// After Dehydrate: what of the lab still costs money (Resource Graph,
+/// licensed lab users, the deleted Foundry account aside). Being deleted does
+/// not count. One line per item, or an empty list when nothing is left.
+pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Vec<String>, String> {
+    Ok(find(lab, api, journal).await?.into_iter().filter(|l| l.billable).map(|l| format!("{} {}", l.kind, l.name)).collect())
 }
 
 #[derive(Clone, Debug, Default, Serialize)]

@@ -467,6 +467,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             }
         }
         "save-cost" => args.command = "remove-billable".into(),
+        // What the lab costs now, a month: the same list as Save cost shows.
+        "cost" => args.command = "billable".into(),
         "check" => {
             args.command = "confirm".into();
             if !args.flag("done") {
@@ -761,7 +763,11 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("UNDO {m}")
             }).await;
             save_rotated(&state, &id).await?;
-            print(&serde_json::to_value(report?).unwrap_or_default());
+            let mut report = report?;
+            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
+            let left: Vec<&str> = report.residuals.iter().filter(|r| r.reason.starts_with("Still costs money")).map(|r| r.label.as_str()).collect();
+            if left.is_empty() { println!("NOTHING BILLABLE LEFT"); } else { println!("STILL BILLING {}", left.join("; ")); }
+            print(&serde_json::to_value(report).unwrap_or_default());
         }
         "billable" => {
             let id = lab_id()?;

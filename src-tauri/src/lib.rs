@@ -827,11 +827,28 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
-    engine::dehydrate(&lab, &api, &state.journal, &keep, |message| {
+    let mut report = engine::dehydrate(&lab, &api, &state.journal, &keep, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await
+    .await?;
+    nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
+    Ok(report)
+}
+
+/// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
+pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
+    let line = match engine::sweep::still_billing(lab, api, journal).await {
+        Ok(left) if left.is_empty() => "Checked: nothing of this lab is left that costs money (deletions still in progress aside).".to_owned(),
+        Ok(left) => {
+            for item in &left {
+                report.residuals.push(engine::Residual { label: item.clone(), reason: "Still costs money. Run sweep --remove --yes (or Dehydrate again) to delete it.".into(), portal_url: None });
+            }
+            format!("Still costs money: {}", left.join("; "))
+        }
+        Err(e) => format!("Could not check for anything still costing money: {e}"),
+    };
+    activitylog::write(&lab.lab_id, "undo", "", &line);
 }
 
 /// The tenant-wide changes Dehydrate asks about (undo or leave each).

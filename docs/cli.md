@@ -40,8 +40,8 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Lab overview | `status` |
 | Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged) |
 | Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
-| Save cost: preview / run | `billable` / `save-cost --yes [--keep-licenses]` |
-| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. |
+| Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |
+| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. |
 | Dehydrate: the tenant-wide changes and what each affects | `tenant-wide` |
 | Remove tenant setup | `remove-setup` |
 | Forget a dehydrated lab | `forget-lab` |
