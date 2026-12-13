@@ -1,10 +1,21 @@
 name: Release
 
 # Push a tag like v0.3.9 (or run it by hand) to build the installers and
-# attach them to a draft GitHub Release. The installers are not code-signed,
-# but every one is signed with the project's update key (repository secrets
-# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and
-# latest.json tells installed apps about the release once it is published.
+# attach them to a draft GitHub Release. Every installer is signed with the
+# project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and latest.json tells installed apps
+# about the release once it is published.
+#
+# Code signing switches itself on when its settings exist (docs/build.md):
+# - Windows, SignPath: secret SIGNPATH_API_TOKEN and variables
+#   SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG
+#   (optional SIGNPATH_ARTIFACT_CONFIGURATION_SLUG). Each request waits for
+#   the maintainer's approval on SignPath.
+# - Mac, Apple Developer ID and notarization: secrets APPLE_CERTIFICATE
+#   (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_API_KEY_ID, APPLE_API_ISSUER and APPLE_API_KEY_P8 (the .p8 text).
+# Without them the Windows installers are unsigned and the Mac app is signed
+# ad hoc, as before.
 on:
   push:
     tags: ["v*"]
@@ -78,6 +89,9 @@ jobs:
             # image for the first install is made below by scripts/make-dmg.sh.
             bundles: app
     runs-on: ${{ matrix.runner }}
+    env:
+      SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -95,13 +109,92 @@ jobs:
         if: matrix.target == 'aarch64-pc-windows-msvc'
         shell: bash
         run: echo 'C:\Program Files\LLVM\bin' >> $GITHUB_PATH
+      # The Developer ID certificate goes into a keychain that lives only for
+      # this job; the build signs the app with it and Apple notarizes it.
+      - name: Load the Apple Developer ID certificate
+        if: startsWith(matrix.name, 'macos-') && env.APPLE_READY == 'true'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
       # tauri.release.conf.json adds the update packages and their .sig
       # files, signed with the update key. The build fails without the key.
+      # With the Apple settings it also signs with the Developer ID (instead of
+      # ad hoc) and has Apple notarize the app.
       - name: Build
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json -- --locked
+          APPLE_SIGNING_IDENTITY: ${{ env.APPLE_READY == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_API_KEY: ${{ env.APPLE_READY == 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ env.APPLE_READY == 'true' && secrets.APPLE_API_ISSUER || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Empty values would read as settings; leave them out instead.
+          for name in APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER; do
+            [ -n "${!name}" ] || unset "$name"
+          done
+          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json -- --locked
+      # Windows code signing through SignPath Foundation. The installer is
+      # signed after it is built, so its update signature is made again over
+      # the signed bytes, bound to the version as the app requires.
+      - name: Hand the unsigned installer to SignPath
+        id: unsigned
+        if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-input-${{ matrix.name }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+      - name: Sign the installer (SignPath, waits for approval)
+        if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+      - name: Use the signed installer and sign its update again
+        if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = node -p "require('./package.json').version"
+          $nsis = "src-tauri/target/${{ matrix.target }}/release/bundle/nsis"
+          $built = Get-ChildItem "$nsis/*-setup.exe" | Select-Object -First 1
+          $signed = Get-ChildItem -Recurse signed -Filter $built.Name | Select-Object -First 1
+          if (-not $signed) { throw "SignPath returned no $($built.Name)" }
+          $sig = Get-AuthenticodeSignature $signed.FullName
+          if ($sig.Status -ne 'Valid') { throw "The signed installer's signature is $($sig.Status)" }
+          Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
+          Copy-Item $signed.FullName $built.FullName -Force
+          Remove-Item "$($built.FullName).sig" -Force
+          npx tauri signer sign --app-version $version $built.FullName
+          if (-not (Test-Path "$($built.FullName).sig")) { throw "No update signature was made" }
       - uses: actions/setup-python@v5
         if: startsWith(matrix.name, 'macos-')
         with:
@@ -117,10 +210,25 @@ jobs:
           app=$(ls -d "$bundle"/macos/*.app | head -n 1)
           mkdir -p "$bundle/dmg"
           scripts/make-dmg.sh "$app" "$bundle/dmg/E7 Lab Hydrator.dmg"
+      - name: Sign and notarize the disk image
+        if: startsWith(matrix.name, 'macos-') && env.APPLE_READY == 'true'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          dmg="src-tauri/target/${{ matrix.target }}/release/bundle/dmg/E7 Lab Hydrator.dmg"
+          codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
+          xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --timeout 60m
+          xcrun stapler staple "$dmg"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
       # An unsigned app bundle is reported as "damaged" by macOS once it has
-      # been downloaded. tauri.conf.json signs it ad hoc (signingIdentity
-      # "-"); fail the build if the app, or the app inside the disk image,
-      # does not carry a valid signature.
+      # been downloaded. Without the Apple settings tauri.conf.json signs it
+      # ad hoc (signingIdentity "-"); with them it must carry the Developer ID
+      # and Apple's notarization. Fail the build if the app inside the disk
+      # image is not signed the way this run promises.
       - name: Check the Mac app signature
         if: startsWith(matrix.name, 'macos-')
         shell: bash
@@ -134,8 +242,14 @@ jobs:
           app=$(ls -d "$mnt"/*.app | head -n 1)
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -dv "$app" 2>&1 | tee sig.txt
+          if [ "$APPLE_READY" = "true" ]; then
+            grep -q "Authority=Developer ID Application" sig.txt
+            spctl --assess --type execute --verbose=2 "$app"
+            xcrun stapler validate "$app"
+          else
+            grep -q "Signature=adhoc" sig.txt
+          fi
           hdiutil detach "$mnt"
-          grep -q "Signature=adhoc" sig.txt
       - name: Collect the installer under a clear name
         shell: bash
         run: |
@@ -170,11 +284,16 @@ jobs:
     # Explicit, whatever the repository default for workflow tokens is.
     permissions:
       contents: write
+    env:
+      SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       - uses: actions/checkout@v4
+      # The installers only (windows-*, macos-*), not the copies handed to SignPath.
       - uses: actions/download-artifact@v4
         with:
           path: out
+          pattern: "[wm]*"
           merge-multiple: true
       - name: Create the draft release
         env:
@@ -183,6 +302,11 @@ jobs:
           version=$(node -p "require('./package.json').version")
           tag="${GITHUB_REF_NAME}"
           case "$tag" in v*) ;; *) tag="v$version" ;; esac
+          win="The Windows installers are not code-signed."
+          [ "$SIGNPATH_READY" = "true" ] && win="The Windows installers are code-signed (free code signing provided by SignPath.io, certificate by SignPath Foundation)."
+          mac="The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized."
+          [ "$APPLE_READY" = "true" ] && mac="The Mac app is signed with an Apple Developer ID and notarized by Apple."
+          signing="$win $mac"
           cat > notes.md <<NOTES
           ## Download
 
@@ -192,7 +316,7 @@ jobs:
           | Windows on ARM (Snapdragon, Surface Pro X, Parallels on Mac) | \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (or the same with $version in its name) |
           | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
 
-          The Windows installers are not code-signed. The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized.
+          $signing
 
           - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
           - **macOS:** drag the app to Applications, then in Terminal run \`xattr -cr "/Applications/E7 Lab Hydrator.app"\` and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.

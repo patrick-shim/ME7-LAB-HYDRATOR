@@ -80,13 +80,30 @@ Before tagging, check:
 - [ ] README, setup.md and support.md describe what changed.
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
-Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. They are not code-signed; the release notes tell people how to open them.
+Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
 
 **Updates.** The release build also signs every installer, and the Mac `.app.tar.gz`, with the project's update key (minisign, through Tauri's updater): `src-tauri/tauri.release.conf.json` turns on the update packages, and the build reads the key from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. `scripts/latest-json.mjs` then writes `latest.json` (version, the release notes from `docs/releases/<version>.md`, and a URL and signature for `windows-x86_64`, `windows-aarch64` and `darwin-aarch64`); a missing platform fails the release. The app accepts an update only if the signature matches the public key in `tauri.conf.json` (`plugins.updater.pubkey`) and the URL is this repository's release for exactly the announced version.
 
 - The private key and its password are kept offline by the maintainer. **If they are lost, no update can be signed again**: a new key means a new public key in the app, and everyone reinstalls once by hand.
 - A local `tauri build` without `--config src-tauri/tauri.release.conf.json` makes no update packages and needs no key.
 - Debug builds (`npm run desktop`) never check for updates.
+
+**Code signing.** The release build signs the installers as soon as the settings exist, and skips signing without them:
+
+- **Windows, SignPath Foundation** (see the README's Code signing policy). In the repository's **Settings > Secrets and variables > Actions**: the secret `SIGNPATH_API_TOKEN` (a SignPath user with the Submitter role), and the variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` and, if the project has more than one, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`. The artifact configuration on SignPath signs the one installer inside the zip GitHub hands over:
+
+  ```xml
+  <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+    <zip-file>
+      <pe-file path="*-setup.exe" product-name="E7 Lab Hydrator">
+        <authenticode-sign />
+      </pe-file>
+    </zip-file>
+  </artifact-configuration>
+  ```
+
+  Each Windows build then waits (up to two hours) for the approval on SignPath, checks that the signature is valid, and signs the update package again over the signed bytes (`tauri signer sign --app-version`), because the app only accepts an update whose signature names its version.
+- **Mac, Apple Developer ID and notarization.** Secrets: `APPLE_CERTIFICATE` (the "Developer ID Application" certificate with its key, exported as .p12, then base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (for example `Developer ID Application: Patrick Shim (TEAMID1234)`), and an App Store Connect API key with the Developer role: `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the text of the .p8 file). The build signs the app with the Developer ID, Apple notarizes it, the disk image is signed, notarized and stapled too, and the check step requires all of that. People then open the app with no warning and no Terminal line.
 
 `.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.
 

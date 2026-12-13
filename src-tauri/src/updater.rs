@@ -519,4 +519,18 @@ mod tests {
         }
         assert!(["windows-x86_64", "windows-aarch64", "darwin-aarch64", "darwin-x86_64", "linux-x86_64"].contains(&platform_key()));
     }
+
+    /// Code signing changes the installer's bytes, so the update signature
+    /// is made again afterwards, bound to the version (requireSignedVersion).
+    #[test]
+    fn a_code_signed_installer_gets_a_new_update_signature() {
+        let release = include_str!("../../.github/workflows/release.yml");
+        let signpath = release.find("signpath/github-action-submit-signing-request@").expect("SignPath step");
+        let resign = release.find("npx tauri signer sign --app-version $version").expect("update signature made again");
+        assert!(resign > signpath, "the update is signed after the code signing");
+        let pin = &release[signpath + "signpath/github-action-submit-signing-request@".len()..][..40];
+        assert!(pin.chars().all(|c| c.is_ascii_hexdigit()), "the third-party action is pinned to a commit");
+        assert!(release.contains("pattern: \"[wm]*\""), "the copies handed to SignPath are not published");
+        assert!(release.contains("if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'"), "signing waits for its settings");
+    }
 }
