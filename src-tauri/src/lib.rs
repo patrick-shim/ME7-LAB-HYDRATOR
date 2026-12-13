@@ -190,22 +190,30 @@ fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind
 /// Leftovers: what carries this lab's name or tag but is not in its record.
 /// Lists them; removes them only when `remove` is true.
 #[tauri::command]
-async fn sweep_lab(lab_id: String, remove: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
+    // Deleting is never implied: the window asks first, the command line needs --yes.
+    if remove && confirmed != Some(true) {
+        return Err("Removing leftovers deletes them. Confirm first.".into());
+    }
     let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Looking for leftovers of lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
-    let found = engine::sweep::find(&lab, &api, &state.journal).await?;
+    let findings = engine::sweep::find(&lab, &api, &state.journal).await?;
+    let found = &findings.leftovers;
     activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| format!("{} {}", l.kind, l.name)).collect::<Vec<_>>().join("; ")));
-    if !remove {
-        return Ok(json!({ "leftovers": found }));
+    for why in &findings.unchecked {
+        activitylog::write(&lab_id, "sweep", "", &format!("Could not check {why}"));
     }
-    let report = engine::sweep::remove(&api, &found, |message| {
+    if !remove {
+        return Ok(json!({ "leftovers": found, "unchecked": findings.unchecked }));
+    }
+    let report = engine::sweep::remove(&api, found, |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
     .await;
     activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}", report.removed.len(), report.left.len()));
-    Ok(json!({ "leftovers": found, "report": report }))
+    Ok(json!({ "leftovers": found, "unchecked": findings.unchecked, "report": report }))
 }
 
 /// Writes a diagnostics zip (step states, activity log, settings; no
@@ -257,7 +265,7 @@ fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, S
 fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing lab {lab_id} from this PC"))?;
-    if !state.journal.open_entries(&lab_id)?.is_empty() {
+    if !engine::only_kept_left(&state.journal, &lab_id)? {
         return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
     }
     // A stored sign-in for this lab goes with it.
@@ -848,16 +856,33 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
 
 /// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
 pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
-    let line = match engine::sweep::still_billing(lab, api, journal).await {
-        Ok(left) if left.is_empty() => "Checked: nothing of this lab is left that costs money (deletions still in progress aside).".to_owned(),
-        Ok(left) => {
-            for item in &left {
-                report.residuals.push(engine::Residual { label: item.clone(), reason: "Still costs money. Run sweep --remove --yes (or Dehydrate again) to delete it.".into(), portal_url: None });
+    let mut lines = vec![];
+    match engine::sweep::still_billing(lab, api, journal).await {
+        Ok(found) => {
+            for item in &found.leftovers {
+                let label = format!("{} {}", item.kind, item.name);
+                // Already listed by Dehydrate (Perception kept open while it bills).
+                if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
+                    continue;
+                }
+                let reason = if item.delete_url.is_some() { "Still costs money. Run sweep --remove --yes (or Dehydrate again) to delete it." } else { "Still costs money. Turn it off or delete it in the portal." };
+                report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
+                lines.push(format!("Still costs money: {label}"));
             }
-            format!("Still costs money: {}", left.join("; "))
+            for why in &found.unchecked {
+                report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Fix the access and check again.".into(), portal_url: None });
+                lines.push(format!("Could not check: {why}"));
+            }
+            if found.leftovers.is_empty() && found.unchecked.is_empty() && !report.residuals.iter().any(|r| r.reason.starts_with("Still costs money")) {
+                lines.push("Checked: nothing of this lab is left that costs money (deletions still in progress aside).".into());
+            }
         }
-        Err(e) => format!("Could not check for anything still costing money: {e}"),
-    };
+        Err(e) => {
+            report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({e})"), reason: "Could not check: the answer is incomplete. Check again.".into(), portal_url: None });
+            lines.push(format!("Could not check for anything still costing money: {e}"));
+        }
+    }
+    let line = lines.join(" | ");
     activitylog::write(&lab.lab_id, "undo", "", &line);
 }
 
@@ -886,11 +911,13 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
-    engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
+    let mut report = engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await
+    .await?;
+    nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
+    Ok(report)
 }
 
 /// Last step of a full teardown: delete the tenant's lab app registration.
@@ -898,7 +925,7 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
 async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
-    if !state.journal.open_entries(&lab_id)?.is_empty() {
+    if !engine::only_kept_left(&state.journal, &lab_id)? {
         return Err("Dehydrate the lab first; its resources are still recorded.".into());
     }
     let profile = state.profiles.get(&lab_id)?;
@@ -1011,7 +1038,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
             if remove && args.get("yes").and_then(Value::as_bool) != Some(true) {
                 return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
             }
-            sweep_lab(lab()?, remove, app.clone(), state()).await
+            sweep_lab(lab()?, remove, Some(remove), app.clone(), state()).await
         }
         "licenses" => value(list_license_skus(lab()?, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),

@@ -1210,7 +1210,7 @@ async fn the_sweep_lists_only_unrecorded_lab_objects_and_never_others_accounts()
         .expect(Method::Get, "users/lab-user1@", 200, json!({"id": "u-other", "employeeType": ""}))
         .expect(Method::Get, "users/lab-user2@", 200, json!({"id": "u2", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "x"}]}))
         .expect(Method::Get, "deviceManagementScripts", 200, json!({"value": [{"id": "sc1", "displayName": "E7 Lab abc123 Global Secure Access client"}, {"id": "sc2", "displayName": "Company script"}]}));
-    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap();
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
     let names: Vec<&str> = found.iter().map(|l| l.name.as_str()).collect();
     assert!(names.contains(&"rg-e7lab-abc123"));
     assert!(!names.contains(&"vm"), "inside the group, removed with it");
@@ -1307,13 +1307,29 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
     assert_eq!(kept_steps(&items, None), ["tap-policy"]);
     assert_eq!(kept_steps(&items, Some(&["tap-policy".to_owned()])), ["perception"]);
 
-    // Keep the TAP policy: no call touches it; the group is still deleted.
-    api.expect(Method::Delete, "/groups/g1", 204, json!(null));
+    // Keep the TAP policy: no call touches it; Perception is read (off now), the group is still deleted.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []})).expect(Method::Delete, "/groups/g1", 204, json!(null));
     let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
     assert!(api.calls_matching(Method::Get, "TemporaryAccessPass").is_empty());
     assert!(report.residuals.iter().any(|r| r.label == "TAP policy" && r.reason.starts_with("Kept: you chose")));
     assert!(report.removed.iter().any(|r| r.contains("LAB-E7")));
+    // Kept, not closed: it can still be undone later, and it does not stop the lab being forgotten.
+    let open: Vec<String> = journal.open_entries("abc123").unwrap().into_iter().map(|e| e.step_id).collect();
+    assert_eq!(open, ["tap-policy"]);
+    assert!(super::only_kept_left(&journal, "abc123").unwrap());
+}
+
+#[tokio::test]
+async fn perception_still_enabled_keeps_its_reminder_open_after_dehydrate() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "perception", &Change::Manual { label: "Perception billing".into(), undo_hint: "Turn it off.".into(), portal_url: "https://x".into() }).unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-p"}]}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Still costs money: Perception")), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the reminder stays while it bills");
+    assert!(!super::only_kept_left(&journal, "abc123").unwrap(), "the lab cannot be forgotten while Perception may bill");
 }
 
 #[tokio::test]
@@ -1323,7 +1339,116 @@ async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licens
     api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
             {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "state": "Deleting"}
         ]}))
-        .expect(Method::Get, "users/lab-user2@", 200, json!({"id": "u2", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "x"}]}));
+        .expect(Method::Get, "users/lab-user2@", 200, json!({"id": "u2", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "x"}]}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
     let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
-    assert_eq!(left, ["Entra user (holds a license) lab-user2@contoso.onmicrosoft.com"]);
+    let labels: Vec<String> = left.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
+    assert_eq!(labels, ["Entra user (holds a license) lab-user2@contoso.onmicrosoft.com"]);
+    assert!(left.unchecked.is_empty(), "{:?}", left.unchecked);
+}
+
+#[tokio::test]
+async fn the_sweep_deletes_a_resource_group_only_when_both_its_name_and_tag_are_the_labs() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+        {"id": "/subscriptions/s/resourceGroups/rg-prod", "name": "rg-prod", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-prod", "lab": "abc123"},
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "lab": ""}
+    ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert_eq!(found.len(), 2, "both are listed: {found:?}");
+    assert!(found.iter().all(|l| l.delete_url.is_none()), "neither is deleted: {found:?}");
+}
+
+#[tokio::test]
+async fn the_sweep_matches_recorded_objects_across_graph_versions_and_leaves_a_live_labs_devices() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // Recorded under v1.0, listed under beta: the same object.
+    journal.record("abc123", "gsa-client", &Change::Created { label: "Script".into(), delete_url: "https://graph.microsoft.com/v1.0/deviceManagement/deviceManagementScripts/sc1".into(), purge_url: None }).unwrap();
+    journal.record("abc123", "lab-group", &Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None }).unwrap();
+    api.expect(Method::Get, "deviceManagementScripts", 200, json!({"value": [{"id": "sc1", "displayName": "E7 Lab abc123 Global Secure Access client"}]}))
+        .expect(Method::Get, "managedDevices", 200, json!({"value": [{"id": "d1", "deviceName": "e7lab-abc123"}]}))
+        .expect(Method::Get, "v1.0/devices", 200, json!({"value": [{"id": "e1", "displayName": "e7lab-abc123"}]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert!(found.is_empty(), "the live lab's objects are not leftovers: {found:?}");
+    assert!(api.calls_matching(Method::Get, "managedDevices").is_empty(), "device records are not even listed while the lab is live");
+}
+
+#[tokio::test]
+async fn an_object_whose_undo_failed_is_searched_again_and_still_bills() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let rg = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01";
+    let id = journal.record("abc123", "resource-group", &Change::Created { label: "RG".into(), delete_url: rg.into(), purge_url: None }).unwrap();
+    journal.set_output("abc123", &super::sweep::undo_failed_key(id), "now").unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "lab": "abc123"}
+    ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert!(found.iter().any(|l| l.name == "rg-e7lab-abc123" && l.delete_url.is_some()), "{found:?}");
+}
+
+#[tokio::test]
+async fn a_source_that_cannot_be_read_is_named_never_taken_as_clean() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 403, json!({"error": {"message": "no access"}}))
+        .expect(Method::Get, "deviceManagementScripts", 403, json!({"error": {"message": "Forbidden"}}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 403, json!({"error": {"message": "no access"}}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap();
+    assert!(found.unchecked.iter().any(|u| u.starts_with("Azure resources")), "{:?}", found.unchecked);
+    assert!(found.unchecked.iter().any(|u| u.starts_with("Intune scripts")), "{:?}", found.unchecked);
+    let billing = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(billing.unchecked.iter().any(|u| u.starts_with("Perception billing")), "no permission is not 'off': {:?}", billing.unchecked);
+}
+
+#[tokio::test]
+async fn deleted_lab_users_are_listed_so_their_names_can_be_freed() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "deletedItems/microsoft.graph.user", 200, json!({"value": [
+        {"id": "du1", "userPrincipalName": "1a2blab-user1@contoso.onmicrosoft.com", "employeeType": "E7 Lab abc123"},
+        {"id": "du2", "userPrincipalName": "someone@contoso.onmicrosoft.com", "employeeType": ""}
+    ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].delete_url.as_deref().is_some_and(|u| u.ends_with("deletedItems/du1")));
+}
+
+#[tokio::test]
+async fn perception_still_enabled_is_still_billing() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-perception"}]}));
+    let billing = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(billing.leftovers.iter().any(|l| l.kind.contains("Perception") && l.billable), "{billing:?}");
+}
+
+#[tokio::test]
+async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove() {
+    let api = FakeApi::new();
+    let rg = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01";
+    // Azure accepts (202), still there once, then gone.
+    api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null))
+        .expect(Method::Get, "rg-e7lab-abc123", 200, json!({}))
+        .expect(Method::Get, "rg-e7lab-abc123", 404, json!(null))
+        // A group: deleted, the recycle bin is not ready once, then purged.
+        .expect(Method::Delete, "groups/g1", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g1", 404, json!(null))
+        .expect(Method::Delete, "deletedItems/g1", 204, json!(null))
+        // A device record needs a role the operator lacks.
+        .expect(Method::Delete, "devices/e1", 403, json!({"error": {"message": "Insufficient privileges"}}))
+        .expect(Method::Get, "devices/e1", 200, json!({"id": "e1"}));
+    let items = vec![
+        super::sweep::Leftover { kind: "Azure resource group".into(), name: "rg-e7lab-abc123".into(), delete_url: Some(rg.into()), purge_url: None, billable: true },
+        super::sweep::Leftover { kind: "Entra group".into(), name: "LAB-E7-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g1".into()), purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/g1".into()), billable: false },
+        super::sweep::Leftover { kind: "Entra device".into(), name: "e7lab-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/devices/e1".into()), purge_url: None, billable: false },
+    ];
+    let report = super::sweep::remove(&api, &items, |_| {}).await;
+    assert_eq!(report.removed.len(), 2, "{report:?}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert!(report.left[0].0.contains("e7lab-abc123"));
+    assert_eq!(api.remaining(), 0);
 }

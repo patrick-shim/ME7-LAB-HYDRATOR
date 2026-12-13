@@ -606,7 +606,9 @@ where
         }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
-        match undo(api, &entry.change).await {
+        let outcome = undo(api, &entry.change).await;
+        note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
+        match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
                 report.removed.push(label);
@@ -693,6 +695,14 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
         }
     }
     Ok(None)
+}
+
+/// True when everything the lab still records is a tenant-wide change you
+/// chose to keep: the lab's own objects are gone, so its setup can be
+/// removed and the lab forgotten.
+pub fn only_kept_left(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+    // Perception's reminder is never dropped while it may still bill.
+    Ok(journal.open_entries(lab_id)?.iter().all(|e| is_tenant_wide(e) && e.step_id != "perception"))
 }
 
 /// A change to a tenant setting (or your own roles) rather than an object
@@ -811,8 +821,13 @@ where
             continue;
         }
         if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
-            journal.mark_undone(entry.id)?;
-            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {}", affects(&entry.step_id).0), portal_url: None });
+            // Perception keeps billing: its reminder stays open while it is enabled.
+            if entry.step_id == "perception" && !matches!(secops::perception_billing(api).await, Ok(None)) {
+                report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None });
+                continue;
+            }
+            // Left open, so it can still be undone later from Dehydrate.
+            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(&entry.step_id).0), portal_url: None });
             continue;
         }
         let label = entry.change.label().to_owned();
@@ -828,8 +843,19 @@ where
             },
             // Labs recorded before 0.3.21 carry an older wording.
             (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
+            // Perception bills until it is turned off in the portal: the entry
+            // stays open (a reminder) while pay-as-you-go is still enabled.
+            (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing(api).await {
+                Ok(None) => Ok(UndoOutcome::Removed),
+                Ok(Some(where_)) => {
+                    report.residuals.push(Residual { label: label.clone(), reason: format!("Still costs money: Perception pay-as-you-go is still enabled ({where_}). {undo_hint}"), portal_url: Some(portal_url.clone()) });
+                    continue;
+                }
+                Err(e) => Err(format!("Could not check whether Perception still bills: {e}")),
+            },
             _ => undo(api, &entry.change).await,
         };
+        note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
         match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
@@ -995,6 +1021,24 @@ const POLL: Duration = Duration::from_secs(10);
 const PURGE_WAIT: Duration = Duration::from_millis(1);
 #[cfg(not(test))]
 const PURGE_WAIT: Duration = Duration::from_secs(6);
+
+/// Deletes one object the way Dehydrate does (Azure: until it answers 404;
+/// recycle bin: purge retried until it takes). Used by the leftover sweep.
+pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
+    let change = Change::Created { label: String::new(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) };
+    undo(api, &change).await.map(|_| ())
+}
+
+/// Remembers which undos failed, so the leftover search and the billing
+/// check look for those objects instead of trusting the record.
+fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: bool) -> Result<(), String> {
+    let key = sweep::undo_failed_key(entry_id);
+    if failed {
+        journal.set_output(lab_id, &key, &chrono::Utc::now().to_rfc3339())
+    } else {
+        journal.delete_output(lab_id, &key)
+    }
+}
 
 async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
     match change {

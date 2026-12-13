@@ -260,6 +260,15 @@ impl Step for DefenderUrbac {
 /// (Microsoft.Security/serviceEntitlements) in any subscription of the tenant.
 /// Returns its resource group and subscription when it is enabled.
 pub async fn perception_entitlement(api: &dyn Api) -> Result<Option<String>, String> {
+    match perception_billing(api).await {
+        // Without Reader on the subscription that holds it, fall back to the user's confirmation.
+        Err(e) if e.starts_with("Permission required") => Ok(None),
+        other => other,
+    }
+}
+
+/// The same read for money checks: no permission is "could not check", never "off".
+pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String> {
     let body = json!({
         "query": "resources | where type =~ 'microsoft.security/serviceentitlements' | where properties.serviceType =~ 'Perception' and properties.state =~ 'Enabled' | project subscriptionId, resourceGroup | limit 1"
     });
@@ -269,8 +278,6 @@ pub async fn perception_entitlement(api: &dyn Api) -> Result<Option<String>, Str
             .and_then(Value::as_array)
             .and_then(|rows| rows.first())
             .map(|row| format!("subscription {}, resource group {}", row.get("subscriptionId").and_then(Value::as_str).unwrap_or("?"), row.get("resourceGroup").and_then(Value::as_str).unwrap_or("?")))),
-        // Without Reader on the subscription that holds it, fall back to the user's confirmation.
-        Err(ApiError::Permission(_)) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }

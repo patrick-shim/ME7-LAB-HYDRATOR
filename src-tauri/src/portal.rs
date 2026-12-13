@@ -53,17 +53,19 @@ pub struct Outcome {
     pub tenant: String,
 }
 
-/// Reads the signed-in portal's own tenant id: the portal's tenant context,
-/// then the unified RBAC tenant info. Sets the title to `<probe>:<tenant id>`
+/// Reads the signed-in portal's own tenant id from the top level of the
+/// portal's tenant context and the unified RBAC tenant info (never a nested
+/// id, which may name another tenant). Two different ids: no answer. Sets the title to `<probe>:<tenant id>`
 /// (empty when neither answers with a GUID) once the portal accepts calls.
 fn readiness_probe(probe: &str) -> String {
     format!(
         r#"(async()=>{{try{{
 const h={{'X-XSRF-TOKEN':decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/)||[])[1]||''),'Accept':'application/json'}};
 const r=await fetch('/apiproxy/mtp/responseApiPortal/onboarding/intune/status',{{credentials:'include',headers:h}});if(!r.ok)return;
-const guid=/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i;let tid='';
-const find=v=>{{if(tid||v===null||typeof v!=='object')return;for(const[k,x]of Object.entries(v)){{if(/^(tenantid|tid|aadtenantid)$/i.test(k)&&typeof x==='string'&&guid.test(x)){{tid=x;return;}}find(x);}}}};
-for(const p of['/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true','/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/?api-version=1.0']){{try{{const x=await fetch(p,{{credentials:'include',headers:h}});if(x.ok)find(await x.json());}}catch(_){{}}if(tid)break;}}
+const guid=/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i;const ids=new Set();
+const find=v=>{{if(v===null||typeof v!=='object'||Array.isArray(v))return;for(const[k,x]of Object.entries(v)){{if(/^(tenantid|tid|aadtenantid)$/i.test(k)&&typeof x==='string'&&guid.test(x))ids.add(x.toLowerCase());}}}};
+for(const p of['/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true','/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/?api-version=1.0']){{try{{const x=await fetch(p,{{credentials:'include',headers:h}});if(x.ok)find(await x.json());}}catch(_){{}}}}
+const tid=ids.size===1?[...ids][0]:'';
 document.title={probe:?}+':'+tid;}}catch(_){{}}}})();"#
     )
 }

@@ -361,7 +361,80 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     let value = result?;
     // An access pass is shown once and never logged.
     print(&value);
-    Ok(())
+    // The same headlines and exit code as when the command runs here.
+    headlines(command, &value)
+}
+
+/// The closing lines of a teardown command, the same whether it ran here or
+/// through the window, and an error (exit 1) when money may still be spent
+/// or something could not be removed or checked.
+fn headlines(command: &str, value: &Value) -> Result<(), String> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut problems: Vec<String> = vec![];
+    match command {
+        "dehydrate" | "remove-billable" => {
+            let residuals = value.get("residuals").and_then(Value::as_array).cloned().unwrap_or_default();
+            let still: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Still costs money")).map(|r| text(r, "label")).collect();
+            let unknown: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with("Billing check: could not check")).map(|r| text(r, "label")).collect();
+            let failed: Vec<String> = residuals
+                .iter()
+                .filter(|r| r.get("portalUrl").is_none_or(Value::is_null))
+                .filter(|r| {
+                    let (reason, label) = (text(r, "reason"), text(r, "label"));
+                    !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || label.starts_with("Billing check:"))
+                })
+                .map(|r| format!("{}: {}", text(r, "label"), text(r, "reason")))
+                .collect();
+            for f in &failed {
+                println!("NOT REMOVED {f}");
+            }
+            for u in &unknown {
+                println!("COULD NOT CHECK {u}");
+            }
+            if !still.is_empty() {
+                println!("STILL BILLING {}", still.join("; "));
+                problems.push(format!("Still billing: {}", still.join("; ")));
+            } else if unknown.is_empty() {
+                println!("NOTHING BILLABLE LEFT");
+            }
+            if !unknown.is_empty() {
+                problems.push("Could not check whether anything still costs money.".into());
+            }
+            if !failed.is_empty() {
+                problems.push(format!("{} change(s) could not be undone.", failed.len()));
+            }
+        }
+        "sweep" => {
+            let leftovers = value.get("leftovers").and_then(Value::as_array).cloned().unwrap_or_default();
+            let unchecked: Vec<String> = value.get("unchecked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            for item in &leftovers {
+                let billable = item.get("billable").and_then(Value::as_bool).unwrap_or(false);
+                println!("LEFTOVER {}{}: {}", text(item, "kind"), if billable { " (costs money)" } else { "" }, text(item, "name"));
+            }
+            for why in &unchecked {
+                println!("COULD NOT CHECK {why}");
+            }
+            let left = value.pointer("/report/left").and_then(Value::as_array).cloned().unwrap_or_default();
+            for pair in &left {
+                println!("LEFT {}: {}", pair[0].as_str().unwrap_or(""), pair[1].as_str().unwrap_or(""));
+            }
+            if leftovers.is_empty() && unchecked.is_empty() {
+                println!("CLEAN Nothing of the lab is left outside its record.");
+            } else if leftovers.is_empty() {
+                println!("NONE FOUND in the places that could be read.");
+            } else if value.get("report").is_none() {
+                println!("Run again with --remove --yes to delete them.");
+            }
+            if !unchecked.is_empty() {
+                problems.push(format!("Could not check {} source(s).", unchecked.len()));
+            }
+            if !left.is_empty() {
+                problems.push(format!("{} leftover(s) were not removed.", left.len()));
+            }
+        }
+        _ => {}
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
 }
 
 /// Steps in each state, from the lab's journal.
@@ -696,33 +769,26 @@ async fn run(mut args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Looking for leftovers of lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let found = crate::engine::sweep::find(&ctx, &api, &state.journal).await?;
-            for item in &found {
-                println!("LEFTOVER {}{}: {}", item.kind, if item.billable { " (costs money)" } else { "" }, item.name);
-            }
-            crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", found.len()));
-            if found.is_empty() {
-                println!("CLEAN Nothing of lab {id} is left outside its record.");
-            } else if remove {
-                let report = crate::engine::sweep::remove(&api, &found, |m| {
+            let findings = crate::engine::sweep::find(&ctx, &api, &state.journal).await?;
+            crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
+            let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
+            if remove && !findings.leftovers.is_empty() {
+                let report = crate::engine::sweep::remove(&api, &findings.leftovers, |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("UNDO {m}");
                 })
                 .await;
-                for (name, why) in &report.left {
-                    println!("LEFT {name}: {why}");
-                }
-                print(&serde_json::to_value(&report).unwrap_or_default());
-            } else {
-                println!("Run again with --remove --yes to delete them.");
+                value["report"] = serde_json::to_value(&report).unwrap_or_default();
             }
+            print(&value);
+            headlines("sweep", &value)?;
         }
         "dehydrate-preview" => print(&serde_json::to_value(engine::dehydrate_preview(&state.journal, &lab_id()?)?).unwrap_or_default()),
         "operation" => print(&json!({ "running": crate::lablock::holder(&lab_id()?) })),
         "forget-lab" => {
             let id = lab_id()?;
             let _lock = crate::lablock::acquire(&id, &format!("Removing lab {id} from this PC"))?;
-            if !state.journal.open_entries(&id)?.is_empty() {
+            if !engine::only_kept_left(&state.journal, &id)? {
                 return Err("This lab still has resources. Dehydrate it before removing it from this machine.".into());
             }
             let _ = forget_refresh(&id);
@@ -811,9 +877,9 @@ async fn run(mut args: Args) -> Result<(), String> {
             save_rotated(&state, &id).await?;
             let mut report = report?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
-            let left: Vec<&str> = report.residuals.iter().filter(|r| r.reason.starts_with("Still costs money")).map(|r| r.label.as_str()).collect();
-            if left.is_empty() { println!("NOTHING BILLABLE LEFT"); } else { println!("STILL BILLING {}", left.join("; ")); }
-            print(&serde_json::to_value(report).unwrap_or_default());
+            let value = serde_json::to_value(report).unwrap_or_default();
+            print(&value);
+            headlines("dehydrate", &value)?;
         }
         "billable" => {
             let id = lab_id()?;
@@ -838,12 +904,16 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("UNDO {m}")
             }).await;
             save_rotated(&state, &id).await?;
-            print(&serde_json::to_value(report?).unwrap_or_default());
+            let mut report = report?;
+            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
+            let value = serde_json::to_value(report).unwrap_or_default();
+            print(&value);
+            headlines("remove-billable", &value)?;
         }
         "remove-setup" => {
             let id = lab_id()?;
             let _lock = crate::lablock::acquire(&id, &format!("Removing the tenant setup of lab {id}"))?;
-            if !state.journal.open_entries(&id)?.is_empty() {
+            if !engine::only_kept_left(&state.journal, &id)? {
                 return Err("Dehydrate the lab first; its resources are still recorded.".into());
             }
             let profile = state.profiles.get(&id)?;
@@ -851,7 +921,10 @@ async fn run(mut args: Args) -> Result<(), String> {
                 bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
             }
             forget_refresh(&id)?;
+            // As in the window: the lab leaves this PC with its setup.
+            state.profiles.remove(&id)?;
             println!("Tenant setup removed.");
+            println!("FORGOTTEN {id}");
         }
         other => return Err(format!("Unknown command {other}.")),
     }
@@ -919,6 +992,22 @@ fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) -> Result<(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn teardown_headlines_fail_while_money_may_still_be_spent() {
+        use serde_json::json;
+        let clean = json!({"removed": ["x"], "residuals": [{"label": "TAP policy", "reason": "Kept: you chose to leave it.", "portalUrl": null}]});
+        assert!(super::headlines("dehydrate", &clean).is_ok());
+        let billing = json!({"removed": [], "residuals": [{"label": "Azure resource group rg", "reason": "Still costs money. Run sweep.", "portalUrl": null}]});
+        assert!(super::headlines("dehydrate", &billing).unwrap_err().starts_with("Still billing"));
+        let unknown = json!({"removed": [], "residuals": [{"label": "Billing check: could not check (Azure resources: 403)", "reason": "Could not check", "portalUrl": null}]});
+        assert!(super::headlines("remove-billable", &unknown).is_err());
+        let failed = json!({"removed": [], "residuals": [{"label": "Group", "reason": "HTTP 500", "portalUrl": null}]});
+        assert!(super::headlines("dehydrate", &failed).is_err());
+        assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
+        assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
+        assert!(super::headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());
+    }
+
     #[test]
     fn waiting_for_you_has_its_own_exit_code() {
         assert_eq!(super::exit_code("Waiting for you on: defender-portal"), 3);
