@@ -62,8 +62,27 @@ pub fn endpoint_path() -> PathBuf {
 pub fn find() -> Option<Endpoint> {
     let text = std::fs::read_to_string(endpoint_path()).ok()?;
     let endpoint: Endpoint = serde_json::from_str(&text).ok()?;
+    // Left behind by an app that crashed: the port may now be someone else's, so never send the key there.
+    if !app_process_alive(endpoint.pid) {
+        let _ = std::fs::remove_file(endpoint_path());
+        return None;
+    }
     std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], endpoint.port)), std::time::Duration::from_millis(500)).ok()?;
     Some(endpoint)
+}
+
+/// Whether `pid` is a running E7 Lab Hydrator (the same program as this one).
+fn app_process_alive(pid: u32) -> bool {
+    let Ok(me) = std::env::current_exe() else { return false };
+    let name = me.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let mut system = std::process::Command::new("tasklist");
+    system.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        system.creation_flags(0x0800_0000); // no console window flashes up
+    }
+    system.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{name}\"")))
 }
 
 /// Sends one command to the open app and waits for its answer.
@@ -116,8 +135,11 @@ where
             tauri::async_runtime::spawn(async move {
                 let (read, mut write) = stream.into_split();
                 let mut line = String::new();
-                if BufReader::new(read).read_line(&mut line).await.is_err() {
-                    return;
+                // One request line of at most 1 MiB, within 30 seconds.
+                let mut reader = BufReader::new(tokio::io::AsyncReadExt::take(read, 1 << 20));
+                match tokio::time::timeout(std::time::Duration::from_secs(30), reader.read_line(&mut line)).await {
+                    Ok(Ok(n)) if n > 0 => {}
+                    _ => return,
                 }
                 let reply = match serde_json::from_str::<Request>(line.trim()) {
                     Ok(request) if same(&request.key, &key) => {
@@ -156,5 +178,12 @@ mod tests {
         assert!(same(&a, &a.clone()));
         assert!(!same(&a, &b));
         assert!(!same(&a, &a[..63]));
+    }
+
+    #[test]
+    fn a_dead_or_foreign_process_is_never_sent_the_key() {
+        // A live process running this same program counts; a gone one does not.
+        assert!(app_process_alive(std::process::id()));
+        assert!(!app_process_alive(u32::MAX - 7));
     }
 }

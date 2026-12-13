@@ -913,6 +913,9 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "vm" => value(vm_power(lab()?, text("action").ok_or("Missing --action start|deallocate.")?, state()).await),
         "vm-access" => value(vm_access(lab()?, state()).await),
         "billable" => value(billable_preview(lab()?, state()).await),
+        "remove-billable" | "dehydrate" if args.get("yes").and_then(Value::as_bool) != Some(true) => {
+            Err("This deletes lab resources. Pass --yes.".into())
+        }
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
         "dehydrate" => value(dehydrate_lab(lab()?, app.clone(), state()).await),

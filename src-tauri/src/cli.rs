@@ -299,6 +299,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         "alias": args.value("alias"),
         "action": args.value("action"),
         "keepLicenses": args.flag("keep-licenses"),
+        "yes": args.flag("yes"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));

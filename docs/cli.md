@@ -6,6 +6,8 @@ Everything the app window does has a command. Run them as:
 "%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli <command> --lab <lab> [options]
 ```
 
+In PowerShell the app returns at once (it is a window program); to wait for it and see its output, run `scripts\e7lab.ps1 <command> --lab <lab>` from this repository, or put `Start-Process -NoNewWindow -Wait` around it. In Command Prompt scripts, or when its output is piped or redirected, it waits by itself.
+
 ## With the app open, or without it
 
 - **App open:** the commands for the app's buttons (Hydrate, Try again, Check now, I've done it, Do it for me, Access pass, Start VM, Save cost, Dehydrate, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
