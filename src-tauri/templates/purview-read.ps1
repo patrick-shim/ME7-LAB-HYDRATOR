@@ -1,42 +1,145 @@
 # Read-only check of the unified audit log and the Purview DSPM for AI
-# policies. Each session is limited to the Get-* cmdlets it needs, so nothing
-# can be changed. Tokens come from the app in the environment and are never
-# printed. Output: one JSON line.
+# policies. With the ExchangeOnlineManagement module (installed first if it is
+# missing), each session is limited to the Get-* cmdlets it needs. Without the
+# module, the script makes the same read-only Get-* calls the module makes,
+# straight to the Exchange Online and Security & Compliance admin services.
+# Nothing can be changed either way. Tokens come from the app in the
+# environment and are never printed. Output: one JSON line.
 param([Parameter(Mandatory)][string]$Organization)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
 $out = [ordered]@{}
+
 if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
     # The installer normally put it here; if not, add it for this user once.
+    # It comes from the package feeds this PC's own setup registered: a
+    # company feed first, the public Gallery after it. The public Gallery is
+    # added only on a PC with no feed at all: a company that removed it (and
+    # often blocks it) serves the modules from its own feed instead.
     try {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
             if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
                 Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
             }
         }
-        Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Repository PSGallery -Force -AllowClobber
-        $out.moduleInstalled = $true
-    } catch {}
+        $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue)
+        if (-not $feeds) { Register-PSRepository -Default; $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue) }
+        $feeds = @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -eq 'Trusted' }) + @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -ne 'Trusted' }) + @($feeds | Where-Object { $_.Name -eq 'PSGallery' })
+        $refused = @()
+        foreach ($feed in $feeds) {
+            try {
+                Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Repository $feed.Name -Force -AllowClobber -ErrorAction Stop
+                $out.moduleInstalled = $true
+                $out.moduleFeed = [string]$feed.Name
+                break
+            } catch { $refused += "$($feed.Name): $($_.Exception.Message)" }
+        }
+        if (-not $out.moduleInstalled) { $out.moduleInstallError = $(if ($refused) { $refused -join ' | ' } else { 'no package feed is registered' }) }
+    } catch { $out.moduleInstallError = [string]$_.Exception.Message }
 }
-if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
-    $out.moduleMissing = $true
-    Write-Output ('E7LAB-RESULT:' + ($out | ConvertTo-Json -Compress))
-    exit 0
+
+# --- Without the module: the admin services' own read calls ---------------
+
+# The mailbox that anchors organisation-wide reads.
+$Anchor = "UPN:SystemMailbox{bb558c35-97f1-4cb9-8ff7-d53741dc928c}@$Organization"
+
+# The tenant id, from the token's claims.
+function Get-TokenTenant([string]$Token) {
+    $part = $Token.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    switch ($part.Length % 4) { 2 { $part += '==' } 3 { $part += '=' } }
+    [string](ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($part)))).tid
 }
-Import-Module ExchangeOnlineManagement -WarningAction SilentlyContinue
-try {
-    Connect-ExchangeOnline -AccessToken $env:E7LAB_EXCHANGE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-AdminAuditLogConfig -WarningAction SilentlyContinue | Out-Null
-    $out.audit = [bool](Get-AdminAuditLogConfig).UnifiedAuditLogIngestionEnabled
-} catch { $out.auditError = [string]$_.Exception.Message }
-try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
-try {
-    Connect-IPPSSession -AccessToken $env:E7LAB_COMPLIANCE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-DlpCompliancePolicy, Get-FeatureConfiguration -WarningAction SilentlyContinue | Out-Null
-    $out.policies = @(Get-DlpCompliancePolicy | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
+
+# The regional host that serves this tenant. The service answers a discovery
+# request with a redirect whose host name starts with the region (nam13b and
+# the like); when it does not, the main host serves the call.
+function Resolve-AdminApi([string]$ServiceHost, [string]$Token, [string]$Tenant) {
+    $main = "https://$ServiceHost/adminapi/beta/$Tenant/InvokeCommand"
+    $handler = $null; $client = $null; $request = $null; $response = $null
     try {
-        $out.policies += @(Get-FeatureConfiguration -FeatureScenario KnowYourData | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
-    } catch { $out.featureError = [string]$_.Exception.Message }
-} catch { $out.complianceError = [string]$_.Exception.Message }
-try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
+        Add-Type -AssemblyName System.Net.Http -ErrorAction SilentlyContinue
+        $handler = [System.Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        $client = [System.Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [TimeSpan]::FromSeconds(15)
+        $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, "https://$ServiceHost/AdminApi/v1.0/$Tenant/EXOModuleFile")
+        [void]$request.Headers.TryAddWithoutValidation('Authorization', "Bearer $Token")
+        [void]$request.Headers.TryAddWithoutValidation('X-AnchorMailbox', $Anchor)
+        $response = $client.SendAsync($request).GetAwaiter().GetResult()
+        $code = [int]$response.StatusCode
+        $location = $response.Headers.Location
+        if ($code -ge 300 -and $code -lt 400 -and $location) {
+            if (-not $location.IsAbsoluteUri) { $location = [Uri]::new([Uri]::new("https://$ServiceHost"), $location) }
+            $region = $location.Host.Split('.')[0]
+            if ($location.Host -ne $ServiceHost -and $location.Host -match '\.(office365|outlook)\.com$' -and $region -match '^[a-z]{2,6}[0-9]{1,4}[a-z]?$') {
+                return @("https://$region.$ServiceHost/adminapi/beta/$Tenant/InvokeCommand", $main)
+            }
+        }
+    } catch {
+    } finally {
+        foreach ($item in @($response, $request, $client, $handler)) { if ($item) { $item.Dispose() } }
+    }
+    return @($main)
+}
+
+# Runs one Get-* cmdlet through the service and returns its objects. The
+# reason the service gives is kept for the error; the token never is.
+function Invoke-AdminCmdlet([string[]]$Endpoints, [string]$Token, [string]$Cmdlet, [hashtable]$Parameters = @{}) {
+    if ($Cmdlet -notlike 'Get-*') { throw "Only Get-* cmdlets are read here, not $Cmdlet." }
+    $body = [Text.Encoding]::UTF8.GetBytes((@{ CmdletInput = @{ CmdletName = $Cmdlet; Parameters = $Parameters } } | ConvertTo-Json -Depth 5 -Compress))
+    $headers = @{ Authorization = "Bearer $Token"; 'X-AnchorMailbox' = $Anchor; 'X-ResponseFormat' = 'json'; Prefer = 'odata.maxpagesize=1000' }
+    $last = $null
+    foreach ($endpoint in $Endpoints) {
+        try {
+            $response = Invoke-RestMethod -Method POST -Uri $endpoint -Headers $headers -Body $body -ContentType 'application/json' -UseBasicParsing -TimeoutSec 90
+            return @($response.value)
+        } catch {
+            $reason = $null
+            if ($_.ErrorDetails -and $_.ErrorDetails.Message) {
+                try { $err = (ConvertFrom-Json $_.ErrorDetails.Message).error; $reason = @($err.details | ForEach-Object { $_.message } | Where-Object { $_ })[0]; if (-not $reason) { $reason = $err.message } } catch { }
+            }
+            $last = if ($reason) { "$Cmdlet was refused: $reason" } else { "$Cmdlet failed: $($_.Exception.Message)" }
+        }
+    }
+    throw $last
+}
+
+if (Get-Module -ListAvailable ExchangeOnlineManagement) {
+    $out.via = 'module'
+    Import-Module ExchangeOnlineManagement -WarningAction SilentlyContinue
+    try {
+        Connect-ExchangeOnline -AccessToken $env:E7LAB_EXCHANGE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-AdminAuditLogConfig -WarningAction SilentlyContinue | Out-Null
+        $out.audit = [bool](Get-AdminAuditLogConfig).UnifiedAuditLogIngestionEnabled
+    } catch { $out.auditError = [string]$_.Exception.Message }
+    try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
+    try {
+        Connect-IPPSSession -AccessToken $env:E7LAB_COMPLIANCE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-DlpCompliancePolicy, Get-FeatureConfiguration -WarningAction SilentlyContinue | Out-Null
+        $out.policies = @(Get-DlpCompliancePolicy | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
+        try {
+            $out.policies += @(Get-FeatureConfiguration -FeatureScenario KnowYourData | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
+        } catch { $out.featureError = [string]$_.Exception.Message }
+    } catch { $out.complianceError = [string]$_.Exception.Message }
+    try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
+} else {
+    $out.via = 'direct'
+    try {
+        $tenant = Get-TokenTenant $env:E7LAB_EXCHANGE_TOKEN
+        $exchange = Resolve-AdminApi 'outlook.office365.com' $env:E7LAB_EXCHANGE_TOKEN $tenant
+        $config = Invoke-AdminCmdlet $exchange $env:E7LAB_EXCHANGE_TOKEN 'Get-AdminAuditLogConfig' | Select-Object -First 1
+        if ($null -eq $config -or $null -eq $config.UnifiedAuditLogIngestionEnabled) { throw 'Get-AdminAuditLogConfig gave no audit setting.' }
+        $out.audit = [bool]$config.UnifiedAuditLogIngestionEnabled
+    } catch { $out.auditError = [string]$_.Exception.Message }
+    try {
+        $tenant = Get-TokenTenant $env:E7LAB_COMPLIANCE_TOKEN
+        $compliance = Resolve-AdminApi 'ps.compliance.protection.outlook.com' $env:E7LAB_COMPLIANCE_TOKEN $tenant
+        $out.policies = @(Invoke-AdminCmdlet $compliance $env:E7LAB_COMPLIANCE_TOKEN 'Get-DlpCompliancePolicy' | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
+        try {
+            $out.policies += @(Invoke-AdminCmdlet $compliance $env:E7LAB_COMPLIANCE_TOKEN 'Get-FeatureConfiguration' @{ FeatureScenario = 'KnowYourData' } | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
+        } catch { $out.featureError = [string]$_.Exception.Message }
+    } catch { $out.complianceError = [string]$_.Exception.Message }
+}
 Write-Output ('E7LAB-RESULT:' + ($out | ConvertTo-Json -Compress -Depth 4))

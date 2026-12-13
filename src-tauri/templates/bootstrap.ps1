@@ -85,11 +85,22 @@ if ($env:E7LAB_GRAPH_TOKEN) {
                 Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
             }
         }
-        if (-not (Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue)) { Register-PSRepository -Default }
-        try {
-            Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -Repository PSGallery
-        } catch {
-            throw "Could not download the Microsoft Graph module from the PowerShell Gallery ($($_.Exception.Message)). If your organisation blocks the PowerShell Gallery, run tenant setup from the app instead: it needs no module."
+        # From the package feeds this PC's own setup registered: a company feed
+        # first, the public Gallery after it. The public Gallery is added only
+        # on a PC with no feed at all, never where a company replaced it.
+        $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue)
+        if (-not $feeds) { Register-PSRepository -Default; $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue) }
+        $feeds = @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -eq 'Trusted' }) + @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -ne 'Trusted' }) + @($feeds | Where-Object { $_.Name -eq 'PSGallery' })
+        $refused = @()
+        foreach ($feed in $feeds) {
+            try {
+                Install-Module Microsoft.Graph.Authentication -Scope CurrentUser -Force -AllowClobber -Repository $feed.Name -ErrorAction Stop
+                $refused = $null
+                break
+            } catch { $refused += "$($feed.Name): $($_.Exception.Message)" }
+        }
+        if ($null -ne $refused) {
+            throw "Could not install the Microsoft Graph module ($(if ($refused) { $refused -join '; ' } else { 'no package feed is registered' })). Run tenant setup from the app instead: it needs no module."
         }
     }
     Import-Module Microsoft.Graph.Authentication

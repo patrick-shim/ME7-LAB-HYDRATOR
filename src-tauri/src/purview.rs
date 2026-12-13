@@ -84,5 +84,60 @@ mod tests {
             }
         }
         assert!(!SCRIPT.contains("Write-Output $env:") && !SCRIPT.contains("Write-Host"), "tokens are never printed");
+        // The direct reads name only Get-* cmdlets.
+        for line in SCRIPT.lines().filter(|l| l.contains("Invoke-AdminCmdlet $")) {
+            assert!(line.contains("'Get-"), "the direct read runs a cmdlet that is not Get-*: {line}");
+        }
+    }
+
+    /// Without the module (and with every feed refusing it), the script still
+    /// reads the audit setting and the policies through the admin services:
+    /// the company feed is tried before the public Gallery, the Gallery is
+    /// added only when no feed is registered, and the tokens are never printed.
+    #[test]
+    fn reads_purview_without_the_module() {
+        let shells: Vec<String> = crate::bootstrap::shells().into_iter().filter(|shell| std::process::Command::new(shell).args(["-NoProfile", "-Command", "exit 0"]).output().is_ok()).collect();
+        if shells.is_empty() {
+            eprintln!("PowerShell not found; skipped");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("e7lab-purview-test-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("purview-read.ps1");
+        let mock = dir.join("mock.ps1");
+        std::fs::write(&script, SCRIPT).unwrap();
+        std::fs::write(&mock, include_str!("testdata/purview-mock.ps1")).unwrap();
+        let run = |shell: &str, mode: &str| {
+            let out = std::process::Command::new(shell)
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&mock)
+                .arg("-Script")
+                .arg(&script)
+                .arg("-Mode")
+                .arg(mode)
+                .output()
+                .unwrap();
+            format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        };
+        for shell in &shells {
+            let read = run(shell, "direct");
+            let body = parse(&read).unwrap_or_else(|| panic!("{shell}: no result: {read}"));
+            assert_eq!(body["via"], "direct", "{shell}: {read}");
+            assert_eq!(body["audit"], true, "{shell}: {read}");
+            assert_eq!(body["policies"].as_array().map(Vec::len), Some(2), "{shell}: {read}");
+            assert_eq!(crate::engine::governance::dspm_missing(&body), Some(vec![]), "{shell}: both policies read as on: {read}");
+            let installs: Vec<&str> = read.lines().filter_map(|l| l.strip_prefix("CALL: INSTALL ")).collect();
+            assert_eq!(installs, ["company-feed", "other-feed", "PSGallery"], "{shell}: the company feed comes first: {read}");
+            assert!(!read.contains("CALL: REGISTER"), "{shell}: the public Gallery is not added where a feed is registered: {read}");
+            assert!(!read.contains("eyJhbGciOiJub25lIn0"), "{shell}: a token was printed: {read}");
+
+            let bare = run(shell, "nofeed");
+            assert!(bare.contains("CALL: REGISTER\nCALL: INSTALL PSGallery"), "{shell}: a PC with no feed uses the public Gallery: {bare}");
+
+            let refused = parse(&run(shell, "refused")).unwrap();
+            assert_eq!(refused["auditError"], "Get-AdminAuditLogConfig was refused: The user isn't assigned to any management roles.", "{shell}");
+            assert!(crate::engine::governance::dspm_missing(&refused).is_none(), "{shell}: a refused read is unknown, not missing");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -96,7 +96,7 @@ Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Bloc
 
 ## Purview Data Security Posture Management
 
-In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether both policies exist and are on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; the ExchangeOnlineManagement module must be installed), and lists what is still missing. If the read is refused or the module is missing, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
+In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether both policies exist and are on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; with the ExchangeOnlineManagement module, or the same read-only calls made directly where the module cannot be installed), and lists what is still missing. If the read is refused, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
 
 DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
 

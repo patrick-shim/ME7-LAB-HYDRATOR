@@ -40,6 +40,14 @@ pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
     Some(missing)
 }
 
+/// Why the Purview read could not tell: the first error it reported.
+pub(crate) fn read_problem(read: &Value) -> Option<String> {
+    if read.get("moduleMissing").is_some() {
+        return Some("the ExchangeOnlineManagement PowerShell module is not installed.".into());
+    }
+    ["auditError", "complianceError", "featureError"].iter().find_map(|key| read.get(*key).and_then(Value::as_str)).map(|why| why.trim().to_owned())
+}
+
 pub const AGENT365_URL: &str = "https://admin.cloud.microsoft/";
 pub const DSPM_URL: &str = "https://purview.microsoft.com/dspm";
 
@@ -124,8 +132,8 @@ impl Step for PurviewDspm {
             }
             None => {
                 if let Ok(body) = &read {
-                    if body.get("moduleMissing").is_some() {
-                        ctx.note("Install the ExchangeOnlineManagement PowerShell module so the app can check this itself.");
+                    if let Some(why) = read_problem(body) {
+                        ctx.note(format!("The app could not read Purview itself: {why}"));
                     }
                 }
             }

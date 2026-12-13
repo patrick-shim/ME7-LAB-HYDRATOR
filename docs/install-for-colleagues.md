@@ -17,7 +17,7 @@ You don't need any developer tools. You need:
 2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The installer is not code-signed yet; signing through SignPath Foundation is on its way. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
 3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
    - **PowerShell 7**, the latest long-term release, if it is missing or older. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
-   - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. Both are optional: the Exchange Online module lets the app check the Purview step itself. If your organisation blocks the PowerShell Gallery they show a cross, and the app works without them.
+   - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
    - The Microsoft Edge WebView2 runtime, if your PC lacks it (rare on Windows 11).
 
    After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Retry** tries again, **Open the log** shows the details, and you can always finish: the app's **This computer** check picks up anything left.
@@ -68,5 +68,5 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 ## If something goes wrong
 
 - **Your PC blocks the installer** (company device policy): ask the person who shared it for a signed build.
-- **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks it. The app works without the modules (tenant setup needs none since 1.0.1); only the Purview step asks you to confirm it yourself. Ask IT if you want the Exchange Online module.
+- **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. Since 1.0.2 the app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **This computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
 - **A step shows Failed or Blocked**: open it to read why. Fix it, then choose **Continue hydrating**. Steps that are already done are skipped.
