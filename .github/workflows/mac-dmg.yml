@@ -1,0 +1,58 @@
+name: Mac disk image preview
+
+# Builds the Mac app and its disk image the same way the release does (without
+# the update key), opens the image in Finder and takes a picture of the window,
+# so a change to the layout can be checked without a Mac at hand.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - src-tauri/dmg/**
+      - scripts/make-dmg.sh
+      - .github/workflows/mac-dmg.yml
+
+permissions:
+  contents: read
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: npx tauri build --target aarch64-apple-darwin --bundles app -- --locked
+      - name: Make the disk image
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/aarch64-apple-darwin/release/bundle
+          app=$(ls -d "$bundle"/macos/*.app | head -n 1)
+          mkdir -p out
+          scripts/make-dmg.sh "$app" "out/E7 Lab Hydrator.dmg"
+      - name: Picture of the window
+        continue-on-error: true
+        shell: bash
+        run: |
+          hdiutil attach -readonly "out/E7 Lab Hydrator.dmg"
+          open "/Volumes/E7 Lab Hydrator"
+          sleep 8
+          screencapture -x out/window.png
+          defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light appearance"
+          hdiutil detach "/Volumes/E7 Lab Hydrator" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmg-preview
+          path: out/*

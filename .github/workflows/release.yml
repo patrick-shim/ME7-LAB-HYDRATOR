@@ -74,8 +74,9 @@ jobs:
           - name: macos-apple-silicon
             runner: macos-latest
             target: aarch64-apple-darwin
-            # app: the updater archive (.app.tar.gz); dmg: the first install.
-            bundles: app,dmg
+            # app: the app and its updater archive (.app.tar.gz). The disk
+            # image for the first install is made below by scripts/make-dmg.sh.
+            bundles: app
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -101,6 +102,21 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json -- --locked
+      - uses: actions/setup-python@v5
+        if: startsWith(matrix.name, 'macos-')
+        with:
+          python-version: "3.12"
+      # The app and an Applications shortcut on a background that says to
+      # drag one onto the other (dmgbuild writes the window layout itself).
+      - name: Make the Mac disk image
+        if: startsWith(matrix.name, 'macos-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/${{ matrix.target }}/release/bundle
+          app=$(ls -d "$bundle"/macos/*.app | head -n 1)
+          mkdir -p "$bundle/dmg"
+          scripts/make-dmg.sh "$app" "$bundle/dmg/E7 Lab Hydrator.dmg"
       # An unsigned app bundle is reported as "damaged" by macOS once it has
       # been downloaded. tauri.conf.json signs it ad hoc (signingIdentity
       # "-"); fail the build if the app, or the app inside the disk image,
@@ -110,10 +126,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The bundler removes bundle/macos/*.app once the disk image is made,
-          # so check the app people actually get: the one inside the .dmg.
+          # Check the app people actually get: the one inside the .dmg.
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
-          dmg=$(ls "$bundle"/dmg/*.dmg | head -n 1)
+          dmg="$bundle/dmg/E7 Lab Hydrator.dmg"
           mnt=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
           app=$(ls -d "$mnt"/*.app | head -n 1)
@@ -133,7 +148,7 @@ jobs:
               # The update package is the installer itself; its signature covers these bytes.
               cp "$bundle"/nsis/*-setup.exe.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe.sig" ;;
             macos-*)
-              cp "$bundle"/dmg/*.dmg "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
+              cp "$bundle/dmg/E7 Lab Hydrator.dmg" "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
               cp "$bundle"/macos/*.app.tar.gz "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz"
               cp "$bundle"/macos/*.app.tar.gz.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz.sig" ;;
           esac

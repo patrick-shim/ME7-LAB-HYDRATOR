@@ -48,9 +48,11 @@ npm run desktop
 | --- | --- | --- |
 | Windows x64 | `npx tauri build --target x86_64-pc-windows-msvc --bundles nsis` | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` |
 | Windows ARM | `npx tauri build --target aarch64-pc-windows-msvc --bundles nsis` (clang on PATH) | `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/` |
-| macOS | `npx tauri build --target aarch64-apple-darwin --bundles dmg` | `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/` |
+| macOS | `npx tauri build --target aarch64-apple-darwin --bundles app`, then `scripts/make-dmg.sh <the .app> "E7 Lab Hydrator.dmg"` (Python 3.11 or later) | the .app in `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/`, the .dmg where you said |
 
 The Windows installer upgrades an existing installation in place, without asking you to uninstall first.
+
+The Mac disk image opens as a window with the app on the left and an Applications shortcut on the right, so installing is one drag. `scripts/make-dmg.sh` builds it with dmgbuild, which writes the window layout itself (Tauri's own disk image loses the layout on build machines where Finder cannot be scripted). The picture is `src-tauri/dmg/background.png` plus `background@2x.png` for Retina screens; after changing `src-tauri/dmg/background.html`, run `node scripts/render-dmg-background.mjs` (Playwright). A push that changes these files runs the **Mac disk image preview** workflow, which uploads the disk image and a picture of its window.
 
 ## 4. Test
 

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Source of the disk image background (background.png, background@2x.png).
+  The window is 660 x 400 points. Finder draws the two icons (128 points)
+  centered at (170, 205) and (490, 205) with their names below them, so
+  nothing is drawn there. A window with a background picture always shows
+  dark names, so the art stays light. The base is white: if Finder shows a
+  few points more than the picture, the edge does not show.
+
+  Render: node scripts/render-dmg-background.mjs (needs npm ci and Playwright).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; src: url("../../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-500-normal.woff2") format("woff2"); }
+  @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; src: url("../../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff2") format("woff2"); }
+  html, body { margin: 0; padding: 0; }
+  body { width: 660px; height: 400px; position: relative; overflow: hidden; background: #ffffff; font-family: "Barlow Semi Condensed", sans-serif; color: #0d1b33; }
+  .top { position: absolute; left: 0; right: 0; top: 46px; text-align: center; font-size: 17px; font-weight: 500; color: #5b6b85; }
+  .track { position: absolute; left: 0; top: 0; }
+  .foot { position: absolute; left: 0; right: 0; top: 314px; text-align: center; }
+  .foot .do { font-size: 18px; font-weight: 600; }
+  .foot .then { font-size: 14px; font-weight: 500; color: #5b6b85; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <div class="top">From identity to iSOC. One tenant, one run.</div>
+
+  <!-- The nine journey stops, Identity to iSOC, lead from the app to Applications. -->
+  <svg class="track" width="660" height="400" viewBox="0 0 660 400" aria-hidden="true">
+    <g stroke-width="7" stroke-linecap="round" fill="none">
+      <line x1="256" y1="205" x2="262" y2="205" stroke="#3d8bff"/>
+      <line x1="274" y1="205" x2="280" y2="205" stroke="#39a4f2"/>
+      <line x1="292" y1="205" x2="298" y2="205" stroke="#4fb8d9"/>
+      <line x1="310" y1="205" x2="316" y2="205" stroke="#7f8cff"/>
+      <line x1="328" y1="205" x2="334" y2="205" stroke="#9d7bff"/>
+      <line x1="346" y1="205" x2="352" y2="205" stroke="#b86bf0"/>
+      <line x1="364" y1="205" x2="370" y2="205" stroke="#d86ac4"/>
+      <line x1="382" y1="205" x2="388" y2="205" stroke="#f0865e"/>
+      <path d="M396 192 L410 205 L396 218" stroke="#f5b32e" stroke-linejoin="round"/>
+    </g>
+  </svg>
+
+  <div class="foot">
+    <div class="do">Drag the app onto Applications to install it</div>
+    <div class="then">After this first install, updates install themselves.</div>
+  </div>
+</body>
+</html>
