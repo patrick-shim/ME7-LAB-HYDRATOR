@@ -807,9 +807,11 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
     }
     if urbac {
-        // The portal showed Endpoints as active; the step's check reads this.
+        // The portal showed unified RBAC active; the step's check reads this.
         // Recorded with the tenant it was seen in, so it never counts for another tenant.
         state.journal.set_output(&lab_id, "defenderUrbacActive", &format!("{} {}", outcome.tenant, chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
+        // Which workloads the portal showed active (Mde, Mdo, Mdi, Mda), for the Perception check.
+        state.journal.set_output(&lab_id, "defenderUrbacWorkloads", &outcome.active.join(","))?;
     }
     engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));

@@ -39,7 +39,8 @@ pub enum Action {
     /// tenant already has a primary workspace; primary only when it has none.
     ConnectWorkspace(Workspace),
     /// Defender > Permissions > Roles > Workload settings: unified RBAC for
-    /// Defender for Endpoint, importing its existing roles first.
+    /// every Defender workload (Endpoint, Office 365, Identity, Cloud Apps),
+    /// each after importing its existing roles. Nothing is turned off.
     UnifiedRbac,
 }
 
@@ -48,6 +49,9 @@ pub struct Outcome {
     pub ok: bool,
     #[serde(default)]
     pub message: String,
+    /// Unified RBAC: the workloads the portal shows as active afterwards (Mde, Mdo, Mdi, Mda).
+    #[serde(default)]
+    pub active: Vec<String>,
     /// The tenant the window was checked to be signed in to (set by the app, never by the page).
     #[serde(skip)]
     pub tenant: String,
@@ -89,11 +93,13 @@ const __call = async (method, path, body, extra) => {
 const __reply = (id, value) => { const t = "E7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
 "#;
 
-/// Unified RBAC for Defender for Endpoint. The portal's own calls (also
+/// Unified RBAC for every Defender workload. The portal's own calls (also
 /// described in community write-ups); field names are read tolerantly and the
 /// reply lists key names only, never values, so a changed shape is visible.
 const URBAC_SCRIPT: &str = r#"
   const BASE = "/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration";
+  // Every Defender workload Perception reads, in the portal's order. Microsoft Sentinel is activated per workspace in Workload settings.
+  const WORKLOADS = [["Mde", "Defender for Endpoint"], ["Mdo", "Defender for Office 365"], ["Mdi", "Defender for Identity"], ["Mda", "Defender for Cloud Apps"]];
   const on = x => x === true || /^(enabled|active|on|true)$/i.test(String(x));
   const enabledFor = (info, code) => {
     let hit = false;
@@ -112,26 +118,46 @@ const URBAC_SCRIPT: &str = r#"
   };
   const keys = info => { const w = info && info.workloads; const first = Array.isArray(w) ? w[0] : w; return Object.keys(first || info || {}).slice(0, 12).join(", "); };
   const read = async () => __call("GET", BASE + "/tenantinfo/", undefined, { "api-version": "1.0" });
-  const before = await read();
-  if (enabledFor(before, "mde")) return { ok: true, changed: false, message: "Unified RBAC was already active for Defender for Endpoint." };
-  // Import Defender for Endpoint's existing roles first, so nobody loses access.
-  const pending = await __call("GET", BASE + "/migration/importedRoleDefinitions/?workloadsToImportFrom[0]=Mde", undefined, { "api-version": "1.0" });
-  const items = [];
-  const collect = v => { if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") { if (v.originalRoleId || v.originalId) items.push(v); else Object.values(v).forEach(collect); } };
-  collect(pending);
-  const ids = items.filter(i => !on(i.isImported) && !on(i.imported)).map(i => String(i.originalRoleId || i.originalId));
-  // Activate only after an explicit empty list or recognised roles: anything else could take access away.
   const meta = k => k === "value" || k.startsWith("@odata");
   const empty = p => p === null || p === undefined || p === "" || (Array.isArray(p) && p.length === 0)
     || (typeof p === "object" && !Array.isArray(p) && Object.keys(p).every(meta) && (p.value === undefined || (Array.isArray(p.value) && p.value.length === 0)));
-  if (!empty(pending) && items.length === 0) return { ok: false, message: "Defender lists Endpoint roles to import in a form the app does not recognise, so it changed nothing. Use the steps below (Workload settings > Microsoft Defender for Endpoint > Activate)." };
-  if (ids.length) await __call("POST", BASE + "/migration/importedRoleDefinitions/", { originalRoleIdsPerWorkload: { Mde: ids } }, { "api-version": "1.0" });
-  await __call("POST", BASE + "/enablement/?workload=Mde", undefined, { "api-version": "2.0" });
-  for (let i = 0; i < 12; i++) {
-    if (enabledFor(await read(), "mde")) return { ok: true, changed: true, message: "Activated unified RBAC for Defender for Endpoint" + (ids.length ? " after importing its " + ids.length + " existing role(s)." : ".") };
-    await new Promise(r => setTimeout(r, 5000));
+  const names = list => list.map(c => WORKLOADS.find(w => w[0] === c)[1]).join(", ");
+  const before = await read();
+  const already = WORKLOADS.filter(([c]) => enabledFor(before, c.toLowerCase())).map(([c]) => c);
+  const activated = [], skipped = [];
+  for (const [code, name] of WORKLOADS) {
+    if (already.includes(code)) continue;
+    try {
+      // Import the workload's existing roles first, so nobody loses access.
+      const pending = await __call("GET", BASE + "/migration/importedRoleDefinitions/?workloadsToImportFrom[0]=" + code, undefined, { "api-version": "1.0" });
+      const items = [];
+      const collect = v => { if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") { if (v.originalRoleId || v.originalId) items.push(v); else Object.values(v).forEach(collect); } };
+      collect(pending);
+      // Activate only after an explicit empty list or recognised roles: anything else could take access away.
+      if (!empty(pending) && items.length === 0) { skipped.push(name + " (its roles to import are in a form the app does not recognise, so it was left as it is)"); continue; }
+      const ids = items.filter(i => !on(i.isImported) && !on(i.imported)).map(i => String(i.originalRoleId || i.originalId));
+      if (ids.length) { const body = { originalRoleIdsPerWorkload: {} }; body.originalRoleIdsPerWorkload[code] = ids; await __call("POST", BASE + "/migration/importedRoleDefinitions/", body, { "api-version": "1.0" }); }
+      await __call("POST", BASE + "/enablement/?workload=" + code, undefined, { "api-version": "2.0" });
+      activated.push(code);
+    } catch (e) {
+      skipped.push(name + " (Defender did not accept it: " + String(e && e.message || e) + "; usually not part of this tenant's licence)");
+    }
   }
-  return { ok: false, message: "Defender accepted the change but does not show Endpoints as active yet (it reports: " + keys(await read()) + "). Check Workload settings in a few minutes." };
+  // Wait until the portal shows what was just activated.
+  let info = before;
+  for (let i = 0; i < 12 && activated.some(c => !enabledFor(info, c.toLowerCase())); i++) {
+    await new Promise(r => setTimeout(r, 5000));
+    info = await read();
+  }
+  const active = WORKLOADS.filter(([c]) => enabledFor(info, c.toLowerCase())).map(([c]) => c);
+  const waiting = activated.filter(c => !active.includes(c));
+  const parts = [];
+  if (active.length) parts.push("Unified RBAC is active for " + names(active) + ".");
+  if (activated.length) parts.push("Activated now: " + names(activated) + (waiting.length ? " (" + names(waiting) + " not shown as active yet)" : "") + ".");
+  if (skipped.length) parts.push("Not activated: " + skipped.join("; ") + ".");
+  parts.push("Microsoft Sentinel is activated per workspace in Workload settings.");
+  if (!active.length) return { ok: false, active, skipped: skipped.length, message: (activated.length ? "Defender accepted the change but shows no workload as active yet (it reports: " + keys(info) + "). Check Workload settings in a few minutes. " : "") + parts.join(" ") };
+  return { ok: true, changed: activated.length > 0, active, skipped: skipped.length, message: parts.join(" ") };
 "#;
 
 pub fn script(id: &str, action: &Action) -> String {
@@ -315,11 +341,14 @@ mod tests {
     #[test]
     fn unified_rbac_imports_existing_roles_before_it_activates_and_turns_nothing_off() {
         let s = script("id", &Action::UnifiedRbac);
-        let import = s.find("/migration/importedRoleDefinitions/\", { originalRoleIdsPerWorkload").expect("imports roles");
-        let enable = s.find("/enablement/?workload=Mde").expect("activates Endpoints");
+        let import = s.find("/migration/importedRoleDefinitions/\", body").expect("imports roles");
+        let enable = s.find("/enablement/?workload=\" + code").expect("activates each workload");
         assert!(import < enable);
-        // Already active: nothing is sent.
-        assert!(s.find("already active").unwrap() < import);
+        // Already active: nothing is sent for that workload.
+        assert!(s.find("already.includes(code)) continue").unwrap() < import);
+        for w in ["Mde", "Mdo", "Mdi", "Mda"] {
+            assert!(s.contains(&format!("[\"{w}\"")), "{w}");
+        }
         assert!(!s.to_lowercase().contains("disable") && !s.contains("\"DELETE\""));
     }
 
@@ -337,11 +366,18 @@ mod urbac_behaviour {
 
     /// Runs the script in node against a fake portal. None when node is not installed.
     fn run(pending: &str) -> Option<String> {
+        run_with(pending, "[]", "[]")
+    }
+
+    fn run_with(pending: &str, already: &str, refuse: &str) -> Option<String> {
         let harness = format!(r#"
-const calls = []; let enabled = false;
-const __call = async (m, p, b) => {{ calls.push(m + " " + p.split("?")[0] + (b ? " " + JSON.stringify(b) : "")); if (p.includes("/enablement/")) enabled = true;
-  if (p.includes("tenantinfo")) return {{ workloads: [{{ workload: "Mde", isEnabled: enabled }}] }};
+const calls = []; const enabled = new Set({already}); const refuse = {refuse};
+const __call = async (m, p, b) => {{ calls.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
+  const w = (p.match(/workload=(\w+)/) || [])[1];
+  if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw new Error("POST enablement returned 400"); enabled.add(w); }}
+  if (p.includes("tenantinfo")) return {{ workloads: ["Mde", "Mdo", "Mdi", "Mda"].map(x => ({{ workload: x, isEnabled: enabled.has(x) }})) }};
   if (m === "GET" && p.includes("importedRoleDefinitions")) return {pending}; return {{}}; }};
+const setTimeout = f => f();
 (async () => {{ {URBAC_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls }})));
 "#);
         let out = std::process::Command::new("node").arg("-e").arg(harness).output().ok()?;
@@ -353,6 +389,23 @@ const __call = async (m, p, b) => {{ calls.push(m + " " + p.split("?")[0] + (b ?
         let Some(out) = run(r#"{ Mde: { roles: [{ id: "1", name: "Tier 1" }] } }"#) else { return };
         assert!(out.contains(r#""ok":false"#), "{out}");
         assert!(!out.contains("enablement"), "must not activate: {out}");
+    }
+
+    #[test]
+    fn every_workload_is_activated_and_one_that_is_refused_does_not_stop_the_others() {
+        let Some(out) = run_with("[]", r#"["Mde"]"#, r#"["Mdi"]"#) else { return };
+        assert!(!out.contains("workload=Mde"), "Endpoints was already active: {out}");
+        for w in ["Mdo", "Mda"] {
+            assert!(out.contains(&format!("enablement/?workload={w}")), "{w}: {out}");
+        }
+        assert!(out.contains(r#""ok":true"#) && out.contains(r#""active":["Mde","Mdo","Mda"]"#), "{out}");
+        assert!(out.contains("Not activated: Defender for Identity"), "{out}");
+    }
+
+    #[test]
+    fn nothing_is_called_when_every_workload_is_already_active() {
+        let Some(out) = run_with("[]", r#"["Mde","Mdo","Mdi","Mda"]"#, "[]") else { return };
+        assert!(!out.contains("POST") && out.contains(r#""changed":false"#), "{out}");
     }
 
     #[test]
