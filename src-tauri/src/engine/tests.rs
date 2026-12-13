@@ -240,11 +240,35 @@ async fn defender_portal_step_verifies_through_xdr_connector() {
     api.expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "AzureActiveDirectory"}]}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "defender-portal" };
     assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // A plan only reads: seeing the connector there writes nothing.
     api.expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}));
     assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    assert!(journal.output("abc123", secops::VERIFIED_KEY).unwrap().is_none());
+    // Verify records it, for this workspace.
+    api.expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}))
+        .expect(Method::Get, "/subscriptions/x/ws", 200, json!({"properties": {"customerId": "cid-1"}}));
+    assert!(step.verify(&ctx).await.unwrap());
     // Microsoft later drops the connector from the listing: once seen, the step stays connected.
-    api.expect(Method::Get, "dataConnectors", 200, json!({"value": []}));
+    api.expect(Method::Get, "dataConnectors", 200, json!({"value": []}))
+        .expect(Method::Get, "/subscriptions/x/ws", 200, json!({"properties": {"customerId": "cid-1"}}));
     assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // A rebuilt workspace (new customerId) must be connected again.
+    api.expect(Method::Get, "dataConnectors", 200, json!({"value": []}))
+        .expect(Method::Get, "/subscriptions/x/ws", 200, json!({"properties": {"customerId": "cid-2"}}));
+    assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+}
+
+#[tokio::test]
+async fn a_built_step_that_no_longer_matches_shows_as_changed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Done, "Verified.").unwrap();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(LabGroup)];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert!(planned[0].message.starts_with("Changed since it was built"), "{}", planned[0].message);
 }
 
 #[tokio::test]

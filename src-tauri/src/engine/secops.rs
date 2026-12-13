@@ -154,16 +154,15 @@ impl Step for DefenderPortalConnect {
         // A secondary workspace does not always get the XDR connector; the app's
         // Defender window records the workspace it saw connected in the portal.
         let seen = ctx.output("defenderPortalWorkspace")?;
-        let current = if xdr || seen.is_none() { None } else { workspace_customer_id(ctx).await? };
-        // Seen once in this lab: the workspace listing has been seen to drop the XDR connector
+        // Seen once for this very workspace: the listing has been seen to drop the XDR connector
         // again later while the portal still shows the workspace connected (l4bfe4, 11:21 and 12:36).
-        let verified = ctx.output("defenderPortalVerified")?;
-        if xdr && verified.is_none() {
-            ctx.set_output("defenderPortalVerified", &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
-        }
+        // Stored as "<workspace customerId> <when>" by verify, never here: a plan only reads.
+        let verified = ctx.output(VERIFIED_KEY)?;
+        let current = if xdr || (seen.is_none() && verified.is_none()) { None } else { workspace_customer_id(ctx).await? };
+        let verified_when = verified.as_deref().and_then(|v| v.split_once(' ')).filter(|(cid, _)| current.as_deref() == Some(*cid)).map(|(_, when)| when.to_owned());
         Ok(if xdr {
-            Inspection::Done { evidence: "The Defender XDR connector is on, so the workspace is connected to the Defender portal.".into() }
-        } else if let Some(when) = verified {
+            Inspection::Done { evidence: XDR_EVIDENCE.into() }
+        } else if let Some(when) = verified_when {
             Inspection::Done { evidence: format!("Connected to the Defender portal (the XDR connector was seen on {when}; it is not listed on the workspace right now). Choose Do it for me to read the portal directly.") }
         } else if seen.is_some() && seen == current {
             Inspection::Done { evidence: "The Defender portal lists the lab workspace as connected (checked in the app's Defender window).".into() }
@@ -188,10 +187,26 @@ impl Step for DefenderPortalConnect {
         Ok("Waiting for the portal step.".into())
     }
 
+    async fn verify(&self, ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let inspection = self.inspect(ctx).await?;
+        if let Inspection::Done { evidence } = &inspection {
+            if evidence == XDR_EVIDENCE {
+                if let Some(cid) = workspace_customer_id(ctx).await? {
+                    ctx.set_output(VERIFIED_KEY, &format!("{cid} {}", chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
+                }
+            }
+        }
+        Ok(matches!(inspection, Inspection::Done { .. }))
+    }
+
     fn verify_timeout(&self) -> Duration {
         Duration::from_secs(180)
     }
 }
+
+/// Where the Defender portal connection was last seen, for this workspace only.
+pub const VERIFIED_KEY: &str = "defenderPortalVerified";
+const XDR_EVIDENCE: &str = "The Defender XDR connector is on, so the workspace is connected to the Defender portal.";
 
 // ---------------------------------------------------------------- unified RBAC
 

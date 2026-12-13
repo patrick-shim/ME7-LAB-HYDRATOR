@@ -370,8 +370,18 @@ where
             (None, None, read) => read,
         };
         let guide = guides::for_step(info.id);
+        // Built once, but the tenant no longer matches: show it as to do
+        // again, with what changed, instead of a stale "done".
+        let changed = state == StepState::Done && matches!(inspection, Inspection::Needed { .. });
+        if changed {
+            state = StepState::Pending;
+        }
         let message = match state {
             StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
+            StepState::Pending if changed => match &inspection {
+                Inspection::Needed { changes } => format!("Changed since it was built: {}. Hydrate puts it back.", changes.join("; ")),
+                _ => String::new(),
+            },
             _ => String::new(),
         };
         planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, message });
@@ -738,6 +748,12 @@ where
     }
     // A step is shown as removed only when nothing it recorded is still open.
     let still_open: Vec<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
+    // What was learned about the old workspace does not hold for a new one.
+    if !still_open.iter().any(|s| s == "resource-group") {
+        for key in [secops::VERIFIED_KEY, "defenderPortalWorkspace"] {
+            journal.delete_output(&lab.lab_id, key)?;
+        }
+    }
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
         if journal.step_state(&lab.lab_id, step)? == StepState::Done && !still_open.iter().any(|s| s == step) {
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Hydrate again to rebuild.")?;
@@ -893,6 +909,7 @@ where
     F: FnMut(String) + Send,
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    let touched: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
     for entry in dehydrate_preview(journal, &lab.lab_id)? {
         match keep_for_other_lab(lab, api, journal, &entry, &mut report).await {
             Ok(true) => continue,
@@ -959,6 +976,13 @@ where
     check_agent_identity_gone(lab, api, journal, &mut report).await;
     if report.residuals.iter().all(|r| r.portal_url.is_some() || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
         journal.reset_lab(&lab.lab_id)?;
+    } else {
+        // Partly undone: each step whose changes are all undone says so,
+        // so the plan does not keep showing it as built.
+        let open: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
+        for step in touched.difference(&open) {
+            journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
+        }
     }
     Ok(report)
 }
