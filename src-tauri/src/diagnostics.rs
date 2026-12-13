@@ -15,7 +15,7 @@ pub fn status(journal: &crate::engine::journal::Journal, profiles: &crate::profi
     let outputs: serde_json::Map<String, Value> = journal
         .outputs(lab_id)?
         .into_iter()
-        .map(|(k, v)| if private_key(&k) { (k, Value::String("[left out]".into())) } else { (k, Value::String(v)) })
+        .map(|(k, v)| if private_key(&k) { (k, Value::String("[left out]".into())) } else { (k, Value::String(crate::activitylog::redact(&v))) })
         .collect();
     Ok(json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
@@ -40,7 +40,8 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
     let work = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&work).map_err(|e| format!("Could not prepare the diagnostics folder: {e}"))?;
     let status = status(journal, profiles, lab_id)?;
-    std::fs::write(work.join("status.json"), serde_json::to_string_pretty(&status).unwrap_or_default()).map_err(|e| e.to_string())?;
+    // Step messages and outputs are text from Microsoft and the run: redacted like the log.
+    std::fs::write(work.join("status.json"), crate::activitylog::redact(&serde_json::to_string_pretty(&status).unwrap_or_default())).map_err(|e| e.to_string())?;
     for file in [format!("{lab_id}.jsonl"), format!("{lab_id}.1.jsonl")] {
         let from = crate::activitylog::dir().join(&file);
         if from.exists() {
