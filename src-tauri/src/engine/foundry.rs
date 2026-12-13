@@ -135,13 +135,16 @@ impl Step for FoundryAccount {
                 tokio::time::sleep(super::POLL).await;
             }
         }
-        ctx.api.call(Method::Put, &url, Some(account_body(&ctx.lab.lab_id, &ctx.lab.options.region))).await?;
-        ctx.record(Change::Created {
+        let entry = ctx.record_first(&Change::Created {
             label: format!("Foundry resource {}", account_name(&ctx.lab.lab_id)),
             delete_url: url.clone(),
             // Deleted Foundry resources stay soft-deleted for 48 hours; purge frees the name.
             purge_url: Some(deleted),
         })?;
+        if let Err(e) = ctx.api.call(Method::Put, &url, Some(account_body(&ctx.lab.lab_id, &ctx.lab.options.region))).await {
+            ctx.abandon(entry, &e)?;
+            return Err(e.to_string());
+        }
         wait_succeeded(ctx, &url, "The Foundry resource").await?;
         Ok(format!("Created Foundry resource {}.", account_name(&ctx.lab.lab_id)))
     }

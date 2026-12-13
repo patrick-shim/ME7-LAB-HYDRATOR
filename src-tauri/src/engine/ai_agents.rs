@@ -2,7 +2,6 @@
 //! (an Intune settings catalog policy for the lab group) and a check that
 //! Defender for Endpoint has discovered local agents such as OpenClaw.
 
-use super::journal::Change;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
@@ -92,13 +91,19 @@ impl Step for DefenderAiProtection {
         let id = match Self::find(ctx).await? {
             Some(p) => s(&p, "id"),
             None => {
-                let created = ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(protection_policy_body(&ctx.lab.lab_id))).await?;
+                let label = "Intune AI agent protection policy";
+                let name = protection_policy_name(&ctx.lab.lab_id);
+                let delete_tpl = format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{{id}}");
+                let entry = ctx.pending(label, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name"), Some(("name", &name)), &delete_tpl, None)?;
+                let created = match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(protection_policy_body(&ctx.lab.lab_id))).await {
+                    Ok(created) => created,
+                    Err(e) => {
+                        ctx.abandon(entry, &e)?;
+                        return Err(e.to_string());
+                    }
+                };
                 let id = s(&created, "id");
-                ctx.record(Change::Created {
-                    label: "Intune AI agent protection policy".into(),
-                    delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
-                    purge_url: None,
-                })?;
+                ctx.created(entry, label, &id, &delete_tpl, None)?;
                 id
             }
         };

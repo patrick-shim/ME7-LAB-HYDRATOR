@@ -1499,3 +1499,31 @@ async fn a_step_left_running_by_a_stopped_app_is_shown_as_interrupted() {
     assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Failed);
     assert!(journal.steps("abc123").unwrap()[0].message.starts_with("Interrupted"));
 }
+
+#[tokio::test]
+async fn a_create_whose_answer_was_lost_is_found_by_name_and_removed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Post, "/v1.0/groups", 500, json!({"error": {"code": "InternalServerError"}}));
+    assert!(LabGroup.apply(&ctx).await.is_err());
+    // The group may exist: the record keeps looking for it by name.
+    let open = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&open[0].change, Change::Pending { .. }), "{open:?}");
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g9", "displayName": "LAB-E7-abc123"}]}))
+        .expect(Method::Delete, "/groups/g9", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g9", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_create_leaves_nothing_to_undo() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Post, "/v1.0/groups", 400, json!({"error": {"code": "Request_BadRequest"}}));
+    assert!(LabGroup.apply(&ctx).await.is_err());
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}

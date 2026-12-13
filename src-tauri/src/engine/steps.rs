@@ -146,6 +146,14 @@ impl Step for LabGroup {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let name = ctx.lab.group_name();
+        let label = format!("Group {name}");
+        let entry = ctx.pending(
+            &label,
+            &format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&name)),
+            Some(("displayName", &name)),
+            &format!("{GRAPH}/v1.0/groups/{{id}}"),
+            Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{{id}}")),
+        )?;
         let group = ctx
             .api
             .call(Method::Post, &format!("{GRAPH}/v1.0/groups"), Some(json!({
@@ -155,13 +163,16 @@ impl Step for LabGroup {
                 "securityEnabled": true,
                 "description": format!("E7 lab {} personas and devices. Managed by E7 Lab Hydrator.", ctx.lab.lab_id)
             })))
-            .await?;
+            .await;
+        let group = match group {
+            Ok(group) => group,
+            Err(e) => {
+                ctx.abandon(entry, &e)?;
+                return Err(e.to_string());
+            }
+        };
         let id = s(&group, "id");
-        ctx.record(Change::Created {
-            label: format!("Group {name}"),
-            delete_url: format!("{GRAPH}/v1.0/groups/{id}"),
-            purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{id}")),
-        })?;
+        ctx.created(entry, &label, &id, &format!("{GRAPH}/v1.0/groups/{{id}}"), Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{{id}}")))?;
         ctx.set_output("groupId", &id)?;
         Ok(format!("Created group {name}."))
     }
@@ -221,6 +232,10 @@ impl Step for Personas {
                 add_member(ctx, &group_id, &s(&user, "id")).await?;
                 continue;
             }
+            let label = format!("User {upn}");
+            let delete_tpl = format!("{GRAPH}/v1.0/users/{{id}}");
+            let purge_tpl = format!("{GRAPH}/v1.0/directory/deletedItems/{{id}}");
+            let entry = ctx.pending(&label, &format!("{GRAPH}/v1.0/users/{}?$select=id", enc(&upn)), None, &delete_tpl, Some(&purge_tpl))?;
             let user = ctx
                 .api
                 .call(Method::Post, &format!("{GRAPH}/v1.0/users"), Some(json!({
@@ -233,13 +248,16 @@ impl Step for Personas {
                     "usageLocation": usage_location,
                     "passwordProfile": { "forceChangePasswordNextSignIn": true, "password": random_password() }
                 })))
-                .await?;
+                .await;
+            let user = match user {
+                Ok(user) => user,
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    return Err(e.to_string());
+                }
+            };
             let id = s(&user, "id");
-            ctx.record(Change::Created {
-                label: format!("User {upn}"),
-                delete_url: format!("{GRAPH}/v1.0/users/{id}"),
-                purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{id}")),
-            })?;
+            ctx.created(entry, &label, &id, &delete_tpl, Some(&purge_tpl))?;
             ctx.set_output(&format!("user:{}", persona.alias), &id)?;
             add_member(ctx, &group_id, &id).await?;
             created += 1;
@@ -384,7 +402,7 @@ impl Step for TapPolicy {
             compare_keys: vec!["state".into()],
         })?;
         if let Err(e) = ctx.api.call(Method::Patch, &url, Some(applied)).await {
-            ctx.forget(entry)?;
+            ctx.abandon(entry, &e)?;
             return Err(e.to_string());
         }
         Ok("Temporary Access Pass enabled for the lab group.".into())
@@ -486,6 +504,11 @@ impl Step for DirectoryRoles {
                 let durations = ["P30D", "P15D", "P7D", "P1D"];
                 let mut duration = 0;
                 let mut attempt = 0;
+                let entry = ctx.record_first(&Change::RoleAssigned {
+                    label: format!("{role} for {}", upn(ctx, persona)),
+                    principal_id: principal.clone(),
+                    role_definition_id: role_id.clone(),
+                })?;
                 loop {
                     attempt += 1;
                     match ctx.api.call(Method::Post, &url, Some(body(durations[duration]))).await {
@@ -499,14 +522,12 @@ impl Step for DirectoryRoles {
                         Err(ApiError::Failed(m)) if duration + 1 < durations.len() && (m.contains("PolicyValidationFailed") || m.contains("ExpirationRule")) => {
                             duration += 1;
                         }
-                        Err(e) => return Err(format!("{role} for {}: {e}", upn(ctx, persona))),
+                        Err(e) => {
+                            ctx.abandon(entry, &e)?;
+                            return Err(format!("{role} for {}: {e}", upn(ctx, persona)));
+                        }
                     }
                 }
-                ctx.record(Change::RoleAssigned {
-                    label: format!("{role} for {}", upn(ctx, persona)),
-                    principal_id: principal.clone(),
-                    role_definition_id: role_id,
-                })?;
                 granted += 1;
             }
         }
@@ -642,13 +663,14 @@ impl Step for OperatorRoles {
                     }
                     Err(ApiError::Failed(m)) if m.contains("ExpirationRule") => continue,
                     Err(e) => {
-                        ctx.forget(entry)?;
+                        ctx.abandon(entry, &e)?;
                         return Err(format!("{role}: {e}"));
                     }
                 }
             }
             let Some(duration) = assigned else {
-                ctx.forget(entry)?;
+                // Every duration was refused by the PIM policy: nothing was assigned.
+                ctx.journal.discard(entry)?;
                 return Err(format!("{role}: this tenant's PIM policy allows no active assignment of 15 days or more. Activate the role in Entra PIM yourself, then resume."));
             };
             let days = duration.trim_start_matches('P').trim_end_matches('D');
@@ -668,8 +690,8 @@ impl Step for OperatorRoles {
             }});
             let entry = ctx.record_first(&Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url.clone(), purge_url: None })?;
             let result = ctx.api.call(Method::Put, &url, Some(body)).await;
-            if result.is_err() {
-                ctx.forget(entry)?;
+            if let Err(e) = &result {
+                ctx.abandon(entry, e)?;
             }
             match result {
                 Ok(_) => {
@@ -734,24 +756,10 @@ impl Step for MdmScope {
         }
         // Graph refuses PATCH appliesTo=selected ("Possible values are 'all'
         // or 'none'"): the scope becomes "selected" when a group is included.
-        ctx.api
-            .call(Method::Post, &format!("{base}/includedGroups/$ref"), Some(json!({
-                "@odata.id": format!("{GRAPH}/beta/groups/{group_id}")
-            })))
-            .await?;
-        ctx.record(Change::Created {
-            label: "Lab group in Intune enrollment scope".into(),
-            delete_url: format!("{base}/includedGroups/{group_id}/$ref"),
-            purge_url: None,
-        })?;
-        if applies_to != "selected" {
-            let after = s(&ctx.api.get(&base).await?, "appliesTo");
-            if after != "selected" {
-                return Err(format!(
-                    "The lab group was added, but Intune automatic enrollment is still '{after}'. In Intune > Devices > Enrollment > Windows > Automatic Enrollment, set MDM user scope to Some (the lab group is already listed), then run Hydrate again."
-                ));
-            }
-            ctx.record(Change::Patched {
+        // The scope turns "selected" as a side effect of the group add: record
+        // both before the call. Undo treats "still at the old value" as done.
+        let scope = if applies_to != "selected" {
+            Some(ctx.record_first(&Change::Patched {
                 label: "Intune automatic enrollment scope".into(),
                 url: base.clone(),
                 restore_method: "PATCH".into(),
@@ -759,7 +767,35 @@ impl Step for MdmScope {
                 // labGroupId tells dehydrate which included group is the lab's.
                 applied: json!({ "appliesTo": "selected", "labGroupId": group_id }),
                 compare_keys: vec!["appliesTo".into()],
-            })?;
+            })?)
+        } else {
+            None
+        };
+        let member = ctx.record_first(&Change::Created {
+            label: "Lab group in Intune enrollment scope".into(),
+            delete_url: format!("{base}/includedGroups/{group_id}/$ref"),
+            purge_url: None,
+        })?;
+        if let Err(e) = ctx
+            .api
+            .call(Method::Post, &format!("{base}/includedGroups/$ref"), Some(json!({
+                "@odata.id": format!("{GRAPH}/beta/groups/{group_id}")
+            })))
+            .await
+        {
+            ctx.abandon(member, &e)?;
+            if let Some(scope) = scope {
+                ctx.abandon(scope, &e)?;
+            }
+            return Err(e.to_string());
+        }
+        if scope.is_some() {
+            let after = s(&ctx.api.get(&base).await?, "appliesTo");
+            if after != "selected" {
+                return Err(format!(
+                    "The lab group was added, but Intune automatic enrollment is still '{after}'. In Intune > Devices > Enrollment > Windows > Automatic Enrollment, set MDM user scope to Some (the lab group is already listed), then run Hydrate again."
+                ));
+            }
         }
         Ok("Lab group added to Intune automatic enrollment.".into())
     }
@@ -830,13 +866,18 @@ impl Step for ResourceGroup {
             ctx.note(format!("Azure is still deleting the old {}. Next check in 20 s.", ctx.lab.resource_group()));
             tokio::time::sleep(Duration::from_secs(20)).await;
         }
-        ctx.api
+        let entry = ctx.record_first(&Change::Created { label: format!("Resource group {}", ctx.lab.resource_group()), delete_url: url.clone(), purge_url: None })?;
+        if let Err(e) = ctx
+            .api
             .call(Method::Put, &url, Some(json!({
                 "location": ctx.lab.options.region,
                 "tags": { "e7lab": ctx.lab.lab_id, "e7lab-owner": ctx.lab.operator_upn, "managed-by": "E7 Lab Hydrator" }
             })))
-            .await?;
-        ctx.record(Change::Created { label: format!("Resource group {}", ctx.lab.resource_group()), delete_url: url, purge_url: None })?;
+            .await
+        {
+            ctx.abandon(entry, &e)?;
+            return Err(e.to_string());
+        }
         Ok(format!("Created {}.", ctx.lab.resource_group()))
     }
 }
@@ -1618,21 +1659,25 @@ impl Step for DefenderIntuneConnection {
         }
         let url = format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}");
         let applied = json!({ "windowsEnabled": true });
-        match ctx.api.call(Method::Patch, &url, Some(applied.clone())).await {
+        let entry = ctx.record_first(&Change::Patched {
+            label: "Intune: Windows devices connected to Defender for Endpoint".into(),
+            url: url.clone(),
+            restore_method: "PATCH".into(),
+            prior: json!({ "windowsEnabled": false }),
+            applied: applied.clone(),
+            compare_keys: vec!["windowsEnabled".into()],
+        })?;
+        let result = ctx.api.call(Method::Patch, &url, Some(applied)).await;
+        if let Err(e) = &result {
+            ctx.abandon(entry, e)?;
+        }
+        match result {
             Ok(_) => {}
             Err(ApiError::Permission(_)) => {
                 return Err(format!("{NEEDS_PORTAL} The lab app lacks DeviceManagementServiceConfig.ReadWrite.All (run Set up this tenant again to add it). Or turn on Intune > Endpoint security > Microsoft Defender for Endpoint > Connect Windows devices, then resume."));
             }
             Err(e) => return Err(e.to_string()),
         }
-        ctx.record(Change::Patched {
-            label: "Intune: Windows devices connected to Defender for Endpoint".into(),
-            url,
-            restore_method: "PATCH".into(),
-            prior: json!({ "windowsEnabled": false }),
-            applied,
-            compare_keys: vec!["windowsEnabled".into()],
-        })?;
         Ok("Windows devices are connected to Defender for Endpoint in Intune.".into())
     }
 }
@@ -1705,18 +1750,21 @@ impl Step for MdeOnboardingPolicy {
         }
         // 1. Create it. Intune swaps the placeholder secret for the connector's
         //    onboarding package once the Defender connector is connected.
+        let label = "Intune EDR onboarding policy";
+        let find = format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name");
+        let delete_tpl = format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{{id}}");
+        let entry = ctx.pending(label, &find, Some(("name", &name)), &delete_tpl, None)?;
         let first_error = match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(edr_policy_body(&name))).await {
             Ok(created) => {
                 let id = s(&created, "id");
-                ctx.record(Change::Created {
-                    label: "Intune EDR onboarding policy".into(),
-                    delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
-                    purge_url: None,
-                })?;
+                ctx.created(entry, label, &id, &delete_tpl, None)?;
                 assign(id).await?;
                 return Ok(format!("Created EDR policy '{name}' (onboarding from the Defender connector) for {}.", ctx.lab.group_name()));
             }
-            Err(e) => e.to_string(),
+            Err(e) => {
+                ctx.abandon(entry, &e)?;
+                e.to_string()
+            }
         };
         // 2. Duplicate an existing connector-based EDR policy, which carries the package over.
         let policies = ctx
@@ -1729,20 +1777,23 @@ impl Step for MdeOnboardingPolicy {
                 .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
         });
         if let Some(source) = source {
+            let entry = ctx.pending(label, &find, Some(("name", &name)), &delete_tpl, None)?;
             let copy = ctx
                 .api
                 .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}/createCopy", s(source, "id")), Some(json!({
                     "displayName": name,
                     "description": format!("Onboards {} devices to Defender for Endpoint. Managed by E7 Lab Hydrator.", ctx.lab.group_name())
                 })))
-                .await
-                .map_err(|e| e.to_string())?;
+                .await;
+            let copy = match copy {
+                Ok(copy) => copy,
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    return Err(e.to_string());
+                }
+            };
             let id = s(&copy, "id");
-            ctx.record(Change::Created {
-                label: "Intune EDR onboarding policy".into(),
-                delete_url: format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}"),
-                purge_url: None,
-            })?;
+            ctx.created(entry, label, &id, &delete_tpl, None)?;
             assign(id).await?;
             return Ok(format!("Created EDR policy '{name}' (copied from '{}', onboarding from the Defender connector) for {}.", s(source, "name"), ctx.lab.group_name()));
         }

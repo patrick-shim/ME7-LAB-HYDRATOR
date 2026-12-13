@@ -56,6 +56,26 @@ pub enum ApiError {
     Failed(String),
 }
 
+impl ApiError {
+    /// The HTTP status in the message, if Microsoft answered.
+    pub fn status(&self) -> Option<u16> {
+        let text = match self {
+            ApiError::Permission(m) | ApiError::NotFound(m) | ApiError::Failed(m) => m,
+        };
+        let at = text.find(" returned ")? + " returned ".len();
+        text[at..].chars().take(3).collect::<String>().parse().ok()
+    }
+
+    /// Microsoft definitely refused the request, so nothing was made: a
+    /// 4xx answer (not a timeout or throttle), or no token to send it with.
+    pub fn definitely_refused(&self) -> bool {
+        match self {
+            ApiError::Permission(_) | ApiError::NotFound(_) => true,
+            ApiError::Failed(_) => self.status().is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429),
+        }
+    }
+}
+
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -352,7 +372,15 @@ impl Api for HttpApi {
             let body = if text.trim().is_empty() {
                 Value::Null
             } else {
-                serde_json::from_str(&text).unwrap_or(Value::Null)
+                match serde_json::from_str(&text) {
+                    Ok(body) => body,
+                    // A success that cannot be read could hide the new object's id.
+                    Err(_) if (200..300).contains(&status) => {
+                        crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &[], "the answer was not JSON");
+                        return Err(ApiError::Failed(format!("{} {} returned {status} with an answer the app could not read. Choose Try again: the step checks what exists first.", method.as_str(), origin_of(url))));
+                    }
+                    Err(_) => Value::Null,
+                }
             };
             // 404 on a GET is how "not there yet" is read: not a failure.
             if status >= 400 && !(status == 404 && method == Method::Get) {

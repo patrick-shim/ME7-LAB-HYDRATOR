@@ -121,7 +121,7 @@ impl Step for GsaProfiles {
                 compare_keys: vec!["state".into()],
             })?;
             if let Err(e) = ctx.api.call(Method::Patch, &url, Some(applied)).await {
-                ctx.forget(entry)?;
+                ctx.abandon(entry, &e)?;
                 return Err(e.to_string());
             }
             enabled.push(s(profile, "name"));
@@ -238,6 +238,9 @@ impl Step for GsaClient {
         let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
             Some(existing) => s(existing, "id"),
             None => {
+                let label = format!("Intune script {name}");
+                let delete_tpl = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{{id}}");
+                let entry = ctx.pending(&label, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName"), Some(("displayName", &name)), &delete_tpl, None)?;
                 let created = ctx
                     .api
                     .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts"), Some(json!({
@@ -250,14 +253,16 @@ impl Step for GsaClient {
                         "fileName": "install-gsa-client.ps1",
                         "runAs32Bit": false
                     })))
-                    .await
-                    .map_err(|e| e.to_string())?;
+                    .await;
+                let created = match created {
+                    Ok(created) => created,
+                    Err(e) => {
+                        ctx.abandon(entry, &e)?;
+                        return Err(e.to_string());
+                    }
+                };
                 let id = s(&created, "id");
-                ctx.record(Change::Created {
-                    label: format!("Intune script {name}"),
-                    delete_url: format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{id}"),
-                    purge_url: None,
-                })?;
+                ctx.created(entry, &label, &id, &delete_tpl, None)?;
                 id
             }
         };

@@ -180,9 +180,43 @@ impl StepCtx<'_> {
         self.journal.record(&self.lab.lab_id, self.step_id, change)
     }
 
-    /// Closes a record made by `record_first` whose change was not made.
-    pub fn forget(&self, entry_id: i64) -> Result<(), String> {
-        self.journal.mark_undone(entry_id)
+    /// After a failed call: a record made by `record_first` or `pending` is
+    /// dropped only when Microsoft definitely refused (nothing was made). On a
+    /// lost answer or a server error the object may exist, so the record
+    /// stays and Dehydrate checks for it.
+    pub fn abandon(&self, entry_id: i64, error: &ApiError) -> Result<(), String> {
+        if error.definitely_refused() {
+            self.journal.discard(entry_id)?;
+        } else {
+            self.note(format!("Kept on the record in case Microsoft made it anyway: {error}"));
+        }
+        Ok(())
+    }
+
+    /// Records an object about to be created under a name that finds it
+    /// again (see `Change::Pending`). Call `created` with its id afterwards.
+    pub fn pending(&self, label: &str, find_url: &str, name: Option<(&str, &str)>, delete_url: &str, purge_url: Option<&str>) -> Result<i64, String> {
+        self.record_first(&Change::Pending {
+            label: label.to_owned(),
+            find_url: find_url.to_owned(),
+            name_field: name.map(|(f, _)| f.to_owned()),
+            name: name.map(|(_, v)| v.to_owned()),
+            delete_url: delete_url.to_owned(),
+            purge_url: purge_url.map(str::to_owned),
+        })
+    }
+
+    /// Completes a pending record with the id Microsoft returned. An empty
+    /// id keeps it pending (found by name later) and fails the step.
+    pub fn created(&self, entry_id: i64, label: &str, id: &str, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
+        if id.trim().is_empty() {
+            return Err(format!("Microsoft did not return the id of {label}. Choose Try again: the app looks for it by name first."));
+        }
+        self.journal.replace(entry_id, &Change::Created {
+            label: label.to_owned(),
+            delete_url: delete_url.replace("{id}", id),
+            purge_url: purge_url.map(|p| p.replace("{id}", id)),
+        })
     }
 
     pub fn record(&self, change: Change) -> Result<(), String> {
@@ -754,6 +788,8 @@ pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
         Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
         // The operator's subscription Owner serves every lab in that subscription.
         Change::Created { delete_url, .. } => entry.step_id == "operator-roles" && delete_url.contains("/Microsoft.Authorization/roleAssignments/"),
+        // Objects named for this lab.
+        Change::Pending { .. } => false,
     }
 }
 
@@ -1187,6 +1223,26 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
             }
         }
         Change::Manual { undo_hint, portal_url, .. } => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
+        Change::Pending { label, find_url, name_field, name, delete_url, purge_url } => {
+            // Find what the interrupted create may have made, by its name.
+            let Some(found) = api.get_opt(find_url).await? else { return Ok(UndoOutcome::Removed) };
+            let items: Vec<Value> = match found.get("value").and_then(Value::as_array) {
+                Some(list) => list.iter().filter(|item| match (name_field, name) {
+                    (Some(field), Some(name)) => item.get(field).and_then(Value::as_str) == Some(name.as_str()),
+                    _ => true,
+                }).cloned().collect(),
+                None => vec![found],
+            };
+            for item in items {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                if id.is_empty() {
+                    return Err(format!("{label}: found it, but without an id. Remove it in the portal."));
+                }
+                let created = Change::Created { label: label.clone(), delete_url: delete_url.replace("{id}", id), purge_url: purge_url.as_ref().map(|p| p.replace("{id}", id)) };
+                Box::pin(undo(api, &created)).await?;
+            }
+            Ok(UndoOutcome::Removed)
+        }
     }
 }
 

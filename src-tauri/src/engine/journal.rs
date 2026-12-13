@@ -22,6 +22,12 @@ pub enum Change {
     RoleAssigned { label: String, principal_id: String, role_definition_id: String },
     /// Something the user did in a portal; the app can only remind them.
     Manual { label: String, undo_hint: String, portal_url: String },
+    /// An object about to be created whose id Microsoft has not given yet.
+    /// Recorded before the request, so a crash or a lost answer cannot leave
+    /// an object nobody removes: undo finds it again by its name. `find_url`
+    /// returns the object or a list; `name_field`/`name` pick the lab's item
+    /// from a list; `{id}` in the urls is replaced by each match's id.
+    Pending { label: String, find_url: String, name_field: Option<String>, name: Option<String>, delete_url: String, purge_url: Option<String> },
 }
 
 impl Change {
@@ -30,7 +36,8 @@ impl Change {
             Change::Created { label, .. }
             | Change::Patched { label, .. }
             | Change::RoleAssigned { label, .. }
-            | Change::Manual { label, .. } => label,
+            | Change::Manual { label, .. }
+            | Change::Pending { label, .. } => label,
         }
     }
 }
@@ -162,6 +169,28 @@ impl Journal {
             entries.push(Entry { id, step_id, change: serde_json::from_str(&change).map_err(db)?, created_at });
         }
         Ok(entries)
+    }
+
+    /// Replaces a recorded change, for example a pending create once
+    /// Microsoft has answered with the new object's id.
+    pub fn replace(&self, entry_id: i64, change: &Change) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .execute("UPDATE entries SET change = ?2 WHERE id = ?1", params![entry_id, serde_json::to_string(change).map_err(db)?])
+            .map_err(db)?;
+        Ok(())
+    }
+
+    /// Closes an entry whose change Microsoft refused, so it was never made.
+    /// Kept apart from undone entries (state 2) so the record stays truthful.
+    pub fn discard(&self, entry_id: i64) -> Result<(), String> {
+        self.conn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .execute("UPDATE entries SET undone = 2 WHERE id = ?1", params![entry_id])
+            .map_err(db)?;
+        Ok(())
     }
 
     pub fn mark_undone(&self, entry_id: i64) -> Result<(), String> {
