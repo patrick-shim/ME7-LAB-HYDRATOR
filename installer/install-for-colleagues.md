@@ -15,7 +15,7 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
    - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
-2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The installer is not code-signed yet; signing through SignPath Foundation is on its way. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
+2. Edge and Windows each warn about the download once, because the installer is not code-signed yet (signing through SignPath Foundation is on its way). Follow [First run on Windows](#first-run-on-windows) below: **Keep → Keep anyway** in Edge, then **More info → Run anyway** in Windows. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
 3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
    - **PowerShell 7**, the latest long-term release, if it is missing or older. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
@@ -27,6 +27,17 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 4. Start **E7 Lab Hydrator** from the Start menu.
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
+
+## First run on Windows
+
+Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:
+
+![Four steps to open the Windows installer: in Edge's downloads choose Keep, then Keep anyway; in Windows protected your PC choose More info, then Run anyway](../docs/img/install/windows-first-run.png)
+
+1. In Edge's downloads, point at the file and choose **…** (More actions), then **Keep**.
+2. In **Make sure you trust E7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**. Older versions of Edge show **Show more → Keep anyway** instead.
+3. Open the installer. When **Windows protected your PC** appears, choose **More info**.
+4. Check that the app is **E7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
 
 ## On a Mac
 

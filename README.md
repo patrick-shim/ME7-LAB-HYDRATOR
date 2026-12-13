@@ -54,7 +54,16 @@ Get the installer for your computer from the **[latest release](https://github.c
 
 Each release also carries the same files with the version in their names, installers for one Windows chip only ([Intel or AMD](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe), [ARM](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe)), and `SHA256SUMS` to check a download.
 
-**On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). One installer covers Intel, AMD and ARM PCs: it checks the PC's processor and installs the matching version. After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and two optional PowerShell modules, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. The modules come from the package feed your PC is set up with, your organisation's own feed first and the public PowerShell Gallery only when there is no other; the app works without them. Windows asks for administrator approval for PowerShell 7 only. If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
+**On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). One installer covers Intel, AMD and ARM PCs: it checks the PC's processor and installs the matching version. After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and two optional PowerShell modules, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. The modules come from the package feed your PC is set up with, your organisation's own feed first and the public PowerShell Gallery only when there is no other; the app works without them. Windows asks for administrator approval for PowerShell 7 only.
+
+**First run on Windows.** Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:
+
+![Four steps to open the Windows installer: in Edge's downloads choose Keep, then Keep anyway; in Windows protected your PC choose More info, then Run anyway](docs/img/install/windows-first-run.png)
+
+1. In Edge's downloads, point at the file and choose **…** (More actions), then **Keep**.
+2. In **Make sure you trust E7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**. Older versions of Edge show **Show more → Keep anyway** instead.
+3. Open the installer. When **Windows protected your PC** appears, choose **More info**.
+4. Check that the app is **E7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
 
 **On a Mac** (the app is not yet signed with an Apple Developer ID or notarized, so macOS blocks it the first time):
 1. Open the `.dmg`. Its window shows the app and the Applications folder side by side: drag **E7 Lab Hydrator** onto **Applications**.
