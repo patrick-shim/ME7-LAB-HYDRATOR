@@ -173,6 +173,18 @@ pub struct StepCtx<'a> {
 }
 
 impl StepCtx<'_> {
+    /// Records a change before it is made, so a crash between the call and
+    /// the record cannot leave a change nobody undoes. Drop it with
+    /// `forget` when the call fails.
+    pub fn record_first(&self, change: &Change) -> Result<i64, String> {
+        self.journal.record(&self.lab.lab_id, self.step_id, change)
+    }
+
+    /// Closes a record made by `record_first` whose change was not made.
+    pub fn forget(&self, entry_id: i64) -> Result<(), String> {
+        self.journal.mark_undone(entry_id)
+    }
+
     pub fn record(&self, change: Change) -> Result<(), String> {
         // A portal reminder is recorded once, however often the step is retried.
         if let Change::Manual { label, .. } = &change {
@@ -290,6 +302,10 @@ where
     }))
     .await;
 
+    // Nothing holds the lab, yet a step says it is running: the app stopped.
+    if crate::lablock::holder(&lab.lab_id).is_none() {
+        mark_interrupted(journal, &lab.lab_id)?;
+    }
     let journal_messages: std::collections::HashMap<String, String> =
         journal.steps(&lab.lab_id)?.into_iter().map(|r| (r.step_id, r.message)).collect();
     let mut planned: Vec<PlannedStep> = Vec::new();
@@ -329,6 +345,19 @@ where
     Ok(planned)
 }
 
+const INTERRUPTED: &str = "Interrupted: the app stopped while this step ran. Choose Try again: it checks what exists first.";
+
+/// Steps left "running" by an app that stopped mid-step become failed, so
+/// they are retried instead of showing "Applying…" for ever.
+pub fn mark_interrupted(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    for record in journal.steps(lab_id)? {
+        if record.state == StepState::Running {
+            journal.set_step(lab_id, &record.step_id, StepState::Failed, INTERRUPTED)?;
+        }
+    }
+    Ok(())
+}
+
 /// A stored step message as the user should read it.
 pub fn readable_message(message: &str) -> String {
     if message.contains("hostname is already used") {
@@ -364,6 +393,8 @@ pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, cata
 where
     F: FnMut(StepUpdate) + Send,
 {
+    // This run holds the lab: a step still marked running was cut off.
+    mark_interrupted(journal, &lab.lab_id)?;
     for step in catalog {
         let info = step.info();
         if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
@@ -592,14 +623,6 @@ where
     F: FnMut(String) + Send,
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
-    // The workspace goes with the resource group: the portal reminders that
-    // belong to it (disconnect it from the Defender portal) are shown now.
-    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
-        if let Change::Manual { label, portal_url, .. } = &entry.change {
-            journal.mark_undone(entry.id)?;
-            report.residuals.push(Residual { label: label.clone(), reason: secops::DEFENDER_PORTAL_UNDO.into(), portal_url: Some(portal_url.clone()) });
-        }
-    }
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
         if still_used_by(lab, journal, &entry)?.is_some() {
             continue;
@@ -634,6 +657,18 @@ where
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
     }
+    // The workspace goes with the resource group: the portal reminders that
+    // belong to it (disconnect it from the Defender portal) are shown now, and
+    // closed only once nothing billable of the lab is left open.
+    let billable_left = dehydrate_preview(journal, &lab.lab_id)?.iter().any(|e| BILLABLE_STEPS.contains(&e.step_id.as_str()));
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
+        if let Change::Manual { label, portal_url, .. } = &entry.change {
+            if !billable_left {
+                journal.mark_undone(entry.id)?;
+            }
+            report.residuals.push(Residual { label: label.clone(), reason: secops::DEFENDER_PORTAL_UNDO.into(), portal_url: Some(portal_url.clone()) });
+        }
+    }
     let sku = &lab.options.license_sku_id;
     // Personas are shared by name across labs in a tenant: keep their licenses
     // while another lab still has them assigned.
@@ -649,6 +684,7 @@ where
         report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
     }
     if !sku.is_empty() && !licenses_shared {
+        let mut returned_all = true;
         for id in persona_user_ids {
             notify("Returning persona licenses to the pool…".into());
             match api
@@ -656,15 +692,20 @@ where
                 .await
             {
                 Ok(_) => report.removed.push(format!("License for persona {id}")),
-                Err(e) => report.residuals.push(Residual { label: format!("License for persona {id}"), reason: e.to_string(), portal_url: None }),
+                Err(e) => {
+                    returned_all = false;
+                    report.residuals.push(Residual { label: format!("License for persona {id}"), reason: e.to_string(), portal_url: None });
+                }
             }
         }
-        if !persona_user_ids.is_empty() {
+        if !persona_user_ids.is_empty() && returned_all {
             journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Hydrate again to reassign.")?;
         }
     }
+    // A step is shown as removed only when nothing it recorded is still open.
+    let still_open: Vec<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
-        if journal.step_state(&lab.lab_id, step)? == StepState::Done {
+        if journal.step_state(&lab.lab_id, step)? == StepState::Done && !still_open.iter().any(|s| s == step) {
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Hydrate again to rebuild.")?;
         }
     }
@@ -817,8 +858,15 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     for entry in dehydrate_preview(journal, &lab.lab_id)? {
-        if keep_for_other_lab(lab, api, journal, &entry, &mut report).await? {
-            continue;
+        match keep_for_other_lab(lab, api, journal, &entry, &mut report).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                // Another lab may rely on it: leave it, say why, and go on with the rest.
+                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not hand {} to the other lab: {e}", entry.change.label()));
+                report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Not removed: another lab may still use it, and handing it over failed ({}). Dehydrate again to retry.", readable_message(&e)), portal_url: None });
+                continue;
+            }
         }
         if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
             // Perception keeps billing: its reminder stays open while it is enabled.
@@ -1047,12 +1095,19 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 Ok(()) => {}
                 // The account that held this agent is already gone (for
                 // example its resource group was deleted): so is the agent.
-                Err(_) if is_foundry_data_plane(delete_url) => return Ok(UndoOutcome::Removed),
-                // The delete was refused, but the object may already be gone
-                // (an Entra device goes with its Intune record): only call it
-                // left over if it is still there.
+                Err(ApiError::NotFound(_)) => return Ok(UndoOutcome::Removed),
+                // The account that held this agent is already gone (its
+                // resource group was deleted): its endpoint refuses (403) or
+                // no longer answers. The agent costs nothing and goes with
+                // the account. Any other error keeps it on the list.
+                Err(ApiError::Permission(_)) if is_foundry_data_plane(delete_url) => return Ok(UndoOutcome::Removed),
+                Err(ApiError::Failed(m)) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => return Ok(UndoOutcome::Removed),
+                // The delete failed, but the object may already be gone (an
+                // Entra device goes with its Intune record): only call it left
+                // over if a read of the object itself says it is still there.
+                // A reference ($ref) cannot be read back that way.
                 Err(e) => {
-                    if matches!(api.get_opt(delete_url).await, Ok(None)) {
+                    if !delete_url.ends_with("/$ref") && matches!(api.get_opt(delete_url).await, Ok(None)) {
                         return Ok(UndoOutcome::Removed);
                     }
                     return Err(e.to_string());
@@ -1094,6 +1149,11 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
         Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => {
             let current = api.get(url).await?;
             let drifted = compare_keys.iter().any(|k| current.get(k) != applied.get(k));
+            // Already back at the value from before the lab: an earlier run
+            // restored it, or the change was recorded but never made.
+            if drifted && compare_keys.iter().all(|k| current.get(k) == prior.get(k)) {
+                return Ok(UndoOutcome::Removed);
+            }
             if drifted {
                 return Ok(UndoOutcome::Drifted(format!(
                     "Left as is: someone changed this setting after the lab did ({}).",

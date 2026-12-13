@@ -1452,3 +1452,50 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
     assert!(report.left[0].0.contains("e7lab-abc123"));
     assert_eq!(api.remaining(), 0);
 }
+
+#[tokio::test]
+async fn a_tenant_change_is_recorded_before_it_is_made_and_dropped_when_it_fails() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "tap-policy" };
+    api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "disabled", "includeTargets": []}))
+        .expect(Method::Patch, "TemporaryAccessPass", 400, json!({"error": {"message": "Bad request"}}));
+    assert!(TapPolicy.apply(&ctx).await.is_err());
+    // The change was not made: nothing is left to undo.
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_setting_already_back_at_its_old_value_counts_as_restored() {
+    let api = FakeApi::new();
+    let change = Change::Patched {
+        label: "Temporary Access Pass policy".into(),
+        url: "https://graph.microsoft.com/beta/policies/authenticationMethodsPolicy/authenticationMethodConfigurations/TemporaryAccessPass".into(),
+        restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled"}),
+        applied: json!({"state": "enabled"}),
+        compare_keys: vec!["state".into()],
+    };
+    api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "disabled"}));
+    assert!(matches!(super::undo(&api, &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_reference_delete_is_never_taken_as_removed() {
+    let api = FakeApi::new();
+    let change = Change::Created { label: "Lab group in the Intune enrollment scope".into(), delete_url: "https://graph.microsoft.com/beta/policies/mobileDeviceManagementPolicies/0000000a-0000-0000-c000-000000000000/includedGroups/g1/$ref".into(), purge_url: None };
+    api.expect(Method::Delete, "includedGroups/g1/$ref", 403, json!({"error": {"code": "Forbidden"}}));
+    assert!(super::undo(&api, &change).await.is_err());
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_step_left_running_by_a_stopped_app_is_shown_as_interrupted() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Running, "Applying…").unwrap();
+    super::mark_interrupted(&journal, "abc123").unwrap();
+    assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Failed);
+    assert!(journal.steps("abc123").unwrap()[0].message.starts_with("Interrupted"));
+}

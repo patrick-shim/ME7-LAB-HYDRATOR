@@ -140,7 +140,11 @@ where
             return;
         }
         loop {
-            let Ok((stream, peer)) = listener.accept().await else { continue };
+            let Ok((stream, peer)) = listener.accept().await else {
+                // A failing accept (for example no handles left) must not spin a core.
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                continue;
+            };
             if !peer.ip().is_loopback() {
                 continue;
             }

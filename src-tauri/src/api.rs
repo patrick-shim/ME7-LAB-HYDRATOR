@@ -295,22 +295,42 @@ impl Api for HttpApi {
             } else if matches!(method, Method::Post | Method::Put) {
                 request = request.header("Content-Length", "0");
             }
-            let response = request
-                .send()
-                .await
-                .map_err(|_| ApiError::Failed(format!("Network error calling {}.", origin_of(url))))?;
+            let response = match request.send().await {
+                Ok(response) => response,
+                Err(e) => {
+                    let kind = if e.is_timeout() { "timed out" } else if e.is_connect() { "could not connect" } else { "network error" };
+                    // A request that may have reached Microsoft is sent again only
+                    // when sending it twice cannot create a second object.
+                    if safe_to_resend(method, url) && attempt < 4 {
+                        crate::activitylog::note("", &format!("{} {}: {kind}; trying again (attempt {attempt}).", method.as_str(), origin_of(url)));
+                        tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
+                        continue;
+                    }
+                    crate::activitylog::http_failure(method.as_str(), url, 0, "", &[], kind);
+                    return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection and choose Try again.", origin_of(url))));
+                }
+            };
             let status = response.status().as_u16();
             let retry_after = response
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.parse::<u64>().ok());
+                .and_then(retry_after_seconds);
             let request_id = ["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]
                 .iter()
                 .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()))
                 .unwrap_or("")
                 .to_owned();
-            let text = response.text().await.unwrap_or_default();
+            let text = match response.text().await {
+                Ok(text) => text,
+                // A success whose answer was cut off must not be read as an empty
+                // answer: the object may exist, and its id would be lost.
+                Err(_) if (200..300).contains(&status) => {
+                    crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &[], "the answer was cut off");
+                    return Err(ApiError::Failed(format!("Microsoft's answer from {} was cut off. Choose Try again: the step checks what exists first.", origin_of(url))));
+                }
+                Err(_) => String::new(),
+            };
             if app_not_authorized(status, &text) {
                 // A cached token can predate a newly granted permission:
                 // mint a fresh one and try once more.
@@ -322,7 +342,9 @@ impl Api for HttpApi {
                 crate::activitylog::http_failure(method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
             }
-            if (status == 429 || status == 503 || status == 504) && attempt < 5 {
+            let transient = status == 429 || (matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url));
+            if transient && attempt < 5 {
+                crate::activitylog::note("", &format!("{} {} returned {status} (request-id {request_id}); trying again.", method.as_str(), origin_of(url)));
                 let wait = retry_after.unwrap_or(2u64.pow(attempt)).min(60);
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 continue;
@@ -339,6 +361,22 @@ impl Api for HttpApi {
             return Ok(ApiResponse { status, body });
         }
     }
+}
+
+/// Whether a request can be sent again after a lost answer or a server error
+/// without risk of making a second object. POST creates, except the queries
+/// that only read.
+fn safe_to_resend(method: Method, url: &str) -> bool {
+    method != Method::Post || ["/providers/Microsoft.ResourceGraph/resources", "/runHuntingQuery", "/getByIds", "/checkMemberGroups", "/getMemberObjects"].iter().any(|p| url.contains(p))
+}
+
+/// Retry-After as seconds, given as a number or as an HTTP date.
+fn retry_after_seconds(value: &str) -> Option<u64> {
+    let value = value.trim();
+    value.parse::<u64>().ok().or_else(|| {
+        let at = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+        Some((at.timestamp() - chrono::Utc::now().timestamp()).max(1) as u64)
+    })
 }
 
 #[cfg(test)]
@@ -471,5 +509,21 @@ mod tests {
         assert_eq!(audience_for("https://a.b.services.ai.azure.com/x"), None);
         assert_eq!(audience_for("https://x.services.ai.azure.com.evil.test/x"), None);
         assert_eq!(audience_for("https://evil.test/x.services.ai.azure.com/"), None);
+    }
+}
+
+#[cfg(test)]
+mod resend_tests {
+    use super::*;
+
+    #[test]
+    fn only_requests_that_cannot_create_twice_are_sent_again() {
+        assert!(safe_to_resend(Method::Get, "https://graph.microsoft.com/v1.0/groups"));
+        assert!(safe_to_resend(Method::Put, "https://management.azure.com/x"));
+        assert!(!safe_to_resend(Method::Post, "https://graph.microsoft.com/v1.0/groups"));
+        assert!(safe_to_resend(Method::Post, "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"));
+        assert_eq!(retry_after_seconds("7"), Some(7));
+        assert!(retry_after_seconds("Wed, 21 Oct 2099 07:28:00 GMT").is_some_and(|s| s > 60));
+        assert_eq!(retry_after_seconds("soon"), None);
     }
 }

@@ -112,15 +112,18 @@ impl Step for GsaProfiles {
         for profile in disabled_lab_profiles(&profiles) {
             let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", s(profile, "id"));
             let applied = json!({ "state": "enabled" });
-            ctx.api.call(Method::Patch, &url, Some(applied.clone())).await?;
-            ctx.record(Change::Patched {
+            let entry = ctx.record_first(&Change::Patched {
                 label: s(profile, "name"),
-                url,
+                url: url.clone(),
                 restore_method: "PATCH".into(),
                 prior: json!({ "state": s(profile, "state") }),
-                applied,
+                applied: applied.clone(),
                 compare_keys: vec!["state".into()],
             })?;
+            if let Err(e) = ctx.api.call(Method::Patch, &url, Some(applied)).await {
+                ctx.forget(entry)?;
+                return Err(e.to_string());
+            }
             enabled.push(s(profile, "name"));
         }
         Ok(format!("Enabled {}.", enabled.join(" and ")))

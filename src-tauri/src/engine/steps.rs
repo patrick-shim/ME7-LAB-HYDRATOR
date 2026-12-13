@@ -375,15 +375,18 @@ impl Step for TapPolicy {
             "state": "enabled",
             "includeTargets": targets
         });
-        ctx.api.call(Method::Patch, &url, Some(applied.clone())).await?;
-        ctx.record(Change::Patched {
+        let entry = ctx.record_first(&Change::Patched {
             label: "Temporary Access Pass policy".into(),
-            url,
+            url: url.clone(),
             restore_method: "PATCH".into(),
             prior,
-            applied,
+            applied: applied.clone(),
             compare_keys: vec!["state".into()],
         })?;
+        if let Err(e) = ctx.api.call(Method::Patch, &url, Some(applied)).await {
+            ctx.forget(entry)?;
+            return Err(e.to_string());
+        }
         Ok("Temporary Access Pass enabled for the lab group.".into())
     }
 }
@@ -618,6 +621,7 @@ impl Step for OperatorRoles {
                 continue;
             }
             // PIM policies cap active assignments per role; use the longest one allowed.
+            let entry = ctx.record_first(&Change::RoleAssigned { label: format!("{role} for you (operator)"), principal_id: me.clone(), role_definition_id: role_id.clone() })?;
             let mut assigned = None;
             for duration in ["P365D", "P180D", "P90D", "P30D", "P15D"] {
                 let body = json!({
@@ -637,14 +641,17 @@ impl Step for OperatorRoles {
                         break;
                     }
                     Err(ApiError::Failed(m)) if m.contains("ExpirationRule") => continue,
-                    Err(e) => return Err(format!("{role}: {e}")),
+                    Err(e) => {
+                        ctx.forget(entry)?;
+                        return Err(format!("{role}: {e}"));
+                    }
                 }
             }
             let Some(duration) = assigned else {
+                ctx.forget(entry)?;
                 return Err(format!("{role}: this tenant's PIM policy allows no active assignment of 15 days or more. Activate the role in Entra PIM yourself, then resume."));
             };
             let days = duration.trim_start_matches('P').trim_end_matches('D');
-            ctx.record(Change::RoleAssigned { label: format!("{role} for you (operator)"), principal_id: me.clone(), role_definition_id: role_id })?;
             report.push(format!("{role}: assigned for {days} days"));
         }
         if Self::owns_subscription(ctx, &me).await? {
@@ -659,9 +666,13 @@ impl Step for OperatorRoles {
                 "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{}", ctx.lab.subscription_id, azure_role::OWNER),
                 "principalId": me, "principalType": "User"
             }});
-            match ctx.api.call(Method::Put, &url, Some(body)).await {
+            let entry = ctx.record_first(&Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url.clone(), purge_url: None })?;
+            let result = ctx.api.call(Method::Put, &url, Some(body)).await;
+            if result.is_err() {
+                ctx.forget(entry)?;
+            }
+            match result {
                 Ok(_) => {
-                    ctx.record(Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: url, purge_url: None })?;
                     report.push("Owner on the subscription: assigned".into());
                 }
                 Err(ApiError::Permission(_)) => {

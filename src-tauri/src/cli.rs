@@ -708,7 +708,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             if !waiting.is_empty() {
                 println!("WAITING_FOR_USER: {}", waiting.join(","));
             }
-            result?;
+            result.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
         }
         "confirm" => {
             let id = lab_id()?;
@@ -875,7 +875,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("UNDO {m}")
             }).await;
             save_rotated(&state, &id).await?;
-            let mut report = report?;
+            let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
@@ -904,7 +904,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("UNDO {m}")
             }).await;
             save_rotated(&state, &id).await?;
-            let mut report = report?;
+            let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);

@@ -121,7 +121,16 @@ impl TokenSource for SessionTokens {
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
-        session.auth.access_token(resource).await.map_err(ApiError::Permission)
+        session.auth.access_token(resource).await.map_err(|m| match m.strip_prefix(crate::auth::NETWORK_PREFIX) {
+            Some(rest) => {
+                crate::activitylog::note("", &format!("Sign-in renewal failed:{rest}"));
+                ApiError::Failed(format!("Microsoft could not be reached:{rest}"))
+            }
+            None => {
+                crate::activitylog::note("", &format!("Access token refused: {m}"));
+                ApiError::Permission(m)
+            }
+        })
     }
 
     async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
@@ -849,7 +858,8 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await?;
+    .await
+    .inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     Ok(report)
 }
@@ -915,7 +925,8 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await?;
+    .await
+    .inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     Ok(report)
 }

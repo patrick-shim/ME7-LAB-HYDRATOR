@@ -265,6 +265,10 @@ impl AuthSession {
         }
         let response = refreshed.map_err(|error| {
             let reason = token_error_reason(&error);
+            // A network blip is not a missing consent: say so, so callers retry.
+            if matches!(error, oauth2::RequestTokenError::Request(_)) {
+                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection and choose Try again.");
+            }
             match resource {
                 Resource::Azure => "Azure access could not be acquired. In the same app registration, add and consent to Azure Service Management > user_impersonation, then sign in again. Conditional Access may also require fresh sign-in. Tenant checks can still run without Azure access.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
@@ -436,6 +440,9 @@ fn cached_token(response: &BasicTokenResponse) -> Result<CachedToken, String> {
 
 /// The identity platform's own reason (e.g. "AADSTS65001: ... consent"),
 /// without the trace/correlation IDs and timestamp. No tokens are in it.
+/// Marks a token failure caused by the network, not by permissions.
+pub const NETWORK_PREFIX: &str = "[network]";
+
 fn token_error_reason<RE: std::error::Error, T: oauth2::ErrorResponse>(error: &oauth2::RequestTokenError<RE, T>) -> String {
     let response = match error {
         oauth2::RequestTokenError::ServerResponse(response) => response,
