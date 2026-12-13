@@ -32,6 +32,7 @@ pub mod governance;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
+pub mod stop;
 pub mod sweep;
 
 use crate::api::{Api, ApiError, Method};
@@ -439,13 +440,26 @@ where
 {
     // This run holds the lab: a step still marked running was cut off.
     mark_interrupted(journal, &lab.lab_id)?;
+    stop::clear(&lab.lab_id);
+    let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
+    stop::clear(&lab.lab_id);
+    result
+}
+
+async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
+where
+    F: FnMut(StepUpdate) + Send,
+{
     for step in catalog {
         let info = step.info();
         if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
             continue;
         }
+        stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
         let ctx = StepCtx { lab, api, journal, step_id: info.id };
         let mut update = |state: StepState, message: String| -> Result<(), String> {
+            // A stop asked for mid-step leaves the step to build again, not failed.
+            let state = if state == StepState::Failed && stop::is_stopped(&message) { StepState::Pending } else { state };
             journal.set_step(&lab.lab_id, info.id, state.clone(), &message)?;
             notify(StepUpdate { step_id: info.id.into(), state, message });
             Ok(())
@@ -537,7 +551,7 @@ async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, S
         if tokio::time::Instant::now() + wait > deadline {
             return Ok(false);
         }
-        tokio::time::sleep(wait).await;
+        stop::pause(&ctx.lab.lab_id, wait).await?;
         wait = (wait * 2).min(Duration::from_secs(60));
     }
 }

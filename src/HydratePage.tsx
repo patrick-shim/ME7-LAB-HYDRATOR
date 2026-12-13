@@ -330,6 +330,7 @@ export function RunDeck(props: {
         {counts.failed > 0 && <button className="chip bad" onClick={() => counts.first.failed && props.onJump(counts.first.failed)}><Icon name="warning" size={13} />{counts.failed} failed</button>}
         {counts.blocked > 0 && <button className="chip turn" onClick={() => counts.first.blocked && props.onJump(counts.first.blocked)}>{counts.blocked} blocked</button>}
       </>}
+      {operation && (operation.kind === "hydrate" || operation.kind === "remove-billable") && <StopButton labId={operation.labId} />}
       <span className="deck-clock" aria-hidden="true">
         {operation && <>
           {step && stepSeconds > 0 && <span><Icon name="clock" size={13} />This step {clock(stepSeconds)}</span>}
@@ -498,4 +499,24 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, onPortal, onVeri
       </div>
     </details>}
   </div>;
+}
+
+/** Stop: the run ends after the change under way, never in the middle of one. */
+function StopButton({ labId }: { labId: string }) {
+  const [state, setState] = useState<"idle" | "asking" | "stopping">("idle");
+  const [error, setError] = useState("");
+  const stop = useCallback(() => {
+    setState("stopping");
+    invoke<string>("stop_operation", { labId }).catch(e => { setError(String(e)); setState("idle"); });
+  }, [labId]);
+  if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />Stopping after the change under way…</span>;
+  if (state === "asking") return <span className="chip turn">
+    Stop after the change under way? Continue hydrating picks up later.
+    <button className="link-button" onClick={stop}>Stop</button>
+    <button className="link-button" onClick={() => setState("idle")}>Keep running</button>
+  </span>;
+  return <>
+    <button className="chip" onClick={() => setState("asking")} title="Stops safely: the change under way is finished first">Stop</button>
+    {error && <span className="chip bad">{error}</span>}
+  </>;
 }

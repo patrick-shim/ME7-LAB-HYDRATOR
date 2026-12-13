@@ -1575,3 +1575,40 @@ async fn the_sweep_removes_only_marked_lab_groups_and_never_purges_by_name() {
         assert!(item.delete_url.is_none(), "{name}: name and tag must both match; recycle-bin purge only from the record");
     }
 }
+
+struct AsksToStop;
+
+#[async_trait::async_trait]
+impl Step for AsksToStop {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "asks", mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        // The person presses Stop while this step works.
+        super::stop::request(&ctx.lab.lab_id)?;
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn stop_finishes_the_current_step_and_builds_no_more() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = format!("stoprun{}", std::process::id());
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(AsksToStop),
+        Box::new(Probe { id: "next", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let err = hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(super::stop::is_stopped(&err), "{err}");
+    assert_eq!(journal.step_state(&lab.lab_id, "asks").unwrap(), StepState::Done, "the step under way is finished, not cut");
+    assert_ne!(journal.step_state(&lab.lab_id, "next").unwrap(), StepState::Done);
+    assert!(!super::stop::requested(&lab.lab_id), "the request is used up");
+}

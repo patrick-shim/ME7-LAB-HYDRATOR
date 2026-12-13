@@ -1,0 +1,77 @@
+//! Stopping a run safely. A request is a small file beside the lab's lock,
+//! so the app window, the command line and a closing window all reach the
+//! process that runs, whichever it is. The run stops at the next step
+//! boundary or wait: never in the middle of a change, so the record stays
+//! true and Continue hydrating picks up where it stopped.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Starts every message of a run that stopped because it was asked to.
+pub const STOPPED: &str = "Stopped at your request";
+
+fn file(lab_id: &str) -> PathBuf {
+    crate::profiles::data_dir().join("locks").join(format!("{lab_id}.stop"))
+}
+
+/// Asks the run on `lab_id` to stop (in this process or another).
+pub fn request(lab_id: &str) -> Result<(), String> {
+    let path = file(lab_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not ask the run to stop: {e}"))?;
+    }
+    std::fs::write(&path, chrono::Utc::now().to_rfc3339()).map_err(|e| format!("Could not ask the run to stop: {e}"))
+}
+
+pub fn requested(lab_id: &str) -> bool {
+    file(lab_id).exists()
+}
+
+/// A new run starts without an old request; a finished run leaves none.
+pub fn clear(lab_id: &str) {
+    let _ = std::fs::remove_file(file(lab_id));
+}
+
+/// Fails with [`STOPPED`] when a stop was asked for.
+pub fn check(lab_id: &str, before: &str) -> Result<(), String> {
+    if requested(lab_id) {
+        return Err(format!("{STOPPED} before {before}. Nothing was left half done; Continue hydrating picks up from here."));
+    }
+    Ok(())
+}
+
+/// Sleeps, looking for a stop request every second.
+pub async fn pause(lab_id: &str, wait: Duration) -> Result<(), String> {
+    let end = tokio::time::Instant::now() + wait;
+    loop {
+        check(lab_id, "the next check")?;
+        let now = tokio::time::Instant::now();
+        if now >= end {
+            return Ok(());
+        }
+        tokio::time::sleep((end - now).min(Duration::from_secs(1))).await;
+    }
+}
+
+pub fn is_stopped(message: &str) -> bool {
+    message.starts_with(STOPPED)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stop_request_ends_a_wait_and_is_cleared() {
+        let lab = format!("stoptest{}", std::process::id());
+        clear(&lab);
+        assert!(pause(&lab, Duration::from_millis(10)).await.is_ok());
+        request(&lab).unwrap();
+        let started = std::time::Instant::now();
+        let err = pause(&lab, Duration::from_secs(30)).await.unwrap_err();
+        assert!(is_stopped(&err), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        clear(&lab);
+        assert!(!requested(&lab));
+    }
+}

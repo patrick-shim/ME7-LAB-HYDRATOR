@@ -6,7 +6,8 @@ import { AREA_BRAND, STEP_BRAND, brandUrl } from "./brand/icons";
 import readme from "../README.md?raw";
 
 const engine = import.meta.glob("../src-tauri/src/engine/*.rs", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
-const stepIds = Object.values(engine).flatMap(source => [...source.matchAll(/StepInfo\s*\{[^}]*?id:\s*"([^"]+)"/gs)].map(match => match[1]));
+// tests.rs holds sample steps for the engine tests, not real ones.
+const stepIds = Object.entries(engine).filter(([path]) => !path.endsWith("/tests.rs")).map(([, source]) => source).flatMap(source => [...source.matchAll(/StepInfo\s*\{[^}]*?id:\s*"([^"]+)"/gs)].map(match => match[1]));
 
 describe("journey", () => {
   it("finds the engine's steps", () => {

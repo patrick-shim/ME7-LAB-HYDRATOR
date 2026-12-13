@@ -274,6 +274,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("remove_billable", "save-cost --yes [--keep-licenses]"),
     ("remove_tenant_setup", "remove-setup"),
     ("open_external", "open --url <Microsoft page>"),
+    ("stop_operation", "stop"),
 ];
 
 /// Runs a command through the open app, printing the lab's activity log
@@ -510,6 +511,7 @@ fn is_refusal(e: &str) -> bool {
         || e.contains(" is already running on lab ")
         || e.ends_with(" is still running. Wait for it to finish, then try again.")
         || e.ends_with("It continues on its own; this page shows its progress.")
+        || crate::engine::stop::is_stopped(e)
 }
 
 async fn run(mut args: Args) -> Result<(), String> {
@@ -557,7 +559,7 @@ async fn run(mut args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
     let needs_session = !matches!(
         args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
     );
     if needs_session {
         resume(&state, &lab_id()?).await?;
@@ -614,6 +616,15 @@ async fn run(mut args: Args) -> Result<(), String> {
             })
             .await?;
             print(&connect(&state, &id, auth, args.flag("remember")).await?);
+        }
+        "stop" => {
+            let id = lab_id()?;
+            if crate::lablock::holder(&id).is_none() {
+                return Err(format!("Nothing is running on lab {id}."));
+            }
+            crate::engine::stop::request(&id)?;
+            crate::activitylog::write(&id, "decision", "", "Stop asked for from the command line; the run stops after the change under way.");
+            println!("STOPPING {id}: the run stops after the change under way.");
         }
         "forget-sign-in" => {
             forget_refresh(&lab_id()?)?;

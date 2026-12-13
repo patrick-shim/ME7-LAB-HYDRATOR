@@ -517,7 +517,7 @@ impl Step for DirectoryRoles {
                         // user reaches it, which can take a few minutes.
                         Err(e) if attempt <= PIM_REPLICATION_WAITS.len() && not_in_pim_yet(&e) => {
                             ctx.note(format!("Waiting for {} to reach Entra PIM (attempt {attempt} of {})…", upn(ctx, persona), PIM_REPLICATION_WAITS.len()));
-                            tokio::time::sleep(Duration::from_secs(PIM_REPLICATION_WAITS[attempt - 1])).await;
+                            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(PIM_REPLICATION_WAITS[attempt - 1])).await?;
                         }
                         Err(ApiError::Failed(m)) if duration + 1 < durations.len() && (m.contains("PolicyValidationFailed") || m.contains("ExpirationRule")) => {
                             duration += 1;
@@ -864,7 +864,7 @@ impl Step for ResourceGroup {
                 return Err(format!("{} is still being deleted after 30 minutes. Resume later.", ctx.lab.resource_group()));
             }
             ctx.note(format!("Azure is still deleting the old {}. Next check in 20 s.", ctx.lab.resource_group()));
-            tokio::time::sleep(Duration::from_secs(20)).await;
+            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(20)).await?;
         }
         let entry = ctx.record_first(&Change::Created { label: format!("Resource group {}", ctx.lab.resource_group()), delete_url: url.clone(), purge_url: None })?;
         if let Err(e) = ctx
@@ -1097,7 +1097,7 @@ impl Step for AzureRoles {
                         Ok(_) => break,
                         // New Entra users take a minute or two to reach Azure RBAC.
                         Err(ApiError::Failed(m)) if attempt < 8 && m.contains("PrincipalNotFound") => {
-                            tokio::time::sleep(Duration::from_secs(15)).await;
+                            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(15)).await?;
                         }
                         Err(e) => return Err(e.to_string()),
                     }
@@ -1262,7 +1262,7 @@ impl SessionHost {
                 return Err(format!("{name} is still being deleted after 15 minutes. Resume later."));
             }
             ctx.note(format!("Azure is still deleting {name}. Next check in 15 s."));
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(15)).await?;
         }
         let rg = ctx.lab.rg_url();
         for url in [
@@ -1429,7 +1429,7 @@ impl Step for SessionHost {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(50 * 60);
         let started = tokio::time::Instant::now();
         loop {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(30)).await?;
             let doing = Self::deployment_activity(ctx).await;
             ctx.note(format!("{doing} ({} min so far). Next check in 30 s.", started.elapsed().as_secs() / 60));
             let deployment = ctx.api.get(&url).await?;
@@ -1563,7 +1563,7 @@ impl Step for IntuneEnrollment {
                 return Err("The VM has not appeared in Intune after 30 minutes. Sign in to it once as lab-user1, then resume.".into());
             }
             ctx.note(format!("Checked Intune: {} has not checked in yet. Next check in 60 s.", ctx.vm_name()?));
-            tokio::time::sleep(Duration::from_secs(60)).await;
+            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(60)).await?;
         };
         let managed_id = s(&device, "id");
         let entra_object_id = Self::entra_object_id(ctx, &device).await?;

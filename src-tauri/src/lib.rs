@@ -398,6 +398,18 @@ async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// Stop: the run on this lab (here, in another window or on the command
+/// line) stops at its next step boundary or wait, never mid-change.
+#[tauri::command]
+fn stop_operation(lab_id: String) -> Result<String, String> {
+    if lablock::holder(&lab_id).is_none() {
+        return Err(format!("Nothing is running on lab {lab_id}."));
+    }
+    engine::stop::request(&lab_id)?;
+    activitylog::write(&lab_id, "decision", "", "Stop asked for; the run stops after the change under way.");
+    Ok("Stopping after the change under way. Continue hydrating picks up from there.".into())
+}
+
 #[tauri::command]
 async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
@@ -1129,6 +1141,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
         "forget-lab" => value(forget_lab(lab()?, state()).await),
         "sign-out" => value(sign_out(app.clone(), state()).await),
+        "stop" => value(stop_operation(lab()?)),
         other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),
     }
 }
@@ -1150,6 +1163,55 @@ pub fn install_panic_log() {
         }
         previous(info);
     }));
+}
+
+/// The window was asked to close while a run works: stop it safely and close
+/// once it has stopped, or keep the window open.
+fn close_during_run(app: tauri::AppHandle, op: Operation) {
+    let question = format!(
+        "{} is still running.\n\nYes: stop it safely (after the change under way) and close.\nNo: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
+        op.label
+    );
+    if !ask_yes_no(&question) {
+        return;
+    }
+    if engine::stop::request(&op.lab_id).is_err() {
+        return;
+    }
+    activitylog::write(&op.lab_id, "decision", "", "Window closed during the run: stopping after the change under way, then closing.");
+    // Close once the run has let go of the lab (at most a few minutes: steps
+    // check for a stop at every wait).
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let busy = app.state::<AppState>().busy.lock().map(|slot| slot.is_some()).unwrap_or(false);
+        if !busy {
+            app.exit(0);
+            return;
+        }
+    }
+}
+
+fn ask_yes_no(question: &str) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (body, caption) = (wide(question), wide("E7 Lab Hydrator"));
+        // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST; IDYES = 6.
+        // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
+        unsafe { MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000) == 6 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("osascript")
+            .args(["-e", &format!("display dialog {:?} buttons {{\"Keep open\", \"Stop and close\"}} default button \"Keep open\" with icon caution", question)])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains("Stop and close"))
+            .unwrap_or(false)
+    }
 }
 
 /// A message box for errors before any window exists.
@@ -1191,6 +1253,17 @@ pub fn run() {
     let built = tauri::Builder::default()
         .manage(state)
         .plugin(tauri_plugin_notification::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle().clone();
+                let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());
+                if let Some(op) = running {
+                    // Never close in the middle of a change without asking.
+                    api.prevent_close();
+                    std::thread::spawn(move || close_during_run(app, op));
+                }
+            }
+        })
         .setup(|app| {
             let handle = app.handle().clone();
             engine::activity::set_sink(Box::new(move |lab_id, step_id, message| {
@@ -1209,7 +1282,7 @@ pub fn run() {
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
-            open_external
+            open_external, stop_operation
         ])
         .build(tauri::generate_context!());
     let app = match built {

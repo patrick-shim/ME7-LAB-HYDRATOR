@@ -81,7 +81,7 @@ async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), 
                 if attempt % 6 == 5 {
                     ctx.note(format!("{what} is still provisioning ({other}); this can take up to 15 minutes."));
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                super::stop::pause(&ctx.lab.lab_id, std::time::Duration::from_secs(10)).await?;
             }
         }
     }
@@ -353,7 +353,7 @@ impl FoundryAgent {
                 Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                 Err(ApiError::Permission(_)) if poll + 1 < polls => {
                     ctx.note(ROLE_PROPAGATING);
-                    tokio::time::sleep(super::POLL).await;
+                    super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
                 }
                 Err(ApiError::Permission(m)) => return Err(format!("{ROLE_PROPAGATING} Still refused: {m}")),
                 Err(e) => return Err(e.to_string()),
@@ -418,7 +418,7 @@ impl Step for FoundryAgent {
                 }
             }
             ctx.note("Waiting for Foundry to create the agent's Entra agent identity…");
-            tokio::time::sleep(super::POLL).await;
+            super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
         }
         Ok(format!("Created agent {}; its Entra agent identity is still being created.", agent_name(&ctx.lab.lab_id)))
     }
