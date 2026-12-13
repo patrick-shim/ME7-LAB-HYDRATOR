@@ -40,6 +40,8 @@ pub const GRAPH_SCOPES: &[&str] = &[
 /// Write permissions, requested only when a lab plan is applied or removed.
 /// The per-tenant bootstrap consents to these for the operator alone.
 pub const GRAPH_WRITE_SCOPES: &[&str] = &[
+    // Read only: the Perception readiness step reads playbook definitions.
+    "Perception.Read.All",
     "User.ReadWrite.All",
     "Group.ReadWrite.All",
     "LicenseAssignment.ReadWrite.All",

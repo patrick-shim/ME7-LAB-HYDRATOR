@@ -78,6 +78,13 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Microsoft Defender for Endpoint"), expect: Some("The workload shows Active."), ..item("Turn on at least this workload and confirm Activate. Already on? Change nothing") },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "perception-readiness" => vec![
+            GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each Missing line says what to do. Open the Defender portal for the Defender items") },
+            item("Security Administrator: finish the step that gives your admin account the lab's roles, or activate the role in Entra ID > Roles and administrators"),
+            GuideItem { control: Some("Workload settings"), expect: Some("Every workload shows Active."), ..item("Unified RBAC: in Permissions > Microsoft Defender XDR > Roles, open") },
+            item("Azure roles for the agents: ask for Role Based Access Control Administrator on the lab subscription"),
+            item("Come back here and choose Continue hydrating: the app reads every item again."),
+        ],
         "perception" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Set up Perception"), ..item("Open the Defender portal home, then click") },
             GuideItem {

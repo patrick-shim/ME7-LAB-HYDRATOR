@@ -344,7 +344,7 @@ fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
     // source sends NEEDS_PORTAL.
     let sources = [include_str!("steps.rs"), include_str!("secops.rs"), include_str!("gsa.rs"), include_str!("ai_agents.rs"), include_str!("foundry.rs")].concat();
     let mut ids: Vec<&str> = steps::catalog().iter().filter(|s| s.info().mode == StepMode::Guided).map(|s| s.info().id).collect();
-    ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles"]);
+    ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles", "perception-readiness"]);
     assert!(sources.matches("{NEEDS_PORTAL}").count() <= ids.len() + 2, "a new NEEDS_PORTAL emitter needs its id listed here and a guide");
     for id in ids {
         let guide = guides::for_step(id);
@@ -359,6 +359,7 @@ async fn perception_is_verified_through_its_azure_entitlement() {
     let journal = Journal::in_memory().unwrap();
     journal.set_step("abc123", "defender-urbac", StepState::Done, "").unwrap();
     journal.set_step("abc123", "defender-portal", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "perception-readiness", StepState::Done, "").unwrap();
     api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s1", "resourceGroup": "rg1"}]}));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::Perception)];
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
@@ -375,7 +376,7 @@ async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
     journal.set_output("abc123", "workspaceId", "/subscriptions/x/ws").unwrap();
     // Unified RBAC was confirmed earlier: only a confirmation proves it.
     journal.set_output("abc123", "attested:defender-urbac", "2026-12-01").unwrap();
-    for step in ["lab-group", "sentinel"] {
+    for step in ["lab-group", "sentinel", "perception-readiness"] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     api.expect(Method::Get, "mobileThreatDefenseConnectors", 200, json!({"partnerState": "enabled", "windowsEnabled": true}))
@@ -1642,4 +1643,40 @@ async fn a_failed_step_holds_back_only_its_dependants() {
     assert_eq!(journal.step_state("abc123", "broken").unwrap(), StepState::Failed);
     assert_eq!(journal.step_state("abc123", "needs-broken").unwrap(), StepState::Pending);
     assert_eq!(journal.step_state("abc123", "independent").unwrap(), StepState::Done, "built although an earlier step failed");
+}
+
+#[tokio::test]
+async fn perception_readiness_lists_what_is_missing_and_changes_nothing() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "defender-urbac", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "defender-portal", StepState::Done, "").unwrap();
+    // Read once to plan the step and once more for its message.
+    for _ in 0..2 {
+        api.expect(Method::Get, "transitiveMemberOf", 200, json!({"value": [{"roleTemplateId": "194ae4cb-b126-40b2-bd5b-6091b380977d"}]}))
+            .expect(Method::Get, "Microsoft.Authorization/permissions", 200, json!({"value": [{"actions": ["*/read"], "notActions": []}]}))
+            .expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Free"}}))
+            .expect(Method::Get, "pricings/VirtualMachines", 200, json!({"properties": {"pricingTier": "Standard", "subPlan": "P2"}}))
+            .expect(Method::Get, "agenticSecurity/playbookDefinitions", 403, json!({"error": {"code": "Forbidden"}}))
+            .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    }
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::PerceptionReadiness)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "perception-readiness").unwrap(), StepState::WaitingForUser);
+    let message = journal.steps("abc123").unwrap().into_iter().find(|s| s.step_id == "perception-readiness").unwrap().message;
+    assert!(message.contains("Missing: Right to grant the agents Azure roles"), "{message}");
+    assert!(!message.contains("Missing: Security Administrator"), "{message}");
+    assert!(!message.contains("Missing: Defender CSPM plan"), "a paid plan you have not turned on is not a blocker: {message}");
+    assert!(message.contains("Your choice: Defender CSPM plan. Off. Costs about US$5"), "its cost is shown: {message}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")), "reads only");
+}
+
+#[test]
+fn paid_choices_do_not_hold_perception_back() {
+    use secops::Prerequisite;
+    let p = |name: &'static str, ok| Prerequisite { name, ok, detail: String::new() };
+    assert!(secops::perception_ready(&[p("Perception pay-as-you-go", Some(false)), p("Defender CSPM plan", Some(false)), p("Security Administrator for your admin account", Some(true))]));
+    assert!(!secops::perception_ready(&[p("Security Administrator for your admin account", Some(false))]));
+    assert!(secops::perception_ready(&[p("Lab workspace is the Primary workspace (for the Sentinel data lake)", None)]));
 }

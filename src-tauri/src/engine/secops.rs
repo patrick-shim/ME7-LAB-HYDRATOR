@@ -7,9 +7,9 @@
 //! The portal connection is verified through the Defender XDR data connector it
 //! enables; unified RBAC and Perception are confirmed by the operator.
 
-use super::journal::Change;
+use super::journal::{Change, StepState};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
-use crate::api::{Api, ApiError, Method, ARM};
+use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -297,6 +297,196 @@ pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String>
     }
 }
 
+// ------------------------------------------------- Perception readiness
+
+const SECURITY_ADMIN: &str = "194ae4cb-b126-40b2-bd5b-6091b380977d";
+const GLOBAL_ADMIN: &str = "62e90394-69f5-4237-9190-012177145e10";
+
+/// One prerequisite of Perception and whether the tenant has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Prerequisite {
+    pub name: &'static str,
+    pub ok: Option<bool>,
+    /// What was found, or what to do (with the cost, when it costs money).
+    pub detail: String,
+}
+
+impl Prerequisite {
+    /// Costs money, so it is your choice: never a blocker.
+    fn optional(&self) -> bool {
+        matches!(self.name, "Perception pay-as-you-go" | "Defender CSPM plan" | "Defender for Servers Plan 2")
+    }
+
+    fn line(&self) -> String {
+        let mark = match self.ok {
+            Some(true) => "Done",
+            Some(false) if self.optional() => "Your choice",
+            Some(false) => "Missing",
+            None => "Check yourself",
+        };
+        format!("{mark}: {}. {}", self.name, self.detail)
+    }
+}
+
+/// Reads every prerequisite of Perception. Never changes anything: what costs
+/// money is listed with its cost for you to turn on.
+pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequisite>, String> {
+    let mut list = Vec::new();
+    let sub = &ctx.lab.subscription_id;
+
+    // Setup needs Security Administrator (Global Administrator includes it).
+    let roles = ctx.api.list(&format!("{GRAPH}/v1.0/me/transitiveMemberOf/microsoft.graph.directoryRole?$select=roleTemplateId")).await;
+    list.push(match roles {
+        Ok(roles) => {
+            let has = roles.iter().any(|r| matches!(r.get("roleTemplateId").and_then(Value::as_str), Some(SECURITY_ADMIN | GLOBAL_ADMIN)));
+            Prerequisite {
+                name: "Security Administrator for your admin account",
+                ok: Some(has),
+                detail: if has { "Active.".into() } else { "Activate it (the step 'Give your admin account the roles the lab needs' grants it), then check again.".into() },
+            }
+        }
+        Err(e) => Prerequisite { name: "Security Administrator for your admin account", ok: None, detail: format!("Could not read your roles: {e}") },
+    });
+
+    // Unified RBAC on every Defender workload: no API shows the workload switches.
+    let urbac = ctx.journal.step_state(&ctx.lab.lab_id, "defender-urbac")? == StepState::Done;
+    list.push(Prerequisite {
+        name: "Defender unified RBAC on all workloads",
+        ok: if urbac { Some(true) } else { Some(false) },
+        detail: if urbac {
+            "Confirmed in the step 'Turn on Defender unified RBAC'. Perception needs every workload Active, not only Endpoints: check Workload settings once more.".into()
+        } else {
+            "Finish the step 'Turn on Defender unified RBAC' and activate every workload.".into()
+        },
+    });
+
+    // The Sentinel workspace in the Defender portal; the data lake needs it Primary.
+    let portal = ctx.journal.step_state(&ctx.lab.lab_id, "defender-portal")? == StepState::Done;
+    list.push(Prerequisite {
+        name: "Lab workspace connected to the Defender portal",
+        ok: Some(portal),
+        detail: if portal { "Connected.".into() } else { "Finish the step 'Connect the workspace to the Defender portal'.".into() },
+    });
+    list.push(Prerequisite {
+        name: "Lab workspace is the Primary workspace (for the Sentinel data lake)",
+        ok: None,
+        detail: "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.".into(),
+    });
+
+    // Granting the agents their Azure roles needs roleAssignments/write on the subscription.
+    if !sub.is_empty() {
+        let url = format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01");
+        list.push(match ctx.api.list(&url).await {
+            Ok(perms) => {
+                let can = perms.iter().any(|p| {
+                    let has = |key: &str, action: &str| p.get(key).and_then(Value::as_array).is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| x == "*" || x.eq_ignore_ascii_case(action) || x.eq_ignore_ascii_case("Microsoft.Authorization/*")));
+                    has("actions", "Microsoft.Authorization/roleAssignments/write") && !has("notActions", "Microsoft.Authorization/roleAssignments/write")
+                });
+                Prerequisite {
+                    name: "Right to grant the agents Azure roles on the lab subscription",
+                    ok: Some(can),
+                    detail: if can {
+                        "You can assign roles (Owner, User Access Administrator or Role Based Access Control Administrator).".into()
+                    } else {
+                        "Ask for Role Based Access Control Administrator on the subscription: the Recon agent needs Reader, Key Vault Reader, Log Analytics Reader and Security Reader there.".into()
+                    },
+                }
+            }
+            Err(e) => Prerequisite { name: "Right to grant the agents Azure roles on the lab subscription", ok: None, detail: format!("Could not read your permissions: {e}") },
+        });
+
+        // Defender for Cloud plans some agents read from. They cost money: listed, never switched on here.
+        for (plan, want_sub, name, cost) in [
+            ("CloudPosture", None, "Defender CSPM plan", "about US$5 per billable resource a month"),
+            ("VirtualMachines", Some("P2"), "Defender for Servers Plan 2", "about US$15 per server a month"),
+        ] {
+            let url = format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/pricings/{plan}?api-version=2024-01-01");
+            list.push(match ctx.api.get(&url).await {
+                Ok(p) => {
+                    let props = p.get("properties").cloned().unwrap_or_default();
+                    let tier = props.get("pricingTier").and_then(Value::as_str).unwrap_or_default();
+                    let sub_plan = props.get("subPlan").and_then(Value::as_str).unwrap_or_default();
+                    let on = tier.eq_ignore_ascii_case("Standard") && want_sub.is_none_or(|w| sub_plan.eq_ignore_ascii_case(w));
+                    Prerequisite {
+                        name,
+                        ok: Some(on),
+                        detail: if on {
+                            "On.".into()
+                        } else {
+                            format!("Off. Costs {cost}. Turn it on in Defender for Cloud > Environment settings > the lab subscription > Defender plans if you want the agents that use it.")
+                        },
+                    }
+                }
+                Err(e) => Prerequisite { name, ok: None, detail: format!("Could not read the plan: {e}") },
+            });
+        }
+    }
+
+    // The Perception API answers once Perception.Read.All is granted (Tenant setup).
+    list.push(match ctx.api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+        Ok(_) => Prerequisite { name: "Perception API readable", ok: Some(true), detail: "Readable.".into() },
+        Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => Prerequisite {
+            name: "Perception API readable",
+            ok: None,
+            detail: "Not readable yet: run Tenant setup again so the app is granted Perception.Read.All, or Perception is not offered in this tenant yet.".into(),
+        },
+        Err(e) => Prerequisite { name: "Perception API readable", ok: None, detail: format!("Could not read it: {e}") },
+    });
+
+    // Pay-as-you-go: shown, never enabled by the app.
+    list.push(match perception_billing(ctx.api).await {
+        Ok(Some(where_)) => Prerequisite { name: "Perception pay-as-you-go", ok: Some(true), detail: format!("Enabled ({where_}). Charges follow agent use.") },
+        Ok(None) => Prerequisite {
+            name: "Perception pay-as-you-go",
+            ok: Some(false),
+            detail: "Not enabled. You enable it in the Perception setup wizard after reviewing Estimate costs; it bills per agent outcome. The app never turns it on.".into(),
+        },
+        Err(e) => Prerequisite { name: "Perception pay-as-you-go", ok: None, detail: format!("Could not check: {e}") },
+    });
+    Ok(list)
+}
+
+/// Ready for Perception when nothing required is missing. Pay-as-you-go and
+/// the paid plans are your decision, so their absence does not hold it back.
+pub fn perception_ready(list: &[Prerequisite]) -> bool {
+    list.iter().all(|p| p.ok != Some(false) || p.optional())
+}
+
+pub struct PerceptionReadiness;
+
+#[async_trait]
+impl Step for PerceptionReadiness {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "perception-readiness", stage: "Security operations", title: "Check Perception's prerequisites",
+            why: "Perception needs Security Administrator, unified RBAC on every Defender workload, the lab workspace in the Defender portal and the right to grant its agents roles. This step reads each one and lists what is done and what is missing, with costs, before you open the setup wizard.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started",
+            portal_url: Some("https://security.microsoft.com/"),
+            depends_on: &["defender-urbac", "defender-portal"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let list = perception_prerequisites(ctx).await?;
+        let lines: Vec<String> = list.iter().map(Prerequisite::line).collect();
+        Ok(if perception_ready(&list) {
+            Inspection::Done { evidence: format!("Ready for Perception. {}", lines.join(" | ")) }
+        } else {
+            Inspection::Needed { changes: lines }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        // Nothing here is changed by the app: what is missing is yours to do.
+        let list = perception_prerequisites(ctx).await?;
+        let missing: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && !p.optional()).map(Prerequisite::line).collect();
+        let choices: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && p.optional()).map(Prerequisite::line).collect();
+        let choices = if choices.is_empty() { String::new() } else { format!(" Costs you decide on (not needed to go on): {}.", choices.join(" | ")) };
+        Err(format!("{} Perception is not ready yet. {} Then choose Continue hydrating.{choices}", super::NEEDS_PORTAL, missing.join(" | ")))
+    }
+}
+
 pub struct Perception;
 
 #[async_trait]
@@ -308,7 +498,7 @@ impl Step for Perception {
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started",
             portal_url: Some("https://security.microsoft.com/"),
-            depends_on: &["defender-urbac", "defender-portal"], est_monthly_usd: 0,
+            depends_on: &["perception-readiness"], est_monthly_usd: 0,
         }
     }
 
