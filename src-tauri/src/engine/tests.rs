@@ -905,10 +905,25 @@ async fn a_foundry_agent_whose_account_is_gone_counts_as_removed() {
     let journal = Journal::in_memory().unwrap();
     let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
     journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
-    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 403, json!({"error": {"code": "Forbidden"}}));
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 403, json!({"error": {"code": "Forbidden"}}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
     let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(report.removed.len(), 1, "{report:?}");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_foundry_agent_refused_while_its_account_exists_stays_on_the_list() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 403, json!({"error": {"code": "Forbidden"}}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/aif-e7lab-abc123"}]}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.residuals.len(), 1);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1611,4 +1626,20 @@ async fn stop_finishes_the_current_step_and_builds_no_more() {
     assert_eq!(journal.step_state(&lab.lab_id, "asks").unwrap(), StepState::Done, "the step under way is finished, not cut");
     assert_ne!(journal.step_state(&lab.lab_id, "next").unwrap(), StepState::Done);
     assert!(!super::stop::requested(&lab.lab_id), "the request is used up");
+}
+
+#[tokio::test]
+async fn a_failed_step_holds_back_only_its_dependants() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Probe { id: "broken", deps: &[], mode: StepMode::Auto, done: false, verify_error: true }),
+        Box::new(Probe { id: "needs-broken", deps: &["broken"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "independent", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let err = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(err.contains("verify blew up"), "{err}");
+    assert_eq!(journal.step_state("abc123", "broken").unwrap(), StepState::Failed);
+    assert_eq!(journal.step_state("abc123", "needs-broken").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "independent").unwrap(), StepState::Done, "built although an earlier step failed");
 }

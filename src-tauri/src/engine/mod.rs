@@ -430,7 +430,8 @@ pub fn summarize_error(error: &str) -> String {
     }
 }
 
-/// Run steps in catalog order until done or something fails. A step that
+/// Run steps in catalog order. A step that fails stops only the steps that
+/// depend on it; the others go on, and the run ends with every failure. A step that
 /// needs the user does not stop the run: steps that do not depend on it go
 /// on, and those that do wait for it. Safe to call again: finished steps are
 /// re-inspected and skipped, so a second run creates no duplicates.
@@ -450,6 +451,8 @@ async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, ca
 where
     F: FnMut(StepUpdate) + Send,
 {
+    // A failed step stops only the steps that depend on it; the rest go on.
+    let mut failures: Vec<String> = Vec::new();
     for step in catalog {
         let info = step.info();
         if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
@@ -485,7 +488,11 @@ where
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             Err(e) => {
                 update(StepState::Failed, e.clone())?;
-                return Err(e);
+                if stop::is_stopped(&e) {
+                    return Err(e);
+                }
+                failures.push(format!("{}: {e}", info.title));
+                continue;
             }
         };
         match inspection {
@@ -495,7 +502,8 @@ where
             }
             Inspection::Blocked { reason } => {
                 update(StepState::Failed, reason.clone())?;
-                return Err(reason);
+                failures.push(format!("{}: {reason}", info.title));
+                continue;
             }
             Inspection::Needed { .. } => {}
         }
@@ -504,7 +512,11 @@ where
                 // Record once so dehydration can remind the user to reverse it.
                 if let Err(e) = step.apply(&ctx).await {
                     update(StepState::Failed, e.clone())?;
-                    return Err(e);
+                    if stop::is_stopped(&e) {
+                        return Err(e);
+                    }
+                    failures.push(format!("{}: {e}", info.title));
+                    continue;
                 }
             }
             update(StepState::WaitingForUser, "Finish this step in the portal, then choose Check now.".into())?;
@@ -519,7 +531,11 @@ where
             }
             Err(e) => {
                 update(StepState::Failed, e.clone())?;
-                return Err(e);
+                if stop::is_stopped(&e) {
+                    return Err(e);
+                }
+                failures.push(format!("{}: {e}", info.title));
+                continue;
             }
         };
         update(StepState::Running, format!("{applied} Verifying…"))?;
@@ -527,7 +543,11 @@ where
             Ok(v) => v,
             Err(e) => {
                 update(StepState::Failed, e.clone())?;
-                return Err(e);
+                if stop::is_stopped(&e) {
+                    return Err(e);
+                }
+                failures.push(format!("{}: {e}", info.title));
+                continue;
             }
         };
         if verified {
@@ -535,10 +555,14 @@ where
         } else {
             let message = format!("{applied} The change was submitted but is not visible yet. Resume later to check again.");
             update(StepState::Failed, message.clone())?;
-            return Err(message);
+            failures.push(format!("{}: {message}", info.title));
         }
     }
-    Ok(())
+    match failures.len() {
+        0 => Ok(()),
+        1 => Err(failures.remove(0)),
+        n => Err(format!("{n} steps failed (the others went on): {}", failures.join(" | "))),
+    }
 }
 
 async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, String> {
@@ -1121,6 +1145,20 @@ fn is_foundry_data_plane(url: &str) -> bool {
     crate::api::is_foundry_url(url)
 }
 
+/// Whether Azure no longer lists the Foundry account behind an agent URL
+/// (https://<account>.services.ai.azure.com/...). A failed read is "not
+/// known to be gone".
+async fn foundry_account_gone(api: &dyn Api, agent_url: &str) -> bool {
+    let Some(account) = agent_url.strip_prefix("https://").and_then(|r| r.split('.').next()) else { return false };
+    let query = serde_json::json!({
+        "query": format!("resources | where type =~ 'microsoft.cognitiveservices/accounts' and name =~ '{account}' | project id")
+    });
+    match api.call(crate::api::Method::Post, &format!("{}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01", crate::api::ARM), Some(query)).await {
+        Ok(result) => result.get("data").and_then(serde_json::Value::as_array).is_some_and(|rows| rows.is_empty()),
+        Err(_) => false,
+    }
+}
+
 /// Poll the resource until it answers 404. Each poll waits `step`.
 async fn wait_until_gone(api: &dyn Api, url: &str, polls: u32, step: Duration) -> Result<(), String> {
     for _ in 0..polls {
@@ -1170,12 +1208,16 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 // The account that held this agent is already gone (for
                 // example its resource group was deleted): so is the agent.
                 Err(ApiError::NotFound(_)) => return Ok(UndoOutcome::Removed),
-                // The account that held this agent is already gone (its
-                // resource group was deleted): its endpoint refuses (403) or
-                // no longer answers. The agent costs nothing and goes with
-                // the account. Any other error keeps it on the list.
-                Err(ApiError::Permission(_)) if is_foundry_data_plane(delete_url) => return Ok(UndoOutcome::Removed),
-                Err(ApiError::Failed(m)) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => return Ok(UndoOutcome::Removed),
+                // The agent's endpoint refuses (403) or no longer answers. That
+                // means the agent is gone only if its Foundry account is gone
+                // too, which Azure itself has to say: otherwise it is a real
+                // refusal and the agent stays on the list.
+                Err(ApiError::Permission(m)) if is_foundry_data_plane(delete_url) => {
+                    return if foundry_account_gone(api, delete_url).await { Ok(UndoOutcome::Removed) } else { Err(ApiError::Permission(m).to_string()) };
+                }
+                Err(ApiError::Failed(m)) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {
+                    return if foundry_account_gone(api, delete_url).await { Ok(UndoOutcome::Removed) } else { Err(m) };
+                }
                 // The delete failed, but the object may already be gone (an
                 // Entra device goes with its Intune record): only call it left
                 // over if a read of the object itself says it is still there.

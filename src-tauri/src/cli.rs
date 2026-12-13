@@ -718,6 +718,10 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("WAITING_FOR_USER: {}", waiting.join(","));
             }
             result.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            // Nothing failed but steps wait for you: exit 3, as with --until-ready.
+            if !waiting.is_empty() {
+                return Err(format!("Waiting for you on: {}", waiting.join(", ")));
+            }
         }
         "confirm" => {
             let id = lab_id()?;
