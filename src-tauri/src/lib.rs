@@ -16,6 +16,7 @@ mod tenantlab;
 mod prereqs;
 mod purview;
 mod readiness;
+mod secretclip;
 mod updater;
 
 use api::{Api, ApiError, Audience, HttpApi, Method, TokenSource, GRAPH};
@@ -422,6 +423,13 @@ async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, Ap
         profile.tenant_name = result.tenant_name;
     }
     state.profiles.upsert(profile)
+}
+
+/// Copies a Temporary Access Pass and clears it from the clipboard after a
+/// minute, even while the window is in the background.
+#[tauri::command]
+fn copy_secret(value: String) -> Result<(), String> {
+    secretclip::copy_then_clear(value)
 }
 
 /// Optional, user-supplied client ID for tenants that already have a registration.
@@ -1609,6 +1617,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            copy_secret,
             lab_app_permission_gaps,
             find_other_labs,
             remove_other_lab,

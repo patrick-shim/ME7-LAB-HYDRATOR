@@ -302,15 +302,17 @@ mod tests {
         let function = &SCRIPT[start..end];
         let cases = r#"
 $me = 'me'
-$ok = @{ publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
-$secret = @{ publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(@{ keyId = 'x' }); keyCredentials = @() }
-$redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @{ redirectUris = @('https://evil.example/cb') }; passwordCredentials = @(); keyCredentials = @() }
+$ok = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
+$mine = @{ tags = @(); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
+$secret = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(@{ keyId = 'x' }); keyCredentials = @() }
+$redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; web = @{ redirectUris = @('https://evil.example/cb') }; passwordCredentials = @(); keyCredentials = @() }
 @(
   (Test-LabAppSafe $ok @('me') 0 $me),
   (Test-LabAppSafe $ok @('someone') 0 $me),
   (Test-LabAppSafe $secret @('me') 0 $me),
   (Test-LabAppSafe $ok @('me') 1 $me),
-  (Test-LabAppSafe $redirect @('me') 0 $me)
+  (Test-LabAppSafe $redirect @('me') 0 $me),
+  (Test-LabAppSafe $mine @('me') 0 $me)
 ) | ForEach-Object { "R:[$_]" }
 "#;
         let code = format!("{function}
@@ -324,18 +326,30 @@ $redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @
         let results: Vec<&str> = text.lines().filter_map(|l| l.trim().strip_prefix("R:")).collect();
         assert_eq!(
             results,
-            ["[]", "[you are not an owner]", "[it has secrets or certificates]", "[it has federated credentials]", "[it has other redirect addresses]"],
+            [
+                "[]",
+                "[you are not an owner]",
+                "[it has secrets or certificates]",
+                "[it has federated credentials]",
+                "[it has other redirect addresses]",
+                "[tenant setup did not create it (it has no e7-lab-hydrator tag)]"
+            ],
             "{text}{}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
 
     #[test]
-    fn the_script_adopts_the_known_app_before_any_tagged_one() {
+    fn the_known_app_is_looked_up_first_but_adopted_only_when_setup_made_it() {
         let known = SCRIPT.find("if ($KnownAppId)").expect("known app lookup");
         let tagged = SCRIPT.find("tags/any(t:t eq '$tag')").expect("tagged lookup");
         assert!(known < tagged);
-        assert!(SCRIPT.contains("$why = Test-LabAppSafe"));
+        // An app registration entered by hand is checked like any other: never
+        // renamed, re-tagged or consented unless tenant setup made it.
+        let checked = &SCRIPT[known..tagged];
+        assert!(checked.contains("$why = Get-ReuseRefusal $knownApp") && checked.contains("unchanged"));
+        assert!(SCRIPT.contains("Test-LabAppSafe $App $owners $federated"));
+        assert!(SCRIPT.contains("-not (@($App.tags) -contains 'e7-lab-hydrator')"));
     }
 
     #[test]
@@ -418,6 +432,9 @@ $redirect = @{ publicClient = @{ redirectUris = @('http://localhost') }; web = @
             let unnamed = run(shell, "noorg");
             assert!(unnamed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: a refused /organization only loses the name: {unnamed}");
             assert!(unnamed.contains(r#""tenantName":"""#), "{shell}: {unnamed}");
+            let mine = run(shell, "byhand");
+            assert!(mine.contains("Leaving the app registration my-app (My own app) unchanged: tenant setup did not create it"), "{shell}: {mine}");
+            assert!(mine.contains(r#""appId":"new-app""#) && !mine.contains("unexpected PATCH"), "{shell}: an app entered by hand is never patched: {mine}");
             let removed = run(shell, "remove");
             assert!(removed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: the tenant comes from the token: {removed}");
             let refused = run(shell, "error");

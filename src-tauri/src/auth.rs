@@ -15,7 +15,7 @@ use oauth2::{
     PkceCodeChallenge, RedirectUrl, RefreshToken, Scope, TokenResponse, TokenUrl,
 };
 use serde::{Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -141,7 +141,9 @@ pub enum Resource {
 
 struct CachedToken {
     value: AccessToken,
-    usable_until: Instant,
+    /// Wall-clock time: a monotonic clock stops while a Mac sleeps, which
+    /// would keep an expired token "fresh" after the lid is opened again.
+    usable_until: SystemTime,
 }
 
 /// Intentionally has no Debug or Serialize implementation. All credentials stay
@@ -197,7 +199,7 @@ impl AuthSession {
     /// Drops the cached access token for `resource`; the next call mints a new one.
     pub fn forget(&mut self, resource: Resource) {
         match resource {
-            Resource::Graph => self.graph.usable_until = Instant::now(),
+            Resource::Graph => self.graph.usable_until = SystemTime::UNIX_EPOCH,
             Resource::GraphWrite => self.graph_write = None,
             Resource::Azure => self.azure = None,
             Resource::Foundry => self.foundry = None,
@@ -216,7 +218,7 @@ impl AuthSession {
             Resource::Exchange => self.exchange.as_ref(),
             Resource::Compliance => self.compliance.as_ref(),
         };
-        cached.filter(|token| Instant::now() < token.usable_until).map(|t| t.value.secret().to_owned())
+        cached.filter(|token| SystemTime::now() < token.usable_until).map(|t| t.value.secret().to_owned())
     }
 
     /// What a refresh needs, so it can run without holding the session lock.
@@ -530,7 +532,7 @@ fn cached_token(response: &BasicTokenResponse) -> Result<CachedToken, String> {
         .saturating_sub(Duration::from_secs(60));
     Ok(CachedToken {
         value: response.access_token().clone(),
-        usable_until: Instant::now() + usable_lifetime,
+        usable_until: SystemTime::now() + usable_lifetime,
     })
 }
 

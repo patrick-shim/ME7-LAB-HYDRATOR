@@ -1379,6 +1379,33 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
 }
 
 #[tokio::test]
+async fn perception_agents_access_is_offered_as_undo_or_leave() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let role = "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Authorization/roleAssignments/r1?api-version=2022-04-01";
+    journal.record("abc123", "perception-agents", &Change::Created { label: "Reader for Perception's Recon Agent".into(), delete_url: role.into(), purge_url: None }).unwrap();
+    journal
+        .record("abc123", "perception-agents", &Change::Pending {
+            label: "SecurityEvents.Read.All for Perception's Recon Agent".into(),
+            find_url: "https://graph.microsoft.com/v1.0/servicePrincipals/sp1/appRoleAssignments".into(),
+            name_field: Some("appRoleId".into()),
+            name: Some("role-1".into()),
+            delete_url: "https://graph.microsoft.com/v1.0/servicePrincipals/sp1/appRoleAssignments/{id}".into(),
+            purge_url: None,
+        })
+        .unwrap();
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].step_id, "perception-agents");
+    assert_eq!(items[0].changes.len(), 2);
+    // Leave as is: the agents keep their access, and nothing is deleted.
+    let report = dehydrate(&lab(), &api, &journal, &["perception-agents".to_owned()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "roleAssignments").is_empty());
+    assert!(api.calls_matching(Method::Delete, "appRoleAssignments").is_empty());
+    assert_eq!(report.residuals.iter().filter(|r| r.reason.starts_with("Kept: you chose")).count(), 2);
+}
+
+#[tokio::test]
 async fn perception_still_enabled_keeps_its_reminder_open_after_dehydrate() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
@@ -2036,4 +2063,34 @@ async fn turning_the_option_off_says_what_an_earlier_run_left() {
     let Inspection::Done { evidence } = super::mcp::McpServer.inspect(&ctx).await.unwrap() else { panic!("expected Done") };
     assert!(evidence.contains("still in the lab") && evidence.contains("Dehydrate"), "{evidence}");
     assert!(api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_persona_that_still_holds_an_admin_role_is_released_and_deleted() {
+    let api = FakeApi::lenient();
+    let user = "https://graph.microsoft.com/v1.0/users/u1";
+    api.expect(Method::Delete, "/v1.0/users/u1", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'u1'", 200, json!({"value": [{"id": "ra1", "roleDefinitionId": "role-secadmin", "directoryScopeId": "/"}]}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "req1"}))
+        .expect(Method::Delete, "/v1.0/users/u1", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/u1", 204, json!(null));
+    super::remove_object(&api, user, Some("https://graph.microsoft.com/v1.0/directory/deletedItems/u1")).await.unwrap();
+    let removed = api.calls_matching(Method::Post, "roleAssignmentScheduleRequests");
+    assert_eq!(removed.len(), 1);
+    let body = removed[0].clone().unwrap();
+    assert_eq!(body["action"], "adminRemove");
+    assert_eq!(body["principalId"], "u1");
+    assert_eq!(body["roleDefinitionId"], "role-secadmin");
+    assert_eq!(api.calls_matching(Method::Delete, "/v1.0/users/u1").len(), 2);
+
+    // A refusal for something else is not answered by taking roles off.
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "/v1.0/groups/g1", 403, json!({"error": {"message": "Insufficient privileges"}})).expect(Method::Get, "/v1.0/groups/g1", 200, json!({"id": "g1"}));
+    assert!(super::remove_object(&api, "https://graph.microsoft.com/v1.0/groups/g1", None).await.is_err());
+    assert!(api.calls_matching(Method::Get, "roleAssignments").is_empty());
+    // A persona with no roles left keeps the original refusal.
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "/v1.0/users/u2", 403, json!({"error": {"message": "Insufficient privileges"}})).expect(Method::Get, "roleAssignments", 200, json!({"value": []}));
+    let error = super::remove_object(&api, "https://graph.microsoft.com/v1.0/users/u2", None).await.unwrap_err();
+    assert!(error.contains("403"), "{error}");
 }

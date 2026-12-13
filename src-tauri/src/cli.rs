@@ -34,7 +34,7 @@ impl Args {
 }
 
 const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -281,6 +281,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("run_in_portal", "portal --step <step>"),
     ("lab_status", "status"),
     ("issue_access_pass", "access-pass --alias <persona>"),
+    ("copy_secret", "access-pass --alias <persona> --copy"),
     ("vm_power", "vm --action start|deallocate"),
     ("dehydrate_preview", "dehydrate-preview"),
     ("dehydrate_lab", "dehydrate --yes"),
@@ -1020,8 +1021,18 @@ async fn run(mut args: Args) -> Result<(), String> {
             let tap = crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods", crate::api::GRAPH), Some(json!({ "lifetimeInMinutes": 480, "isUsableOnce": false })))
                 .await
                 .map_err(|e| e.to_string())?;
-            // Shown here once; never written to the log.
-            println!("{}", tap.get("temporaryAccessPass").and_then(Value::as_str).ok_or("Microsoft did not return an access pass. Check the Temporary Access Pass policy step.")?);
+            let pass = tap.get("temporaryAccessPass").and_then(Value::as_str).ok_or("Microsoft did not return an access pass. Check the Temporary Access Pass policy step.")?;
+            if args.flag("copy") {
+                // Copied, never printed or logged, and cleared after a minute.
+                crate::secretclip::copy(pass)?;
+                println!("COPIED the access pass for {alias}. It is cleared from the clipboard in {} seconds; keep this window open until then.", crate::secretclip::CLEAR_AFTER.as_secs());
+                tokio::time::sleep(crate::secretclip::CLEAR_AFTER).await;
+                crate::secretclip::clear_if_unchanged(pass);
+                println!("CLEARED");
+            } else {
+                // Shown here once; never written to the log.
+                println!("{pass}");
+            }
         }
         "vm" => {
             let id = lab_id()?;

@@ -861,6 +861,9 @@ pub fn only_kept_left(journal: &Journal, lab_id: &str) -> Result<bool, String> {
 /// named for this lab.
 pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
     match &entry.change {
+        // Perception's agents serve the whole tenant: their Graph permissions
+        // and roles are offered as Undo or Leave like any tenant setting.
+        Change::Created { .. } | Change::Pending { .. } if entry.step_id == "perception-agents" => true,
         Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
         Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
         // The operator's subscription Owner serves every lab in that subscription.
@@ -1219,6 +1222,41 @@ const PURGE_WAIT: Duration = Duration::from_secs(6);
 
 /// Deletes one object the way Dehydrate does (Azure: until it answers 404;
 /// recycle bin: purge retried until it takes). Used by the leftover sweep.
+/// The user id in a Microsoft Graph user delete address, such as
+/// https://graph.microsoft.com/v1.0/users/{id}.
+fn graph_user_id(delete_url: &str) -> Option<&str> {
+    let id = delete_url.strip_prefix(crate::api::GRAPH)?.strip_prefix("/v1.0/users/").or_else(|| delete_url.strip_prefix(crate::api::GRAPH)?.strip_prefix("/beta/users/"))?;
+    (!id.is_empty() && !id.contains('/') && !id.contains('?')).then_some(id)
+}
+
+/// Takes every directory role off a lab persona (PIM active or direct), so
+/// that the persona itself can be deleted. Returns how many were removed.
+async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, String> {
+    let graph = crate::api::GRAPH;
+    let list = format!("{graph}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{user_id}'");
+    let found = api.get(&list).await.map_err(|e| e.to_string())?;
+    let mut released = 0;
+    for assignment in found.get("value").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let role = assignment.get("roleDefinitionId").and_then(Value::as_str).unwrap_or_default();
+        let scope = assignment.get("directoryScopeId").and_then(Value::as_str).unwrap_or("/");
+        let body = serde_json::json!({
+            "action": "adminRemove", "principalId": user_id, "roleDefinitionId": role, "directoryScopeId": scope,
+            "justification": "E7 lab dehydration",
+        });
+        let requests = format!("{graph}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests");
+        if api.call(Method::Post, &requests, Some(body)).await.is_err() {
+            // Not a PIM assignment: remove it directly.
+            let id = assignment.get("id").and_then(Value::as_str).ok_or("Microsoft listed a role assignment without an id.")?;
+            match api.delete(&format!("{graph}/v1.0/roleManagement/directory/roleAssignments/{id}")).await {
+                Ok(()) | Err(ApiError::NotFound(_)) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        released += 1;
+    }
+    Ok(released)
+}
+
 pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
     let change = Change::Created { label: String::new(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) };
     undo(api, &change).await.map(|_| ())
@@ -1252,6 +1290,32 @@ async fn undo(api: &dyn Api, change: &Change) -> Result<UndoOutcome, String> {
                 }
                 Err(ApiError::Failed(m)) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {
                     return if foundry_account_gone(api, delete_url).await { Ok(UndoOutcome::Removed) } else { Err(m) };
+                }
+                // A persona that still holds an admin role (made active on
+                // another computer, so not on this one's record) can only be
+                // deleted by a token with more rights: take its roles off,
+                // then delete it again.
+                Err(ApiError::Permission(m)) if graph_user_id(delete_url).is_some() => {
+                    let user = graph_user_id(delete_url).expect("matched above");
+                    let released = release_directory_roles(api, user).await.map_err(|e| format!("{m} Taking the persona's admin roles off first also failed: {e}"))?;
+                    if released == 0 {
+                        return Err(ApiError::Permission(m).to_string());
+                    }
+                    let mut last = m;
+                    let mut deleted = false;
+                    for _ in 0..5 {
+                        tokio::time::sleep(PURGE_WAIT).await;
+                        match api.delete(delete_url).await {
+                            Ok(()) | Err(ApiError::NotFound(_)) => {
+                                deleted = true;
+                                break;
+                            }
+                            Err(e) => last = e.to_string(),
+                        }
+                    }
+                    if !deleted {
+                        return Err(format!("{last} Its {released} admin role(s) were taken off; Dehydrate again in a few minutes."));
+                    }
                 }
                 // The delete failed, but the object may already be gone (an
                 // Entra device goes with its Intune record): only call it left

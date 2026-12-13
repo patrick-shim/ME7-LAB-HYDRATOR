@@ -15,6 +15,8 @@ function global:Invoke-RestMethod {
     if ($Method -eq 'POST' -and $u -eq 'v1.0/servicePrincipals') { $global:SpMade = $true; return [pscustomobject]@{ id = 'sp-new' } }
     if ($Method -eq 'GET' -and $u -like 'v1.0/applications?*') {
         if ($global:Mode -eq 'error') { $e = [System.Exception]::new('Response status code does not indicate success: 403 (Forbidden).'); $r = [System.Management.Automation.ErrorRecord]::new($e, 'x', 'NotSpecified', $null); $r.ErrorDetails = [System.Management.Automation.ErrorDetails]::new('{"error":{"code":"Authorization_RequestDenied","message":"Insufficient privileges to complete the operation."}}'); throw $r }
+        # An app registration the user entered by hand: no tag, so never changed.
+        if ($global:Mode -eq 'byhand' -and $u -like "*appId eq 'my-app'*") { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'obj-mine'; appId = 'my-app'; displayName = 'My own app'; tags = @(); passwordCredentials = @(@{ keyId = 's' }) }) } }
         return [pscustomobject]@{ value = @() }
     }
     if ($Method -eq 'POST' -and $u -eq 'v1.0/applications') { $b = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json; if ($b.displayName -ne 'E7 Lab Hydrator') { throw 'body' }; return [pscustomobject]@{ id = 'obj-1'; appId = 'new-app' } }
@@ -34,5 +36,5 @@ $global:Mode = $Mode
 $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"tid":"aaaaaaaa-1111-2222-3333-444444444444","oid":"me-1","upn":"admin@lab.example","aud":"https://graph.microsoft.com"}')).TrimEnd('=').Replace('+','-').Replace('/','_')
 $global:FakeToken = "eyJhbGciOiJub25lIn0.$payload.sig"
 $env:E7LAB_GRAPH_TOKEN = $global:FakeToken
-if ($Mode -eq 'remove') { & $Script -TenantId lab.example -RemoveAppId 'old-app' } else { & $Script -TenantId lab.example -GraphScopes 'User.Read Application.ReadWrite.All NotARealScope' }
+if ($Mode -eq 'remove') { & $Script -TenantId lab.example -RemoveAppId 'old-app' } elseif ($Mode -eq 'byhand') { & $Script -TenantId lab.example -GraphScopes 'User.Read' -KnownAppId 'my-app' } else { & $Script -TenantId lab.example -GraphScopes 'User.Read Application.ReadWrite.All NotARealScope' }
 "CALLS: $($global:Calls.Count)"; "ENV LEFT: [$env:E7LAB_GRAPH_TOKEN]"

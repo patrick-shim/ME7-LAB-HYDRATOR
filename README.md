@@ -144,7 +144,7 @@ Running Hydrate again is safe: every step reads the tenant first and makes only 
 On **Lab overview**:
 
 - **Desktop.** See whether the VM is running and available, **Start VM** or **Stop and deallocate** (a deallocated VM is not billed for compute), and open the Windows App (web). Sign in to the Windows App as a persona and choose the **E7 lab `<id>`** desktop. On a single-session desktop, sign out (not just disconnect) so that the next person can connect.
-- **Access passes.** Choose **Access pass** next to a persona to issue a Temporary Access Pass, valid for 8 hours and usable more than once. It is shown once and never stored. A copied pass is cleared from the clipboard after a minute if the clipboard still holds it; Windows clipboard history may still keep a copy.
+- **Access passes.** Choose **Access pass** next to a persona to issue a Temporary Access Pass, valid for 8 hours and usable more than once. It is shown once and never stored. A copied pass is cleared from the clipboard after a minute if the clipboard still holds it, also while the app is in the background, and Windows clipboard history, cloud clipboard and Mac clipboard managers that honour it are asked not to keep a copy. The command line `access-pass --alias <persona> --copy` does the same (see [Command line](docs/cli.md)).
 - **Save diagnostics** writes one zip to your Desktop: every step's state, the lab's activity log and its settings, with passwords and tokens removed.
 
 ### 7. Save cost or Dehydrate

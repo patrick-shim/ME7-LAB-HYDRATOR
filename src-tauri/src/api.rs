@@ -353,6 +353,24 @@ impl Api for HttpApi {
                 }
                 Err(_) => String::new(),
             };
+            // 401: the token was rejected (expired while the computer slept,
+            // or revoked, for example by Conditional Access). A fresh one
+            // from the saved sign-in usually works; try once more with it.
+            if status == 401 && !renewed {
+                renewed = true;
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 401 (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
+                token = self.tokens.renew(audience).await?;
+                continue;
+            }
+            if status == 401 {
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
+                let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b)).unwrap_or_default();
+                let message = format!(
+                    "Microsoft refused the sign-in token, also a fresh one{}. If your sign-in expired or was revoked, sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then choose Try again.",
+                    if detail.is_empty() { String::new() } else { format!(" ({detail})") }
+                );
+                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }) });
+            }
             if app_not_authorized(status, &text) {
                 // A cached token can predate a newly granted permission:
                 // mint a fresh one and try once more.

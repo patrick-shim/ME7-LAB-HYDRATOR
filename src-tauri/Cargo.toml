@@ -38,6 +38,7 @@ tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 semver = "1"
 minisign-verify = "0.3"
+arboard = { version = "3", default-features = false }
 
 [dev-dependencies]
 serde_path_to_error = "0.1"

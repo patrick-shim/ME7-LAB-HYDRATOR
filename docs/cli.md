@@ -53,7 +53,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | What runs now | `operation` |
 | Lab overview | `status` |
 | Permissions the lab app lacks | `permissions`: lists permissions added in later versions that this tenant's lab app was set up without (`MISSING ...`), or `LAB APP PERMISSIONS OK`. Fix with `setup`. `dehydrate` prints the same as `WARN` lines first. |
-| Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged) |
+| Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged). Add `--copy` to copy it instead of showing it: it is cleared from the clipboard after a minute |
 | Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
 | Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |
 | Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, or `NOT CLEAN` after the `NOT REMOVED` lines that say why. |

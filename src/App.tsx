@@ -40,12 +40,12 @@ const stateLabels: Record<StepState, string> = {
 const LAST_LAB_KEY = "e7lab.lastLab";
 const THEME_KEY = "e7lab.theme";
 
-/** Copies a pass and clears the clipboard after a minute if it still holds it,
- *  so it does not linger (Windows clipboard history may still keep a copy). */
-function copySecret(value: string) {
-  navigator.clipboard?.writeText(value).then(() => window.setTimeout(async () => {
-    try { if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText(""); } catch { /* clipboard not readable: leave it */ }
-  }, 60_000)).catch(() => undefined);
+/** Copies a pass. The app clears it from the clipboard after a minute if it
+ *  still holds it, even while this window is in the background, and asks
+ *  clipboard history not to keep it. */
+async function copySecret(value: string): Promise<boolean> {
+  if (desktop) return invoke("copy_secret", { value }).then(() => true, () => false);
+  return navigator.clipboard ? navigator.clipboard.writeText(value).then(() => true, () => false) : false;
 }
 
 async function notifyAllowed(): Promise<boolean> {
@@ -827,7 +827,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>Personas</h2></div>
         <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona for 8 hours without a password. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.</p>
         {pass && <div className="tap-box" role="status"><div><span>Access pass for {pass.alias}</span><code>{pass.value}</code></div>
-          <button className="button small" onClick={() => { copySecret(pass.value); setCopied(true); }}><Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy"}</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
+          <button className="button small" onClick={() => { void copySecret(pass.value).then(setCopied); }}><Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy"}</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
         <div className="persona-cards">
           {operator && <div className="persona-card you"><div className="persona-avatar">{operator.slice(0, 1).toUpperCase()}</div><div><strong>You (lab operator)</strong><code>{operator}</code><span>Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin and Sentinel Contributor on the lab.</span></div></div>}
           {status.personas.map(persona => <div key={persona.alias} className="persona-card"><div className="persona-avatar">{persona.displayName.slice(0, 1).toUpperCase()}</div>
@@ -975,13 +975,15 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? "Removing…" : "Remove billable resources"}</button></div>
     </section>}
 
-    {entries && entries.length > 0 && <section className="panel form-panel danger">
-      <div className="panel-title"><Icon name="undo" size={19} /><h2>Dehydrate this lab</h2></div>
-      <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused.</p>
-      <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
+    {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">
+      <div className="panel-title"><Icon name="undo" size={19} /><h2>{entries.length > 0 ? "Dehydrate this lab" : "Dehydrate again"}</h2></div>
+      {entries.length > 0
+        ? <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.</p>
+        : <p className="panel-copy">This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Tenant settings changed on another computer are undone from that computer's Dehydrate.</p>}
+      {entries.length > 0 && <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
         {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{kinds[entry.change.kind]}</span><strong>{entry.change.label}</strong>
           {entry.change.kind === "manual" && <span>{entry.change.undo_hint}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
-      </details>
+      </details>}
       {tenantWide.length > 0 && <div className="tenant-wide">
         <div className="mini-head">Tenant-wide changes can affect more than the lab. Choose for each.</div>
         {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
