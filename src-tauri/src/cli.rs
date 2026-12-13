@@ -284,6 +284,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("vm_power", "vm --action start|deallocate"),
     ("dehydrate_preview", "dehydrate-preview"),
     ("dehydrate_lab", "dehydrate --yes"),
+    ("lab_app_permission_gaps", "permissions"),
     ("billable_preview", "billable"),
     ("remove_billable", "save-cost --yes [--keep-licenses]"),
     ("remove_tenant_setup", "remove-setup"),
@@ -916,6 +917,19 @@ async fn run(mut args: Args) -> Result<(), String> {
             let response = crate::api::Api::send(&api, crate::api::Method::Get, url, None).await.map_err(|e| e.to_string())?;
             print(&json!({ "status": response.status, "body": response.body }));
         }
+        "permissions" => {
+            // Permissions added in later versions that this tenant's lab app lacks.
+            let id = lab_id()?;
+            crate::signed_in(&state, &id).await?;
+            let gaps = crate::lab_app_gaps(&state).await;
+            for gap in &gaps {
+                println!("MISSING {gap}");
+            }
+            if gaps.is_empty() {
+                println!("LAB APP PERMISSIONS OK");
+            }
+            print(&json!(gaps));
+        }
         "status" => {
             let id = lab_id()?;
             let outputs: serde_json::Map<String, Value> = state.journal.outputs(&id)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
@@ -1035,6 +1049,10 @@ async fn run(mut args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
+            for gap in crate::lab_app_gaps(&state).await {
+                crate::activitylog::write(&id, "undo", "", &gap);
+                println!("WARN {gap}");
+            }
             let mark = crate::mark_run(&state, &id, "Dehydrate").await?;
             let progress = |m: String| {
                 crate::activitylog::write(&id, "undo", "", &m);

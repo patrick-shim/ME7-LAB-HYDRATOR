@@ -437,6 +437,22 @@ pub(crate) fn token_claim(token: &str, claim: &str) -> Option<String> {
     value.get(claim)?.as_str().map(str::to_owned)
 }
 
+/// Graph permissions the app relies on that a token does not carry, from its
+/// `scp` claim. Empty when they are all there or the token cannot be read
+/// (Microsoft may stop making Graph tokens readable; this is only a hint).
+pub(crate) fn missing_scopes(token: &str, wanted: &[&'static str]) -> Vec<&'static str> {
+    let Some(granted) = token_claim(token, "scp") else { return vec![] };
+    let granted: Vec<&str> = granted.split(' ').collect();
+    wanted.iter().copied().filter(|w| !granted.iter().any(|g| g.eq_ignore_ascii_case(w))).collect()
+}
+
+/// Write permissions added in later versions. A tenant set up before lacks
+/// them until Set up this tenant again; each says what it is for.
+pub const LATER_WRITE_SCOPES: &[(&str, &str)] = &[(
+    "Directory.AccessAsUser.All",
+    "Dehydrate needs it to delete the lab desktop's Entra device (added in 1.0.8)",
+)];
+
 async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
@@ -925,6 +941,17 @@ mod tests {
             resource_scopes(Resource::Azure),
             vec![AZURE_SCOPE.to_owned()]
         );
+    }
+
+    #[test]
+    fn a_token_without_a_later_permission_is_noticed_and_an_unreadable_one_is_not() {
+        use base64::Engine;
+        let token = |claims: serde_json::Value| format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
+        let wanted: Vec<&'static str> = LATER_WRITE_SCOPES.iter().map(|(s, _)| *s).collect();
+        assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Device.ReadWrite.All" })), &wanted), vec!["Directory.AccessAsUser.All"]);
+        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All" })), &wanted).is_empty());
+        assert!(missing_scopes("opaque-token", &wanted).is_empty());
+        assert!(LATER_WRITE_SCOPES.iter().all(|(s, _)| GRAPH_WRITE_SCOPES.contains(s)), "setup asks for every later permission");
     }
 
     #[test]

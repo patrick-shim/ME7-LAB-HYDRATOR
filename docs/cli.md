@@ -52,6 +52,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Do it for me | `portal --step <step>` |
 | What runs now | `operation` |
 | Lab overview | `status` |
+| Permissions the lab app lacks | `permissions`: lists permissions added in later versions that this tenant's lab app was set up without (`MISSING ...`), or `LAB APP PERMISSIONS OK`. Fix with `setup`. `dehydrate` prints the same as `WARN` lines first. |
 | Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged) |
 | Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
 | Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |

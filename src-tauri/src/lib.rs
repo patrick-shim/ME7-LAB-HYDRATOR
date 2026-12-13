@@ -550,6 +550,40 @@ pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionI
         .ok_or_else(|| "Sign in to this lab's tenant first.".into())
 }
 
+/// What the tenant's lab app lacks of the permissions added in later
+/// versions, each with what it is for. Read from a Graph write token got
+/// silently (never a browser sign-in); empty when it cannot tell.
+pub(crate) async fn lab_app_gaps(state: &AppState) -> Vec<String> {
+    let mut guard = state.session.lock().await;
+    let Some(session) = guard.as_mut() else { return vec![] };
+    let token = match session.auth.cached(Resource::GraphWrite) {
+        Some(token) => token,
+        None => match session.auth.refresher() {
+            Ok(refresher) => match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
+                Ok(refreshed) => session.auth.store(Resource::GraphWrite, refreshed),
+                Err(_) => return vec![],
+            },
+            Err(_) => return vec![],
+        },
+    };
+    let wanted: Vec<&'static str> = auth::LATER_WRITE_SCOPES.iter().map(|(scope, _)| *scope).collect();
+    auth::missing_scopes(&token, &wanted)
+        .into_iter()
+        .map(|scope| {
+            let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _)| *s == scope).map(|(_, why)| *why).unwrap_or_default();
+            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then sign in again.")
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn lab_app_permission_gaps(lab_id: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    if signed_in(&state, &lab_id).await.is_err() {
+        return Ok(vec![]);
+    }
+    Ok(lab_app_gaps(&state).await)
+}
+
 /// Before a run you started in the window: Graph write access, with one
 /// browser sign-in if Microsoft refuses it silently. A run itself never opens
 /// a sign-in (see `SessionTokens`).
@@ -1110,6 +1144,9 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     };
+    for gap in lab_app_gaps(&state).await {
+        progress(gap);
+    }
     let report = engine::dehydrate(&lab, &api, &state.journal, &keep, progress).await;
     let mut report = match report {
         Ok(report) => report,
@@ -1513,6 +1550,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            lab_app_permission_gaps,
             browser_profiles,
             set_browser_profile,
             vm_access,

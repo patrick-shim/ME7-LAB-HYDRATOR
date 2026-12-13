@@ -889,6 +889,12 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     setSweeping(null);
   }
   const [undo, setUndo] = useState<Record<string, boolean>>({});
+  // Permissions added in later versions that this tenant's lab app lacks.
+  const [gaps, setGaps] = useState<string[]>([]);
+  useEffect(() => {
+    if (!signedIn) { setGaps([]); return; }
+    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId }).then(setGaps).catch(() => setGaps([]));
+  }, [lab.labId, signedIn]);
 
   const load = useCallback(() => Promise.all([
     invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId }).then(setEntries),
@@ -929,6 +935,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   return <>
     <Heading kicker={`Dehydrate lab ${lab.labId}`} title={DEHYDRATE_TAGLINE} text="Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten." />
     {!signedIn && <NeedSignIn onGo={onGo} />}
+    {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="warning" size={17} /><div>{gap} <button className="button small ghost" onClick={onGo}>Open Connect</button></div></div>)}
     {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div>Another lab is busy: <strong>{operation.label}</strong>. Cleanup here waits until it ends.</div></div>}
 
     {verdict && <section className={`verdict ${verdict.tone}`} role="status">
