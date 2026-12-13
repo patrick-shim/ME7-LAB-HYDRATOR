@@ -87,4 +87,4 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 
 - **Your PC blocks the installer** (company device policy): ask the person who shared it for a signed build.
 - **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. Since 1.0.2 the app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **This computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
-- **A step shows Failed or Blocked**: open it to read why. Fix it, then choose **Continue hydrating** (Failed) or **Re-check** (Blocked). Steps that are already done are skipped.
+- **A step shows Failed or Blocked**: open it to read why. Fix it, then choose **Continue hydrating**; for a Blocked step, choose **Re-check** first so the app sees the fix. Steps that are already done are skipped.

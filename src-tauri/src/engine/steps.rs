@@ -518,7 +518,7 @@ async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<
     Ok(find_one(api, &url).await?.map(|d| s(&d, "id")))
 }
 
-pub(super) async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
+async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
     let url = format!(
         "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
     );
@@ -655,6 +655,12 @@ pub(super) const OWNER_LABEL: &str = "Owner on the lab subscription for you (ope
 /// like the security admin persona.
 pub const OPERATOR_AZURE_ROLES: &[&str] = &[azure_role::VM_ADMIN_LOGIN, azure_role::DESKTOP_VIRTUALIZATION_USER, azure_role::SENTINEL_CONTRIBUTOR];
 
+/// The note on the PIM request for each operator role this lab gives: how
+/// any computer tells the lab's grant from one you held before.
+pub(super) fn operator_justification(lab_id: &str) -> String {
+    format!("E7 lab {lab_id} operator")
+}
+
 pub(super) async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
     let me = ctx.api.call(Method::Get, &format!("{GRAPH}/v1.0/me?$select=id"), None).await?;
     me.get("id").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "Microsoft Graph did not return your account id.".into())
@@ -753,7 +759,7 @@ impl Step for OperatorRoles {
                     "principalId": me,
                     "roleDefinitionId": role_id,
                     "directoryScopeId": "/",
-                    "justification": format!("E7 lab {} operator", ctx.lab.lab_id),
+                    "justification": operator_justification(&ctx.lab.lab_id),
                     "scheduleInfo": {
                         "startDateTime": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                         "expiration": { "type": "afterDuration", "duration": duration }

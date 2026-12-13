@@ -561,8 +561,9 @@ where
     let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
     // Grants that carry no mark of their own go on the lab's list in the
     // tenant, so Dehydrate on another computer can find them.
-    if let Err(e) = ledger::remember(&lab.lab_id, api, journal).await {
-        activity::note(&lab.lab_id, "", &e);
+    match ledger::remember(&lab.lab_id, api, journal).await {
+        Ok(Some(note)) | Err(note) => activity::note(&lab.lab_id, "", &note),
+        Ok(None) => {}
     }
     stop::clear(&lab.lab_id);
     result
@@ -1002,7 +1003,7 @@ pub struct TenantWideItem {
 
 fn affects(step_id: &str) -> (&'static str, bool) {
     match step_id {
-        "operator-roles" => ("Your own admin roles and subscription Owner. You may need them for other work.", false),
+        "operator-roles" => ("The admin roles and subscription Owner the lab gave you, or the admin who ran it on another computer. You may need them for other work.", false),
         "tap-policy" => ("The Temporary Access Pass sign-in method for the tenant: who may sign in with a one-time pass.", false),
         "mdm-scope" => ("Intune automatic enrollment: whose Windows devices enroll in Intune when they join Entra.", false),
         "defender-intune" => ("The Defender for Endpoint connection in Intune, used by every device Intune manages.", false),
@@ -1099,14 +1100,35 @@ where
 /// their lab-made names, and your directory roles and the agents' Graph
 /// permissions and Entra roles, found on the lab's list in the tenant. Read
 /// before the choice is offered.
+/// An error names what could not be checked; what could was recorded.
 pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
-    let azure = adopt_azure_grants(lab, api, journal).await;
-    let listed = ledger::adopt(lab, api, journal).await;
-    match (azure, listed) {
-        (Ok(a), Ok(b)) => Ok(a + b),
-        (Err(e), Ok(_)) => Err(format!("Could not read the lab subscription's role assignments: {e}")),
-        (Ok(_), Err(e)) => Err(e),
-        (Err(a), Err(b)) => Err(format!("Could not read the lab subscription's role assignments: {a} {b}")),
+    let mut count = 0;
+    let mut unchecked = vec![];
+    match adopt_azure_grants(lab, api, journal).await {
+        Ok(n) => count += n,
+        Err(e) => unchecked.push(format!("the lab subscription's role assignments: {e}")),
+    }
+    match ledger::adopt(lab, api, journal).await {
+        Ok(found) => {
+            count += found.count;
+            unchecked.extend(found.unchecked);
+        }
+        Err(e) => unchecked.push(e),
+    }
+    if unchecked.is_empty() { Ok(count) } else { Err(format!("Could not check {}", unchecked.join("; "))) }
+}
+
+/// Before the label of an item Dehydrate could not check: the result is
+/// then Not confirmed clean.
+pub const UNCHECKED: &str = "Could not check: ";
+
+/// What Dehydrate reports when it could not check every grant this lab made
+/// on another computer: they may still be in place, so the result is not Clean.
+pub fn unchecked_grants(error: &str) -> Residual {
+    Residual {
+        label: format!("{UNCHECKED}grants this lab may have made on another computer"),
+        reason: format!("{error}. Look in Entra for admin roles the lab gave and for Perception's agents' permissions, and remove those you do not want, or Dehydrate again from the computer that ran the lab."),
+        portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade".into()),
     }
 }
 

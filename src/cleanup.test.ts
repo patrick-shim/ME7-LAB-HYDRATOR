@@ -45,6 +45,15 @@ describe("the cleanup result", () => {
     expect(v.headline).toMatch(/^Not confirmed clean/);
   });
 
+  it("never calls it clean when grants made on another computer could not be checked", () => {
+    const unchecked = { label: "Could not check: grants this lab may have made on another computer", reason: "Could not check a directory role. Look in Entra…", portalUrl: "https://entra.microsoft.com/" };
+    expect(residualKind(unchecked)).toBe("unknown");
+    const v = cleanupVerdict(report([unchecked]), "dehydrate");
+    expect(v.headline).toBe("Not confirmed clean: every grant this lab made on another computer could not be checked. Check the items below and run this again.");
+    const both = cleanupVerdict(report([unchecked, { label: "Billing check: could not check (Azure)", reason: "Could not check" }]), "dehydrate");
+    expect(both.headline).toMatch(/^Not confirmed clean: whether anything still costs money and every grant/);
+  });
+
   it("after removing billable resources only, does not claim the whole lab is gone", () => {
     const v = cleanupVerdict(report([]), "remove-billable");
     expect(v.headline).toMatch(/^Nothing billable left/);

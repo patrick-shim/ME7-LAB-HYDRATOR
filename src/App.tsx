@@ -7,7 +7,7 @@ import { useEvent } from "./events";
 import { ActivityLog, HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { blockedReason, labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
+import { blockedReason, labLabel, notificationTitle, operationOutcome, shownMessage, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
@@ -853,7 +853,9 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
       <section className="check-group"><div className="check-group-title"><Icon name="history" size={15} /><h3>Step history</h3><span>{status.steps.length} steps</span></div>
         {status.steps.map(step => <div key={step.stepId} className="history-row">
           <span className="history-icon">{STEP_BRAND[step.stepId] ? <BrandIcon name={STEP_BRAND[step.stepId]!} size={16} /> : <Icon name="sparkle" size={15} />}</span>
-          <span className={`badge state-${step.state}`}>{stateLabels[step.state]}</span><strong>{titles[step.stepId] ?? step.stepId}</strong><span>{step.message}</span><span className="timestamp">{readableDate(step.updatedAt)}</span></div>)}
+          {blockedReason(step) !== null
+            ? <span className="badge state-waiting_for_user">Blocked</span>
+            : <span className={`badge state-${step.state}`}>{stateLabels[step.state]}</span>}<strong>{titles[step.stepId] ?? step.stepId}</strong><span>{shownMessage(step.message)}</span><span className="timestamp">{readableDate(step.updatedAt)}</span></div>)}
       </section>
     </>}
 
@@ -927,12 +929,13 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   }, [lab.labId, signedIn]);
 
   const load = useCallback(() => Promise.all([
-    invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId }).then(setEntries),
     invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(setBillable),
+    // The tenant-wide list first records the grants this lab gave on another
+    // computer, so the recorded changes are read after it.
     invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
       setTenantWide(items);
       setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
-    }),
+    }, onError).then(() => invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId })).then(setEntries),
   ]).catch(onError), [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
 
@@ -998,7 +1001,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       <div className="panel-title"><Icon name="undo" size={19} /><h2>{entries.length > 0 ? "Dehydrate this lab" : "Dehydrate again"}</h2></div>
       {entries.length > 0
         ? <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.</p>
-        : <p className="panel-copy">This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Tenant settings changed on another computer are undone from that computer's Dehydrate.</p>}
+        : <p className="panel-copy">This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. The roles and permissions the lab gave from another computer are listed below to undo or leave; other tenant settings changed on another computer are undone from that computer's Dehydrate.</p>}
       {entries.length > 0 && <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
         {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{kinds[entry.change.kind]}</span><strong>{entry.change.label}</strong>
           {entry.change.kind === "manual" && <span>{entry.change.undo_hint}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
@@ -1008,6 +1011,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
         {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
           <legend><strong>{item.title}</strong>{item.billing && <span className="badge state-failed">Costs money</span>}</legend>
           <p>{item.affects}</p>
+          {item.changes.length > 0 && <details className="undo-list"><summary>What Undo removes ({item.changes.length})</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{change}</li>)}</ul></details>}
           <div className="segmented">
             <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />Undo</label>
             <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? "Remind me to turn it off" : "Leave as is"}</label>

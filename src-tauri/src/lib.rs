@@ -1211,8 +1211,9 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
     let mark = tenantlab::begin(api.clone(), &profile, group, op).await?;
     // The grants on this computer's record that carry no mark of their own
     // go on the lab's list in the tenant, so any computer can undo them.
-    if let Err(e) = engine::ledger::remember(lab_id, api.as_ref(), &state.journal).await {
-        activitylog::write(lab_id, "note", "", &e);
+    match engine::ledger::remember(lab_id, api.as_ref(), &state.journal).await {
+        Ok(Some(note)) | Err(note) => activitylog::write(lab_id, "note", "", &note),
+        Ok(None) => {}
     }
     Ok(mark)
 }
@@ -1282,8 +1283,9 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     // preview records them too; one that appears only now was never offered,
     // so Dehydrate stops and asks again instead of keeping it unasked.
     let offered: Vec<String> = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
-    if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
-        activitylog::write(&lab_id, "undo", "", &format!("Could not read every grant this lab made on another computer: {e}"));
+    let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
+    if let Some(e) = &unchecked {
+        activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
     }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let unasked: Vec<&str> = items.iter().filter(|i| !offered.contains(&i.step_id)).map(|i| i.title.as_str()).collect();
@@ -1303,6 +1305,9 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
     mark.end().await;
     let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    if let Some(e) = &unchecked {
+        report.residuals.push(engine::unchecked_grants(e));
+    }
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     state.journal.set_output(&lab_id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
     Ok(report)
@@ -1356,9 +1361,12 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
 async fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::TenantWideItem>, String> {
     if signed_in(&state, &lab_id).await.is_ok() {
         if let Ok(lab) = lab_context(&state, &lab_id).await {
-            let api = engine_api(&state, &lab_id, false);
+            // The write token (refreshed silently, never a browser) also
+            // reads Perception's agents, as Dehydrate does, so what the
+            // preview offers is what Dehydrate finds.
+            let api = engine_api(&state, &lab_id, true);
             if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
-                activitylog::write(&lab_id, "undo", "", &format!("Could not read every grant this lab made on another computer: {e}"));
+                activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
             }
         }
     }

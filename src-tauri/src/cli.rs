@@ -212,6 +212,34 @@ async fn subscriptions(state: &AppState) -> Result<Vec<crate::models::Subscripti
     Ok(all.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant)).collect())
 }
 
+/// Set by --until-ready on each run: its summary prints the steps that wait
+/// for you once, at the end.
+const SUMMARY_LATER: &str = "summary-later";
+
+/// The steps of this run that wait for you (a portal step) or are blocked
+/// by something only you can fix (a missing role or license), printed as
+/// WAITING_FOR_USER and BLOCKED lines unless `print` is false. With --only,
+/// only those steps: an older row of a step this run did not touch is not
+/// this run's.
+fn turns(steps: &[crate::engine::journal::StepRecord], only: &[String], print: bool) -> Vec<String> {
+    let this_run = |id: &str| only.is_empty() || only.iter().any(|o| o == id);
+    let waiting: Vec<&str> = steps.iter().filter(|s| s.state == StepState::WaitingForUser && this_run(&s.step_id)).map(|s| s.step_id.as_str()).collect();
+    let blocked: Vec<(&str, &str)> = steps
+        .iter()
+        .filter(|s| s.state == StepState::Pending && this_run(&s.step_id))
+        .filter_map(|s| s.message.strip_prefix(engine::BLOCKED).map(|reason| (s.step_id.as_str(), reason)))
+        .collect();
+    if print {
+        if !waiting.is_empty() {
+            println!("WAITING_FOR_USER: {}", waiting.join(","));
+        }
+        for (step, reason) in &blocked {
+            println!("BLOCKED {step}: {reason}");
+        }
+    }
+    waiting.into_iter().chain(blocked.into_iter().map(|(step, _)| step)).map(str::to_owned).collect()
+}
+
 fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
     Ok(serde_json::to_value(state.journal.steps(lab_id)?).unwrap_or_default())
 }
@@ -320,9 +348,17 @@ fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]) -> Result
         return Ok(chosen);
     }
     for item in items {
-        println!("TENANT-WIDE {} ({}){}: {}", item.step_id, item.title, if item.billing { ", costs money" } else { "" }, item.affects);
+        tenant_wide_line(item);
     }
     Err("These changes affect the whole tenant. Choose: --undo-tenant-wide <step,step> (undo those, keep the rest), --keep-all or --undo-all.".into())
+}
+
+/// One tenant-wide change, with what Undo would remove.
+fn tenant_wide_line(item: &engine::TenantWideItem) {
+    println!("TENANT-WIDE {} ({}){}: {}", item.step_id, item.title, if item.billing { ", costs money" } else { "" }, item.affects);
+    for change in &item.changes {
+        println!("  UNDO WOULD REMOVE {change}");
+    }
 }
 
 async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
@@ -384,6 +420,20 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     if let Some(l) = lab.as_deref() {
         crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
     }
+    if command == "hydrate" {
+        // The same lines and exit code as a run here, also when a step failed
+        // (the window then answers with the error alone: read the record).
+        let steps: Vec<crate::engine::journal::StepRecord> = match &result {
+            Ok(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
+            Err(_) => match (lab.as_deref(), AppState::new()) {
+                (Some(l), Ok(state)) => state.journal.steps(l).unwrap_or_default(),
+                _ => vec![],
+            },
+        };
+        let yours = turns(&steps, &[], !args.flag(SUMMARY_LATER));
+        print(&result?);
+        return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
+    }
     let value = result?;
     if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
         println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
@@ -398,7 +448,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
 /// The closing lines of a teardown command, the same whether it ran here or
 /// through the window, and an error (exit 1) when money may still be spent
 /// or something could not be removed or checked.
-fn headlines(command: &str, value: &Value) -> Result<(), String> {
+pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut problems: Vec<String> = vec![];
     match command {
@@ -406,11 +456,14 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             let residuals = value.get("residuals").and_then(Value::as_array).cloned().unwrap_or_default();
             let still: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Still costs money")).map(|r| text(r, "label")).collect();
             let unknown: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with("Billing check: could not check")).map(|r| text(r, "label")).collect();
+            // Grants made on another computer that could not be checked.
+            let unchecked: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with(engine::UNCHECKED)).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
             // A refused device delete carries a portal link but is still not removed.
             let refused = |r: &Value| text(r, "reason").starts_with("Costs nothing, but kept on the list");
             let failed: Vec<String> = residuals
                 .iter()
                 .filter(|r| r.get("portalUrl").is_none_or(Value::is_null) || refused(r))
+                .filter(|r| !text(r, "label").starts_with(engine::UNCHECKED))
                 .filter(|r| {
                     let (reason, label) = (text(r, "reason"), text(r, "label"));
                     !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || label.starts_with("Billing check:"))
@@ -423,6 +476,9 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             for u in &unknown {
                 println!("COULD NOT CHECK {u}");
             }
+            for u in &unchecked {
+                println!("COULD NOT CHECK {}", u.trim_start_matches(engine::UNCHECKED));
+            }
             if !still.is_empty() {
                 println!("STILL BILLING {}", still.join("; "));
                 problems.push(format!("Still billing: {}", still.join("; ")));
@@ -432,13 +488,16 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             if !unknown.is_empty() {
                 problems.push("Could not check whether anything still costs money.".into());
             }
+            if !unchecked.is_empty() {
+                problems.push("Could not check every grant this lab made on another computer.".into());
+            }
             if !failed.is_empty() {
                 problems.push(format!("{} change(s) could not be undone.", failed.len()));
             }
             // Reminders for changes only a Microsoft portal can undo.
             let portal = residuals
                 .iter()
-                .filter(|r| !r.get("portalUrl").is_none_or(Value::is_null) && !refused(r))
+                .filter(|r| !r.get("portalUrl").is_none_or(Value::is_null) && !refused(r) && !text(r, "label").starts_with(engine::UNCHECKED))
                 .filter(|r| !(text(r, "reason").starts_with("Kept:") || text(r, "reason").starts_with("Left as is")))
                 .count();
             // Kept on purpose: chosen Leave as is, or still used by another lab.
@@ -489,27 +548,6 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 problems.push(format!("{} leftover(s) were not removed.", left.len()));
             }
         }
-        "hydrate" => {
-            // Through the window: the same closing lines and exit 3 as a run here
-            // when steps wait for you or are blocked by a missing role or license.
-            let steps = value.as_array().cloned().unwrap_or_default();
-            let waiting: Vec<String> = steps.iter().filter(|s| text(s, "state") == "waiting_for_user").map(|s| text(s, "stepId")).collect();
-            let blocked: Vec<(String, String)> = steps
-                .iter()
-                .filter(|s| text(s, "state") == "pending")
-                .filter_map(|s| text(s, "message").strip_prefix(crate::engine::BLOCKED).map(|reason| (text(s, "stepId"), reason.to_owned())))
-                .collect();
-            if !waiting.is_empty() {
-                println!("WAITING_FOR_USER: {}", waiting.join(","));
-            }
-            for (step, reason) in &blocked {
-                println!("BLOCKED {step}: {reason}");
-            }
-            let yours: Vec<String> = waiting.into_iter().chain(blocked.into_iter().map(|(step, _)| step)).collect();
-            if !yours.is_empty() {
-                return Err(format!("Waiting for you on: {}", yours.join(", ")));
-            }
-        }
         _ => {}
     }
     if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
@@ -530,6 +568,7 @@ fn summary(journal: &crate::engine::journal::Journal, lab_id: &str) -> Result<(u
 /// what failed (and why).
 async fn until_ready(mut args: Args) -> Result<(), String> {
     args.flags.retain(|f| f != "until-ready");
+    args.flags.push(SUMMARY_LATER.into());
     let lab = args.require("lab")?.to_owned();
     let state = AppState::new()?;
     const PAUSES: [u64; 2] = [30, 90];
@@ -924,24 +963,9 @@ async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             print(&steps_json(&state, &id)?);
-            let waiting: Vec<String> = state
-                .journal
-                .steps(&id)?
-                .into_iter()
-                .filter(|s| s.state == StepState::WaitingForUser)
-                .map(|s| s.step_id)
-                .collect();
-            if !waiting.is_empty() {
-                println!("WAITING_FOR_USER: {}", waiting.join(","));
-            }
-            // Blocked by a missing role or license: your turn, not a failure.
-            let blocked = engine::blocked_steps(&state.journal, &id)?;
-            for (step, reason) in &blocked {
-                println!("BLOCKED {step}: {reason}");
-            }
+            let yours = turns(&state.journal.steps(&id)?, &only, !args.flag(SUMMARY_LATER));
             result.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             // Nothing failed but steps wait for you: exit 3, as with --until-ready.
-            let yours: Vec<&str> = waiting.iter().map(String::as_str).chain(blocked.iter().map(|(step, _)| step.as_str())).collect();
             if !yours.is_empty() {
                 return Err(format!("Waiting for you on: {}", yours.join(", ")));
             }
@@ -1140,7 +1164,30 @@ async fn run(mut args: Args) -> Result<(), String> {
             let vm_name = state.journal.output(&id, "vmName")?.unwrap_or_else(|| ctx.vm_name());
             print(&serde_json::to_value(engine::steps::desktop_access(&api, &ctx, &vm_name).await?).unwrap_or_default());
         }
-        "tenant-wide" => print(&serde_json::to_value(engine::tenant_wide_items(&state.journal, &lab_id()?, &engine::steps::catalog())?).unwrap_or_default()),
+        "tenant-wide" => {
+            let id = lab_id()?;
+            // With a remembered sign-in, the grants this lab gave on another
+            // computer are recorded first, as the window does, so the list
+            // is the one dehydrate --undo-all acts on.
+            match resume(&state, &id).await {
+                Ok(()) => {
+                    let ctx = crate::lab_context(&state, &id).await?;
+                    let api = crate::engine_api(&state, &id, true);
+                    match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
+                        Ok(0) => {}
+                        Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
+                        Err(e) => println!("WARN Not every grant this lab made on another computer could be checked: {e}"),
+                    }
+                    save_rotated(&state, &id).await?;
+                }
+                Err(e) => println!("NOTE Not signed in ({e}), so grants this lab made on another computer may be missing from this list."),
+            }
+            let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
+            for item in &items {
+                tenant_wide_line(item);
+            }
+            print(&serde_json::to_value(items).unwrap_or_default());
+        }
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         "open" => crate::open_external(args.require("url")?.to_owned())?,
@@ -1180,11 +1227,17 @@ async fn run(mut args: Args) -> Result<(), String> {
             let api = crate::engine_api(&state, &id, true);
             // Roles this lab gave on another computer are recorded here before
             // the tenant-wide choice, so they are listed and chosen like the rest.
-            match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
-                Ok(0) => {}
-                Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
-                Err(e) => println!("WARN Could not read every grant this lab made on another computer: {e}"),
-            }
+            let unchecked = match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record.");
+                    None
+                }
+                Err(e) => {
+                    println!("WARN Not every grant this lab made on another computer could be checked: {e}");
+                    Some(e)
+                }
+            };
             let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
@@ -1201,6 +1254,9 @@ async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            if let Some(e) = &unchecked {
+                report.residuals.push(engine::unchecked_grants(e));
+            }
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
             state.journal.set_output(&id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
             let value = serde_json::to_value(report).unwrap_or_default();
@@ -1384,17 +1440,25 @@ mod tests {
     }
 
     #[test]
-    fn a_hydrate_through_the_window_ends_like_one_here() {
-        let steps = serde_json::json!([
-            { "stepId": "lab-group", "state": "done", "message": "", "updatedAt": "" },
-            { "stepId": "gsa-tenant", "state": "pending", "message": "Blocked: License missing.", "updatedAt": "" },
-            { "stepId": "gsa-client", "state": "pending", "message": "Waiting for 'gsa-tenant'.", "updatedAt": "" },
-            { "stepId": "defender-portal", "state": "waiting_for_user", "message": "Finish this step in the portal", "updatedAt": "" }
-        ]);
-        let err = super::headlines("hydrate", &steps).unwrap_err();
-        assert_eq!(err, "Waiting for you on: defender-portal, gsa-tenant");
-        assert_eq!(super::exit_code(&err), 3);
-        assert!(super::headlines("hydrate", &serde_json::json!([{ "stepId": "lab-group", "state": "done", "message": "" }])).is_ok());
+    fn the_steps_that_wait_for_you_are_this_runs_only() {
+        use crate::engine::journal::StepRecord;
+        let row = |id: &str, state: StepState, message: &str| StepRecord { step_id: id.into(), state, message: message.into(), updated_at: String::new() };
+        let steps = vec![
+            row("lab-group", StepState::Done, ""),
+            row("gsa-tenant", StepState::Pending, "Blocked: License missing."),
+            row("gsa-client", StepState::Pending, "Waiting for 'gsa-tenant'."),
+            row("defender-portal", StepState::WaitingForUser, "Finish this step in the portal"),
+        ];
+        let yours = super::turns(&steps, &[], false);
+        assert_eq!(yours, vec!["defender-portal", "gsa-tenant"]);
+        assert_eq!(super::exit_code(&format!("Waiting for you on: {}", yours.join(", "))), 3);
+        // retry --step sentinel: an old blocked row of another step is not this run's.
+        assert!(super::turns(&steps, &["sentinel".to_owned()], false).is_empty());
+        assert_eq!(super::turns(&steps, &["gsa-tenant".to_owned()], false), vec!["gsa-tenant"]);
+        // The window's answer reads back as the same rows.
+        let value = serde_json::to_value(&steps).unwrap();
+        let read: Vec<StepRecord> = serde_json::from_value(value).unwrap();
+        assert_eq!(super::turns(&read, &[], false), yours);
     }
 
     #[test]
