@@ -48,7 +48,9 @@ $Waits = @(0, 4, 10)   # seconds before each try
 
 # --- live status for the installer page ------------------------------------
 # One INI section per item: state (waiting, working, present, installed,
-# missing, failed, skipped) and detail (one line for people). [run] state is
+# missing, failed, skipped; for the optional modules also optional, not
+# installed, and blocked, the PowerShell Gallery is blocked) and detail (one
+# line for people). [run] state is
 # running until the very end, then done.
 $Steps = [ordered]@{}
 foreach ($key in @('webview2', 'powershell') + $Modules) { $Steps[$key] = @{ state = 'waiting'; detail = 'Waiting' } }
@@ -84,6 +86,8 @@ function Write-Item([string]$Key, [string]$State, [string]$Detail) {
         'present' { 'ready' }
         'installed' { 'ready' }
         'missing' { 'failed' }
+        'optional' { 'failed' }
+        'blocked' { 'skipped' }
         'waiting' { return }
         default { $State }
     }
@@ -377,7 +381,33 @@ catch { 'E7MOD ERROR ' + `$_.Exception.Message }
     $line = $out | Where-Object { $_ -like 'E7MOD *' } | Select-Object -Last 1
     if ($line -ne 'E7MOD DONE') {
         $why = if ($line) { $line.Substring(12) } else { ($out | Select-Object -Last 1) }
-        throw $(if ($why) { $why } else { 'the PowerShell Gallery did not answer' })
+        if (-not $why) { $why = 'the PowerShell Gallery did not answer' }
+        # Blocked by the organisation: trying again cannot help.
+        if ($why -match $BlockedPattern) { Stop-Retrying $why }
+        throw $why
+    }
+}
+
+# The modules are optional: the app sets up the tenant without them. Some
+# organisations block the PowerShell Gallery (a proxy, or Windows Security's
+# network protection); then installing cannot work, however often it is tried.
+$GalleryBlockedText = 'Your organisation blocks the PowerShell Gallery. Optional: the app works without it.'
+$BlockedPattern = 'failed to download|unable to download|blocked|\(403\)|forbidden|\(407\)|proxy authentication|forcibly closed'
+$script:GalleryBlocked = $false
+# The Gallery did not answer at all (offline, or no route to it).
+$DownPattern = 'resolve package source|no match was found|could not be resolved|unable to connect|timed out|did not answer'
+$script:GalleryDown = ''
+
+function Set-ModuleNotInstalled([string]$Name, [string]$Reason) {
+    $Result.modules[$Name] = 'failed'
+    if ($script:GalleryBlocked) {
+        $Result.details[$Name] = $GalleryBlockedText
+        Say "  $Name was not installed: $GalleryBlockedText"
+        Set-Step $Name 'blocked' 'Blocked by your organisation. Optional'
+    } else {
+        $Result.details[$Name] = $Reason
+        Say "  $Name was not installed: $($Reason.TrimEnd('.')). It is optional; tenant setup works without it."
+        Set-Step $Name 'optional' "Not installed (optional): $Reason"
     }
 }
 
@@ -397,10 +427,12 @@ function Install-Modules([string]$Shell, [string]$Label) {
             $why = if ($state -like 'BROKEN *') { "does not load: $($state.Substring(7))" } else { 'is missing' }
             if ($CheckOnly) {
                 Say "  $name $why."
-                if ($state -eq 'MISSING') { $Result.modules[$name] = 'missing'; Set-Step $name 'missing' 'Not on this PC' }
-                else { $Result.modules[$name] = 'failed'; $Result.details[$name] = $why; Set-Step $name 'failed' "Does not load" }
+                if ($state -eq 'MISSING') { $Result.modules[$name] = 'missing'; Set-Step $name 'optional' 'Not on this PC (optional)' }
+                else { $Result.modules[$name] = 'failed'; $Result.details[$name] = $why; Set-Step $name 'optional' 'Does not load (optional)' }
                 continue
             }
+            # The Gallery already failed for the module before: the same answer, without the wait.
+            if ($script:GalleryBlocked -or $script:GalleryDown) { Set-ModuleNotInstalled $name $script:GalleryDown; continue }
             Say "  $name $why; installing it for your user from the PowerShell Gallery..."
             Invoke-Retry $name 'Installing' {
                 Set-Step $name 'working' 'Installing from the PowerShell Gallery...'
@@ -416,9 +448,9 @@ function Install-Modules([string]$Shell, [string]$Label) {
             Set-Step $name 'installed' "Installed - $script:LastVersion"
         } catch {
             $reason = $_.Exception.Message
-            Say "  $name was not installed: $reason. Tenant setup tries again later."
-            $Result.modules[$name] = 'failed'; $Result.details[$name] = $reason
-            Set-Step $name 'failed' "Not installed: $reason"
+            if ($reason -match $BlockedPattern) { Say "  $name : $reason"; $script:GalleryBlocked = $true }
+            elseif ($reason -match $DownPattern) { $script:GalleryDown = $reason }
+            Set-ModuleNotInstalled $name $reason
         }
     }
 }

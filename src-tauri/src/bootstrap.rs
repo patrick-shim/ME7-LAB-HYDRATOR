@@ -245,6 +245,15 @@ mod tests {
         assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
         assert!(prereqs.contains("Import-Module -Name '$Name'"), "a module counts only when it loads");
         assert!(prereqs.contains("E7LAB-ITEM: "), "the app's ready check reads the same states");
+        // The modules are optional, and a blocked PowerShell Gallery is said
+        // plainly, without tries that cannot work and without a red failure.
+        assert!(prereqs.contains("'Your organisation blocks the PowerShell Gallery. Optional: the app works without it.'"));
+        assert!(prereqs.contains("if ($why -match $BlockedPattern) { Stop-Retrying $why }"));
+        assert!(prereqs.contains("'blocked' { 'skipped' }") && prereqs.contains("'optional' { 'failed' }"), "E7LAB-ITEM states stay as they were");
+        for state in ["optional", "blocked"] {
+            assert!(page.contains(&format!("${{OrIf}} $1 == \"{state}\"")) || page.contains(&format!("${{ElseIf}} $1 == \"{state}\"")), "{state}");
+        }
+        assert!(page.contains("Your PC is ready. Your organisation blocks the PowerShell Gallery."));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         for image in ["sidebarImage", "headerImage"] {
             let path = conf["bundle"]["windows"]["nsis"][image].as_str().unwrap();

@@ -26,6 +26,7 @@
 !define E7_ACCENT 0x1F6BE0
 !define E7_OK 0x0E7A4F
 !define E7_BAD 0xC4314B
+!define E7_NOTE 0x9A5B00 ; amber: an optional item that was not set up
 !define E7_IDLE 0x8796B4
 !define E7_MUTED 0x4F5A70
 ; Braille spinner frames, ten Unicode code points of four hex digits each.
@@ -45,6 +46,8 @@ Var E7Finished
 Var E7Shown
 Var E7Units
 Var E7Failed
+Var E7Optional
+Var E7Blocked
 Var E7FontName
 Var E7FontGlyph
 Var E7FontStrong
@@ -105,6 +108,8 @@ Var E7P4
     ${OrIf} $1 == "failed"
     ${OrIf} $1 == "missing"
     ${OrIf} $1 == "skipped"
+    ${OrIf} $1 == "optional"
+    ${OrIf} $1 == "blocked"
       IntOp $E7Units $E7Units + 2
     ${EndIf}
     ${If} ${PREV} != "$1|$2"
@@ -117,6 +122,11 @@ Var E7P4
       ${OrIf} $1 == "missing"
         !insertmacro E7_GLYPH ${GLYPH} 2715 ${E7_BAD}
         SetCtlColors ${DETAIL} ${E7_BAD} SYSCLR:15
+      ${ElseIf} $1 == "optional"
+      ${OrIf} $1 == "blocked"
+        ; Optional and not set up: a note, not a failure.
+        !insertmacro E7_GLYPH ${GLYPH} 24D8 ${E7_NOTE}
+        SetCtlColors ${DETAIL} ${E7_NOTE} SYSCLR:15
       ${ElseIf} $1 == "skipped"
         !insertmacro E7_GLYPH ${GLYPH} 2013 ${E7_IDLE}
         SetCtlColors ${DETAIL} ${E7_MUTED} SYSCLR:15
@@ -135,6 +145,10 @@ Var E7P4
   ${If} $1 == "failed"
   ${OrIf} $1 == "missing"
     IntOp $E7Failed $E7Failed + 1
+  ${ElseIf} $1 == "optional"
+    IntOp $E7Optional $E7Optional + 1
+  ${ElseIf} $1 == "blocked"
+    IntOp $E7Blocked $E7Blocked + 1
   ${EndIf}
 !macroend
 
@@ -164,26 +178,27 @@ Function E7PrereqsPageCreate
   CreateFont $E7FontGlyph "Segoe UI Symbol" 11 400
   CreateFont $E7FontStrong "Segoe UI" 9 700
 
-  ${NSD_CreateLabel} 0 0 100% 22u "The app sets up your tenant with PowerShell 7 and two Microsoft modules. Missing ones are installed for your user now; PowerShell 7 asks Windows for approval once."
+  ${NSD_CreateLabel} 0 0 100% 22u "The app sets up your tenant with PowerShell 7. Two Microsoft modules are optional extras. Missing ones are installed for your user now; PowerShell 7 asks Windows for approval once."
   Pop $0
 
-  !insertmacro E7_ROW 27u "App files" $E7G0 $E7D0
-  !insertmacro E7_ROW 41u "WebView2 runtime" $E7G1 $E7D1
-  !insertmacro E7_ROW 55u "PowerShell 7" $E7G2 $E7D2
-  !insertmacro E7_ROW 69u "Microsoft Graph module" $E7G3 $E7D3
-  !insertmacro E7_ROW 83u "Exchange Online module" $E7G4 $E7D4
+  !insertmacro E7_ROW 25u "App files" $E7G0 $E7D0
+  !insertmacro E7_ROW 38u "WebView2 runtime" $E7G1 $E7D1
+  !insertmacro E7_ROW 51u "PowerShell 7" $E7G2 $E7D2
+  !insertmacro E7_ROW 64u "Microsoft Graph module" $E7G3 $E7D3
+  !insertmacro E7_ROW 77u "Exchange Online module" $E7G4 $E7D4
   !insertmacro E7_GLYPH $E7G0 2713 ${E7_OK}
   ${NSD_SetText} $E7D0 "Installed - ${VERSION}"
 
-  ${NSD_CreateProgressBar} 0 100u 100% 8u ""
+  ${NSD_CreateProgressBar} 0 93u 100% 8u ""
   Pop $E7Bar
   SendMessage $E7Bar ${PBM_SETRANGE32} 0 1000
 
-  ${NSD_CreateLabel} 0 112u 78% 12u ""
+  ; Two lines: room for a note about optional items.
+  ${NSD_CreateLabel} 0 104u 82% 21u ""
   Pop $E7Summary
   SendMessage $E7Summary ${WM_SETFONT} $E7FontStrong 1
   SetCtlColors $E7Summary SYSCLR:18 SYSCLR:15
-  ${NSD_CreateLabel} 78% 112u 22% 12u ""
+  ${NSD_CreateLabel} 82% 104u 18% 12u ""
   Pop $E7Clock
   ${NSD_AddStyle} $E7Clock ${SS_RIGHT}
   SetCtlColors $E7Clock ${E7_MUTED} SYSCLR:15
@@ -294,6 +309,8 @@ Function E7Finish
   StrCpy $E7Finished 1
   SendMessage $E7Bar ${PBM_SETPOS} 1000 0
   StrCpy $E7Failed 0
+  StrCpy $E7Optional 0
+  StrCpy $E7Blocked 0
   !insertmacro E7_COUNT_FAILED "webview2"
   !insertmacro E7_COUNT_FAILED "powershell"
   !insertmacro E7_COUNT_FAILED "Microsoft.Graph.Authentication"
@@ -301,8 +318,16 @@ Function E7Finish
   GetDlgItem $0 $HWNDPARENT 1038
   ${If} $E7Failed = 0
     SetCtlColors $E7Summary ${E7_OK} SYSCLR:15
-    ${NSD_SetText} $E7Summary "Your PC is ready."
     SendMessage $0 ${WM_SETTEXT} 0 "STR:Everything the app needs is in place."
+    ${If} $E7Blocked > 0
+      ; Trying again cannot help: no Retry.
+      ${NSD_SetText} $E7Summary "Your PC is ready. Your organisation blocks the PowerShell Gallery. Optional: the app works without it."
+    ${ElseIf} $E7Optional > 0
+      ${NSD_SetText} $E7Summary "Your PC is ready. Optional modules were not installed; the app works without them. Retry to try again."
+      ShowWindow $E7RetryBtn ${SW_SHOW}
+    ${Else}
+      ${NSD_SetText} $E7Summary "Your PC is ready."
+    ${EndIf}
   ${Else}
     SetCtlColors $E7Summary ${E7_BAD} SYSCLR:15
     ${If} $E7Failed = 1
