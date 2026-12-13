@@ -261,6 +261,23 @@ mod tests {
         }
     }
 
+    /// One Windows download for Intel/AMD and ARM: universal.nsi carries both
+    /// setup programs, runs the one for this PC's processor with the same
+    /// command line, and hands back its exit code. It downloads nothing.
+    #[test]
+    fn the_windows_installer_picks_the_processor_and_passes_everything_on() {
+        let nsi = include_str!("../installer/universal.nsi");
+        assert!(nsi.contains("!include x64.nsh") && nsi.contains("${If} ${IsNativeARM64}") && nsi.contains("${ElseIf} ${IsNativeAMD64}"));
+        assert!(nsi.contains("\"${ARM64_SETUP}\"") && nsi.contains("\"${X64_SETUP}\""), "both setups are inside");
+        assert!(nsi.contains("SilentInstall silent") && nsi.contains("RequestExecutionLevel user"), "no pages of its own, no elevation");
+        assert!(nsi.contains("${GetParameters} $R0") && nsi.contains("ExecWait '\"$PLUGINSDIR\\E7-Lab-Hydrator-setup.exe\" $R0' $R1"), "the command line passes through");
+        assert!(nsi.contains("StrCpy $R0 \"$R0 /D=$INSTDIR\""), "a folder given with /D= reaches the app's installer");
+        assert!(nsi.contains("SetErrorLevel $R1"), "the app installer's exit code is the result");
+        assert!(nsi.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
+        assert!(!nsi.contains("http") && !nsi.contains("NSISdl") && !nsi.contains("inetc"), "nothing is downloaded");
+        assert!(nsi.contains("VIAddVersionKey \"CompanyName\" \"Patrick Shim\""));
+    }
+
     /// PowerShell does not wait for a window program: Windows installs get
     /// e7lab.cmd, which does, and output already sent to a pipe or a file
     /// stays there instead of going to the console.
