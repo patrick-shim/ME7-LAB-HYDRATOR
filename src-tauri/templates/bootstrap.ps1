@@ -116,14 +116,27 @@ function Get-Sp([string]$AppId) {
 
 if ($RemoveAppId) {
     $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,appId,displayName,tags").value | Select-Object -First 1
+    $kept = ''
     if ($app -and ($app.tags -contains $tag)) {
         # The tag is public: delete only a registration you alone own.
         $meId = if ($script:Claims -and $script:Claims.oid) { [string]$script:Claims.oid } else { [string](Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id').id }
         $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($app.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
-        if (-not ($owners -contains $meId)) {
-            Write-Step "Leaving the app registration $($app.appId) ($($app.displayName)) in place: you are not an owner, so another admin set it up and may still use it."
-        } elseif (@($owners | Where-Object { $_ -ne $meId }).Count -gt 0) {
-            Write-Step "Leaving the app registration $($app.appId) ($($app.displayName)) in place: other accounts also own it. Delete it under App registrations in the Entra admin center once nobody uses it."
+        $why = ''
+        if (-not ($owners -contains $meId)) { $why = 'you are not an owner, so another admin set it up and may still use it' }
+        elseif (@($owners | Where-Object { $_ -ne $meId }).Count -gt 0) { $why = 'other accounts also own it' }
+        if ($why) {
+            # Left for its other owners, but nothing of yours stays granted on it.
+            $revoked = 'Your own consent to it was removed.'
+            try {
+                $appSp = Get-Sp $app.appId
+                if ($appSp) {
+                    foreach ($grant in @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/oauth2PermissionGrants?`$filter=clientId eq '$($appSp.id)' and principalId eq '$meId'").value)) {
+                        Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/oauth2PermissionGrants/$($grant.id)" | Out-Null
+                    }
+                }
+            } catch { $revoked = "Your own consent to it could not be removed ($($_.Exception.Message)): remove it under Enterprise applications > Permissions." }
+            $kept = "The app registration $($app.appId) ($($app.displayName)) was left in place: $why. $revoked Delete it under App registrations in the Entra admin center once nobody uses it."
+            Write-Step $kept
         } else {
             Write-Step 'Deleting the lab app registration...'
             Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/applications/$($app.id)" | Out-Null
@@ -132,7 +145,7 @@ if ($RemoveAppId) {
         }
     }
     Disconnect-MgGraph | Out-Null
-    Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId } | ConvertTo-Json -Compress))
+    Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId; kept = $kept } | ConvertTo-Json -Compress))
     exit 0
 }
 

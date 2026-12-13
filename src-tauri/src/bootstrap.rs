@@ -56,6 +56,9 @@ pub struct BootstrapResult {
     pub tenant_name: String,
     #[serde(default)]
     pub removed: bool,
+    /// Remove only: why the app registration was left in place (empty when it was deleted).
+    #[serde(default)]
+    pub kept: String,
 }
 
 /// PowerShell 7 if present, else Windows PowerShell (which also runs the Graph module).
@@ -440,7 +443,9 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
             assert!(mine.contains(r#""appId":"new-app""#) && !mine.contains("unexpected PATCH"), "{shell}: an app entered by hand is never patched: {mine}");
             let removed = run(shell, "remove");
             assert!(removed.contains(r#""tenantId":"aaaaaaaa-1111-2222-3333-444444444444""#), "{shell}: the tenant comes from the token: {removed}");
-            assert!(removed.contains("Leaving the app registration old-app") && !removed.contains("DELETE") && !removed.contains("unexpected"), "{shell}: a registration you do not own is never deleted: {removed}");
+            assert!(removed.contains("was left in place: you are not an owner") && !removed.contains("CALL DELETE https://graph.microsoft.com/v1.0/applications") && !removed.contains("unexpected"), "{shell}: a registration you do not own is never deleted: {removed}");
+            assert!(removed.contains("CALL DELETE https://graph.microsoft.com/v1.0/oauth2PermissionGrants/gr1"), "{shell}: your consent to it is removed: {removed}");
+            assert!(parse_output(&removed).unwrap().kept.contains("Delete it under App registrations"), "{shell}: {removed}");
             let mine = run(shell, "removemine");
             assert!(mine.contains("Deleting the lab app registration") && !mine.contains("unexpected"), "{shell}: {mine}");
             let coowned = run(shell, "coowned");

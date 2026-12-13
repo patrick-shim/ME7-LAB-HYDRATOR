@@ -402,7 +402,7 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut problems: Vec<String> = vec![];
     match command {
-        "dehydrate" | "remove-billable" => {
+        "dehydrate" | "remove-billable" | "remove-lab" => {
             let residuals = value.get("residuals").and_then(Value::as_array).cloned().unwrap_or_default();
             let still: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Still costs money")).map(|r| text(r, "label")).collect();
             let unknown: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with("Billing check: could not check")).map(|r| text(r, "label")).collect();
@@ -426,7 +426,7 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             if !still.is_empty() {
                 println!("STILL BILLING {}", still.join("; "));
                 problems.push(format!("Still billing: {}", still.join("; ")));
-            } else if unknown.is_empty() {
+            } else if unknown.is_empty() && command != "remove-lab" {
                 println!("NOTHING BILLABLE LEFT");
             }
             if !unknown.is_empty() {
@@ -455,9 +455,9 @@ fn headlines(command: &str, value: &Value) -> Result<(), String> {
             .collect();
             if !problems.is_empty() {
                 println!("{}", if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" });
-            } else if command == "dehydrate" && !apart.is_empty() {
+            } else if command != "remove-billable" && !apart.is_empty() {
                 println!("CLEAN apart from {}", apart.join(" and "));
-            } else if command == "dehydrate" {
+            } else if command != "remove-billable" {
                 println!("CLEAN");
             }
         }
@@ -966,11 +966,10 @@ async fn run(mut args: Args) -> Result<(), String> {
                 for label in &report.removed {
                     println!("REMOVED {label}");
                 }
-                for r in &report.residuals {
-                    println!("NOT REMOVED {}: {}", r.label, r.reason);
-                }
-                println!("{}", if report.residuals.is_empty() { "CLEAN" } else { "NOT CLEAN" });
-                print(&serde_json::to_value(report).unwrap_or_default());
+                // The verdict last, worded as the window words it; exit 1 when anything is left.
+                let value = serde_json::to_value(report).unwrap_or_default();
+                print(&value);
+                headlines("remove-lab", &value)?;
             } else {
                 let api = crate::engine_api(&state, &id, false);
                 let found = crate::tenantlab::others(&api, &id, &ctx.default_domain).await;
@@ -1168,6 +1167,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
+            state.journal.set_output(&id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             headlines("dehydrate", &value)?;
@@ -1210,15 +1210,21 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Err("Dehydrate the lab first; its resources are still recorded.".into());
             }
             resume(&state, &id).await?;
+            crate::refuse_if_not_clean(&state.journal, &id)?;
             crate::refuse_if_billing(&state, &id, "removing the tenant setup").await?;
             let profile = state.profiles.get(&id)?;
+            let mut kept = String::new();
             if !profile.client_id.is_empty() {
-                bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| eprintln!("SETUP: {step}")).await?;
+                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| eprintln!("SETUP: {step}")).await?.kept;
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.
             state.profiles.remove(&id)?;
-            println!("Tenant setup removed.");
+            if kept.is_empty() {
+                println!("Tenant setup removed.");
+            } else {
+                println!("KEPT {kept}");
+            }
             println!("FORGOTTEN {id}");
         }
         other => return Err(format!("Unknown command {other}.")),
@@ -1315,6 +1321,9 @@ mod tests {
         assert!(super::headlines("remove-billable", &unknown).is_err());
         let failed = json!({"removed": [], "residuals": [{"label": "Group", "reason": "HTTP 500", "portalUrl": null}]});
         assert!(super::headlines("dehydrate", &failed).is_err());
+        // Removing another lab's objects ends with the same verdicts, and fails when anything is left.
+        assert!(super::headlines("remove-lab", &unknown).is_err());
+        assert!(super::headlines("remove-lab", &json!({"removed": ["x"], "residuals": []})).is_ok());
         assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
         assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
         assert!(super::headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());

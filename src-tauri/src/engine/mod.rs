@@ -723,6 +723,22 @@ pub struct DehydrateReport {
     pub residuals: Vec<Residual>,
 }
 
+/// Where the last Dehydrate's count of items it could not remove is kept,
+/// so Remove the tenant setup waits for a clean one, in any window or the
+/// command line.
+pub const NOT_REMOVED_KEY: &str = "lastDehydrateNotRemoved";
+
+/// How many items a cleanup could not remove (not what was kept, left as is,
+/// only a portal can undo, or a billing line): what makes it "Not clean".
+pub fn not_removed(report: &DehydrateReport) -> usize {
+    report
+        .residuals
+        .iter()
+        .filter(|r| r.portal_url.is_none() || r.reason == DEVICE_DELETE_REFUSED)
+        .filter(|r| !(r.reason.starts_with("Kept:") || r.reason.starts_with("Left as is") || r.reason.starts_with("Still costs money") || r.label.starts_with("Billing check:")))
+        .count()
+}
+
 /// Preview of what dehydration would do, newest change first.
 pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal::Entry>, String> {
     let mut entries = journal.open_entries(lab_id)?;

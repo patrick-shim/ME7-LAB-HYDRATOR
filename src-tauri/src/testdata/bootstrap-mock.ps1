@@ -31,7 +31,9 @@ function global:Invoke-RestMethod {
     }
     if ($Method -eq 'DELETE' -and $global:Mode -eq 'removemine') { return $null }
     if ($Method -eq 'POST' -and $u -eq 'v1.0/applications') { $b = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json; if ($b.displayName -ne 'E7 Lab Hydrator') { throw 'body' }; return [pscustomobject]@{ id = 'obj-1'; appId = 'new-app' } }
+    if ($Method -eq 'GET' -and $u -like 'v1.0/oauth2PermissionGrants*' -and $global:Mode -eq 'remove') { return [pscustomobject]@{ value = @([pscustomobject]@{ id = 'gr1' }) } }
     if ($Method -eq 'GET' -and $u -like 'v1.0/oauth2PermissionGrants*') { return [pscustomobject]@{ value = @() } }
+    if ($Method -eq 'DELETE' -and $u -like 'v1.0/oauth2PermissionGrants/*' -and $global:Mode -eq 'remove') { return $null }
     if ($Method -eq 'POST' -and $u -eq 'v1.0/oauth2PermissionGrants') {
         $b = [Text.Encoding]::UTF8.GetString($Body) | ConvertFrom-Json
         if ($b.principalId -ne 'me-1' -or $b.consentType -ne 'Principal') { throw 'grant for the wrong principal' }
@@ -48,4 +50,4 @@ $payload = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('{"tid":"aaa
 $global:FakeToken = "eyJhbGciOiJub25lIn0.$payload.sig"
 $env:E7LAB_GRAPH_TOKEN = $global:FakeToken
 if ($Mode -like 'remove*') { & $Script -TenantId lab.example -RemoveAppId 'old-app' } elseif ($Mode -eq 'coowned') { & $Script -TenantId lab.example -GraphScopes 'User.Read' -KnownAppId 'lab-app' } elseif ($Mode -eq 'byhand') { & $Script -TenantId lab.example -GraphScopes 'User.Read' -KnownAppId 'my-app' } else { & $Script -TenantId lab.example -GraphScopes 'User.Read Application.ReadWrite.All NotARealScope' }
-"CALLS: $($global:Calls.Count)"; "ENV LEFT: [$env:E7LAB_GRAPH_TOKEN]"
+"CALLS: $($global:Calls.Count)"; $global:Calls | ForEach-Object { "CALL $_" }; "ENV LEFT: [$env:E7LAB_GRAPH_TOKEN]"

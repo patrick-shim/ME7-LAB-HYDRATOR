@@ -314,7 +314,7 @@ export default function App() {
           ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} />
           : <><Heading kicker="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
-        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async () => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); }} onError={fail} onGo={() => go("connect")} />}
+        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); if (kept) setError(kept); }} onError={fail} onGo={() => go("connect")} />}
 
         <footer className="scope-footer"><span>{CLOSING_LINE}</span><span>Created by {AUTHOR}</span></footer>
       </main>
@@ -873,7 +873,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
 function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, reportKind, onRemoved, onError, onGo }: {
   lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: "dehydrate" | "remove-billable" | null;
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
-  onRemoved: () => void; onError: (value: unknown) => void; onGo: () => void;
+  onRemoved: (kept: string) => void; onError: (value: unknown) => void; onGo: () => void;
 }) {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [confirm, setConfirm] = useState("");
@@ -951,7 +951,8 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
 
   async function removeSetup() {
     setBusy("remove"); setLogFrom(Date.now());
-    try { await invoke("remove_tenant_setup", { labId: lab.labId }); onRemoved(); } catch (value) { onError(value); } finally { setBusy(null); }
+    // A registration left in place (another admin's, or co-owned) is named once the lab is gone.
+    try { onRemoved(await invoke<string>("remove_tenant_setup", { labId: lab.labId })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
   const locked = !signedIn || !!busy || !!operation;

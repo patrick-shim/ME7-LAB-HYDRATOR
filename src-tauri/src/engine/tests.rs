@@ -2346,3 +2346,25 @@ async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
         .expect(Method::Delete, "/v1.0/users/u7", 204, json!(null));
     assert!(matches!(super::undo(&api, Some("abc123"), &change).await, Ok(super::UndoOutcome::Removed)));
 }
+
+#[test]
+fn remove_the_tenant_setup_waits_for_a_clean_dehydrate() {
+    use super::{not_removed, DehydrateReport, Residual};
+    let residual = |label: &str, reason: &str, portal: Option<&str>| Residual { label: label.into(), reason: reason.into(), portal_url: portal.map(str::to_owned) };
+    let report = DehydrateReport {
+        removed: vec![],
+        residuals: vec![
+            residual("TAP", "Kept: you chose to leave it.", None),
+            residual("Agent 365", "Tenant-wide; usually left on.", Some("https://admin.cloud.microsoft/")),
+            residual("Billing check: could not check (x)", "Could not check", None),
+            residual("Group", "Forbidden (403)", None),
+            residual("Device", super::DEVICE_DELETE_REFUSED, Some("https://entra.microsoft.com/")),
+        ],
+    };
+    assert_eq!(not_removed(&report), 2);
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", super::NOT_REMOVED_KEY, "2").unwrap();
+    assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().contains("not clean: 2 item(s)"));
+    journal.set_output("abc123", super::NOT_REMOVED_KEY, "0").unwrap();
+    assert!(crate::refuse_if_not_clean(&journal, "abc123").is_ok());
+}

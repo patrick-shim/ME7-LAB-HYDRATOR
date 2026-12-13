@@ -1298,7 +1298,17 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     mark.end().await;
     let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
+    state.journal.set_output(&lab_id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
     Ok(report)
+}
+
+/// Refuses while the last Dehydrate left items it could not remove: the next
+/// one needs the app's access.
+pub(crate) fn refuse_if_not_clean(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    match journal.output(lab_id, engine::NOT_REMOVED_KEY)?.and_then(|n| n.parse::<usize>().ok()) {
+        Some(n) if n > 0 => Err(format!("The last Dehydrate was not clean: {n} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs.")),
+        _ => Ok(()),
+    }
 }
 
 /// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
@@ -1382,24 +1392,29 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
 
 /// Last step of a full teardown: delete the tenant's lab app registration.
 #[tauri::command]
-async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+/// Returns why the app registration was left in place, or nothing when it was deleted.
+async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
     if !engine::only_kept_left(&state.journal, &lab_id)? {
         return Err("Dehydrate the lab first; its resources are still recorded.".into());
     }
+    refuse_if_not_clean(&state.journal, &lab_id)?;
     refuse_if_billing(&state, &lab_id, "removing the tenant setup").await?;
     let profile = state.profiles.get(&lab_id)?;
+    let mut kept = String::new();
     if !profile.client_id.is_empty() {
-        bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| {
+        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| {
             let _ = app.emit("setup-progress", step);
         })
-        .await?;
+        .await?
+        .kept;
     }
     cancel_sign_in(state.clone()).await?;
     let _ = cli::forget_refresh(&lab_id);
     portal::close(&app);
-    state.profiles.remove(&lab_id)
+    state.profiles.remove(&lab_id)?;
+    Ok(kept)
 }
 
 // ------------------------------------------------------------ links
