@@ -196,10 +196,8 @@ impl AuthSession {
         }
     }
 
-    /// Tokens are for Rust provider use only; do not return this value from IPC.
-    /// Azure acquisition requires the registration's Azure Service Management
-    /// delegated permission to have already been consented to.
-    pub async fn access_token(&mut self, resource: Resource) -> Result<String, String> {
+    /// A cached access token still good for a minute or more.
+    pub fn cached(&self, resource: Resource) -> Option<String> {
         let cached = match resource {
             Resource::Graph => Some(&self.graph),
             Resource::GraphWrite => self.graph_write.as_ref(),
@@ -208,29 +206,48 @@ impl AuthSession {
             Resource::Exchange => self.exchange.as_ref(),
             Resource::Compliance => self.compliance.as_ref(),
         };
-        if let Some(token) = cached.filter(|token| Instant::now() < token.usable_until) {
-            return Ok(token.value.secret().to_owned());
-        }
+        cached.filter(|token| Instant::now() < token.usable_until).map(|t| t.value.secret().to_owned())
+    }
 
-        let refresh = self.refresh_token.as_ref().ok_or_else(|| {
-            "This session cannot refresh access. Sign in again to continue.".to_string()
-        })?;
-        let client = oauth_client(&self.config, None)?;
-        let mut exchange = client.exchange_refresh_token(refresh);
-        for scope in resource_scopes(resource) {
-            exchange = exchange.add_scope(Scope::new(scope));
+    /// What a refresh needs, so it can run without holding the session lock.
+    pub fn refresher(&self) -> Result<Refresher, String> {
+        let refresh_token = self.refresh_token.clone().ok_or_else(|| "This session cannot refresh access. Sign in again to continue.".to_string())?;
+        Ok(Refresher { config: self.config.clone(), refresh_token, http: self.http.clone() })
+    }
+
+    /// Keeps a refreshed token; returns its value.
+    pub fn store(&mut self, resource: Resource, refreshed: Refreshed) -> String {
+        let value = refreshed.token.value.secret().to_owned();
+        if let Some(refresh) = refreshed.refresh_token {
+            self.refresh_token = Some(refresh);
         }
-        // Never format token endpoint errors: they may contain response bodies.
-        let refreshed = exchange.request_async(&self.http).await;
-        if resource == Resource::GraphWrite {
-            // Only a refusal from Microsoft is worth a browser sign-in; a
-            // network error is reported as it is.
-            if let Err(error @ oauth2::RequestTokenError::ServerResponse(_)) = &refreshed {
+        let token = refreshed.token;
+        match resource {
+            Resource::Graph => self.graph = token,
+            Resource::GraphWrite => self.graph_write = Some(token),
+            Resource::Azure => self.azure = Some(token),
+            Resource::Foundry => self.foundry = Some(token),
+            Resource::Exchange => self.exchange = Some(token),
+            Resource::Compliance => self.compliance = Some(token),
+        }
+        value
+    }
+
+    /// Tokens are for Rust provider use only; do not return this value from IPC.
+    /// Azure acquisition requires the registration's Azure Service Management
+    /// delegated permission to have already been consented to. Graph write
+    /// access may open one browser sign-in; runs use `Refresher`, which never does.
+    pub async fn access_token(&mut self, resource: Resource) -> Result<String, String> {
+        if let Some(value) = self.cached(resource) {
+            return Ok(value);
+        }
+        match self.refresher()?.refresh(resource).await {
+            Ok(refreshed) => Ok(self.store(resource, refreshed)),
+            Err(RefreshError::Refused(silent_reason)) if resource == Resource::GraphWrite => {
                 // The silent exchange can be refused (Conditional Access, a
                 // consent the refresh token predates, a policy change). One
                 // interactive browser sign-in for the write permissions fixes
                 // all of those, so try that before giving up.
-                let silent_reason = token_error_reason(error);
                 let config = self.config.clone();
                 let scopes = resource_scopes(Resource::GraphWrite);
                 let current = self.graph.value.secret().to_owned();
@@ -244,7 +261,7 @@ impl AuthSession {
                 .await
                 .map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())
                 .and_then(|r| r);
-                return match interactive {
+                match interactive {
                     // The same person must come back: never swap accounts mid-run.
                     Ok(session) if token_claim(session.graph.value.secret(), "oid") != token_claim(&current, "oid") => Err(
                         "The browser signed in with a different account. Sign in again with the account you started with.".into(),
@@ -260,37 +277,88 @@ impl AuthSession {
                     Err(interactive_error) => Err(format!(
                         "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.{silent_reason} Browser sign-in for write access also failed: {interactive_error}"
                     )),
-                };
+                }
             }
+            Err(e) => Err(e.message(resource)),
         }
-        let response = refreshed.map_err(|error| {
-            let reason = token_error_reason(&error);
-            // A network blip is not a missing consent: say so, so callers retry.
-            if matches!(error, oauth2::RequestTokenError::Request(_)) {
-                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection and choose Try again.");
-            }
-            match resource {
+    }
+}
+
+/// A token refresh taken out of the session (see `AuthSession::refresher`).
+pub struct Refresher {
+    config: AuthConfig,
+    refresh_token: RefreshToken,
+    http: reqwest::Client,
+}
+
+/// A refreshed access token, and the refresh token Microsoft rotated to.
+pub struct Refreshed {
+    token: CachedToken,
+    refresh_token: Option<RefreshToken>,
+}
+
+/// Why a refresh failed: the network, or Microsoft refused (with its reason).
+pub enum RefreshError {
+    Network,
+    Refused(String),
+}
+
+impl RefreshError {
+    pub fn message(&self, resource: Resource) -> String {
+        match self {
+            RefreshError::Network => format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection and choose Try again."),
+            RefreshError::Refused(reason) => match resource {
                 Resource::Azure => "Azure access could not be acquired. In the same app registration, add and consent to Azure Service Management > user_impersonation, then sign in again. Conditional Access may also require fresh sign-in. Tenant checks can still run without Azure access.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                 Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
                 Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
                 Resource::Exchange | Resource::Compliance => "Exchange Online access was refused. Run Set up this tenant again so the lab app can read the audit and Purview settings, then sign in again.",
-            }.to_string() + &reason
-        })?;
-        let token = cached_token(&response)?;
-        let value = token.value.secret().to_owned();
-        if let Some(refresh) = response.refresh_token() {
-            self.refresh_token = Some(refresh.clone());
+            }.to_string() + reason,
         }
-        match resource {
-            Resource::Graph => self.graph = token,
-            Resource::GraphWrite => self.graph_write = Some(token),
-            Resource::Azure => self.azure = Some(token),
-            Resource::Foundry => self.foundry = Some(token),
-            Resource::Exchange => self.exchange = Some(token),
-            Resource::Compliance => self.compliance = Some(token),
+    }
+}
+
+/// Waits before each new try of a refresh that failed for a passing reason.
+const REFRESH_WAITS: [u64; 3] = [2, 6, 12];
+
+impl Refresher {
+    /// Exchanges the refresh token; a network error, server_error or
+    /// temporarily_unavailable is tried again (about 20 seconds in all).
+    pub async fn refresh(&self, resource: Resource) -> Result<Refreshed, RefreshError> {
+        let client = oauth_client(&self.config, None).map_err(RefreshError::Refused)?;
+        let mut attempt = 0;
+        loop {
+            let mut exchange = client.exchange_refresh_token(&self.refresh_token);
+            for scope in resource_scopes(resource) {
+                exchange = exchange.add_scope(Scope::new(scope));
+            }
+            // Never format token endpoint errors: they may contain response bodies.
+            let error = match exchange.request_async(&self.http).await {
+                Ok(response) => {
+                    let token = cached_token(&response).map_err(RefreshError::Refused)?;
+                    return Ok(Refreshed { token, refresh_token: response.refresh_token().cloned() });
+                }
+                Err(error) => error,
+            };
+            let passing = match &error {
+                oauth2::RequestTokenError::Request(_) => true,
+                oauth2::RequestTokenError::ServerResponse(r) => serde_json::to_value(r)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(serde_json::Value::as_str).map(str::to_owned))
+                    .is_some_and(|code| code == "temporarily_unavailable" || code == "server_error"),
+                _ => false,
+            };
+            if passing && attempt < REFRESH_WAITS.len() {
+                crate::activitylog::note("", &format!("Renewing access for {resource:?} failed for a passing reason; trying again in {} s.", REFRESH_WAITS[attempt]));
+                tokio::time::sleep(Duration::from_secs(REFRESH_WAITS[attempt])).await;
+                attempt += 1;
+                continue;
+            }
+            return Err(match error {
+                oauth2::RequestTokenError::Request(_) => RefreshError::Network,
+                other => RefreshError::Refused(token_error_reason(&other)),
+            });
         }
-        Ok(value)
     }
 }
 

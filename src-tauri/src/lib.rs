@@ -108,11 +108,6 @@ fn resource_audience(resource: Resource) -> Option<Audience> {
 #[async_trait]
 impl TokenSource for SessionTokens {
     async fn token(&self, audience: Audience) -> Result<String, ApiError> {
-        let mut guard = self.session.lock().await;
-        let session = guard
-            .as_mut()
-            .filter(|s| s.lab_id == self.lab_id)
-            .ok_or_else(|| ApiError::Permission("You were signed out. Sign in again and resume.".into()))?;
         let resource = match (audience, self.write) {
             (Audience::Graph, true) => Resource::GraphWrite,
             (Audience::Graph, false) => Resource::Graph,
@@ -121,16 +116,35 @@ impl TokenSource for SessionTokens {
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
-        session.auth.access_token(resource).await.map_err(|m| match m.strip_prefix(crate::auth::NETWORK_PREFIX) {
-            Some(rest) => {
-                crate::activitylog::note("", &format!("Sign-in renewal failed:{rest}"));
-                ApiError::Failed(format!("Microsoft could not be reached:{rest}"))
+        let signed_out = || ApiError::Permission("You were signed out. Sign in again and resume.".into());
+        // The lock is held only to read or store: a refresh (and its retries)
+        // runs without it, so the window and other calls are never blocked.
+        let refresher = {
+            let guard = self.session.lock().await;
+            let session = guard.as_ref().filter(|s| s.lab_id == self.lab_id).ok_or_else(signed_out)?;
+            if let Some(value) = session.auth.cached(resource) {
+                return Ok(value);
             }
-            None => {
-                crate::activitylog::note("", &format!("Access token refused: {m}"));
-                ApiError::Permission(m)
+            session.auth.refresher().map_err(ApiError::Permission)?
+        };
+        // A run never opens a browser sign-in: it reports what to do instead.
+        let refreshed = refresher.refresh(resource).await.map_err(|e| {
+            let message = e.message(resource);
+            match e {
+                crate::auth::RefreshError::Network => {
+                    let text = message.trim_start_matches(crate::auth::NETWORK_PREFIX).trim().to_owned();
+                    activitylog::note("", &format!("Renewing access failed: {text}"));
+                    ApiError::Failed(format!("Microsoft could not be reached: {text}"))
+                }
+                crate::auth::RefreshError::Refused(_) => {
+                    activitylog::note("", &format!("Access refused: {message}"));
+                    ApiError::Permission(message)
+                }
             }
-        })
+        })?;
+        let mut guard = self.session.lock().await;
+        let session = guard.as_mut().filter(|s| s.lab_id == self.lab_id).ok_or_else(signed_out)?;
+        Ok(session.auth.store(resource, refreshed))
     }
 
     async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
@@ -382,6 +396,15 @@ pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionI
         .ok_or_else(|| "Sign in to this lab's tenant first.".into())
 }
 
+/// Before a run you started in the window: Graph write access, with one
+/// browser sign-in if Microsoft refuses it silently. A run itself never opens
+/// a sign-in (see `SessionTokens`).
+async fn ensure_write_access(state: &AppState) -> Result<(), String> {
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Sign in before hydrating.")?;
+    session.auth.access_token(Resource::GraphWrite).await.map(|_| ())
+}
+
 pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi {
     HttpApi::new(state.client.clone(), Arc::new(SessionTokens { session: state.session.clone(), lab_id: lab_id.into(), write }))
 }
@@ -624,6 +647,7 @@ async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppSta
 async fn hydrate_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
+    ensure_write_access(&state).await?;
     let api = engine_api(&state, &lab_id, true);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
