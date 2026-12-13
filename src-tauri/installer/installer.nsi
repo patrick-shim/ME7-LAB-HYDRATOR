@@ -197,9 +197,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE
 !endif
 
-; Installer header image
+; Installer header image (E7 Lab Hydrator: on the right, next to the page title)
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
+  !define MUI_HEADERIMAGE_RIGHT
 !endif
 
 ; Uninstaller header image
@@ -221,6 +222,8 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
+!define MUI_WELCOMEPAGE_TITLE "Welcome to ${PRODUCTNAME} ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it checks PowerShell 7 and the two Microsoft modules the app uses to set up your tenant, and installs what is missing.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -265,11 +268,17 @@ FunctionEnd
 ; 7. Installation page
 !insertmacro MUI_PAGE_INSTFILES
 
+; E7 Lab Hydrator: 7b. Getting your PC ready (prereqs-page.nsh): PowerShell 7,
+; the modules and WebView2, checked and installed live, with Retry.
+!include "${TAURIDIR}\installer\prereqs-page.nsh"
+Page custom E7PrereqsPageCreate E7PrereqsPageLeave
+
 ; 8. Finish page
 ;
-; Don't auto jump to finish page after installation page,
-; because the installation page has useful info that can be used debug any issues with the installer.
-!define MUI_FINISHPAGE_NOAUTOCLOSE
+; E7 Lab Hydrator: the installation page goes straight on to "Getting your PC
+; ready", which shows what happens next.
+!define MUI_FINISHPAGE_TITLE "${PRODUCTNAME} is ready"
+!define MUI_FINISHPAGE_TEXT "${PRODUCTNAME} ${VERSION} is installed.$\r$\n$\r$\nIt keeps itself up to date: when a new version is published, the app installs it the next time it starts, never during a lab run."
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
@@ -502,7 +511,8 @@ Section Install
 
   ; PowerShell 7 and the PowerShell modules tenant setup needs, installed
   ; when missing (prereqs.ps1). It never fails the installation. Skip it
-  ; with /NOPREREQS.
+  ; with /NOPREREQS. Unattended installs run it here; an install someone
+  ; watches runs it on the "Getting your PC ready" page (prereqs-page.nsh).
   ClearErrors
   ${GetOptions} $CMDLINE "/NOPREREQS" $R9
   ${If} ${Errors}
@@ -520,10 +530,11 @@ Section Install
     ${OrIf} ${Silent}
       DetailPrint "Unattended install: PowerShell 7 itself is not installed here (it needs an administrator prompt)."
       nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -SkipPowerShell'
+      Pop $R7
     ${Else}
-      nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1"'
+      ; An install someone watches runs it on the next page, live, with Retry.
+      DetailPrint "PowerShell 7 and the modules are checked on the next page."
     ${EndIf}
-    Pop $R7
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTINSTALL

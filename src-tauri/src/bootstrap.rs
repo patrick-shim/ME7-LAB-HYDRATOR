@@ -218,6 +218,40 @@ mod tests {
         }
     }
 
+    /// The installer's "Getting your PC ready" page: shown only to someone
+    /// watching, fed by the status file prereqs.ps1 writes, and every install
+    /// in the script is checked afterwards and tried again.
+    #[test]
+    fn the_installer_page_shows_each_item_live_and_can_retry() {
+        let nsi = include_str!("../installer/installer.nsi");
+        let page = include_str!("../installer/prereqs-page.nsh");
+        let prereqs = include_str!("../installer/prereqs.ps1");
+        assert!(nsi.contains("!include \"${TAURIDIR}\\installer\\prereqs-page.nsh\""));
+        assert!(nsi.contains("Page custom E7PrereqsPageCreate E7PrereqsPageLeave"));
+        let instfiles = nsi.find("!insertmacro MUI_PAGE_INSTFILES").unwrap();
+        let ready = nsi.find("Page custom E7PrereqsPageCreate").unwrap();
+        let finish = nsi.find("!insertmacro MUI_PAGE_FINISH").unwrap();
+        assert!(instfiles < ready && ready < finish, "after the files, before Finish");
+        assert!(page.contains("${OrIf} ${Silent}") && page.contains("/NOPREREQS"), "never in an unattended install");
+        assert!(page.contains("-StatusFile \"$E7Ini\""));
+        // Every item the page shows is a section the script writes.
+        for section in ["webview2", "powershell", "Microsoft.Graph.Authentication", "ExchangeOnlineManagement"] {
+            assert!(page.contains(&format!("E7_UPDATE \"{section}\"")), "{section}");
+            assert!(prereqs.contains(&format!("'{section}'")) || prereqs.contains(&format!("{section} =")), "{section}");
+        }
+        assert!(page.contains("E7Retry") && page.contains("Open the log"));
+        assert!(prereqs.contains("Write-Status 'done'"), "the page knows when the script ends");
+        assert!(prereqs.contains("Invoke-Retry") && prereqs.contains("$Tries = 3"));
+        assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
+        assert!(prereqs.contains("Import-Module -Name '$Name'"), "a module counts only when it loads");
+        assert!(prereqs.contains("E7LAB-ITEM: "), "the app's ready check reads the same states");
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        for image in ["sidebarImage", "headerImage"] {
+            let path = conf["bundle"]["windows"]["nsis"][image].as_str().unwrap();
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists(), "{path}");
+        }
+    }
+
     /// Runs the script's own Test-LabAppSafe with sample apps (C1: a tagged
     /// app made by someone else is never adopted). Skipped without PowerShell.
     #[test]
