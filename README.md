@@ -14,8 +14,6 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 > - **An Azure subscription in that same tenant**, where you are Owner. The lab's desktop, logs and AI resources run there, at about US$83 a month while the lab is up.
 > - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses.
 
-<sub>Microsoft product icons are Microsoft's, used under Microsoft's icon terms; see [docs/img/brand/LICENSE.md](docs/img/brand/LICENSE.md).</sub>
-
 | Area | What the app sets up |
 | --- | --- |
 | <img src="docs/img/brand/entra-id.svg" width="20" alt=""> **Identity** | The roles your own admin account needs, the lab group, 8 personas, E7 licenses, Temporary Access Pass and time-bound admin roles |
