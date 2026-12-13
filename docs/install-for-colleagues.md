@@ -23,6 +23,35 @@ You don't need any developer tools. You need:
    The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add the modules only. To check again later without reinstalling, run `"%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli prereqs` (add `--check-only` to only look); it ends with `READY` or what is still missing.
 4. Start **E7 Lab Hydrator** from the Start menu.
 
+## On a Mac
+
+The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. So the first time you open it, macOS stops it. Once you allow it, it opens normally from then on.
+
+1. Open the `.dmg` you downloaded and drag **E7 Lab Hydrator** into **Applications**.
+2. Open **Terminal** (Applications > Utilities) and run this one line:
+
+   ```
+   xattr -cr "/Applications/E7 Lab Hydrator.app"
+   ```
+
+   This removes the "downloaded from the internet" mark that makes macOS block the app.
+3. Open **E7 Lab Hydrator** from Applications.
+
+Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"E7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)
+
+If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, not **Move to Trash**, and run the Terminal line in step 2. Versions before 0.3.30 showed this message; the app is not damaged.
+
+**PowerShell 7.** Tenant setup needs it, and the Mac disk image cannot install it for you. In Terminal:
+
+```
+brew install --cask powershell
+```
+
+No Homebrew? Download the `.pkg` for Apple silicon from https://aka.ms/powershell-release?tag=lts and open it. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. To check: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` ends with `READY` or says what is missing (it installs the two PowerShell modules for you).
+
+A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet.
+
+
 ## First run (about 10 minutes, plus waiting time for the VM)
 
 1. **Labs**: type your lab tenant's domain, for example `contoso-lab.onmicrosoft.com`, and choose **Add lab**.

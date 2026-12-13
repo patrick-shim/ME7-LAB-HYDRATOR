@@ -39,7 +39,7 @@ where
     let mut outcome = Err(if cfg!(windows) {
         "Windows PowerShell was not found.".to_owned()
     } else {
-        "PowerShell 7 is not installed. Install it from https://aka.ms/powershell-release?tag=lts (the .pkg for your Mac), then run this again.".to_owned()
+        "PowerShell 7 is not installed. In Terminal run: brew install --cask powershell (or install the Apple silicon .pkg from https://aka.ms/powershell-release?tag=lts), then run this again.".to_owned()
     });
     for shell in shells() {
         let mut command = Command::new(&shell);
@@ -161,5 +161,15 @@ mod tests {
             assert!(matches!(result["modules"][module].as_str(), Some("present" | "missing")), "{text}");
         }
         assert!(!text.contains(" installed.") || text.contains("already installed"), "a check installs nothing: {text}");
+    }
+
+    /// macOS calls a downloaded app with no bundle signature "damaged".
+    #[test]
+    fn the_mac_app_is_signed_ad_hoc_and_the_release_checks_it() {
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["bundle"]["macOS"]["signingIdentity"], "-");
+        let release = include_str!("../../.github/workflows/release.yml");
+        assert!(release.contains("codesign --verify --deep --strict"));
+        assert!(release.contains("Signature=adhoc"));
     }
 }

@@ -123,7 +123,7 @@ where
     let mut last_error = String::from(if cfg!(windows) {
         "PowerShell was not found. Install PowerShell 7 (winget install Microsoft.PowerShell) and try again."
     } else {
-        "PowerShell 7 was not found. Install it (brew install powershell/tap/powershell) and try again."
+        "PowerShell 7 was not found. In Terminal run: brew install --cask powershell (or install the Apple silicon .pkg from https://aka.ms/powershell-release?tag=lts), then try again."
     });
     for shell in shells() {
         let mut command = Command::new(shell);

@@ -209,7 +209,7 @@ try {
         Install-Modules $pwsh 'PowerShell 7'
     } else {
         $Result.powershell = 'missing'
-        if (-not $OnWindows) { Say 'PowerShell 7 is not installed. On a Mac, install it from https://aka.ms/powershell-release?tag=lts (the .pkg for Apple silicon).' }
+        if (-not $OnWindows) { Say 'PowerShell 7 is not installed. On a Mac, run: brew install --cask powershell (or install the Apple silicon .pkg from https://aka.ms/powershell-release?tag=lts).' }
         elseif ($CheckOnly) { Say 'PowerShell 7 is not installed; the app uses Windows PowerShell.' }
         if ($OnWindows) { Install-Modules (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') 'Windows PowerShell' }
     }

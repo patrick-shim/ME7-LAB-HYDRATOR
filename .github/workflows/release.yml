@@ -92,6 +92,25 @@ jobs:
         run: echo 'C:\Program Files\LLVM\bin' >> $GITHUB_PATH
       - name: Build
         run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      # An unsigned app bundle is reported as "damaged" by macOS once it has
+      # been downloaded. tauri.conf.json signs it ad hoc (signingIdentity
+      # "-"); fail the build if the app, or the app inside the disk image,
+      # does not carry a valid signature.
+      - name: Check the Mac app signature
+        if: startsWith(matrix.name, 'macos-')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/${{ matrix.target }}/release/bundle
+          app=$(ls -d "$bundle"/macos/*.app | head -n 1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | tee sig.txt
+          grep -q "Signature=adhoc" sig.txt
+          dmg=$(ls "$bundle"/dmg/*.dmg | head -n 1)
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
+          codesign --verify --deep --strict --verbose=2 "$mnt"/*.app
+          hdiutil detach "$mnt"
       - name: Collect the installer under a clear name
         shell: bash
         run: |
@@ -142,11 +161,11 @@ jobs:
           | Windows on ARM (Snapdragon, Surface Pro X, Parallels on Mac) | \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (or the same with $version in its name) |
           | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
 
-          The installers are not code-signed.
+          The Windows installers are not code-signed. The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized.
 
           - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
-          - **macOS:** drag the app to Applications, then **right-click it → Open → Open** the first time. Or in Terminal: \`xattr -d com.apple.quarantine "/Applications/E7 Lab Hydrator.app"\`.
-          - Tenant setup needs PowerShell 7 (Windows: \`winget install Microsoft.PowerShell\`; macOS: \`brew install powershell/tap/powershell\`).
+          - **macOS:** drag the app to Applications, then in Terminal run \`xattr -cr "/Applications/E7 Lab Hydrator.app"\` and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.
+          - Tenant setup needs PowerShell 7. The Windows installer adds it; on a Mac run \`brew install --cask powershell\`.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
 
