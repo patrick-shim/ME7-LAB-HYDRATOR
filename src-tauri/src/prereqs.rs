@@ -39,7 +39,7 @@ where
     let mut outcome = Err(if cfg!(windows) {
         "Windows PowerShell was not found.".to_owned()
     } else {
-        "PowerShell 7 is not installed. In Terminal run: brew install --cask powershell (or install the Apple silicon .pkg from https://aka.ms/powershell-release?tag=lts), then run this again.".to_owned()
+        "PowerShell 7 is not installed. In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package), or in Terminal run: brew install --cask powershell. Then run this again.".to_owned()
     });
     for shell in shells() {
         let mut command = Command::new(&shell);

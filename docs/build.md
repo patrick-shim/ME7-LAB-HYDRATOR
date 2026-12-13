@@ -69,7 +69,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 `.github/workflows/release.yml` builds all three installers and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
 1. Bump the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
-2. Commit, then tag and push: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab).
+2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
 3. Check the draft release, then publish it. Publishing is what ships it: installed apps read `releases/latest/download/latest.json` when they start and update themselves.
 
 Before tagging, check:
@@ -104,6 +104,18 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-x64-setup.exe`, `-windows-ar
 
   Each Windows build then waits (up to two hours) for the approval on SignPath, checks that the signature is valid, and signs the update package again over the signed bytes (`tauri signer sign --app-version`), because the app only accepts an update whose signature names its version.
 - **Mac, Apple Developer ID and notarization.** Secrets: `APPLE_CERTIFICATE` (the "Developer ID Application" certificate with its key, exported as .p12, then base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (for example `Developer ID Application: Patrick Shim (TEAMID1234)`), and an App Store Connect API key with the Developer role: `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the text of the .p8 file). The build signs the app with the Developer ID, Apple notarizes it, the disk image is signed, notarized and stapled too, and the check step requires all of that. People then open the app with no warning and no Terminal line.
+
+**When the draft release is refused.** For v0.3.34 GitHub answered the workflow's token with `HTTP 403: Resource not accessible by integration` when it created the draft, although the job had `contents: write`. At that moment `main` already carried a newer `release.yml` than the tagged commit, which is the one difference from the releases that worked. The release job now:
+
+- refreshes an existing draft for the tag instead of failing (a re-run after a draft was made by hand), and never touches a published release;
+- when the draft still cannot be made, keeps the installers, `latest.json`, `SHA256SUMS` and the notes in the run's artifact `release-files`, warns if `main`'s workflow files differ from the tag's, and prints the two commands that make the draft by hand:
+
+  ```sh
+  gh run download <run id> -n release-files -D release-files
+  gh release create v<version> release-files/out/* --draft --title "E7 Lab Hydrator <version>" --notes-file release-files/notes.md --target <tagged commit>
+  ```
+
+- uses the optional repository secret `RELEASE_TOKEN` instead of the workflow token when it exists: a fine-grained personal access token for this repository only, with **Contents: Read and write** and an expiry date.
 
 `.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.
 

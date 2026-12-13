@@ -296,17 +296,24 @@ jobs:
           pattern: "[wm]*"
           merge-multiple: true
       - name: Create the draft release
+        id: draft
         env:
-          GH_TOKEN: ${{ github.token }}
+          # RELEASE_TOKEN is optional: a fine-grained token with Contents read
+          # and write on this repository only, for when the workflow token is
+          # refused (docs/build.md, "When the draft release is refused").
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
         run: |
           version=$(node -p "require('./package.json').version")
           tag="${GITHUB_REF_NAME}"
           case "$tag" in v*) ;; *) tag="v$version" ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           win="The Windows installers are not code-signed."
           [ "$SIGNPATH_READY" = "true" ] && win="The Windows installers are code-signed (free code signing provided by SignPath.io, certificate by SignPath Foundation)."
           mac="The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized."
           [ "$APPLE_READY" = "true" ] && mac="The Mac app is signed with an Apple Developer ID and notarized by Apple."
           signing="$win $mac"
+          macnote='**macOS:** open the disk image and drag the app onto Applications. Then, because the app is not notarized, run `xattr -cr "/Applications/E7 Lab Hydrator.app"` in Terminal and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.'
+          [ "$APPLE_READY" = "true" ] && macnote='**macOS:** open the disk image and drag the app onto Applications, then open it.'
           cat > notes.md <<NOTES
           ## Download
 
@@ -319,9 +326,9 @@ jobs:
           $signing
 
           - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
-          - **macOS:** drag the app to Applications, then in Terminal run \`xattr -cr "/Applications/E7 Lab Hydrator.app"\` and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.
+          - $macnote
           - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). Turn it off under **Updates** in the sidebar, or \`cli update --auto off\`.
-          - Tenant setup needs PowerShell 7. The Windows installer adds it; on a Mac run \`brew install --cask powershell\`.
+          - Tenant setup needs PowerShell 7 and two of its modules. The Windows installer adds them; on a Mac, the app's **Get this computer ready** window adds them with **Fix everything**.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
 
@@ -334,4 +341,38 @@ jobs:
           # The update file for windows-x86_64, windows-aarch64 and darwin-aarch64.
           node scripts/latest-json.mjs out "$version"
           (cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS)
-          gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
+          # A re-run after a draft for this tag was made (by an earlier run or
+          # by hand) refreshes that draft. A published release is never touched.
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = "true" ]; then
+            echo "A draft release for $tag already exists: replacing its files and notes."
+            gh release upload "$tag" out/* --clobber
+            gh release edit "$tag" --title "E7 Lab Hydrator $version" --notes-file notes.md
+          elif [ "$draft" = "false" ]; then
+            echo "::error::$tag is already published. Nothing was changed; publish a new version instead."
+            exit 1
+          else
+            gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
+      # If GitHub refuses the draft, keep everything needed to make it by hand.
+      - name: Keep the release files when the draft could not be made
+        if: failure() && steps.draft.outcome == 'failure'
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # Seen once (v0.3.34): the workflow token got HTTP 403 creating the
+          # release while the default branch already carried a newer workflow
+          # file than the tagged commit. Say so when it is the case again.
+          if [ -n "$DEFAULT_BRANCH" ] && git fetch --quiet --depth=1 origin "$DEFAULT_BRANCH" \
+             && ! git diff --quiet FETCH_HEAD "$GITHUB_SHA" -- .github/workflows; then
+            echo "::warning::The $DEFAULT_BRANCH branch's workflow files differ from the tagged commit's. Tag the newest commit of $DEFAULT_BRANCH next time, and push no workflow change until the release job is done."
+          fi
+          echo "::notice::The release files are in this run's artifact release-files. Make the draft by hand: gh run download $GITHUB_RUN_ID -n release-files -D release-files, then gh release create $TAG release-files/out/* --draft --title \"E7 Lab Hydrator ${TAG#v}\" --notes-file release-files/notes.md --target $GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.draft.outcome == 'failure'
+        with:
+          name: release-files
+          path: |
+            out/*
+            notes.md

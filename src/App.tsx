@@ -511,7 +511,7 @@ function ConnectPage({ lab, session, log, onLab, onSession, onNext, onReadiness,
 function PowerShellNote() {
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
   return <p className="field-hint">{mac
-    ? <>Needs PowerShell 7 on this Mac (<code>brew install --cask powershell</code>). The Microsoft Graph sign-in module is installed for your user the first time.</>
+    ? <>Needs PowerShell 7 on this Mac. If <b>This computer</b> in the sidebar is not Ready, open it and choose <b>Fix everything</b>.</>
     : <>Uses PowerShell, which is built into Windows. The Microsoft Graph sign-in module is installed for your user the first time.</>}</p>;
 }
 
