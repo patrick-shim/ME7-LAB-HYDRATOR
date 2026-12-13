@@ -29,6 +29,7 @@ pub mod journal;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
+pub mod mcp;
 pub mod perception;
 pub mod gsa;
 pub mod secops;
@@ -106,6 +107,9 @@ pub struct LabOptions {
     /// labs saved before 0.3.18 keep multi-session.
     #[serde(default)]
     pub single_session: bool,
+    /// Lab option: the weather MCP server behind Azure AI Gateway (1.0.7).
+    #[serde(default)]
+    pub mcp_gateway: bool,
 }
 
 impl LabOptions {
@@ -931,7 +935,7 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
-const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "purview-dspm"];
+const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm"];
 
 /// Keep the change if another lab still uses it, handing it to that lab.
 async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {

@@ -64,6 +64,8 @@ export interface LabOptions {
   includeVm: boolean;
   /** Windows 11 Enterprise single-session (one person at a time; runs the Global Secure Access client). */
   singleSession?: boolean;
+  /** Lab option: the weather MCP server behind Azure AI Gateway. */
+  mcpGateway?: boolean;
 }
 
 export interface EdgeProfile {

@@ -51,7 +51,11 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   "foundry-access": "foundry",
   "foundry-agent": "entra-workload-id",
   "perception-agents": "entra-workload-id",
+  "mcp-server": null,
+  "mcp-gateway": null,
+  "mcp-agent-tool": "foundry-agent-service",
   agent365: null,
+  "mcp-agent365": null,
   "purview-dspm": "azure-information-protection",
   "local-agents": "device-security-windows",
 };

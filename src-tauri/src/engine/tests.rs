@@ -22,6 +22,7 @@ fn lab() -> LabContext {
             budget_usd: 300,
             include_vm: false,
             single_session: false,
+            mcp_gateway: false,
         },
         other_labs: vec![],
     }
@@ -1832,4 +1833,86 @@ async fn the_sweep_finds_the_labs_entra_log_setting() {
     api.expect(Method::Get, "diagnosticSettings/e7lab-abc123", 200, json!({"name": "e7lab-abc123"}));
     let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
     assert!(found.iter().any(|l| l.kind == "Entra ID diagnostic setting" && l.delete_url.as_deref().is_some_and(|u| u.contains("e7lab-abc123"))), "{found:?}");
+}
+
+fn mcp_lab() -> LabContext {
+    let mut lab = lab();
+    lab.options.mcp_gateway = true;
+    lab
+}
+
+#[tokio::test]
+async fn the_mcp_steps_do_nothing_when_the_option_is_off() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    for step in [&super::mcp::McpServer as &dyn Step, &super::mcp::McpGateway, &super::mcp::McpAgentTool, &super::mcp::McpAgent365] {
+        let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: step.info().id };
+        assert!(matches!(step.inspect(&ctx).await.unwrap(), Inspection::Done { .. }), "{}", step.info().id);
+    }
+    assert!(api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_weather_server_is_recorded_then_created_and_its_address_kept() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-server" };
+    let env_id = "/subscriptions/s/resourceGroups/rg-e7lab-abc123/providers/Microsoft.App/managedEnvironments/cae-e7lab-abc123";
+    api.expect(Method::Get, "providers/Microsoft.App?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 404, json!({"error": {"code": "ResourceNotFound"}}))
+        .expect(Method::Put, "managedEnvironments/cae-e7lab-abc123", 201, json!({}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"id": env_id, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 404, json!({"error": {"code": "ResourceNotFound"}}))
+        .expect(Method::Put, "containerApps/e7lab-abc123-weather", 201, json!({}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, json!({"properties": {"provisioningState": "Succeeded", "configuration": {"ingress": {"fqdn": "weather.example.io"}}}}))
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}));
+    super::mcp::McpServer.apply(&ctx).await.unwrap();
+    let put = api.calls_matching(Method::Put, "containerApps/e7lab-abc123-weather");
+    let body = put[0].as_ref().unwrap();
+    assert_eq!(body["properties"]["environmentId"], env_id);
+    assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 0);
+    assert_eq!(ctx.output("mcpServerUrl").unwrap().as_deref(), Some("https://weather.example.io/mcp"));
+    let open = journal.open_entries("abc123").unwrap();
+    assert_eq!(open.len(), 2, "environment and app, recorded before they were made");
+}
+
+#[tokio::test]
+async fn the_gateway_publishes_the_server_with_its_key_and_grants_the_lab_and_you() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-gateway" };
+    ctx.set_output("mcpServerUrl", "https://weather.example.io/mcp").unwrap();
+    ctx.set_output("groupId", "g1").unwrap();
+    api.expect(Method::Get, "providers/Microsoft.ApiManagement?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 404, json!({"error": {"code": "ResourceNotFound"}}))
+        .expect(Method::Put, "aigateways/aigw-e7lab-abc123?", 201, json!({}))
+        .expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}}))
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}))
+        // The gateway refuses the newer rate-limit spelling once: the older one is sent.
+        .expect(Method::Put, "toolServers/weather?", 400, json!({"error": {"code": "InvalidPolicy"}}))
+        .expect(Method::Put, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "roleAssignments/", 404, json!({"error": {"code": "RoleAssignmentNotFound"}}))
+        .expect(Method::Put, "roleAssignments/", 201, json!({}))
+        .expect(Method::Get, "roleAssignments/", 404, json!({"error": {"code": "RoleAssignmentNotFound"}}))
+        .expect(Method::Put, "roleAssignments/", 201, json!({}));
+    let done = super::mcp::McpGateway.apply(&ctx).await.unwrap();
+    assert!(done.contains("https://gw.example/default/toolservers/weather/mcp"), "{done}");
+    let tool_puts = api.calls_matching(Method::Put, "toolServers/weather?");
+    let sent = tool_puts[1].as_ref().unwrap();
+    assert_eq!(sent["properties"]["endpoints"][0]["authentication"]["headers"][0]["value"], "k1");
+    assert_eq!(sent["properties"]["policies"][0]["periodSeconds"], 86400);
+    let gateway_put = api.calls_matching(Method::Put, "aigateways/aigw-e7lab-abc123?");
+    assert_eq!(gateway_put[0].as_ref().unwrap()["location"], "eastus2");
+    let roles: Vec<(String, Option<serde_json::Value>)> = api.calls.lock().unwrap().iter().filter(|(m, u, _)| *m == Method::Put && u.contains("roleAssignments/")).map(|(_, u, b)| (u.clone(), b.clone())).collect();
+    assert_eq!(roles.len(), 2);
+    for (url, body) in roles {
+        assert!(url.contains("/toolServers/weather/providers/Microsoft.Authorization/roleAssignments/"), "{url}");
+        assert!(body.unwrap()["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(super::mcp::TOOLS_USER));
+    }
+    assert_eq!(ctx.output("mcpEndpoint").unwrap().as_deref(), Some("https://gw.example/default/toolservers/weather/mcp"));
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 4, "gateway, tool server and two role assignments");
 }

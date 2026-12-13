@@ -117,6 +117,17 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "mcp-agent365" => vec![
+            GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents > Settings > Gateways"), ..item("Sign in to the Microsoft 365 admin center as a Global Administrator (an AI Administrator can't do this) and open") },
+            GuideItem { control: Some("Microsoft Azure"), expect: Some("A consent page lists the permissions Agent 365 asks for."), ..item("Turn on the toggle next to") },
+            item("Review the permissions and accept them. This is a one-time consent for the tenant"),
+            GuideItem {
+                control: Some("Agents > Tools"),
+                expect: Some("After a few minutes the lab's weather server is listed, with publisher AI Gateway. Refresh the page if it is not there yet."),
+                ..item("Open")
+            },
+            item("Come back here and choose \"I've done it\"."),
+        ],
         "purview-dspm" => vec![
             GuideItem { url: Some("https://purview.microsoft.com/dspm"), control: Some("Data Security Posture Management"), ..item("Open the Purview portal at") },
             item("If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear"),

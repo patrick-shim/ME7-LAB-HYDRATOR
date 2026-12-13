@@ -40,7 +40,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
 | Readiness scan | `readiness` |
-| Lab options (personas, license, VM, budget, region, desktop) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi]` |
+| Lab options (personas, license, VM, budget, region, desktop, MCP server) | `options [--personas a,b] [--license <sku>|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single|multi] [--mcp on|off]` |
 | License choices / persona list / step list | `licenses` / `personas` / `steps` |
 | Hydrate: Re-check | `plan` |
 | Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
