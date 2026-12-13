@@ -80,6 +80,15 @@ pub enum Event {
 
 pub const MODULES: &[&str] = &["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"];
 
+/// The names installer/prereqs.ps1 shows for the modules.
+fn module_label(module: &str) -> &str {
+    match module {
+        "Microsoft.Graph.Authentication" => "Microsoft Graph module",
+        "ExchangeOnlineManagement" => "Exchange Online module",
+        other => other,
+    }
+}
+
 /// Addresses the app talks to. Any HTTP answer counts: it shows the way
 /// through is open (sign-in and permissions are checked later, by the app).
 pub const ENDPOINTS: &[Endpoint] = &[
@@ -101,7 +110,7 @@ pub fn last() -> Option<Report> {
 fn starting_items() -> Vec<Item> {
     let mut items = vec![Item::new("powershell", "PowerShell 7", !cfg!(windows))];
     for module in MODULES {
-        items.push(Item::new(&format!("module:{module}"), module, true));
+        items.push(Item::new(&format!("module:{module}"), module_label(module), true));
     }
     for (id, label, _, needed) in ENDPOINTS {
         items.push(Item::new(id, label, *needed));
@@ -346,7 +355,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 }
                 item.attempt = item.attempt.max(attempt);
                 run.upsert(item);
-            } else {
+            } else if !line.starts_with("E7LAB-ITEM:") {
                 run.line(line);
             }
         })
@@ -389,21 +398,20 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
         };
         run.set(&id, state, detail);
     }
-    if let Some(state) = result["webview2"].as_str() {
-        let (state, detail) = match state {
-            "present" | "installed" => (State::Ready, result["versions"]["webview2"].as_str().map(|v| format!("Version {v}")).unwrap_or_else(|| "Installed".into())),
-            "skipped" => (State::Skipped, "Not used on this computer.".into()),
-            "missing" => (State::Missing, "Not installed.".into()),
-            _ => (State::Failed, details["webview2"].as_str().unwrap_or("Not ready.").to_owned()),
-        };
-        if state != State::Skipped {
+    // WebView2 (Windows): a version, "missing", or empty where not checked.
+    match result["webview2"].as_str().unwrap_or("") {
+        "" | "skipped" => {}
+        value => {
+            let (state, detail) = match value {
+                "missing" if check_only => (State::Missing, "Not installed.".to_owned()),
+                "missing" | "failed" => (State::Failed, details["webview2"].as_str().unwrap_or("Not installed.").to_owned()),
+                version => (State::Ready, format!("Version {version}")),
+            };
             if !run.items.iter().any(|item| item.id == "webview2") {
-                let mut item = Item::new("webview2", "Microsoft Edge WebView2", true);
-                item.state = state;
-                run.items.push(item);
+                run.items.push(Item::new("webview2", "WebView2 runtime", true));
             }
             run.set("webview2", state, detail);
-            }
+        }
     }
 }
 
