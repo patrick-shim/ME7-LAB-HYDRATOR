@@ -548,7 +548,18 @@ async fn update(args: &Args) -> Result<(), String> {
         "update" | "install" => {
             if !args.flag("local") {
                 if let Some(endpoint) = crate::control::find() {
-                    let status = crate::control::send(&endpoint, "update", json!({})).await?;
+                    // On Windows the app ends itself to let the installer in, often
+                    // before it can answer: that is the update starting, not a failure.
+                    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build().map_err(|e| e.to_string())?;
+                    let coming = updater::fetch_latest(&client).await.ok().filter(|l| updater::is_newer(&l.version, env!("CARGO_PKG_VERSION"))).map(|l| l.version);
+                    let status = match crate::control::send(&endpoint, "update", json!({})).await {
+                        Ok(status) => status,
+                        Err(e) if coming.is_some() && updater::closed_for_install(&e) => {
+                            println!("INSTALLING {}: the app closed to install it and starts again by itself.", coming.unwrap_or_default());
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e),
+                    };
                     print(&status);
                     if let Some(message) = status.get("message").and_then(Value::as_str) {
                         println!("{message}");

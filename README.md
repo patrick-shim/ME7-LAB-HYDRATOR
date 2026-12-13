@@ -39,7 +39,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.33.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.34.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -356,7 +356,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (scripted fake Microsoft APIs)
 ```
 
-More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.33.md).
+More detail: [setup](docs/setup.md) · [authentication](docs/authentication.md) · [lab plan and roadmap](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/0.3.34.md).
 
 ---
 

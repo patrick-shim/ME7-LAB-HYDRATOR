@@ -329,6 +329,12 @@ pub async fn check_now(app: &tauri::AppHandle) -> Result<Status, String> {
     }
 }
 
+/// The open app went away while `cli update` waited for it: on Windows the
+/// installer has taken over.
+pub fn closed_for_install(error: &str) -> bool {
+    error.starts_with("The app closed the connection") || error.starts_with("The app did not answer")
+}
+
 /// `latest.json`, read directly (the command line has no window).
 #[derive(Debug, Deserialize)]
 pub struct Latest {
@@ -416,6 +422,13 @@ mod tests {
         assert!(!url_matches("https://github.com/someone/else/releases/download/v0.3.34/x.exe", "0.3.34"));
         assert!(!url_matches(&format!("{REPO}/releases/download/v0.3.34.evil/x.exe"), "0.3.34"));
         assert!(!url_matches("http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/download/v0.3.34/x.exe", "0.3.34"));
+    }
+
+    #[test]
+    fn the_app_closing_for_the_installer_is_not_a_failure() {
+        assert!(closed_for_install("The app closed the connection before answering."));
+        assert!(closed_for_install("The app did not answer: connection refused"));
+        assert!(!closed_for_install("Update 0.3.34 could not be installed: signature"));
     }
 
     #[test]
