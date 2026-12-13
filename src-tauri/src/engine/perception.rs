@@ -26,6 +26,17 @@ pub const AZ_KEY_VAULT_READER: &str = "21090545-7ca7-4776-b22c-e363652d74d2";
 pub const AZ_LOG_ANALYTICS_READER: &str = "73c42c96-874c-492b-b04d-ab87d138a893";
 pub const AZ_SECURITY_READER: &str = "39bc4728-0917-49c7-9d2c-d95423bc2eb4";
 
+/// The name of an Azure role the app grants Perception's agents.
+pub fn azure_role_name(role: &str) -> Option<&'static str> {
+    match role {
+        AZ_READER => Some("Reader"),
+        AZ_KEY_VAULT_READER => Some("Key Vault Reader"),
+        AZ_LOG_ANALYTICS_READER => Some("Log Analytics Reader"),
+        AZ_SECURITY_READER => Some("Security Reader"),
+        _ => None,
+    }
+}
+
 /// Microsoft Graph application permissions the Recon Agent reads with.
 pub const RECON_GRAPH_PERMISSIONS: &[&str] = &[
     "User.Read.All",

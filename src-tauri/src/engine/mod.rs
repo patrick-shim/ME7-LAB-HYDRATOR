@@ -1034,15 +1034,82 @@ pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, ke
 where
     F: FnMut(String) + Send,
 {
-    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
-    let touched: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
-    let mut order = dehydrate_preview(journal, &lab.lab_id)?;
-    // Perception's billing is checked last: when it bills to the lab's
-    // resource group, deleting that group ends it, so an earlier check would
-    // report billing that is about to stop.
-    order.sort_by_key(|e| e.step_id == "perception");
-    for entry in order {
-        match keep_for_other_lab(lab, api, journal, &entry, &mut report).await {
+    let mut teardown = Teardown::start(journal, &lab.lab_id)?;
+    teardown.undo(lab, api, journal, keep, &mut notify, Pass::Lab).await?;
+    teardown.undo(lab, api, journal, keep, &mut notify, Pass::Operator).await?;
+    teardown.finish(lab, api, journal).await
+}
+
+/// The Azure roles this lab gave on the lab subscription itself (your Owner
+/// and Perception's agents' reader roles), found by their lab-made names,
+/// so a computer that did not make them records them too and Dehydrate
+/// offers them as tenant-wide changes. Read before the choice is offered.
+pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
+    if lab.subscription_id.is_empty() {
+        return Ok(0);
+    }
+    let scope = format!("/subscriptions/{}", lab.subscription_id);
+    let listed = api.list(&format!("{}{scope}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=atScope()", crate::api::ARM)).await?;
+    let mut adopted = 0;
+    for a in &listed {
+        let text = |path: &str| a.pointer(path).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (name, principal) = (text("/name"), text("/properties/principalId"));
+        if !text("/properties/scope").eq_ignore_ascii_case(&scope) || name.is_empty() || principal.is_empty() {
+            continue;
+        }
+        let role = text("/properties/roleDefinitionId").rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+        if !name.eq_ignore_ascii_case(&steps::role_assignment_name(&lab.lab_id, &principal, &role)) {
+            continue;
+        }
+        let (step_id, label) = if role == steps::azure_role::OWNER {
+            ("operator-roles", steps::OWNER_LABEL.to_owned())
+        } else if let Some(role_name) = perception::azure_role_name(&role) {
+            ("perception-agents", format!("Azure {role_name} on the lab subscription for a Perception agent"))
+        } else {
+            continue;
+        };
+        let url = format!("{}{scope}/providers/Microsoft.Authorization/roleAssignments/{name}?api-version=2022-04-01", crate::api::ARM);
+        let ctx = StepCtx { lab, api, journal, step_id };
+        if !ctx.recorded(&url)? {
+            ctx.adopt(&label, &url, None)?;
+            adopted += 1;
+        }
+    }
+    Ok(adopted)
+}
+
+/// Which recorded changes a Dehydrate pass undoes. Your own admin roles
+/// and subscription Owner go last: every other delete (and the removal of
+/// objects made on other computers, between the passes) may need them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pass {
+    Lab,
+    Operator,
+}
+
+/// One Dehydrate, in passes: `undo` for each pass, then `finish`.
+pub struct Teardown {
+    touched: std::collections::BTreeSet<String>,
+    pub report: DehydrateReport,
+}
+
+impl Teardown {
+    pub fn start(journal: &Journal, lab_id: &str) -> Result<Self, String> {
+        Ok(Self { touched: dehydrate_preview(journal, lab_id)?.into_iter().map(|e| e.step_id).collect(), report: DehydrateReport { removed: vec![], residuals: vec![] } })
+    }
+
+    pub async fn undo<F>(&mut self, lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], notify: &mut F, pass: Pass) -> Result<(), String>
+    where
+        F: FnMut(String) + Send,
+    {
+        let report = &mut self.report;
+        let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| (e.step_id == "operator-roles") == (pass == Pass::Operator)).collect();
+        // Perception's billing is checked last of the lab's changes: when it
+        // bills to the lab's resource group, deleting that group ends it, so
+        // an earlier check would report billing that is about to stop.
+        order.sort_by_key(|e| e.step_id == "perception");
+        for entry in order {
+        match keep_for_other_lab(lab, api, journal, &entry, report).await {
             Ok(true) => continue,
             Ok(false) => {}
             Err(e) => {
@@ -1108,19 +1175,26 @@ where
             Err(e) if device_delete_refused(&e) => report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) }),
             Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
         }
-    }
-    check_agent_identity_gone(lab, api, journal, &mut report).await;
-    if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
-        journal.reset_lab(&lab.lab_id)?;
-    } else {
-        // Partly undone: each step whose changes are all undone says so,
-        // so the plan does not keep showing it as built.
-        let open: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
-        for step in touched.difference(&open) {
-            journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
         }
+        Ok(())
     }
-    Ok(report)
+
+    pub async fn finish(mut self, lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<DehydrateReport, String> {
+        let touched = std::mem::take(&mut self.touched);
+        let mut report = self.report;
+        check_agent_identity_gone(lab, api, journal, &mut report).await;
+        if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
+            journal.reset_lab(&lab.lab_id)?;
+        } else {
+            // Partly undone: each step whose changes are all undone says so,
+            // so the plan does not keep showing it as built.
+            let open: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
+            for step in touched.difference(&open) {
+                journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
+            }
+        }
+        Ok(report)
+    }
 }
 
 /// Foundry removes an agent's Entra agent identity with the agent. Check it,

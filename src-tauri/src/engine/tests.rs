@@ -2212,3 +2212,51 @@ async fn the_owner_this_lab_gave_you_on_another_computer_is_recorded_here_for_de
     assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
     assert!(other.open_entries("abc123").unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn your_owner_and_admin_roles_are_undone_after_everything_else() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let owner = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleAssignments/o1?api-version=2022-04-01";
+    let rg = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01";
+    journal.record("abc123", "resource-group", &Change::Created { label: "RG".into(), delete_url: rg.into(), purge_url: None }).unwrap();
+    // Recorded after the resource group (adopted from another computer): still undone last.
+    journal.record("abc123", "operator-roles", &Change::Created { label: "Owner on the lab subscription for you (operator)".into(), delete_url: owner.into(), purge_url: None }).unwrap();
+    api.expect(Method::Delete, "resourceGroups/rg-e7lab-abc123", 200, json!({}))
+        .expect(Method::Delete, "roleAssignments/o1", 200, json!({}));
+    let report = crate::engine::dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let deletes: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, _, _)| *m == Method::Delete).map(|(_, u, _)| u.clone()).collect();
+    let rg_at = deletes.iter().position(|u| u.contains("rg-e7lab-abc123")).expect("resource group deleted");
+    let owner_at = deletes.iter().position(|u| u.contains("roleAssignments/o1")).expect("owner deleted");
+    assert!(rg_at < owner_at, "Owner goes last: {deletes:?} {report:?}");
+}
+
+#[tokio::test]
+async fn roles_this_lab_gave_on_the_subscription_are_found_by_their_names() {
+    use super::perception::AZ_READER;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let owner = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+    let mine = super::steps::role_assignment_name("abc123", "me1", owner);
+    let recon = super::steps::role_assignment_name("abc123", "id-recon", AZ_READER);
+    let other_lab = super::steps::role_assignment_name("xyz789", "me1", owner);
+    let assignment = |name: &str, principal: &str, role: &str, scope: &str| json!({"name": name, "properties": {"principalId": principal, "roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [
+        assignment(&mine, "me1", owner, sub),
+        assignment(&recon, "id-recon", AZ_READER, sub),
+        assignment(&other_lab, "me1", owner, sub),
+        assignment("someone-elses", "me1", owner, sub),
+        assignment(&mine, "me1", owner, "/providers/Microsoft.Management/managementGroups/root"),
+    ]}));
+    let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(adopted, 2);
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| e.step_id == "operator-roles" && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(&mine))), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == "perception-agents" && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(&recon))), "{entries:?}");
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().all(|i| !i.default_undo), "both are offered, left as is by default: {items:?}");
+    // Read again: nothing recorded twice.
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [assignment(&mine, "me1", owner, sub)]}));
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap(), 0);
+}

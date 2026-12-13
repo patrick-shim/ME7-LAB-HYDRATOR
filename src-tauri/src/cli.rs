@@ -360,6 +360,8 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         // confirm = I've done it; check = Check now (or check --done).
         "done": args.command == "confirm" || args.flag("done"),
         "undo": undo,
+        // access-pass --copy: the window copies the pass and never returns it.
+        "copy": args.flag("copy"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -383,6 +385,10 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
     }
     let value = result?;
+    if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
+        println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
+        return Ok(());
+    }
     // An access pass is shown once and never logged.
     print(&value);
     // The same headlines and exit code as when the command runs here.
@@ -695,11 +701,7 @@ async fn run(mut args: Args) -> Result<(), String> {
     crate::engine::activity::set_sink(Box::new(|_lab, step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
-    let needs_session = !matches!(
-        args.command.as_str(),
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
-    );
-    if needs_session {
+    if needs_session(&args.command) {
         resume(&state, &lab_id()?).await?;
     }
     match args.command.as_str() {
@@ -1117,11 +1119,18 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
             }
             let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            // Roles this lab gave on another computer are recorded here before
+            // the tenant-wide choice, so they are listed and chosen like the rest.
+            match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
+                Ok(0) => {}
+                Ok(n) => println!("NOTE {n} Azure role assignment(s) this lab made on another computer are now on this computer's record."),
+                Err(e) => println!("WARN Could not read the lab subscription's role assignments: {e}"),
+            }
             let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
-            let ctx = crate::lab_context(&state, &id).await?;
-            let api = crate::engine_api(&state, &id, true);
             for gap in crate::lab_app_gaps(&state).await {
                 crate::activitylog::write(&id, "undo", "", &gap);
                 println!("WARN {gap}");
@@ -1131,14 +1140,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
             };
-            let report = engine::dehydrate(&ctx, &api, &state.journal, &keep, progress).await;
-            let report = match report {
-                Ok(mut report) => {
-                    crate::remove_unrecorded(&ctx, &api, &state.journal, &mut report, progress).await;
-                    Ok(report)
-                }
-                Err(e) => Err(e),
-            };
+            let report = crate::dehydrate_everything(&ctx, &api, &state.journal, &keep, progress).await;
             mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
@@ -1233,6 +1235,14 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
+/// Commands that work without signing in to the lab (and some without --lab).
+fn needs_session(command: &str) -> bool {
+    !matches!(
+        command,
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+    )
+}
+
 /// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
 /// check not visible yet, built steps waiting on an earlier one).
 fn exit_code(error: &str) -> i32 {
@@ -1285,6 +1295,16 @@ mod tests {
         assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
         assert!(super::headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
         assert!(super::headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());
+    }
+
+    #[test]
+    fn commands_the_uninstaller_runs_need_no_lab_and_no_sign_in() {
+        // The uninstaller runs `cli forget-sign-ins` with no --lab.
+        assert!(!super::needs_session("forget-sign-ins"));
+        assert!(!super::needs_session("forget-sign-in"));
+        assert!(super::needs_session("access-pass"));
+        let installer = include_str!("../installer/installer.nsi");
+        assert!(installer.contains("cli forget-sign-ins'"), "the uninstaller still runs forget-sign-ins");
     }
 
     #[test]

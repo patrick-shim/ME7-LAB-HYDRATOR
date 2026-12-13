@@ -648,7 +648,7 @@ pub const OPERATOR_ROLES: &[&str] = &["Billing Administrator", "Security Adminis
 
 pub struct OperatorRoles;
 
-const OWNER_LABEL: &str = "Owner on the lab subscription for you (operator)";
+pub(super) const OWNER_LABEL: &str = "Owner on the lab subscription for you (operator)";
 
 /// The operator signs in to the lab VM as an admin and works in Sentinel,
 /// like the security admin persona.

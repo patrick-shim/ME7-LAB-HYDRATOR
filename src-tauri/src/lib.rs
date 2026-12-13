@@ -1191,6 +1191,18 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
 /// or left by an interrupted run) is removed too, the way Find leftovers
 /// removes it. What only the portal can remove is left to Find leftovers
 /// and the billing check.
+/// Dehydrate in order: the lab's recorded changes, then what carries its
+/// marker but is not on this computer's record, then your own admin roles
+/// and subscription Owner, which the deletes before may need.
+pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], progress: F) -> Result<DehydrateReport, String> {
+    let mut notify = progress;
+    let mut teardown = engine::Teardown::start(journal, &lab.lab_id)?;
+    teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Lab).await?;
+    remove_unrecorded(lab, api, journal, &mut teardown.report, progress).await;
+    teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Operator).await?;
+    teardown.finish(lab, api, journal).await
+}
+
 pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, mut notify: F) {
     let findings = match engine::sweep::find(lab, api, journal).await {
         Ok(findings) => findings,
@@ -1232,6 +1244,11 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
+    // Roles this lab gave on another computer: recorded here first. One the
+    // window did not list yet is not in `undo`, so it is left as it is.
+    if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
+        activitylog::write(&lab_id, "undo", "", &format!("Could not read the lab subscription's role assignments: {e}"));
+    }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
@@ -1243,17 +1260,9 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     for gap in lab_app_gaps(&state).await {
         progress(gap);
     }
-    let report = engine::dehydrate(&lab, &api, &state.journal, &keep, progress).await;
-    let mut report = match report {
-        Ok(report) => report,
-        Err(e) => {
-            mark.end().await;
-            activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}"));
-            return Err(e);
-        }
-    };
-    remove_unrecorded(&lab, &api, &state.journal, &mut report, progress).await;
+    let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
     mark.end().await;
+    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
     nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
     Ok(report)
 }
@@ -1478,7 +1487,16 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, state()).await),
         "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
         "status" => value(lab_status(lab()?, state())),
-        "access-pass" => value(issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await),
+        "access-pass" => {
+            let pass = issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await?;
+            if args.get("copy").and_then(Value::as_bool) == Some(true) {
+                // Copied here and cleared after a minute: the pass never goes back to the command line.
+                secretclip::copy_then_clear(pass)?;
+                Ok(json!({ "copied": true, "clearedAfterSeconds": secretclip::CLEAR_AFTER.as_secs() }))
+            } else {
+                value(Ok(pass))
+            }
+        }
         "vm" => value(vm_power(lab()?, text("action").ok_or("Missing --action start|deallocate.")?, state()).await),
         "vm-access" => value(vm_access(lab()?, state()).await),
         "billable" => value(billable_preview(lab()?, state()).await),
