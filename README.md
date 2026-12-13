@@ -37,7 +37,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 | | |
 | --- | --- |
 | **What you get** | A working E7 environment in your own tenant: 8 role-based personas, a managed and protected Windows 11 desktop, Microsoft Sentinel in the Defender portal, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID listed in Agent 365, Defender protection for AI agents, and the Purview and Perception setup the AI scenarios need |
-| **How much it covers** | 33 steps across 15+ Microsoft services, in dependency order. 25 run automatically, 2 more wait on Azure and Intune, the app does 2 in its own Defender portal window, and 4 are guided |
+| **How much it covers** | 35 steps across 15+ Microsoft services, in dependency order. 27 run automatically, 2 more wait on Azure and Intune, the app does 2 in its own Defender portal window, and 4 are guided |
 | **How long** | About 35 minutes of hands-off build in our live run, most of it Azure building the VM and Intune enrolling it, then a few minutes of guided clicks |
 | **What it costs** | About **US$83 a month** in Azure while the lab is up (E7 licenses and Perception pay-as-you-go usage not included). **Save cost** removes the billable parts in one click. The app never buys licenses |
 | **How it ends** | **Dehydrate** removes everything the app made, asks you about every tenant-wide change, and checks that nothing the lab created still bills |
@@ -95,7 +95,7 @@ This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](d
 
 *Every area of the E7 story, the steps that build it, and how each one runs.*
 
-The lab follows the E7 story from end to end: who the users are, the devices they use, how they reach the network, how the SOC sees what happens, and how AI agents are built, governed and protected. Each area below lists what the app sets up and what you can do with it afterwards. Hydrate runs these as 33 steps in eight stages (see below), across 15+ services: Entra ID, PIM, Intune, Azure Virtual Desktop, Log Analytics, Sentinel, Defender XDR, Defender for Endpoint, Global Secure Access, Foundry, Entra Agent ID, Agent 365, Purview, Perception and Cost Management.
+The lab follows the E7 story from end to end: who the users are, the devices they use, how they reach the network, how the SOC sees what happens, and how AI agents are built, governed and protected. Each area below lists what the app sets up and what you can do with it afterwards. Hydrate runs these as 35 steps in eight stages (see below), across 15+ services: Entra ID, PIM, Intune, Azure Virtual Desktop, Log Analytics, Sentinel, Defender XDR, Defender for Endpoint, Global Secure Access, Foundry, Entra Agent ID, Agent 365, Purview, Perception and Cost Management.
 
 ### Identity: Microsoft Entra ID
 
@@ -141,6 +141,8 @@ The lab follows the E7 story from end to end: who the users are, the devices the
 | Defender unified RBAC for Endpoints, existing roles imported first | Manage SOC permissions in one model |
 | A Perception readiness check: Security Administrator, unified RBAC, the workspace in the Defender portal, the right to grant the agents their Azure roles, the Defender for Cloud plans and pay-as-you-go, each listed as Done, Missing or your choice, with costs | Open the setup wizard knowing it will go through |
 | Microsoft Perception, after the app shows its cost and you agree | Run Perception's agents on the lab's signals |
+| The access Perception's setup leaves out: the Recon Agent's eight Microsoft Graph read permissions and four Azure reader roles on the lab subscription, and Entra Security Reader for the Risk Reduction and Attack Investigation agents. Grants that already exist are left alone | Run every agent, Recon included, without "Configuration needed" or empty results |
+| A final "Perception is ready" check: pay-as-you-go on, Perception answering with its playbooks, every agent set up, enabled and given its access, and no Conditional Access policy blocking the agents | Know Perception works before you open it, with anything missing listed and where to fix it |
 
 ### AI platform: Microsoft Foundry, Entra Agent ID and Agent 365
 
@@ -186,7 +188,7 @@ Everything the lab creates carries the lab id (for example `l4bfe4`) in its name
 
 *The steps in eight stages, with how each runs. 0.3.27 adds the Perception readiness check before Perception's setup.*
 
-**Hydrate** runs 33 steps in eight stages. Every step follows the same loop:
+**Hydrate** runs 35 steps in eight stages. Every step follows the same loop:
 
 ![How Hydrate runs each step](docs/img/hydrate-flow.png)
 

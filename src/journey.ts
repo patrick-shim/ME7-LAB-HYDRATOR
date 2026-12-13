@@ -11,7 +11,7 @@ export const JOURNEY_STEPS: Record<Exclude<JourneyId, "isoc">, readonly string[]
   signals: ["log-analytics", "entra-diagnostics", "sentinel"],
   defender: ["defender-portal", "defender-urbac"],
   ai: ["defender-ai-protection", "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent", "agent365", "local-agents"],
-  perception: ["perception-readiness", "perception"],
+  perception: ["perception-readiness", "perception", "perception-agents", "perception-ready"],
 };
 
 /** iSOC lights up once these areas are complete. */

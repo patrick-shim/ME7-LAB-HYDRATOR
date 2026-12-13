@@ -1,0 +1,657 @@
+//! Microsoft Perception's agents after setup: the access Microsoft's setup
+//! wizard does not give them, and the final check that Perception is ready.
+//!
+//! The wizard creates one Entra agent identity (and for most agents an agent
+//! user) per agent with its Defender permissions. Four agents need more,
+//! granted by an administrator afterwards (Learn, agentic security agents):
+//! the Recon Agent reads the directory and the subscription with its own
+//! identity; the Risk Reduction Agent and the Attack Investigation Agent need
+//! the Entra Security Reader role. This module grants exactly those, records
+//! each one so Dehydrate can take it back, and never touches a grant that was
+//! already there.
+
+use super::journal::Change;
+use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
+use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use async_trait::async_trait;
+use serde_json::{json, Value};
+
+/// Microsoft Graph's own application, whose app roles the Recon Agent gets.
+const GRAPH_APP_ID: &str = "00000003-0000-0000-c000-000000000000";
+/// Entra built-in role Security Reader.
+pub const ENTRA_SECURITY_READER: &str = "5d6b6bb7-de71-4623-b4af-96380a352509";
+/// Azure built-in roles the Recon Agent needs on each subscription it scouts.
+pub const AZ_READER: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
+pub const AZ_KEY_VAULT_READER: &str = "21090545-7ca7-4776-b22c-e363652d74d2";
+pub const AZ_LOG_ANALYTICS_READER: &str = "73c42c96-874c-492b-b04d-ab87d138a893";
+pub const AZ_SECURITY_READER: &str = "39bc4728-0917-49c7-9d2c-d95423bc2eb4";
+
+/// Microsoft Graph application permissions the Recon Agent reads with.
+pub const RECON_GRAPH_PERMISSIONS: &[&str] = &[
+    "User.Read.All",
+    "Organization.Read.All",
+    "GroupMember.Read.All",
+    "Application.Read.All",
+    "DelegatedPermissionGrant.Read.All",
+    "Policy.Read.All",
+    "RoleManagement.Read.Directory",
+    "AuditLog.Read.All",
+];
+
+/// Perception's agents, as their Entra agent identities are named.
+pub const PERCEPTION_AGENTS: &[&str] = &[
+    "Triage Agent",
+    "Attack Investigation Agent",
+    "Threat Intelligence Agent",
+    "Detection Authoring Agent",
+    "Recon Agent",
+    "Posture Prioritization Agent",
+    "Identity Risk Reduction Agent",
+    "Risk Reduction Agent",
+    "Web App Pen Test Agent",
+    "Web App Risk Reduction Agent",
+];
+
+/// Letters and digits only, lower case: "TriageAgent" and "Triage Agent" match.
+fn squash(name: &str) -> String {
+    name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase()
+}
+
+/// The Perception agent a display name belongs to, if any. The name must be
+/// the agent's own name: "Triage Agent (Security Copilot)" is the older
+/// Security Copilot agent, not Perception's.
+pub fn perception_agent(display_name: &str) -> Option<&'static str> {
+    let name = squash(display_name);
+    PERCEPTION_AGENTS.iter().copied().find(|agent| squash(agent) == name)
+}
+
+/// Who in an agent holds a grant: its agent identity (a service principal)
+/// or its agent user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Identity,
+    User,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grant {
+    /// A Microsoft Graph application permission.
+    GraphPermission(&'static str),
+    /// An Entra directory role, tenant-wide.
+    Directory { role: &'static str, name: &'static str },
+    /// An Azure role on the lab subscription.
+    Azure { role: &'static str, name: &'static str },
+}
+
+impl Grant {
+    pub fn name(&self) -> String {
+        match self {
+            Grant::GraphPermission(p) => format!("Microsoft Graph {p}"),
+            Grant::Directory { name, .. } => format!("Entra {name}"),
+            Grant::Azure { name, .. } => format!("Azure {name} on the lab subscription"),
+        }
+    }
+}
+
+/// What each agent needs beyond what setup gives it.
+pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
+    match agent {
+        "Recon Agent" => RECON_GRAPH_PERMISSIONS
+            .iter()
+            .map(|p| (Holder::Identity, Grant::GraphPermission(p)))
+            .chain([
+                (Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" }),
+                (Holder::Identity, Grant::Azure { role: AZ_KEY_VAULT_READER, name: "Key Vault Reader" }),
+                (Holder::Identity, Grant::Azure { role: AZ_LOG_ANALYTICS_READER, name: "Log Analytics Reader" }),
+                (Holder::Identity, Grant::Azure { role: AZ_SECURITY_READER, name: "Security Reader" }),
+            ])
+            .collect(),
+        // "must be granted to the agent identity itself"
+        "Risk Reduction Agent" => vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })],
+        // App governance alerts; granted to the agentic user.
+        "Attack Investigation Agent" => vec![(Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })],
+        _ => Vec::new(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Principal {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// One of Perception's agents as Entra knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Agent {
+    pub agent: &'static str,
+    pub identity: Principal,
+    pub user: Option<Principal>,
+}
+
+fn principal(v: &Value) -> Principal {
+    Principal {
+        id: v.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        name: v.get("displayName").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        enabled: v.get("accountEnabled").and_then(Value::as_bool).unwrap_or(true),
+    }
+}
+
+/// Pairs Perception's agent identities with their agent users (an agent
+/// user names its identity in `identityParentId`).
+pub fn match_agents(identities: &[Value], users: &[Value]) -> Vec<Agent> {
+    let mut found: Vec<Agent> = identities
+        .iter()
+        .filter_map(|v| {
+            let identity = principal(v);
+            let agent = perception_agent(&identity.name)?;
+            if identity.id.is_empty() {
+                return None;
+            }
+            let user = users
+                .iter()
+                .find(|u| u.get("identityParentId").and_then(Value::as_str) == Some(identity.id.as_str()))
+                .map(principal);
+            Some(Agent { agent, identity, user })
+        })
+        .collect();
+    found.sort_by_key(|a| PERCEPTION_AGENTS.iter().position(|n| *n == a.agent));
+    found
+}
+
+/// Perception's agents in the tenant.
+pub async fn agents(api: &dyn Api) -> Result<Vec<Agent>, String> {
+    let identities = api
+        .list(&format!("{GRAPH}/v1.0/servicePrincipals/microsoft.graph.agentIdentity?$select=id,displayName,accountEnabled"))
+        .await
+        .map_err(|e| read_error("agent identities", e))?;
+    let users = api
+        .list(&format!("{GRAPH}/v1.0/users/microsoft.graph.agentUser?$select=id,displayName,accountEnabled,identityParentId"))
+        .await
+        .map_err(|e| read_error("agent users", e))?;
+    Ok(match_agents(&identities, &users))
+}
+
+const NEEDS_CONSENT: &str = "On Connect, choose Set up this tenant again and sign in as a Global Administrator, then try again.";
+
+fn read_error(what: &str, e: ApiError) -> String {
+    match e {
+        ApiError::Permission(m) => format!("The app may not read Perception's {what} yet ({m}). {NEEDS_CONSENT}"),
+        other => format!("Could not read Perception's {what}: {other}"),
+    }
+}
+
+/// One grant an agent still lacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    pub agent: &'static str,
+    pub holder_id: String,
+    pub holder: Holder,
+    pub grant: Grant,
+}
+
+impl Missing {
+    pub fn line(&self) -> String {
+        let who = match self.holder {
+            Holder::Identity => self.agent.to_owned(),
+            Holder::User => format!("{}'s agent user", self.agent),
+        };
+        format!("{} → {who}", self.grant.name())
+    }
+}
+
+/// Microsoft Graph's service principal in this tenant: its id and app role ids by name.
+async fn graph_app(api: &dyn Api) -> Result<(String, Vec<(String, String)>), String> {
+    let sp = api
+        .get(&format!("{GRAPH}/v1.0/servicePrincipals(appId='{GRAPH_APP_ID}')?$select=id,appRoles"))
+        .await
+        .map_err(|e| format!("Could not read Microsoft Graph's permissions: {e}"))?;
+    let id = sp.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let roles = sp
+        .get("appRoles")
+        .and_then(Value::as_array)
+        .map(|roles| {
+            roles
+                .iter()
+                .filter_map(|r| Some((r.get("value")?.as_str()?.to_owned(), r.get("id")?.as_str()?.to_owned())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((id, roles))
+}
+
+fn role_id<'a>(roles: &'a [(String, String)], permission: &str) -> Option<&'a str> {
+    roles.iter().find(|(name, _)| name == permission).map(|(_, id)| id.as_str())
+}
+
+/// Whether an Azure role assignment covers `role` at `scope` (or a parent scope).
+pub fn covers(assignment: &Value, role: &str, scope: &str) -> bool {
+    let props = assignment.get("properties").unwrap_or(assignment);
+    let definition = props.get("roleDefinitionId").and_then(Value::as_str).unwrap_or_default();
+    let at = props.get("scope").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/').to_ascii_lowercase();
+    let scope = scope.trim_end_matches('/').to_ascii_lowercase();
+    definition.to_ascii_lowercase().ends_with(&role.to_ascii_lowercase())
+        && (at == scope || at.is_empty() || at == "/" || scope.starts_with(&format!("{at}/")))
+}
+
+fn subscription_scope(ctx: &StepCtx<'_>) -> String {
+    format!("/subscriptions/{}", ctx.lab.subscription_id)
+}
+
+/// Microsoft Graph's service principal id and its app role ids by name, read once.
+type GraphApp = Option<(String, Vec<(String, String)>)>;
+
+/// The grants Perception's agents still lack. Agents that are not set up have none.
+pub async fn missing_grants(ctx: &StepCtx<'_>, agents: &[Agent], graph: &mut GraphApp) -> Result<Vec<Missing>, String> {
+    let mut missing = Vec::new();
+    for agent in agents {
+        let grants = extra_grants(agent.agent);
+        if grants.is_empty() {
+            continue;
+        }
+        for holder in [Holder::Identity, Holder::User] {
+            let wanted: Vec<&Grant> = grants.iter().filter(|(h, _)| *h == holder).map(|(_, g)| g).collect();
+            if wanted.is_empty() {
+                continue;
+            }
+            let Some(id) = (match holder {
+                Holder::Identity => Some(agent.identity.id.clone()),
+                Holder::User => agent.user.as_ref().map(|u| u.id.clone()),
+            }) else {
+                ctx.note(format!("{} has no agent user yet, so its Security Reader role waits until it has one.", agent.agent));
+                continue;
+            };
+            let mut app_roles: Option<Vec<Value>> = None;
+            let mut directory: Option<Vec<Value>> = None;
+            let mut azure: Option<Vec<Value>> = None;
+            for grant in wanted {
+                let has = match grant {
+                    Grant::GraphPermission(permission) => {
+                        if graph.is_none() {
+                            *graph = Some(graph_app(ctx.api).await?);
+                        }
+                        let (_, roles) = graph.as_ref().expect("read above");
+                        let Some(app_role) = role_id(roles, permission) else {
+                            return Err(format!("Microsoft Graph in this tenant has no permission named {permission}."));
+                        };
+                        if app_roles.is_none() {
+                            app_roles = Some(ctx.api.list(&format!("{GRAPH}/v1.0/servicePrincipals/{id}/appRoleAssignments")).await.map_err(|e| read_error("permissions", e))?);
+                        }
+                        app_roles.as_ref().expect("read above").iter().any(|a| a.get("appRoleId").and_then(Value::as_str) == Some(app_role))
+                    }
+                    Grant::Directory { role, .. } => {
+                        if directory.is_none() {
+                            directory = Some(
+                                ctx.api
+                                    .list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{id}'"))
+                                    .await
+                                    .map_err(|e| read_error("directory roles", e))?,
+                            );
+                        }
+                        directory.as_ref().expect("read above").iter().any(|a| a.get("roleDefinitionId").and_then(Value::as_str) == Some(role))
+                    }
+                    Grant::Azure { role, .. } => {
+                        if azure.is_none() {
+                            azure = Some(
+                                ctx.api
+                                    .list(&format!(
+                                        "{ARM}{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'{id}'",
+                                        subscription_scope(ctx)
+                                    ))
+                                    .await
+                                    .map_err(|e| format!("Could not read the Azure roles of {}: {e}", agent.agent))?,
+                            );
+                        }
+                        azure.as_ref().expect("read above").iter().any(|a| covers(a, role, &subscription_scope(ctx)))
+                    }
+                };
+                if !has {
+                    missing.push(Missing { agent: agent.agent, holder_id: id.clone(), holder, grant: grant.clone() });
+                }
+            }
+        }
+    }
+    Ok(missing)
+}
+
+/// The agents whose extra access is only granted once they are set up.
+fn not_set_up(agents: &[Agent]) -> Vec<&'static str> {
+    ["Recon Agent", "Attack Investigation Agent"]
+        .into_iter()
+        .filter(|name| !agents.iter().any(|a| a.agent == *name))
+        .collect()
+}
+
+async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Result<(), String> {
+    let label = format!("{} for Perception's {}", missing.grant.name(), missing.agent);
+    let id = &missing.holder_id;
+    match &missing.grant {
+        Grant::GraphPermission(permission) => {
+            if graph.is_none() {
+                *graph = Some(graph_app(ctx.api).await?);
+            }
+            let (graph_id, roles) = graph.as_ref().expect("read above");
+            let app_role = role_id(roles, permission).ok_or_else(|| format!("Microsoft Graph in this tenant has no permission named {permission}."))?;
+            let list = format!("{GRAPH}/v1.0/servicePrincipals/{id}/appRoleAssignments");
+            let delete_tpl = format!("{list}/{{id}}");
+            let entry = ctx.pending(&label, &list, Some(("appRoleId", app_role)), &delete_tpl, None)?;
+            match ctx.api.call(Method::Post, &list, Some(json!({ "principalId": id, "resourceId": graph_id, "appRoleId": app_role }))).await {
+                Ok(made) => ctx.created(entry, &label, made.get("id").and_then(Value::as_str).unwrap_or_default(), &delete_tpl, None),
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    Err(grant_error(&label, e))
+                }
+            }
+        }
+        Grant::Directory { role, .. } => {
+            let find = format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{id}'%20and%20roleDefinitionId%20eq%20'{role}'");
+            let delete_tpl = format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/{{id}}");
+            let entry = ctx.pending(&label, &find, None, &delete_tpl, None)?;
+            let body = json!({ "roleDefinitionId": role, "principalId": id, "directoryScopeId": "/" });
+            match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments"), Some(body)).await {
+                Ok(made) => ctx.created(entry, &label, made.get("id").and_then(Value::as_str).unwrap_or_default(), &delete_tpl, None),
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    Err(grant_error(&label, e))
+                }
+            }
+        }
+        Grant::Azure { role, .. } => {
+            let scope = subscription_scope(ctx);
+            let url = format!(
+                "{ARM}{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
+                super::steps::role_assignment_name(&ctx.lab.lab_id, id, role)
+            );
+            let entry = ctx.record_first(&Change::Created { label: label.clone(), delete_url: url.clone(), purge_url: None })?;
+            // Microsoft's own script grants these as a service principal;
+            // newer API versions also know the agent's own principal type.
+            let mut last = None;
+            for kind in ["ServicePrincipal", "AgentServicePrincipal"] {
+                let body = json!({ "properties": {
+                    "roleDefinitionId": format!("{scope}/providers/Microsoft.Authorization/roleDefinitions/{role}"),
+                    "principalId": id, "principalType": kind
+                }});
+                match ctx.api.call(Method::Put, &url, Some(body)).await {
+                    Ok(_) => return Ok(()),
+                    Err(e) if e.to_string().to_ascii_lowercase().contains("principaltype") => last = Some(e),
+                    Err(e) => {
+                        ctx.abandon(entry, &e)?;
+                        return Err(grant_error(&label, e));
+                    }
+                }
+            }
+            let e = last.expect("both principal types tried");
+            ctx.abandon(entry, &e)?;
+            Err(grant_error(&label, e))
+        }
+    }
+}
+
+fn grant_error(label: &str, e: ApiError) -> String {
+    match e {
+        ApiError::Permission(m) => format!(
+            "Could not grant {label} ({m}). It needs Privileged Role Administrator (or Global Administrator) for Entra and Graph, and Owner on the subscription for Azure roles. {NEEDS_CONSENT}"
+        ),
+        other => format!("Could not grant {label}: {other}"),
+    }
+}
+
+pub struct PerceptionAgents;
+
+#[async_trait]
+impl Step for PerceptionAgents {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "perception-agents", stage: "Security operations", title: "Give Perception's agents the access setup leaves out",
+            why: "Perception's setup gives each agent its Defender permissions, but three agents need more from an administrator: the Recon Agent reads the directory and the subscription with eight Microsoft Graph read permissions and four Azure reader roles, and the Risk Reduction and Attack Investigation agents need Entra Security Reader. The app grants only what is missing and leaves existing grants alone.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-permissions",
+            portal_url: Some("https://security.microsoft.com/"),
+            depends_on: &["perception"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let agents = agents(ctx.api).await?;
+        if agents.is_empty() {
+            return Ok(Inspection::Needed { changes: vec!["Perception has no agents yet: finish Set up Perception (step 3, Set up agents), then the app gives them their access.".into()] });
+        }
+        let missing = missing_grants(ctx, &agents, &mut None).await?;
+        let waiting = not_set_up(&agents);
+        let names: Vec<&str> = agents.iter().map(|a| a.agent).collect();
+        Ok(if missing.is_empty() {
+            let later = if waiting.is_empty() { String::new() } else { format!(" Not set up yet, so nothing to grant: {}.", waiting.join(", ")) };
+            Inspection::Done { evidence: format!("Perception's agents have the access they need ({}).{later}", names.join(", ")) }
+        } else {
+            Inspection::Needed { changes: missing.iter().map(Missing::line).collect() }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let agents = agents(ctx.api).await?;
+        if agents.is_empty() {
+            return Err(format!(
+                "{NEEDS_PORTAL} Perception has no agents yet. In the Defender portal open Perception > Set up Perception and finish step 3 (Set up agents > Start Perception). Then choose Continue hydrating: the app gives the agents the access setup leaves out."
+            ));
+        }
+        let mut graph = None;
+        let missing = missing_grants(ctx, &agents, &mut graph).await?;
+        for m in &missing {
+            ctx.note(format!("Granting {}", m.line()));
+            grant(ctx, m, &mut graph).await?;
+        }
+        Ok(format!("Granted {} permission(s) and role(s) to Perception's agents.", missing.len()))
+    }
+
+    fn verify_timeout(&self) -> std::time::Duration {
+        // Role assignments take a moment to show in the lists.
+        std::time::Duration::from_secs(120)
+    }
+}
+
+// --------------------------------------------------------------- ready
+
+/// A Conditional Access policy that blocks agents: Perception's agents stop working.
+pub fn blocks_agents(policy: &Value, agent_ids: &[String]) -> bool {
+    if policy.get("state").and_then(Value::as_str) != Some("enabled") {
+        return false;
+    }
+    let block = policy
+        .pointer("/grantControls/builtInControls")
+        .and_then(Value::as_array)
+        .is_some_and(|c| c.iter().any(|x| x.as_str() == Some("block")));
+    if !block {
+        return false;
+    }
+    // Agent targeting lives under keys that name agents (for example
+    // includeAgentIdServicePrincipals); "All" or one of Perception's ids hits.
+    fn hit(value: &Value, under_agent_key: bool, ids: &[String]) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(k, v)| {
+                let k = k.to_ascii_lowercase();
+                !k.starts_with("exclude") && hit(v, under_agent_key || k.contains("agent"), ids)
+            }),
+            Value::Array(items) => items.iter().any(|v| hit(v, under_agent_key, ids)),
+            Value::String(s) => under_agent_key && (s.eq_ignore_ascii_case("All") || ids.iter().any(|id| id.eq_ignore_ascii_case(s))),
+            _ => false,
+        }
+    }
+    policy.get("conditions").is_some_and(|c| hit(c, false, agent_ids))
+}
+
+/// One line of the readiness check.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub ok: bool,
+    pub line: String,
+}
+
+pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
+    let mut checks = Vec::new();
+
+    checks.push(match super::secops::perception_billing(ctx.api).await {
+        Ok(Some(where_)) => Check { ok: true, line: format!("Pay-as-you-go is on ({where_}).") },
+        Ok(None) => Check { ok: false, line: "Pay-as-you-go is off: Perception is blocked everywhere until it is on (Perception > Set up Perception, step 1).".into() },
+        Err(e) => Check { ok: false, line: format!("Could not check pay-as-you-go: {e}") },
+    });
+
+    checks.push(match ctx.api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+        Ok(v) => {
+            let n = v.get("value").and_then(Value::as_array).map_or(0, Vec::len);
+            if n > 0 {
+                Check { ok: true, line: format!("Perception answers: {n} playbook(s) available.") }
+            } else {
+                Check { ok: false, line: "Perception answers but offers no playbooks yet: set up its agents (Perception > Agents).".into() }
+            }
+        }
+        Err(ApiError::Permission(_)) => Check { ok: false, line: format!("The app may not read Perception yet (Perception.Read.All). {NEEDS_CONSENT}") },
+        Err(e) => Check { ok: false, line: format!("Perception did not answer: {e}") },
+    });
+
+    let agents = agents(ctx.api).await?;
+    if agents.is_empty() {
+        checks.push(Check { ok: false, line: "No Perception agents yet: finish Set up Perception (Set up agents > Start Perception).".into() });
+    } else {
+        let disabled: Vec<&str> = agents
+            .iter()
+            .filter(|a| !a.identity.enabled || a.user.as_ref().is_some_and(|u| !u.enabled))
+            .map(|a| a.agent)
+            .collect();
+        checks.push(if disabled.is_empty() {
+            Check { ok: true, line: format!("{} agent(s) set up and enabled: {}.", agents.len(), agents.iter().map(|a| a.agent).collect::<Vec<_>>().join(", ")) }
+        } else {
+            Check { ok: false, line: format!("Disabled in Entra, so they cannot work: {}. Turn them back on in Entra ID > Agent identities.", disabled.join(", ")) }
+        });
+        for name in not_set_up(&agents) {
+            checks.push(Check { ok: false, line: format!("{name} is not set up: Perception > Agents > {name} > Set up. Then choose Check again and the app gives it its access.") });
+        }
+        let missing = missing_grants(ctx, &agents, &mut None).await?;
+        checks.push(if missing.is_empty() {
+            Check { ok: true, line: "Every agent has the access setup leaves out.".into() }
+        } else {
+            Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
+        });
+        let ids: Vec<String> = agents.iter().flat_map(|a| std::iter::once(a.identity.id.clone()).chain(a.user.as_ref().map(|u| u.id.clone()))).collect();
+        checks.push(match ctx.api.list(&format!("{GRAPH}/beta/identity/conditionalAccess/policies")).await {
+            Ok(policies) => {
+                let blocking: Vec<String> = policies
+                    .iter()
+                    .filter(|p| blocks_agents(p, &ids))
+                    .map(|p| p.get("displayName").and_then(Value::as_str).unwrap_or("unnamed").to_owned())
+                    .collect();
+                if blocking.is_empty() {
+                    Check { ok: true, line: "No Conditional Access policy blocks the agents.".into() }
+                } else {
+                    Check { ok: false, line: format!("Conditional Access blocks the agents: {}. Exclude Perception's agents from it (Entra admin center > Conditional Access).", blocking.join(", ")) }
+                }
+            }
+            Err(e) => Check { ok: false, line: format!("Could not read Conditional Access policies: {e}") },
+        });
+    }
+    Ok(checks)
+}
+
+pub struct PerceptionReady;
+
+#[async_trait]
+impl Step for PerceptionReady {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "perception-ready", stage: "Security operations", title: "Check that Perception is ready to use",
+            why: "The last Perception step reads everything Perception needs to run: pay-as-you-go on, Perception answering with its playbooks, every agent set up, enabled and given its access, and no Conditional Access policy blocking the agents. Anything missing is listed with where to fix it.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started",
+            portal_url: Some("https://security.microsoft.com/"),
+            depends_on: &["perception-agents"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let checks = readiness(ctx).await?;
+        Ok(if checks.iter().all(|c| c.ok) {
+            Inspection::Done { evidence: format!("Perception is ready. {}", checks.iter().map(|c| c.line.as_str()).collect::<Vec<_>>().join(" ")) }
+        } else {
+            Inspection::Needed { changes: checks.iter().filter(|c| !c.ok).map(|c| c.line.clone()).collect() }
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        // Nothing to change here: what is missing is listed for you.
+        let missing: Vec<String> = readiness(ctx).await?.into_iter().filter(|c| !c.ok).map(|c| c.line).collect();
+        if missing.is_empty() {
+            return Ok("Perception is ready.".into());
+        }
+        Err(format!("{NEEDS_PORTAL} Perception is not ready yet. {} Then choose Continue hydrating.", missing.join(" ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_names_match_with_or_without_spaces_but_not_the_security_copilot_agents() {
+        assert_eq!(perception_agent("TriageAgent"), Some("Triage Agent"));
+        assert_eq!(perception_agent("Triage Agent"), Some("Triage Agent"));
+        assert_eq!(perception_agent("Recon Agent"), Some("Recon Agent"));
+        assert_eq!(perception_agent("Identity Risk Reduction Agent"), Some("Identity Risk Reduction Agent"));
+        assert_eq!(perception_agent("Risk Reduction Agent"), Some("Risk Reduction Agent"));
+        assert_eq!(perception_agent("Triage Agent (Security Copilot)"), None);
+        assert_eq!(perception_agent("helpdesk-agent"), None);
+    }
+
+    #[test]
+    fn agent_users_are_paired_with_their_identity() {
+        let identities = vec![
+            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}),
+            json!({"id": "sp-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true}),
+            json!({"id": "sp-old", "displayName": "Triage Agent (Security Copilot)", "accountEnabled": true}),
+            json!({"id": "sp-triage", "displayName": "TriageAgent", "accountEnabled": false}),
+        ];
+        let users = vec![json!({"id": "u-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true, "identityParentId": "sp-ai"})];
+        let found = match_agents(&identities, &users);
+        let names: Vec<&str> = found.iter().map(|a| a.agent).collect();
+        assert_eq!(names, ["Triage Agent", "Attack Investigation Agent", "Recon Agent"]);
+        assert!(!found[0].identity.enabled);
+        assert_eq!(found[1].user.as_ref().map(|u| u.id.as_str()), Some("u-ai"));
+        assert!(found[2].user.is_none());
+    }
+
+    #[test]
+    fn recon_needs_eight_graph_permissions_and_four_azure_roles() {
+        let grants = extra_grants("Recon Agent");
+        assert_eq!(grants.iter().filter(|(_, g)| matches!(g, Grant::GraphPermission(_))).count(), 8);
+        assert_eq!(grants.iter().filter(|(_, g)| matches!(g, Grant::Azure { .. })).count(), 4);
+        assert!(grants.iter().all(|(h, _)| *h == Holder::Identity));
+        assert_eq!(extra_grants("Attack Investigation Agent"), vec![(Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })]);
+        assert_eq!(extra_grants("Risk Reduction Agent"), vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })]);
+        assert!(extra_grants("Triage Agent").is_empty());
+        // Only read permissions, never a write.
+        assert!(RECON_GRAPH_PERMISSIONS.iter().all(|p| p.contains(".Read.")));
+    }
+
+    #[test]
+    fn an_azure_role_counts_at_its_scope_or_a_parent() {
+        let at = |scope: &str| json!({"properties": {"roleDefinitionId": format!("/subscriptions/s1/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"), "scope": scope}});
+        assert!(covers(&at("/subscriptions/s1"), AZ_READER, "/subscriptions/s1"));
+        assert!(covers(&at("/"), AZ_READER, "/subscriptions/s1"));
+        assert!(!covers(&at("/providers/Microsoft.Management/managementGroups/mg"), AZ_READER, "/subscriptions/s1"));
+        assert!(!covers(&at("/subscriptions/s1/resourceGroups/rg"), AZ_READER, "/subscriptions/s1"));
+        assert!(!covers(&at("/subscriptions/s2"), AZ_READER, "/subscriptions/s1"));
+        assert!(!covers(&at("/subscriptions/s1"), AZ_SECURITY_READER, "/subscriptions/s1"));
+    }
+
+    #[test]
+    fn only_enabled_block_policies_aimed_at_agents_count() {
+        let ids = vec!["sp-recon".to_owned()];
+        let policy = |state: &str, control: &str, conditions: Value| json!({"state": state, "grantControls": {"builtInControls": [control]}, "conditions": conditions});
+        let all_agents = json!({"clientApplications": {"includeAgentIdServicePrincipals": ["All"]}});
+        assert!(blocks_agents(&policy("enabled", "block", all_agents.clone()), &ids));
+        assert!(!blocks_agents(&policy("enabledForReportingButNotEnforced", "block", all_agents.clone()), &ids));
+        assert!(!blocks_agents(&policy("enabled", "mfa", all_agents), &ids));
+        assert!(blocks_agents(&policy("enabled", "block", json!({"clientApplications": {"includeAgentIdServicePrincipals": ["sp-recon"]}})), &ids));
+        assert!(!blocks_agents(&policy("enabled", "block", json!({"clientApplications": {"excludeAgentIdServicePrincipals": ["All"]}})), &ids));
+        // A policy for every user is not a policy for agents.
+        assert!(!blocks_agents(&policy("enabled", "block", json!({"users": {"includeUsers": ["All"]}})), &ids));
+    }
+}

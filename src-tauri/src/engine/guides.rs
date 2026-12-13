@@ -95,6 +95,16 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Set up agents > Start Perception"), ..item("Pick the agents and give lab-analyst run and view access, then click") },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "perception-agents" => vec![
+            GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents"), ..item("Open the Defender portal and go to") },
+            GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("For each agent listed as ready for setup (the Recon Agent too), click") },
+            item("Come back here and choose Continue hydrating: the app gives the agents the access setup leaves out."),
+        ],
+        "perception-ready" => vec![
+            GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each line says what is missing and where. Open the Defender portal for Perception items") },
+            GuideItem { url: Some("https://entra.microsoft.com/"), ..item("Agent identities and Conditional Access are in the Entra admin center") },
+            item("Come back here and choose Continue hydrating: the app checks everything again."),
+        ],
         "agent365" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
             GuideItem { control: Some("Activate"), ..item("Follow the Agent 365 activation prompt, accept the terms, then click") },

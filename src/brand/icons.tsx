@@ -50,6 +50,7 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   "foundry-model": "foundry-models",
   "foundry-access": "foundry",
   "foundry-agent": "entra-workload-id",
+  "perception-agents": "entra-workload-id",
   agent365: null,
   "purview-dspm": "azure-information-protection",
   "local-agents": "device-security-windows",

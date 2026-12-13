@@ -61,6 +61,10 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     "ThreatHunting.Read.All",
     // Agent 365: is the lab's agent listed (agent365 verify).
     "CopilotPackages.Read.All",
+    // Perception's agents (perception-agents, perception-ready): list their
+    // agent identities, and grant the Recon Agent its Graph read permissions.
+    "AgentIdentity.Read.All",
+    "AppRoleAssignment.ReadWrite.All",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";

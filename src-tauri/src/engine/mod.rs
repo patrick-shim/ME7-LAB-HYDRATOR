@@ -29,6 +29,7 @@ pub mod journal;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
+pub mod perception;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
@@ -871,6 +872,7 @@ fn affects(step_id: &str) -> (&'static str, bool) {
         "defender-intune" => ("The Defender for Endpoint connection in Intune, used by every device Intune manages.", false),
         "defender-urbac" => ("Unified RBAC for Defender for Endpoint: the Defender permissions of every admin. Turning it off is done in the Defender portal.", false),
         "perception" => ("Perception pay-as-you-go billing on your Azure subscription: charges for use anywhere in the tenant.", true),
+        "perception-agents" => ("The access Perception's agents were given (the Recon Agent's read permissions and roles, Security Reader): taking it back stops those agents from working.", false),
         "gsa-tenant" => ("Global Secure Access for the whole tenant.", false),
         "gsa-profiles" => ("Microsoft and Internet traffic forwarding: the traffic of every user who runs the Global Secure Access client.", false),
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
@@ -907,7 +909,7 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
-const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "purview-dspm"];
+const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "purview-dspm"];
 
 /// Keep the change if another lab still uses it, handing it to that lab.
 async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<bool, String> {

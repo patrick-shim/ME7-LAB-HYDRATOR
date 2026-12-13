@@ -1680,3 +1680,62 @@ fn paid_choices_do_not_hold_perception_back() {
     assert!(!secops::perception_ready(&[p("Security Administrator for your admin account", Some(false))]));
     assert!(secops::perception_ready(&[p("Lab workspace is the Primary workspace (for the Sentinel data lake)", None)]));
 }
+
+/// Perception's agents get only the grants they lack, each recorded so
+/// Dehydrate can take it back. An agent's own principal type is tried when
+/// Azure refuses the service principal one.
+#[tokio::test]
+async fn perception_agents_get_only_the_access_they_lack() {
+    use super::perception::{PerceptionAgents, AZ_READER, RECON_GRAPH_PERMISSIONS};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let roles: Vec<_> = RECON_GRAPH_PERMISSIONS.iter().map(|p| json!({"value": p, "id": format!("r-{p}")})).collect();
+    api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [
+            {"id": "id-tri", "displayName": "TriageAgent", "accountEnabled": true},
+            {"id": "id-copilot", "displayName": "Triage Agent (Security Copilot)", "accountEnabled": true},
+            {"id": "id-recon", "displayName": "Recon Agent", "accountEnabled": true},
+            {"id": "id-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [
+            {"id": "u-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true, "identityParentId": "id-ai"},
+            {"id": "u-recon", "displayName": "Recon Agent", "accountEnabled": true, "identityParentId": "id-recon"}]}))
+        // Attack Investigation's agent user has no directory role yet.
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'u-ai'", 200, json!({"value": []}))
+        // Recon already holds User.Read.All and Reader (granted on the subscription).
+        .expect(Method::Get, "servicePrincipals(appId='00000003", 200, json!({"id": "graph-sp", "appRoles": roles}))
+        .expect(Method::Get, "servicePrincipals/id-recon/appRoleAssignments", 200, json!({"value": [{"appRoleId": "r-User.Read.All"}]}))
+        .expect(Method::Get, "principalId%20eq%20'id-recon'", 200, json!({"value": [{"properties": {
+            "roleDefinitionId": format!("/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"),
+            "scope": "/subscriptions/22222222-2222-2222-2222-222222222222"}}]}))
+        .expect(Method::Post, "roleManagement/directory/roleAssignments", 201, json!({"id": "dir-1"}));
+    for n in 0..7 {
+        api.expect(Method::Post, "servicePrincipals/id-recon/appRoleAssignments", 201, json!({"id": format!("ara-{n}")}));
+    }
+    api.expect(Method::Put, "Microsoft.Authorization/roleAssignments/", 400, json!({"error": {"code": "InvalidPrincipalType", "message": "The principalType ServicePrincipal does not match the principal."}}));
+    for _ in 0..3 {
+        api.expect(Method::Put, "Microsoft.Authorization/roleAssignments/", 201, json!({}));
+    }
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-agents" };
+    let message = PerceptionAgents.apply(&ctx).await.unwrap();
+    assert_eq!(message, "Granted 11 permission(s) and role(s) to Perception's agents.");
+    assert_eq!(api.remaining(), 0);
+
+    // The Security Copilot agent is left alone; Graph's permissions are read once.
+    assert!(api.calls.lock().unwrap().iter().all(|(_, u, _)| !u.contains("id-copilot")));
+    assert_eq!(api.calls_matching(Method::Get, "servicePrincipals(appId=").len(), 1);
+    let directory = api.calls_matching(Method::Post, "roleManagement/directory/roleAssignments");
+    assert_eq!(directory[0], Some(json!({"roleDefinitionId": "5d6b6bb7-de71-4623-b4af-96380a352509", "principalId": "u-ai", "directoryScopeId": "/"})));
+    let granted: Vec<String> = api
+        .calls_matching(Method::Post, "appRoleAssignments")
+        .into_iter()
+        .map(|b| b.unwrap()["appRoleId"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!granted.contains(&"r-User.Read.All".to_string()) && granted.len() == 7, "{granted:?}");
+    let azure = api.calls_matching(Method::Put, "roleAssignments/");
+    assert_eq!(azure[0].as_ref().unwrap()["properties"]["principalType"], "ServicePrincipal");
+    assert_eq!(azure[1].as_ref().unwrap()["properties"]["principalType"], "AgentServicePrincipal");
+    assert!(azure.iter().all(|b| !b.as_ref().unwrap()["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(AZ_READER)));
+
+    // Every grant is recorded with the URL that takes it back.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 11, "{entries:?}");
+}
