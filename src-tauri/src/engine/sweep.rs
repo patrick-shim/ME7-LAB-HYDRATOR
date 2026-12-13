@@ -41,6 +41,12 @@ pub struct Findings {
 
 /// The users the lab creates carry this, so a sweep can tell them from
 /// anyone else's accounts with the same name.
+/// The lab group's description, set when the app creates it: a group with
+/// the lab's name but not this description is someone else's.
+pub fn group_marker(lab_id: &str) -> String {
+    format!("E7 lab {lab_id} personas and devices. Managed by E7 Lab Hydrator.")
+}
+
 pub fn user_marker(lab_id: &str) -> String {
     format!("E7 Lab {lab_id}")
 }
@@ -193,9 +199,10 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
         );
         for account in deleted.iter().filter(|a| s(a, "name").to_ascii_lowercase().contains(&format!("e7lab-{}", id.to_ascii_lowercase()))) {
             add(Leftover {
-                kind: "Deleted Foundry account (recycle bin)".into(),
+                // Found by name only, so never purged here: a purge cannot be undone.
+                kind: "Deleted Foundry account (recycle bin; purge it in the portal if it is the lab's)".into(),
                 name: s(account, "name"),
-                delete_url: Some(format!("{ARM}{}?api-version=2024-10-01", s(account, "id"))),
+                delete_url: None,
                 purge_url: None,
                 billable: false,
             });
@@ -204,14 +211,19 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
 
     // Entra: the lab group, the lab's users (and deleted ones still holding
     // their names), the VM's device.
-    let groups = read(api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName eq '{}'&$select=id,displayName", quote(&lab.group_name()))).await, "Entra groups", &mut unchecked);
+    let groups = read(api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName eq '{}'&$select=id,displayName,description", quote(&lab.group_name()))).await, "Entra groups", &mut unchecked);
     for g in groups {
         let gid = s(&g, "id");
+        if known.urls.contains(&key(&format!("{GRAPH}/v1.0/groups/{gid}"))) {
+            continue; // On the record: Dehydrate removes it.
+        }
+        // Only a group the app marked when it made it is removed (and purged).
+        let ours = s(&g, "description") == group_marker(id);
         add(Leftover {
-            kind: "Entra group".into(),
+            kind: if ours { "Entra group".into() } else { "Entra group (has the lab's name but not its marker: check it and delete it yourself)".into() },
             name: s(&g, "displayName"),
-            delete_url: Some(format!("{GRAPH}/v1.0/groups/{gid}")),
-            purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{gid}")),
+            delete_url: ours.then(|| format!("{GRAPH}/v1.0/groups/{gid}")),
+            purge_url: ours.then(|| format!("{GRAPH}/v1.0/directory/deletedItems/{gid}")),
             billable: false,
         });
     }
@@ -342,7 +354,11 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftove
     for item in leftovers {
         let label = format!("{} {}", item.kind, item.name);
         let Some(url) = &item.delete_url else {
-            let why = if item.kind.contains("being deleted") { "Azure is deleting it already." } else { "Only the portal can remove it: delete it there." };
+            let why = if item.kind.contains("being deleted") {
+                "Azure is deleting it already."
+            } else {
+                "Not removed by the app: it is not marked as this lab's, or only the portal can remove it. Check it and delete it there if it is the lab's."
+            };
             report.left.push((label, why.into()));
             continue;
         };

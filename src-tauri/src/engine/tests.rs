@@ -1551,3 +1551,27 @@ async fn a_refused_create_leaves_nothing_to_undo() {
     assert!(LabGroup.apply(&ctx).await.is_err());
     assert!(journal.open_entries("abc123").unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn the_sweep_removes_only_marked_lab_groups_and_never_purges_by_name() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+            {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "lab": ""},
+            {"id": "/subscriptions/s/resourceGroups/rg-other", "name": "rg-other", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-other", "lab": "abc123"}
+        ]}))
+        .expect(Method::Get, "deletedAccounts", 200, json!({"value": [{"id": "/x/deletedAccounts/aif-e7lab-abc123", "name": "aif-e7lab-abc123"}]}))
+        .expect(Method::Get, "groups?$filter", 200, json!({"value": [
+            {"id": "g-mine", "displayName": "LAB-E7-abc123", "description": super::sweep::group_marker("abc123")},
+            {"id": "g-other", "displayName": "LAB-E7-abc123", "description": "Finance team"}
+        ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    let by = |id: &str| found.iter().find(|l| l.delete_url.as_deref().is_some_and(|u| u.ends_with(id))).cloned();
+    assert!(by("/groups/g-mine").is_some_and(|l| l.purge_url.is_some()), "marked: removed and purged");
+    assert!(found.iter().any(|l| l.delete_url.is_none() && l.kind.contains("not its marker")), "unmarked group listed, not deletable");
+    assert!(!found.iter().any(|l| l.delete_url.as_deref().is_some_and(|u| u.contains("g-other"))));
+    for name in ["rg-e7lab-abc123", "rg-other", "aif-e7lab-abc123"] {
+        let item = found.iter().find(|l| l.name == name).unwrap_or_else(|| panic!("{name} listed"));
+        assert!(item.delete_url.is_none(), "{name}: name and tag must both match; recycle-bin purge only from the record");
+    }
+}

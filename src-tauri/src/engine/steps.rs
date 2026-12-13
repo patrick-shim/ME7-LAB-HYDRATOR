@@ -161,7 +161,7 @@ impl Step for LabGroup {
                 "mailEnabled": false,
                 "mailNickname": name.to_lowercase(),
                 "securityEnabled": true,
-                "description": format!("E7 lab {} personas and devices. Managed by E7 Lab Hydrator.", ctx.lab.lab_id)
+                "description": super::sweep::group_marker(&ctx.lab.lab_id)
             })))
             .await;
         let group = match group {
