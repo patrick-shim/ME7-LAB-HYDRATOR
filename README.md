@@ -39,7 +39,7 @@ E7 Lab Hydrator does it in one run: about 35 minutes of hands-off build in our l
 
 ## Download
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/0.3.34.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.0.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -49,10 +49,10 @@ Get the installer for your computer from the **[latest release](https://github.c
 
 Each release also carries the same files with the version in their names, and `SHA256SUMS` to check a download.
 
-The installers are not code-signed. On Windows choose **More info → Run anyway** if SmartScreen warns you. On Windows the installer also installs PowerShell 7 and the PowerShell modules tenant setup needs, if they are missing (Windows asks for administrator approval for PowerShell 7).
+**On Windows** the installer is not code-signed yet (signing through [SignPath Foundation](https://signpath.org) is on its way; see Code signing policy below). After copying the app it shows **Getting your PC ready**: WebView2, PowerShell 7 and the two PowerShell modules tenant setup needs, each with a live tick or cross. Whatever is missing is installed, checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times; **Retry** and **Open the log** are on the page. Windows asks for administrator approval for PowerShell 7 only. If SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
 
 **On a Mac** (the app is not yet signed with an Apple Developer ID or notarized, so macOS blocks it the first time):
-1. Open the `.dmg` and drag **E7 Lab Hydrator** into **Applications**.
+1. Open the `.dmg`. Its window shows the app and the Applications folder side by side: drag **E7 Lab Hydrator** onto **Applications**.
 2. In **Terminal**, run `xattr -cr "/Applications/E7 Lab Hydrator.app"`, then open the app. Or open it once, then choose **System Settings > Privacy & Security > Open Anyway**.
 3. On first start the app checks for PowerShell 7 and the two PowerShell modules tenant setup needs. If they are missing it opens **Get this computer ready**: choose **Fix everything** and macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first).
 

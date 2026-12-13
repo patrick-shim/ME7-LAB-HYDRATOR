@@ -14,11 +14,13 @@ You don't need any developer tools. You need:
    - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
-2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The pilot build is not code-signed yet. **On a Mac, follow [On a Mac](#on-a-mac) below instead: one Terminal line is a must.**
+2. If Windows shows "Windows protected your PC", choose **More info → Run anyway**. The installer is not code-signed yet; signing through SignPath Foundation is on its way. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
 3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
    - **PowerShell 7**, the latest long-term release, if it is missing or older. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing.
    - The Microsoft Edge WebView2 runtime, if your PC lacks it (rare on Windows 11).
+
+   After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Retry** tries again, **Open the log** shows the details, and you can always finish: the app's **This computer** check picks up anything left.
 
    The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add the modules only. To check again later without reinstalling, run `"%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli prereqs` (add `--check-only` to only look); it ends with `READY` or what is still missing.
 4. Start **E7 Lab Hydrator** from the Start menu.
@@ -29,7 +31,7 @@ You don't need any developer tools. You need:
 
 The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. So the first time you open it, macOS stops it. Once you allow it, it opens normally from then on.
 
-1. Open the `.dmg` you downloaded and drag **E7 Lab Hydrator** into **Applications**.
+1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**.
 2. Open **Terminal** (Applications > Utilities) and run this one line:
 
    ```
