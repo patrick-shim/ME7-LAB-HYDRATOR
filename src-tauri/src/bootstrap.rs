@@ -252,6 +252,21 @@ mod tests {
         }
     }
 
+    /// PowerShell does not wait for a window program: Windows installs get
+    /// e7lab.cmd, which does, and output already sent to a pipe or a file
+    /// stays there instead of going to the console.
+    #[test]
+    fn the_windows_command_line_works_from_powershell() {
+        let windows: serde_json::Value = serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        assert_eq!(windows["bundle"]["resources"]["installer/e7lab.cmd"], "e7lab.cmd");
+        let wrapper = include_str!("../installer/e7lab.cmd");
+        assert!(wrapper.contains("\"%~dp0e7-lab-hydrator.exe\" cli %*") && wrapper.contains("exit /b %ERRORLEVEL%"));
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert!(conf["bundle"]["resources"].get("installer/e7lab.cmd").is_none(), "Windows only, not in the Mac app");
+        let main = include_str!("main.rs");
+        assert!(main.find("GetStdHandle(STD_OUTPUT_HANDLE)").unwrap() < main.find("AttachConsole(ATTACH_PARENT_PROCESS);").unwrap());
+    }
+
     /// Runs the script's own Test-LabAppSafe with sample apps (C1: a tagged
     /// app made by someone else is never adopted). Skipped without PowerShell.
     #[test]

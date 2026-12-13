@@ -8,11 +8,18 @@ fn use_parent_console() {
     #[link(name = "kernel32")]
     extern "system" {
         fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(which: u32) -> isize;
     }
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
-    // SAFETY: plain Win32 call; failure (no parent console) is harmless.
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    // SAFETY: plain Win32 calls; failure (no parent console) is harmless.
     unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
+        // Output already going to a pipe or a file (`| Out-String`, `> file`)
+        // stays there; only a program with nowhere to write borrows the console.
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out == 0 || out == -1 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
     }
 }
 

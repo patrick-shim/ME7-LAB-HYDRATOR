@@ -6,6 +6,12 @@ Everything the app window does has a command. Run them as:
 "%LOCALAPPDATA%\E7 Lab Hydrator\e7-lab-hydrator.exe" cli <command> --lab <lab> [options]
 ```
 
+In PowerShell, use `e7lab.cmd` next to it instead: it waits for the command to finish, so pipes (`| Out-String`), redirects (`> out.txt`), `$o = …` and `$LASTEXITCODE` work. PowerShell does not wait for the app itself, because it is a window program.
+
+```
+& "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" <command> --lab <lab> [options]
+```
+
 On a Mac (in Terminal; output appears directly):
 
 ```

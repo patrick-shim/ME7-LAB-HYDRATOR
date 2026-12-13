@@ -8,7 +8,7 @@ When a run stops or something looks wrong, send whoever helps you the lab's diag
 2. Under **Something went wrong?**, choose **Save diagnostics**.
 3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop and shows the path. Send that file.
 
-From a terminal the same zip is: `e7-lab-hydrator.exe cli diagnostics --lab <lab>`.
+From a terminal the same zip is: `e7-lab-hydrator.exe cli diagnostics --lab <lab>`. In PowerShell use `e7lab.cmd diagnostics --lab <lab>` from the same folder: it waits for the command, so its output and exit code reach PowerShell.
 
 The zip holds:
 
