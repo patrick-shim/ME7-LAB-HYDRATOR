@@ -26,17 +26,24 @@ pub struct HuntingQuery {
     pub text: String,
 }
 
-/// A device name as it may appear in a query: letters, digits and hyphens
-/// only, so nothing in it can change the query.
-fn device_name(vm: &str) -> String {
-    vm.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+/// Every VM this lab builds has a name that starts with this: e7lab- and
+/// the lab ID, then nothing, or -2 to -9 when a rebuild had to pick another
+/// name. Defender reports the computer name, sometimes with the domain after
+/// it, so the queries match on this start rather than on one exact name.
+pub fn vm_prefix(lab_id: &str) -> String {
+    safe(&super::default_vm_name(lab_id).chars().take(12).collect::<String>())
 }
 
-/// Local AI agents on the lab VM that are still installed, one row per
+/// Letters, digits and hyphens only, so nothing can change the query.
+fn safe(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
+/// Local AI agents on this lab's VMs that are still installed, one row per
 /// agent with its latest record. The app's own check and the query shown
 /// to you share these lines.
-fn local_agents_on(vm: &str) -> String {
-    let vm = device_name(vm);
+fn local_agents_on(prefix: &str) -> String {
+    let prefix = safe(prefix);
     format!(
         "AgentsInfo
 | where Timestamp > ago(30d)
@@ -45,26 +52,27 @@ fn local_agents_on(vm: &str) -> String {
 | where tostring(LifecycleStatus) !in~ (\"Deleted\", \"Uninstalled\")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
 | extend Device = tostring(AgentMetadata.deviceName)
-| where Device =~ \"{vm}\" or Device startswith \"{vm}.\""
+| where Device startswith \"{prefix}\""
     )
 }
 
-/// The query the app runs to see whether Defender found an agent on the VM.
-pub fn local_agents_check(vm: &str) -> String {
-    format!("{}\n| take 50", local_agents_on(vm))
+/// The query the app runs to see whether Defender found an agent on a VM of
+/// this lab (`prefix` from [`vm_prefix`]).
+pub fn local_agents_check(prefix: &str) -> String {
+    format!("{}\n| take 50", local_agents_on(prefix))
 }
 
-fn agents_on_vm(vm: &str) -> HuntingQuery {
-    let vm = device_name(vm);
+fn agents_on_vm(prefix: &str) -> HuntingQuery {
+    let prefix = safe(prefix);
     HuntingQuery {
-        title: format!("AI agents Defender found on {vm}"),
-        purpose: "The same check the app makes, with the useful columns first. No rows yet: Defender has not reported an agent on the VM; it can take a few hours after the agent starts.".into(),
+        title: format!("AI agents Defender found on the lab VM ({prefix}…)"),
+        purpose: format!("The same check the app makes, with the useful columns first. It matches every VM of this lab: their names start with {prefix}. No rows yet: Defender has not reported an agent on the VM; it can take a few hours after the agent starts."),
         text: format!(
-            "// AI agents that Defender for Endpoint found on the lab VM {vm}\n{}
+            "// AI agents that Defender for Endpoint found on the lab's VMs (names starting with {prefix})\n{}
 | project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
           Process = tostring(AgentMetadata.relatedProcess), Account = tostring(AgentMetadata.accountName)
 | sort by Agent asc",
-            local_agents_on(&vm)
+            local_agents_on(&prefix)
         ),
     }
 }
@@ -87,16 +95,16 @@ AgentsInfo
     }
 }
 
-fn vm_reporting(vm: &str) -> HuntingQuery {
-    let vm = device_name(vm);
+fn vm_reporting(prefix: &str) -> HuntingQuery {
+    let prefix = safe(prefix);
     HuntingQuery {
-        title: format!("Is {vm} reporting to Defender for Endpoint?"),
-        purpose: "The VM's onboarding status and sensor health from its latest report, newest first. No row: the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts.".into(),
+        title: format!("Is the lab VM ({prefix}…) reporting to Defender for Endpoint?"),
+        purpose: format!("Onboarding status and sensor health of each VM of this lab (names starting with {prefix}), newest first. An older row can be a VM that a rebuild replaced. No row: the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts."),
         text: format!(
-            "// Onboarding status and sensor health of the lab VM {vm}
+            "// Onboarding status and sensor health of the lab's VMs (names starting with {prefix})
 DeviceInfo
 | where Timestamp > ago(30d)
-| where DeviceName =~ \"{vm}\" or DeviceName startswith \"{vm}.\"
+| where DeviceName startswith \"{prefix}\"
 | where isnotempty(OSPlatform)
 | summarize arg_max(Timestamp, *) by DeviceId
 | project LastSeen = Timestamp, DeviceName, OnboardingStatus, SensorHealthState,
@@ -106,12 +114,12 @@ DeviceInfo
     }
 }
 
-/// The queries for a step. `vm` is the lab VM's name, or None when the lab
-/// has no VM: both steps are then skipped, so they offer none.
-pub fn for_step(step_id: &str, vm: Option<&str>) -> Vec<HuntingQuery> {
-    match (step_id, vm) {
-        ("local-agents", Some(vm)) => vec![agents_on_vm(vm), agents_in_tenant(), vm_reporting(vm)],
-        ("mde-onboarding", Some(vm)) => vec![vm_reporting(vm)],
+/// The queries for a step. `prefix` comes from [`vm_prefix`], or is None when
+/// the lab has no VM: both steps are then skipped, so they offer none.
+pub fn for_step(step_id: &str, prefix: Option<&str>) -> Vec<HuntingQuery> {
+    match (step_id, prefix) {
+        ("local-agents", Some(prefix)) => vec![agents_on_vm(prefix), agents_in_tenant(), vm_reporting(prefix)],
+        ("mde-onboarding", Some(prefix)) => vec![vm_reporting(prefix)],
         _ => vec![],
     }
 }
@@ -121,28 +129,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_vm_of_the_lab_matches_by_its_name_start() {
+        assert_eq!(vm_prefix("lbca96"), "e7lab-lbca96");
+        let check = local_agents_check(&vm_prefix("lbca96"));
+        assert!(check.contains("| where Device startswith \"e7lab-lbca96\""), "{check}");
+        assert!(!check.contains("=~"), "no exact name: a rebuilt VM is e7lab-<id>-2 and Defender may add the domain");
+        let reporting = &for_step("mde-onboarding", Some("e7lab-lbca96"))[0].text;
+        assert!(reporting.contains("| where DeviceName startswith \"e7lab-lbca96\""), "{reporting}");
+    }
+
+    #[test]
     fn the_shown_query_makes_the_same_check_as_the_app() {
-        let check = local_agents_check("e7lab-abc123-2");
-        let shown = &for_step("local-agents", Some("e7lab-abc123-2"))[0].text;
+        let check = local_agents_check("e7lab-abc123");
+        let shown = &for_step("local-agents", Some("e7lab-abc123"))[0].text;
         let base = check.trim_end_matches("\n| take 50");
         assert!(shown.contains(base), "{shown}");
         assert!(check.contains("Platform == \"LocalAgents\"") && check.contains("RawAgentInfo.localAgentMetadata") && check.contains("Uninstalled"));
     }
 
     #[test]
-    fn a_device_name_cannot_change_the_query() {
+    fn a_name_cannot_change_the_query() {
         let q = local_agents_check("e7lab-abc123\" or 1==1 //");
-        assert!(q.contains("Device =~ \"e7lab-abc123or11\""), "{q}");
+        assert!(q.contains("Device startswith \"e7lab-abc123or11\""), "{q}");
         assert!(!q.contains("1==1") && !q.contains("//"), "{q}");
         for query in for_step("local-agents", Some("x\"y")) {
-            assert!(!query.text.contains("x\"y"), "{}", query.text);
+            assert!(!query.text.contains("x\"y") && !query.title.contains("x\"y"), "{}", query.text);
         }
     }
 
     #[test]
     fn every_query_sets_its_own_time_range_and_uses_known_tables() {
-        for (step, vm) in [("local-agents", Some("e7lab-abc123")), ("mde-onboarding", Some("e7lab-abc123"))] {
-            let queries = for_step(step, vm);
+        for step in ["local-agents", "mde-onboarding"] {
+            let queries = for_step(step, Some("e7lab-abc123"));
             assert!(!queries.is_empty(), "{step}");
             for q in queries {
                 assert!(q.text.contains("| where Timestamp > ago(30d)"), "{}", q.text);
@@ -158,10 +176,11 @@ mod tests {
     fn the_follow_up_guide_shows_the_same_queries() {
         // Windows checkouts may turn the guide's line endings into CRLF.
         let guide = include_str!("../../../docs/follow-up-guide.md").replace("\r\n", "\n");
-        for query in for_step("local-agents", Some("VMNAME")) {
-            let text = query.text.replace("VMNAME", "e7lab-<id>");
+        for query in for_step("local-agents", Some("PREFIX")) {
+            let text = query.text.replace("PREFIX", "e7lab-<id>");
             assert!(guide.contains(&format!("```kusto\n{text}\n```")), "docs/follow-up-guide.md lacks:\n{text}");
-            assert!(guide.contains(&format!("**{}**", query.title.replace("VMNAME", "the lab VM"))), "docs/follow-up-guide.md lacks the title {}", query.title);
+            let title = query.title.replace("PREFIX", "e7lab-<id>");
+            assert!(guide.contains(&format!("**{title}**")), "docs/follow-up-guide.md lacks the title {title}");
         }
     }
 

@@ -395,9 +395,8 @@ where
     }
     let journal_messages: std::collections::HashMap<String, String> =
         journal.steps(&lab.lab_id)?.into_iter().map(|r| (r.step_id, r.message)).collect();
-    // The lab VM's name for the advanced hunting queries (it may differ from
-    // the default after a rebuild).
-    let vm = if lab.options.include_vm { Some(journal.output(&lab.lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name())) } else { None };
+    // The start of every lab VM's name, for the advanced hunting queries.
+    let vm_prefix = lab.options.include_vm.then(|| hunting::vm_prefix(&lab.lab_id));
     let mut planned: Vec<PlannedStep> = Vec::new();
     for (step, read) in catalog.iter().zip(reads) {
         let info = step.info();
@@ -426,7 +425,7 @@ where
             (None, None, read) => read,
         };
         let guide = guides::for_step(info.id);
-        let queries = hunting::for_step(info.id, vm.as_deref());
+        let queries = hunting::for_step(info.id, vm_prefix.as_deref());
         // Built once, but the tenant no longer matches: show it as to do
         // again, with what changed, instead of a stale "done".
         let changed = state == StepState::Done && matches!(inspection, Inspection::Needed { .. });

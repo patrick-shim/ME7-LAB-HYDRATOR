@@ -117,11 +117,11 @@ impl Step for DefenderAiProtection {
 
 // ------------------------------------------------------------ discovery
 
-/// Agents Defender found on the lab VM and still installed there. The device
-/// is in RawAgentInfo.localAgentMetadata (AgentsInfo has no DeviceName column).
-/// The step shows the same query for advanced hunting (see hunting.rs).
-pub fn local_agents_query(vm: &str) -> String {
-    super::hunting::local_agents_check(vm)
+/// Agents Defender found on the lab's VMs and still installed there. The
+/// device is in RawAgentInfo.localAgentMetadata (AgentsInfo has no DeviceName
+/// column). The step shows the same query for advanced hunting (hunting.rs).
+pub fn local_agents_query(vm_prefix: &str) -> String {
+    super::hunting::local_agents_check(vm_prefix)
 }
 
 /// Agent discovery needs this Defender platform version or later.
@@ -175,9 +175,10 @@ impl LocalAgents {
     }
 
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {
-        // The same name the step's advanced hunting queries show: never an
-        // empty name, which would match agents with no device at all.
-        let vm = ctx.vm_name()?;
+        // Every VM of this lab, by the start of its name, as the step's
+        // advanced hunting queries show it: a rebuilt VM is e7lab-<id>-2, and
+        // Defender may report the computer name with its domain.
+        let vm = super::hunting::vm_prefix(&ctx.lab.lab_id);
         match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": local_agents_query(&vm) }))).await {
             Ok(result) => Ok(Ok(agent_names(&result))),
             Err(ApiError::Permission(_)) => Ok(Err(
@@ -206,14 +207,14 @@ impl Step for LocalAgents {
         if !ctx.lab.options.include_vm {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
-        let vm = ctx.output("vmName")?.unwrap_or_else(|| "the lab VM".into());
         Ok(match Self::query(ctx).await? {
-            Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered on {vm}: {}.", names.join(", ")) },
+            // Each name says the device it was found on.
+            Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered: {}.", names.join(", ")) },
             Ok(_) => match Self::prerequisite_gap(ctx).await? {
                 Some(gap) => Inspection::Needed { changes: vec![gap] },
-                None => Inspection::Needed { changes: vec![format!(
-                    "Run an AI agent on {vm} (for example OpenClaw) and leave it running. Defender can take a few hours to discover it; choose Check now later."
-                )] },
+                None => Inspection::Needed { changes: vec![
+                    "Run an AI agent on the lab VM (for example OpenClaw) and leave it running. Defender can take a few hours to discover it; choose Check now later.".into(),
+                ] },
             },
             Err(reason) => Inspection::Blocked { reason },
         })
@@ -236,7 +237,7 @@ mod tests {
     #[test]
     fn discovery_reads_only_the_lab_vm_and_installed_agents() {
         let q = local_agents_query("e7lab-abc123\" or 1==1");
-        assert!(q.contains("Device =~ \"e7lab-abc123or11\""), "{q}");
+        assert!(q.contains("Device startswith \"e7lab-abc123or11\""), "{q}");
         assert!(!q.contains("or 1==1\""), "the VM name is sanitised");
         assert!(q.contains("Uninstalled") && q.contains("RawAgentInfo.localAgentMetadata") && q.contains("tostring(AgentMetadata.deviceName)"));
     }
