@@ -175,6 +175,8 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
     }
 }
 
+const REPAIRING_LABEL: &str = "Getting this computer ready (PowerShell 7 and modules)";
+
 /// Lab operations that would be cut off by an install: one in this window,
 /// or one another app window or the command line runs.
 fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
@@ -182,6 +184,9 @@ fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
     let state = app.state::<crate::AppState>();
     if let Some(op) = state.busy.lock().ok().and_then(|slot| slot.clone()) {
         return Some(op.label);
+    }
+    if crate::computer::repairing() {
+        return Some(REPAIRING_LABEL.into());
     }
     crate::lablock::held_elsewhere().into_iter().next().map(|(_, held)| format!("{} (another app window or the command line)", held.label))
 }
@@ -197,8 +202,12 @@ fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, Stri
         .timeout(Duration::from_secs(DOWNLOAD_CAP_SECS))
         .configure_client(|client| client.connect_timeout(Duration::from_secs(CONNECT_SECS)).read_timeout(Duration::from_secs(STALL_SECS)))
         .version_comparator(|current, release| is_newer(&release.version.to_string(), &current.to_string()))
-        // Windows: the installer replaces the app; take the control channel down first.
-        .on_before_exit(crate::control::forget)
+        // Windows: the installer replaces the app and this process ends at
+        // once, without the app's own exit: do its cleanup here.
+        .on_before_exit(|| {
+            crate::control::forget();
+            crate::secretclip::clear_pending();
+        })
         .build()
         .map_err(|e| format!("The updater could not start: {e}"))
 }
@@ -231,6 +240,9 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         if let Some((_, held)) = crate::lablock::held_elsewhere().into_iter().next() {
             return Err(format!("{} is still running in another app window or on the command line. The update installs when it ends.", held.label));
         }
+        if crate::computer::repairing() {
+            return Err(format!("{REPAIRING_LABEL} is still running. The update installs when it ends."));
+        }
         let op = crate::Operation { lab_id: String::new(), kind: "update".into(), label: label.clone(), started_at: chrono::Utc::now(), place: "here" };
         *slot = Some(op.clone());
         let _ = app.emit("operation", Some(op));
@@ -241,6 +253,10 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         }
         let _ = app.emit("operation", Option::<crate::Operation>::None);
     };
+    // The updater applies its time limit to the check only: give the
+    // download its own cap (a stall still fails after STALL_SECS).
+    let mut update = update;
+    update.timeout = Some(std::time::Duration::from_secs(DOWNLOAD_CAP_SECS));
     let from = update.current_version.clone();
     let notes = update.body.clone().unwrap_or_default();
     log("install", &format!("{label} (from {from}): downloading {}", update.download_url));
@@ -332,16 +348,22 @@ pub fn on_start(app: tauri::AppHandle) {
             if installing(&app) {
                 return;
             }
-            match check(&app).await {
+            let result = check(&app).await;
+            // The person may have pressed Check for updates, or turned
+            // automatic updates off, while this try waited or ran.
+            if installing(&app) {
+                return;
+            }
+            match result {
                 Ok(None) => {
                     log("check", &format!("Up to date ({}) on try {}", env!("CARGO_PKG_VERSION"), attempt + 2));
                     report("up-to-date", format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION")));
                     return;
                 }
                 Ok(Some(update)) => {
-                    let text = format!("Version {} is ready. Choose Check for updates to install it now; otherwise it installs at the next start.", update.version);
+                    let text = available_message(&update.version, &error, auto_enabled());
                     log("available", &text);
-                    report("available", text);
+                    report(if install_failed(&error) { "failed" } else { "available" }, text);
                     return;
                 }
                 Err(e) => {
@@ -357,6 +379,21 @@ pub fn on_start(app: tauri::AppHandle) {
 fn installing(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
     app.state::<crate::AppState>().busy.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|op| op.kind == "update"))
+}
+
+fn install_failed(error: &str) -> bool {
+    error.starts_with("Update ") && error.contains(" could not be installed")
+}
+
+/// A later try found the update: say how it gets installed, and keep an
+/// install that failed in view instead of hiding it.
+fn available_message(version: &str, error: &str, auto: bool) -> String {
+    let next = if auto { "Choose Check for updates to install it now; otherwise it installs at the next start." } else { "Choose Check for updates to install it." };
+    if install_failed(error) {
+        format!("{error} Version {version} is still available. {next}")
+    } else {
+        format!("Version {version} is ready. {next}")
+    }
 }
 
 /// The window's line after a failed try: what failed, and what happens next.
@@ -517,6 +554,18 @@ mod tests {
         }
         assert!(total <= 10 * 60, "all tries end within minutes of the start");
         assert!(LATEST_PAGE.starts_with(REPO));
+    }
+
+    #[test]
+    fn a_later_try_keeps_a_failed_install_in_view_and_respects_the_setting() {
+        let failed = "Update 1.0.13 could not be installed: signature";
+        let text = available_message("1.0.13", failed, true);
+        assert!(text.starts_with(failed) && text.contains("still available"), "{text}");
+        assert!(install_failed(failed));
+        let text = available_message("1.0.13", "Could not check for updates: offline", true);
+        assert!(text.starts_with("Version 1.0.13 is ready") && text.contains("next start"), "{text}");
+        let text = available_message("1.0.13", "Could not check for updates: offline", false);
+        assert!(!text.contains("next start"), "automatic updates are off: {text}");
     }
 
     #[test]

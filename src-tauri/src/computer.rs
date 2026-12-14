@@ -123,6 +123,13 @@ pub const ENDPOINTS: &[Endpoint] = &[
 ];
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Installing PowerShell 7 or modules now: an app update must wait for it.
+static REPAIRING: AtomicBool = AtomicBool::new(false);
+
+/// True while "Fix everything" (or one row's fix) installs something.
+pub fn repairing() -> bool {
+    REPAIRING.load(Ordering::SeqCst)
+}
 static LAST: Mutex<Option<Report>> = Mutex::new(None);
 
 /// The last report, if the check ran since the app started.
@@ -215,9 +222,11 @@ where
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("The computer check is already running.".into());
     }
+    REPAIRING.store(repair, Ordering::SeqCst);
     struct Release;
     impl Drop for Release {
         fn drop(&mut self) {
+            REPAIRING.store(false, Ordering::SeqCst);
             RUNNING.store(false, Ordering::SeqCst);
         }
     }
