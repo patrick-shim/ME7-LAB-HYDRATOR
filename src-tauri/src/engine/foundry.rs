@@ -327,7 +327,9 @@ pub fn agent_body(lab_id: &str) -> Value {
 }
 
 const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.";
-const ROLE_PROPAGATING: &str = "Waiting for the Foundry User role on the project to take effect (Azure can take up to 10 minutes). The app checks again by itself.";
+const ROLE_PROPAGATING: &str = "Waiting for the Foundry User role on the project to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
+/// Checks every POLL (10 s) for up to 30 minutes.
+const ROLE_POLLS: u32 = 180;
 
 /// 401 means the token lacks the Foundry consent; 403 means the Foundry User
 /// role on the project has not reached the data plane yet.
@@ -346,7 +348,7 @@ impl FoundryAgent {
 
     /// GET the agent, retrying while the data-plane role propagates.
     async fn read(ctx: &StepCtx<'_>, wait: bool) -> Result<Option<Value>, String> {
-        let polls = if wait { 60 } else { 1 };
+        let polls = if wait { ROLE_POLLS } else { 1 };
         for poll in 0..polls {
             match ctx.api.get_opt(&agent_url(ctx)).await {
                 Ok(agent) => return Ok(agent),
@@ -399,9 +401,10 @@ impl Step for FoundryAgent {
         // An agent from an earlier try is reused: never POST it twice.
         if Self::read(ctx, true).await?.is_none() {
             let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
-            // Azure can let the role read agents before it lets it create one:
-            // a 403 here waits for the role like a 403 on reading does.
-            let polls = 60;
+            // Reading an agent that is not there answers 404, which does not
+            // show that the role works yet: a 403 on creating it waits for the
+            // role like a 403 on reading does.
+            let polls = ROLE_POLLS;
             for poll in 0..polls {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,

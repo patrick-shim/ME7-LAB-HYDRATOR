@@ -1061,6 +1061,30 @@ async fn saving_cost_removes_foundry_and_rechecks_perception() {
 }
 
 #[tokio::test]
+async fn saving_cost_removes_the_weather_server_and_its_gateway_so_hydrate_rebuilds_them() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let rg = lab().rg_url();
+    let created = |label: &str, url: String| Change::Created { label: label.into(), delete_url: url, purge_url: None };
+    let server = format!("{rg}/providers/Microsoft.App/containerApps/{}?api-version=2024-03-01", mcp::app_name("abc123"));
+    let gateway = format!("{rg}/providers/Microsoft.ApiManagement/aigateways/{}?api-version=2026-11-01", mcp::gateway_name("abc123"));
+    journal.record("abc123", "mcp-server", &created("Weather MCP server", server)).unwrap();
+    journal.record("abc123", "mcp-gateway", &created("Azure AI Gateway", gateway)).unwrap();
+    journal.record("abc123", "mcp-agent365", &Change::Manual { label: "Agent 365 gateway connection".into(), undo_hint: "Turn it off".into(), portal_url: "https://admin.microsoft.com".into() }).unwrap();
+    for step in ["mcp-server", "mcp-gateway", "mcp-agent365"] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    let preview = billable_preview(&journal, "abc123", &steps::catalog(), 0).unwrap();
+    assert!(preview.items.iter().any(|i| i.label == "Azure AI Gateway"), "Save cost names the gateway: {preview:?}");
+    remove_billable(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(!api.calls_matching(Method::Delete, "aigateways/").is_empty(), "the gateway is deleted");
+    assert!(!api.calls_matching(Method::Delete, "containerApps/").is_empty(), "the server is deleted");
+    assert_eq!(journal.step_state("abc123", "mcp-gateway").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "mcp-server").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "mcp-agent365").unwrap(), StepState::Done, "the tenant-wide Agent 365 link stays");
+}
+
+#[tokio::test]
 async fn cli_and_window_count_the_same_remaining_cost() {
     let journal = Journal::in_memory().unwrap();
     let api = FakeApi::lenient();

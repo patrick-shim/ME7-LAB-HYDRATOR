@@ -149,7 +149,7 @@ On **Lab overview**:
 
 ### 7. Save cost or Dehydrate
 
-- **Save cost** (**Remove billable resources**) deletes the billable Azure resources the app recorded: the VM and desktop, Sentinel, the Entra log export, the workspace, the budget, the Foundry resources and the resource group. With the box ticked (the default) it also takes the licenses back from the personas. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
+- **Save cost** (**Remove billable resources**) deletes the billable Azure resources the app recorded: the VM and desktop, Sentinel, the Entra log export, the workspace, the budget, the Foundry resources, the weather MCP server and its AI Gateway (when that option is on) and the resource group. With the box ticked (the default) it also takes the licenses back from the personas. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
 - **Dehydrate** undoes everything the app recorded. See [Dehydrate: what it removes and what it asks](#dehydrate-what-it-removes-and-what-it-asks).
 
 ![Lab lifecycle](docs/img/lifecycle.png)

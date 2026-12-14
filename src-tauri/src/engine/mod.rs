@@ -789,9 +789,12 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
 /// Steps whose resources cost money every month. "Remove billable resources
 /// only" undoes just these, keeps everything else (identities, groups,
 /// policies, Defender and Intune configuration) so the lab can be rebuilt
-/// later by hydrating again.
+/// later by hydrating again. The weather server and its AI gateway live in
+/// the resource group: they are listed so Save cost names them and the next
+/// Hydrate rebuilds them, instead of showing them as done.
 pub const BILLABLE_STEPS: &[&str] = &[
     "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
+    "mcp-agent-tool", "mcp-gateway", "mcp-server",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
 ];
 
