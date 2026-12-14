@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.13.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.14.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -241,7 +241,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 | Build the Entra-joined Windows 11 VM | Waits on Microsoft | Deploys an Azure Virtual Desktop host pool, desktop application group and workspace, a virtual network and a Windows 11 Enterprise VM (Trusted Launch) with no public IP address. The VM joins Entra with Intune enrollment, gets the Azure Virtual Desktop agent and a daily shutdown schedule. Its local administrator password is random and never shown |
 | Wait for the VM to appear in Intune | Waits on Microsoft | Waits until the VM checks in with Intune, then adds the VM's Entra device to the lab group so device policies reach it |
 | Connect Defender for Endpoint to Intune | Automatic | Turns on the Intune side of the Defender for Endpoint connection for Windows. If the Defender side is off, the step stops with the switch to turn on (Defender portal > System > Settings > Endpoints > Advanced features > Intune connection), because Microsoft offers no API for it |
-| Onboard the VM to Defender with an Intune EDR policy | Automatic | Creates the Intune endpoint detection and response policy `E7 Lab <id> EDR onboarding`, which onboards the VM's Defender sensor from the connector, and assigns it to the lab group |
+| Onboard the VM to Defender with an Intune EDR policy | Automatic | Creates the Intune endpoint detection and response policy `E7 Lab <id> EDR onboarding`, which onboards the VM's Defender sensor from the connector, and assigns it to the lab group. The step offers an advanced hunting query that shows whether the VM reports to Defender and its sensor health |
 
 ### Security operations
 
@@ -282,7 +282,7 @@ The four Perception steps are explained in [Microsoft Perception](#microsoft-per
 | Turn on Defender protection for AI agents | Automatic | Creates the Intune policy `E7 Lab <id> AI agent protection` in audit mode (AI agent protection, AI agent network inspection, prompt evidence collection) and assigns it to the lab group |
 | Activate Agent 365 for the tenant | Guided | You activate Agent 365 in the Microsoft 365 admin center (Agents) and accept its terms as a Global Administrator. The step is done when Agent 365 lists the lab agent; if the app cannot read that list, you confirm with **I've done it** |
 | Turn on Purview DSPM for AI policies | Guided | You turn on auditing (if Purview asks) and two DSPM for AI policies: **Capture interactions for Copilot experiences** and **Detect sensitive info added to AI sites**. Leave Purview pay-as-you-go off; the app never turns it on. The app reads the policies back through Purview PowerShell when it can; otherwise you confirm with **I've done it** |
-| Check that Defender sees the AI agents on the lab VM | Guided | You run an AI agent on the desktop, for example OpenClaw, and leave it running. The step is done when Defender's advanced hunting shows an AI agent on the lab VM, which can take a few hours. It also checks that the VM's Defender platform version is recent enough for discovery |
+| Check that Defender sees the AI agents on the lab VM | Guided | You run an AI agent on the desktop, for example OpenClaw, and leave it running. The step is done when Defender's advanced hunting shows an AI agent on the lab VM, which can take a few hours. It also checks that the VM's Defender platform version is recent enough for discovery. The step shows three queries with a **Copy query** button to paste into Defender advanced hunting: the agents found on the lab VM (the same check the app makes), every local AI agent in the tenant, and whether the VM reports to Defender ([the queries](docs/follow-up-guide.md#ai-agents-on-the-lab-vm-defender-discovery)) |
 
 ### MCP server behind Azure AI Gateway (lab option)
 
@@ -454,6 +454,7 @@ Every window action has a command, so you can run and check a whole lab from a t
 | Save cost / Dehydrate | `save-cost --yes` / `dehydrate --yes` (lists the tenant-wide changes and stops; run it again with `--undo-tenant-wide <step,step>`, `--keep-all` or `--undo-all`) |
 | Tenant-wide changes / leftovers | `tenant-wide` / `sweep` |
 | Save diagnostics / activity log | `diagnostics` / `log --follow` |
+| Copy query (advanced hunting) | `queries --step <step>` |
 
 Exit codes: `0` done, `1` failed or stopped, `2` wrong command or option, `3` waiting for you. Every command, the Mac path and the PowerShell wrapper are in [docs/cli.md](docs/cli.md).
 
@@ -522,7 +523,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.13.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.14.md).
 
 ---
 
