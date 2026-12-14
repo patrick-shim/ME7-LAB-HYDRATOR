@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365, Purview DSPM and the check that Defender sees the AI agents on the lab VM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the sections below, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365, the MCP gateway connection in Agent 365, Purview DSPM and the check that Defender sees the AI agents on the lab VM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
 
 Sign in to the portals as the lab tenant's admin account. The app opens them in the Edge profile signed in to the lab tenant, or in an Edge InPrivate window if you chose that on the Connect page.
 
@@ -90,7 +90,7 @@ The app activates Global Secure Access and enables the Microsoft and Internet tr
 1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.
 
-**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as skipped only if the lab uses a multi-session desktop.
+**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as done without installing anything if the lab has no VM or uses a multi-session desktop.
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 
@@ -115,6 +115,15 @@ The **Shadow AI** page, which lists unmanaged agents such as OpenClaw found on d
 **Done when:** **Agents** shows a **Shadow AI** page. Agents installed on a device never appear under **All agents**. Defender for Endpoint discovers them once the device is onboarded and the agent has run; they then show in Defender > **Assets** > **AI agents** > **Local agents** and on the Shadow AI page.
 
 Blocking OpenClaw from the Shadow AI page creates the Intune policy "A365 - Block OpenClaw". That policy also blocks other Node.js-based agents.
+
+## Agent 365: discover the gateway's MCP servers (Global Administrator)
+
+In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only when the lab has the MCP server option on. Microsoft offers no API for it, so the app cannot check it: choose **I've done it** when the end state below is true. Microsoft marks this connection as preview.
+
+1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents** > **Settings** > **Gateways**. Sign in as a Global Administrator; an AI Administrator cannot do this.
+2. Turn on **Microsoft Azure** and accept the permissions. This is a one-time consent for the tenant.
+
+**Done when:** after a few minutes, **Agents** > **Tools** lists the lab's weather server with publisher AI Gateway. Refresh the page if it is not there yet.
 
 ## Purview Data Security Posture Management
 

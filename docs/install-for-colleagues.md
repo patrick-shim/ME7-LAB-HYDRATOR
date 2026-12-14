@@ -78,7 +78,7 @@ The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7
 2. **Connect**: on a shared or work computer, first choose **Edge InPrivate window** under **Open sign-ins and portals in**, so every sign-in starts clean with the lab account. Then **Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. Setup needs no PowerShell module, so it works even where your organisation blocks the PowerShell Gallery. This happens once per tenant.
 3. **Sign in with Microsoft**, then pick your Azure subscription.
 4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget.
-5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. Come back and choose **Check now** (or **I've done it** where only you can confirm).
+5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. The app checks again every 20 seconds and moves on when it sees the change; you can also choose **Check now**, or **I've done it** where Microsoft offers no way to check.
 6. **Lab overview**: connect to the VM with the Windows App as **your own admin account** (Hydrate gives it VM admin sign-in, desktop access, Security Administrator and Sentinel Contributor), or get a Temporary Access Pass (valid 8 hours) to sign in as a lab persona. Start or stop the VM there too.
 
 When you're finished with the lab, use **Dehydrate**. It removes everything the app created and tells you about the few portal settings you undo yourself.
@@ -87,4 +87,4 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 
 - **Your PC blocks the installer** (company device policy): ask the person who shared it for a signed build.
 - **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. Since 1.0.2 the app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **This computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
-- **A step shows Failed or Blocked**: open it to read why. Fix it, then choose **Continue hydrating**; for a Blocked step, choose **Re-check** first so the app sees the fix. Steps that are already done are skipped.
+- **A step shows Failed or Blocked**: open it to read why and fix it. For a Failed step, choose **Continue hydrating**. For a Blocked step, choose **Re-check** so the app sees the fix, then **Continue hydrating** if it is offered. Steps that are already done are skipped.

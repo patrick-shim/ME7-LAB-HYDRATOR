@@ -22,7 +22,7 @@ cd ME7-LAB-HYDRATOR
 powershell -ExecutionPolicy Bypass -File scripts\bootstrap-dev.ps1
 ```
 
-It installs with `winget`: Git, Node.js LTS, PowerShell 7, the WebView2 runtime, Visual Studio 2022 Build Tools (C++ workload), Rust (rustup, stable, MSVC) and, on Windows on ARM, LLVM (the `ring` crypto crate needs clang there). Then it runs `npm ci` and a first `cargo build`.
+It needs `winget` (it stops with a message if `winget` is missing) and installs with it: Git, Node.js LTS, PowerShell 7, the WebView2 runtime, Visual Studio 2022 Build Tools (C++ workload, Windows 11 SDK, plus the ARM64 tools on Windows on ARM), Rust (rustup, stable toolchain with clippy, MSVC target) and, on Windows on ARM, LLVM (the `ring` crypto crate needs clang there). Then it runs `npm ci` and a first `cargo build`.
 
 **macOS** (Terminal):
 
@@ -32,7 +32,7 @@ cd ME7-LAB-HYDRATOR
 bash scripts/bootstrap-dev.sh
 ```
 
-It installs the Xcode Command Line Tools, Homebrew, Node.js LTS, PowerShell 7 and Rust, then runs `npm ci` and a first `cargo build`.
+It installs the Xcode Command Line Tools, Homebrew, Node.js 22 (`node@22`), PowerShell 7 and Rust (rustup, stable toolchain with clippy, `aarch64-apple-darwin` target), then runs `npm ci` and a first `cargo build`.
 
 Open a new terminal afterwards so the PATH changes apply.
 
@@ -50,7 +50,7 @@ npm run desktop
 | Windows ARM | `npx tauri build --target aarch64-pc-windows-msvc --bundles nsis` (clang on PATH) | `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/` |
 | macOS | `npx tauri build --target aarch64-apple-darwin --bundles app`, then `scripts/make-dmg.sh <the .app> "E7 Lab Hydrator.dmg"` (Python 3.11 or later) | the .app in `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/`, the .dmg where you said |
 
-The Windows installer upgrades an existing installation in place, without asking you to uninstall first.
+These commands build the per-chip Windows installers only. The universal Windows installer is built by the release workflow from the x64 and ARM64 ones. The Windows installer upgrades an existing installation in place, without asking you to uninstall first.
 
 The Mac disk image opens as a window with the app on the left and an Applications shortcut on the right, so installing is one drag. `scripts/make-dmg.sh` builds it with dmgbuild, which writes the window layout itself (Tauri's own disk image loses the layout on build machines where Finder cannot be scripted). The picture is `src-tauri/dmg/background.png` plus `background@2x.png` for Retina screens; after changing `src-tauri/dmg/background.html`, run `node scripts/render-dmg-background.mjs` (Playwright). A push that changes these files runs the **Mac disk image preview** workflow, which uploads the disk image and a picture of its window.
 
@@ -66,7 +66,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 ## Releases (maintainers)
 
-`.github/workflows/release.yml` builds all three installers and attaches them to a **draft** GitHub Release named after the version in `package.json`:
+`.github/workflows/release.yml` first runs the tests and lints on the tagged commit and checks that the tag matches the version, then builds the Windows x64 and ARM64 installers, the universal Windows installer and the Mac `.dmg`, and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
 1. Bump the version in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` changes both), `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
@@ -82,7 +82,7 @@ Before tagging, check:
 - [ ] README, setup.md and support.md describe what changed.
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
-Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer for both Windows chips: `src-tauri/installer/universal.nsi` carries the two below and runs the one that matches the PC, passing its command line through), `-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. The updater's `latest.json` keeps pointing each installed app at the setup for its own chip. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
+Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer for both Windows chips: `src-tauri/installer/universal.nsi` carries the two below and runs the one that matches the PC, passing its command line through), `-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. The release also carries the same files without the version in the name (`E7-Lab-Hydrator-windows-setup.exe`, `E7-Lab-Hydrator-macos-apple-silicon.dmg`; these are the ones the `releases/latest/download/` links use), the update signatures (`.sig`), the Mac `.app.tar.gz` update archive, `latest.json` and `SHA256SUMS`. The updater's `latest.json` keeps pointing each installed app at the setup for its own chip. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
 
 **Updates.** The release build also signs every installer, and the Mac `.app.tar.gz`, with the project's update key (minisign, through Tauri's updater): `src-tauri/tauri.release.conf.json` turns on the update packages, and the build reads the key from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. `scripts/latest-json.mjs` then writes `latest.json` (version, the release notes from `docs/releases/<version>.md`, and a URL and signature for `windows-x86_64`, `windows-aarch64` and `darwin-aarch64`); a missing platform fails the release. The app accepts an update only if the signature matches the public key in `tauri.conf.json` (`plugins.updater.pubkey`) and the URL is this repository's release for exactly the announced version.
 
@@ -105,7 +105,7 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
   ```
 
   Only a run for a version tag (`v*`) is sent for signing; a hand-started build of a branch stays unsigned. Each Windows build of a tag then waits (up to two hours) for the approval on SignPath, checks that the signature is valid, and signs the update package again over the signed bytes (`tauri signer sign --app-version`), because the app only accepts an update whose signature names its version.
-- **Mac, Apple Developer ID and notarization.** Secrets: `APPLE_CERTIFICATE` (the "Developer ID Application" certificate with its key, exported as .p12, then base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (for example `Developer ID Application: Patrick Shim (TEAMID1234)`), and an App Store Connect API key with the Developer role: `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the text of the .p8 file). The build signs the app with the Developer ID, Apple notarizes it, the disk image is signed, notarized and stapled too, and the check step requires all of that. People then open the app with no warning and no Terminal line.
+- **Mac, Apple Developer ID and notarization.** Secrets: `APPLE_CERTIFICATE` (the "Developer ID Application" certificate with its key, exported as .p12, then base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (for example `Developer ID Application: <name> (<team id>)`), and an App Store Connect API key with the Developer role: `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the text of the .p8 file). The build signs the app with the Developer ID, Apple notarizes it, the disk image is signed, notarized and stapled too, and the check step requires all of that. With these settings the app opens without the Terminal line.
 
 **When the draft release is refused.** For v0.3.34 GitHub answered the workflow's token with `HTTP 403: Resource not accessible by integration` when it created the draft, although the job had `contents: write`. At that moment `main` already carried a newer `release.yml` than the tagged commit, which is the one difference from the releases that worked. The release job now:
 
@@ -119,7 +119,7 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
 
 - uses the optional repository secret `RELEASE_TOKEN` instead of the workflow token when it exists: a fine-grained personal access token for this repository only, with **Contents: Read and write** and an expiry date.
 
-`.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push.
+`.github/workflows/ci.yml` runs the build, the UI tests, the Rust tests and clippy on Windows and macOS for every push and pull request. `.github/workflows/update-test.yml`, started by hand, installs a published older version on clean Windows x64, Windows ARM and Mac machines and checks that the app's own updater brings it to the newest published version.
 
 ## Notes
 

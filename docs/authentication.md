@@ -1,13 +1,13 @@
 # How the app signs in
 
-**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, with PowerShell, and grants it the delegated permissions listed in [setup.md](setup.md). That list is generated from `src-tauri/src/auth.rs`; a test keeps the two in step. The registration is a public client: no secret or certificate.
+**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, with PowerShell, and grants it the delegated permissions listed in [setup.md](setup.md). That list is kept in step with the scopes in `src-tauri/src/auth.rs` by a test. The registration is a public client: no secret or certificate.
 
 ## Sign-in
 
 - Your browser (the Edge profile signed in to the lab tenant, an Edge InPrivate window if you chose one, or the default browser) opens Microsoft sign-in with authorization code flow and PKCE. You complete MFA there as usual.
 - The callback listens only on the IPv4 loopback address, on a random port, and accepts one matching state. The flow can be cancelled and expires after five minutes.
 - The tenant is a GUID or a domain; `common`, `organizations` and `consumers` are refused. The app checks the signed-in organization matches the lab tenant before it shows anything.
-- Microsoft Graph, Azure Resource Manager and Microsoft Foundry use separate tokens. Tokens never reach the window and are never logged.
+- Microsoft Graph, Azure Resource Manager and Microsoft Foundry use separate tokens; the read-only Purview checks use Exchange Online tokens. Tokens never reach the window and are never logged.
 
 ## Where tokens live
 

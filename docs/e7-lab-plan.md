@@ -1,6 +1,6 @@
-# E7 Lab Hydrator — initial plan
+# E7 Lab Hydrator: initial plan
 
-Planning date: December 12, 2026. Status: proposal, not a deployment specification. Public Microsoft documentation was checked; the supplied tenant, subscriptions, licenses, and regional availability have not been inspected.
+Planning date: December 12, 2026. Status: the plan the app was started from, not a specification of the current app. Public Microsoft documentation was checked when it was written; no tenant, subscription, license or regional availability was inspected. Section 11 lists where the app as built (version 1.0.15) differs from this plan; sections 1 to 10 are otherwise unchanged and describe intent.
 
 The intended outcome is simple: open the app, sign in, choose what to learn, review the proposed changes, and receive a working lab with guided exercises and a dependable cleanup path. Success means observed end-to-end behavior, not merely successful provisioning.
 
@@ -52,9 +52,9 @@ Global Administrator is not equivalent to Azure resource access. Maintain separa
 
 ## 4. Endpoint design
 
-The guest is Windows 11 Enterprise multi-session in a shared (pooled) Azure Virtual Desktop host pool: Entra joined, Intune enrolled, no public IP. It is shared so the operator's own admin account and the lab users can all sign in (up to four sessions). Since 0.3.9 the operator is a lab identity: Security, Billing, AI and Agent ID Administrator, subscription Owner, and on the lab resource group VM Administrator Login, Desktop Virtualization User and Microsoft Sentinel Contributor. Hydrate assigns all of it and Dehydrate removes what it added. Labs built earlier with a personal desktop are rebuilt as shared on the next Hydrate.
+The guest is a Windows 11 Enterprise desktop in an Azure Virtual Desktop host pool: Entra joined, Intune enrolled. The **Desktop type** lab option chooses between two kinds. **Single-session** (the default for new labs) allows one person at a time and runs the Global Secure Access client. **Multi-session** is a shared pool that allows up to four sessions, so the operator's own admin account and the lab users can sign in together, but the Global Secure Access client cannot run on it. The operator is a lab identity: Billing, Security, AI and Agent ID Administrator (time-bound, through PIM), Owner on the subscription, and on the lab resource group VM Administrator Login, Desktop Virtualization User and Microsoft Sentinel Contributor. Hydrate assigns these and Dehydrate removes what it added.
 
-Entra join, Intune enrollment, MDE onboarding, and GSA connection are separate acceptance gates. Entra join is not AD DS domain join; domain controllers and hybrid identity belong in an optional later recipe. VM access also requires the appropriate VM login role. The GSA client supports single-session devices only, so it is not installed on this shared multi-session desktop: the app marks the client step skipped and the lab uses GSA for tenant-wide forwarding; a single-session device is needed for the client (follow-up guide). [Entra VM sign-in](https://learn.microsoft.com/en-us/entra/identity/devices/howto-vm-sign-in-azure-ad-windows), [Intune and AVD](https://learn.microsoft.com/en-us/mem/intune/fundamentals/windows-virtual-desktop), [GSA client requirements](https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-install-windows-client)
+Entra join, Intune enrollment, MDE onboarding, and GSA connection are separate acceptance gates. Entra join is not AD DS domain join; domain controllers and hybrid identity belong in an optional later recipe. VM access also requires the appropriate VM login role. The GSA client supports single-session devices only. On a single-session desktop Intune installs it with a platform script; on a multi-session desktop the app marks the client step done with a note that it was skipped, and a single-session device is needed for the client (follow-up guide). [Entra VM sign-in](https://learn.microsoft.com/en-us/entra/identity/devices/howto-vm-sign-in-azure-ad-windows), [Intune and AVD](https://learn.microsoft.com/en-us/mem/intune/fundamentals/windows-virtual-desktop), [GSA client requirements](https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-install-windows-client)
 
 Intune installs and configures endpoint software. MDE discovers supported local AI agents; GSA observes acquired network traffic; Agent 365 supplies supported inventory and governance experiences. A local executable is not automatically a registered, fully instrumented Agent 365 agent. Include both a supported discovered local agent and a small registered/instrumented agent when the scenario needs both. [MDE local discovery](https://learn.microsoft.com/en-us/defender-endpoint/discover-local-ai-agents), [Agent 365 developer quickstart](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/get-started)
 
@@ -76,9 +76,9 @@ Hardware-dependent Intune/Entra exercises need a later physical-device option. D
 
 ## 6. Implementation recommendation
 
-Use Tauri with Rust for the desktop host and orchestration engine, and a small TypeScript UI. Put Microsoft Graph/ARM adapters, versioned PowerShell adapters, and guided portal tasks behind the same provider contract. Package dependencies so users need no Rust/Node development toolchain. Validate installation on a clean Windows machine. Tauri supports this desktop/webview architecture and Windows installers. [Tauri architecture](https://v2.tauri.app/concept/architecture/), [Windows packaging](https://v2.tauri.app/distribute/windows-installer/)
+The plan was to use Tauri with Rust for the desktop host and orchestration engine, and a TypeScript UI, with Microsoft Graph/ARM adapters, versioned PowerShell adapters, and guided portal tasks behind the same provider contract. Package dependencies so users need no Rust/Node development toolchain. Validate installation on a clean Windows machine. Tauri supports this desktop/webview architecture and Windows installers. [Tauri architecture](https://v2.tauri.app/concept/architecture/), [Windows packaging](https://v2.tauri.app/distribute/windows-installer/)
 
-A small .NET authentication helper using MSAL/WAM is a reasonable Windows-first option, with system-browser fallback. Prove authentication early rather than implementing a custom OAuth stack. Keep tokens in OS-protected storage and outside frontend state/logs. Use correct tenant authorities and separate token audiences/scopes for each service. [MSAL broker support](https://learn.microsoft.com/en-us/entra/msal/dotnet/acquiring-tokens/desktop-mobile/wam)
+The plan considered a small .NET authentication helper using MSAL/WAM with a system-browser fallback (the built app does not use it; see section 11). Keep tokens in OS-protected storage and outside frontend state/logs. Use correct tenant authorities and separate token audiences/scopes for each service. [MSAL broker support](https://learn.microsoft.com/en-us/entra/msal/dotnet/acquiring-tokens/desktop-mobile/wam)
 
 The first implementation must resolve app registration and admin consent explicitly: a controlled application registration for the intended users, with a tenant-owned registration path if policy requires it. Do not embed a client secret in a desktop app or assume another application's client ID may be reused. Default to delegated setup; use narrowly scoped managed identities for lab workloads and supported unattended actions.
 
@@ -91,15 +91,15 @@ Core components:
 - **Evidence collector:** record object IDs, correlation IDs, timestamps and query results, with secret and personal-data redaction.
 - **Cleanup planner:** reverse dependency order, ownership checks, original state, shared dependency/reference tracking, and residual-cost reporting.
 
-Every provider step implements inspect, plan, apply, verify, and undo where supported. Its manifest declares automated/guided/experimental status and reversible/partially reversible/irreversible behavior. Store the execution journal locally in SQLite and export a non-secret recovery manifest. A second run must reconcile state rather than create duplicates.
+Every provider step implements inspect, plan, apply, verify, and undo where supported. Its manifest declares automated/guided/experimental status and reversible/partially reversible/irreversible behavior. Store the execution journal locally in SQLite and export a non-secret recovery manifest (the journal is built; no manifest export was found in the code). A second run must reconcile state rather than create duplicates.
 
-Use deterministic code for changes. An optional AI explanation layer can explain a failure or suggest a remedy, but should not invent API calls or run arbitrary remediation as the deployment authority.
+Use deterministic code for changes. The plan allowed an optional AI explanation layer for failures; it is not built.
 
 ## 7. Automation coverage and implementation spikes
 
 | Surface | Initial approach | Boundary to prove |
 | --- | --- | --- |
-| Azure resources and supported Sentinel objects | Versioned Bicep/ARM plus what-if and read-back | Actual API versions and regional availability |
+| Azure resources and supported Sentinel objects | Versioned Bicep/ARM plus what-if and read-back (the built app calls the ARM REST API directly and deploys one ARM template for the VM; see section 11) | Actual API versions and regional availability |
 | Entra/Intune | Microsoft Graph with minimum operation-specific scopes | Delegated versus application support, enrollment flow |
 | GSA | Supported Graph operations where available | Current tutorial uses beta endpoints; keep experimental versioning and guided fallback |
 | Purview collection | Security & Compliance PowerShell FeatureConfiguration cmdlets when available | Public-preview availability; build our own read/diff because documented WhatIf does not work |
@@ -145,3 +145,17 @@ Use Azure budget alerts plus workload-level controls: VM idle/expiry schedules t
 Meaningful engineering tests cover dependency ordering, idempotence, crash recovery, access boundaries, throttling, propagation timeouts, ownership conflicts, and teardown after partial failure. Integration tests use a designated lab tenant and synthetic data; no production tenant is assumed.
 
 Before writing provisioning code, resolve the remaining implementation decisions through the feasibility work: exact available licenses/previews; allowed subscription/region; supported VM enrollment/remote access path; controlled app-registration model; traditional Sentinel versus ISOC availability; and measured cost assumptions. The architecture is designed to report these constraints and continue with independent scenarios rather than silently weaken the lab's promises.
+
+## 11. Where the built app differs from this plan (version 1.0.15)
+
+| Topic | Plan | App as built |
+| --- | --- | --- |
+| Platforms | Windows-first | Windows (Intel/AMD and ARM) and Mac with Apple silicon (`src-tauri/tauri.conf.json`, `.github/workflows/release.yml`). |
+| Sign-in | MSAL/WAM helper | The app's own browser sign-in with PKCE and a loopback listener, using fixed delegated Graph and ARM scopes (`src-tauri/src/auth.rs`). **Set up tenant** signs in once as a Global Administrator to create the tenant's sign-in app registration (`auth.rs`, `GRAPH_POWERSHELL_CLIENT`). |
+| Providers | Graph, Bicep/ARM with what-if, PowerShell adapters | Graph and ARM REST calls from Rust. The VM is one ARM template deployment (`engine/steps.rs`, `session-host`). No Bicep and no what-if. PowerShell is used for tenant setup and for read-only Purview and audit checks through Exchange Online and Security & Compliance PowerShell (`src-tauri/src/purview.rs`); the two modules are optional. |
+| Units of work | Versioned recipes and learning exercises | A fixed step catalog in code (`engine/steps.rs` and the other `engine/*.rs`), each step with inspect, apply and verify, grouped into nine stops in the window (`src/journey.ts`). Each step's mode is Auto, Guided (you do it in a portal and the app checks) or Wait (the app waits for Microsoft). Exercises are written up in `docs/follow-up-guide.md`; there is no exercise runner. |
+| Lifecycle | Pause, reset exercise, remove scenario, dehydrate | **Hydrate** (all steps, or continue where it stopped), **Dehydrate** (reverses what the journal recorded and checks nothing billable is left), and VM start and deallocate (`cli.rs`, `vm --action start\|deallocate`). No scenario-level pause, reset or removal. |
+| Desktop | Shared multi-session | Single-session by default; multi-session is an option (see section 4). |
+| Spend | About US$300 a month target | **Lab options** defaults to a US$300 monthly budget alert (accepted range 10 to 5000), a daily VM shutdown at 19:00 and VM size `Standard_D4s_v5` (`src-tauri/src/lib.rs`). The budget is an alert, not a cap. Steps that bill carry an estimate, US$ a month: the VM 60, Log Analytics workspace 10, Sentinel 10, Entra log diagnostics 2, the Foundry model 1 (about US$83 in all; `engine/steps.rs`, `secops.rs`, `foundry.rs`). |
+| Perception | Guided setup | Setup is a guided step; the prerequisite check, the agents' access and the final readiness check are automated (`engine/secops.rs`, `engine/perception.rs`). |
+| Updates | Not planned | The app installs signed updates from the repository's releases (`src-tauri/src/updater.rs`). |

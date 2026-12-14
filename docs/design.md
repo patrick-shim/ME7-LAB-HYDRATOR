@@ -1,10 +1,10 @@
 # Window design
 
-The window is built to answer one question at a glance: is the app working, waiting on Microsoft, or waiting on you? Everything below serves that.
+The window shows at a glance whether the app is working, waiting on Microsoft, or waiting on you. The sections below describe how.
 
 ## The journey
 
-The lab is one journey with nine stops, always in this order and always with these words (the README uses the same words, and a test keeps them in step):
+The window groups the lab into nine stops, always in this order, with the short phrases below (`src/copy/taglines.ts`). The phrases appear in the window only: the README and the overview documents do not use them, and `src/journey.test.ts` checks that:
 
 | Stop | Phrase |
 |---|---|
@@ -18,21 +18,19 @@ The lab is one journey with nine stops, always in this order and always with the
 | Perception | Security that reasons. |
 | iSOC | The whole SOC in one pane. |
 
-Product line: "From identity to iSOC. One tenant, one run." Dehydrate: "Leave nothing behind. Not even the bill."
-
-Every engine step belongs to exactly one stop (`src/journey.ts`). iSOC has no steps of its own; it lights up when Signals, Defender and Perception are all in place.
+Every engine step belongs to exactly one stop (`src/journey.ts`). iSOC has no steps of its own; it counts as in place when Signals, Defender and Perception are all in place. A step the window does not list yet is grouped under AI agents.
 
 ## Screens
 
 - **Journey rail** (`src/components/JourneyRail.tsx`): nine nodes, each ring filling with its stop's progress. A node ripples while it is being built, breathes while Microsoft works, beckons when it needs you and shows a badge when it stopped. On the Labs page it is a static showcase.
-- **Run deck** (top of Hydrate): one headline that says what is happening, one button for the next action, a 32-segment track in journey order, counts you can click, and timers.
+- **Run deck** (top of Hydrate): one headline that says what is happening, one button for the next action, a track with one segment per planned step in journey order (click a segment to jump to its step), counts you can click, and timers.
 - **Live log**: a terminal-style log of every action and check, kept across pages. Connect and Dehydrate show the same log for setup and cleanup.
-- **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a "Do it for me" button where the app can do it.
+- **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a **Do it for me** button on steps the app can do in its own Defender window.
 - **Status pill** in the top bar on every page: Idle, or what is running now.
 
 ## Tokens
 
-Defined in `src/theme.css`. Dark ("night operations") is the default; Light is one click away in the sidebar and is remembered. The sidebar and the live log stay dark in both. No `light-dark()`: the macOS build runs on WebKit versions without it.
+Defined in `src/theme.css`. Dark is the default; **Light theme** in the sidebar switches to light, and the choice is remembered. The sidebar and the live log stay dark in both. No `light-dark()`: the macOS build runs on WebKit versions without it.
 
 - Surfaces: `--bg` #0a1426, `--panel` #0f1d35, `--line` #22385c.
 - States: ok #3ddc97, waiting on Microsoft #b39dff, your turn #ffb900, failed #ff7482.

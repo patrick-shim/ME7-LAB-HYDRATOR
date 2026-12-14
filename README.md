@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.15.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.16.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -216,12 +216,12 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 
 | Persona | Entra role | Azure role on the lab resource group | Used for |
 | --- | --- | --- | --- |
-| `lab-secadmin` | Security Administrator | Microsoft Sentinel Contributor | Defender, Perception setup, security operations |
-| `lab-analyst` | Security Reader | Microsoft Sentinel Responder | Investigation, hunting, Perception results |
+| `lab-secadmin` | Security Administrator | Microsoft Sentinel Contributor | Perception setup, Defender, security operations |
+| `lab-analyst` | Security Reader | Microsoft Sentinel Responder | Investigations, Perception run and view |
 | `lab-aiadmin` | AI Administrator, Agent ID Administrator | none | Agent 365, agent identities, Foundry |
 | `lab-compliance` | Compliance Administrator | none | Purview, DSPM for AI, DLP |
-| `lab-endpoint` | Intune Administrator, Global Secure Access Administrator | Virtual Machine Administrator Login, Desktop Virtualization User | Devices, network access, VM administration |
-| `lab-billing` | Billing Administrator | Contributor | Pay-as-you-go billing for Purview and Perception |
+| `lab-endpoint` | Intune Administrator, Global Secure Access Administrator | Virtual Machine Administrator Login, Desktop Virtualization User | Intune, Global Secure Access, VM administration |
+| `lab-billing` | Billing Administrator | Contributor | Purview and Perception pay-as-you-go |
 | `lab-user1`, `lab-user2` | none (end users) | Virtual Machine User Login, Desktop Virtualization User | Signing in to the desktop, running local AI agents, sharing and DLP tests |
 
 ### Azure
@@ -240,7 +240,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 | --- | --- | --- |
 | Build the Entra-joined Windows 11 VM | Waits on Microsoft | Deploys an Azure Virtual Desktop host pool, desktop application group and workspace, a virtual network and a Windows 11 Enterprise VM (Trusted Launch) with no public IP address. The VM joins Entra with Intune enrollment, gets the Azure Virtual Desktop agent and a daily shutdown schedule. Its local administrator password is random and never shown |
 | Wait for the VM to appear in Intune | Waits on Microsoft | Waits until the VM checks in with Intune, then adds the VM's Entra device to the lab group so device policies reach it |
-| Connect Defender for Endpoint to Intune | Automatic | Turns on the Intune side of the Defender for Endpoint connection for Windows. If the Defender side is off, the step stops with the switch to turn on (Defender portal > System > Settings > Endpoints > Advanced features > Intune connection), because Microsoft offers no API for it |
+| Connect Defender for Endpoint to Intune | Automatic | Turns on the Intune side of the Defender for Endpoint connection for Windows. If the Defender side is off, the step stops with the switch to turn on (Defender portal > System > Settings > Endpoints > General > Advanced features > Intune connection), because Microsoft offers no API for it |
 | Onboard the VM to Defender with an Intune EDR policy | Automatic | Creates the Intune endpoint detection and response policy `E7 Lab <id> EDR onboarding`, which onboards the VM's Defender sensor from the connector, and assigns it to the lab group. The step offers an advanced hunting query that shows whether the VM reports to Defender and its sensor health |
 
 ### Security operations
@@ -282,7 +282,7 @@ The four Perception steps are explained in [Microsoft Perception](#microsoft-per
 | Turn on Defender protection for AI agents | Automatic | Creates the Intune policy `E7 Lab <id> AI agent protection` in audit mode (AI agent protection, AI agent network inspection, prompt evidence collection) and assigns it to the lab group |
 | Activate Agent 365 for the tenant | Guided | You activate Agent 365 in the Microsoft 365 admin center (Agents) and accept its terms as a Global Administrator. The step is done when Agent 365 lists the lab agent; if the app cannot read that list, you confirm with **I've done it** |
 | Turn on Purview DSPM for AI policies | Guided | You turn on auditing (if Purview asks) and two DSPM for AI policies: **Capture interactions for Copilot experiences** and **Detect sensitive info added to AI sites**. Leave Purview pay-as-you-go off; the app never turns it on. The app reads the policies back through Purview PowerShell when it can; otherwise you confirm with **I've done it** |
-| Check that Defender sees the AI agents on the lab VM | Guided | You run an AI agent on the desktop, for example OpenClaw, and leave it running. The step is done when Defender's advanced hunting shows an AI agent on the lab VM, which can take a few hours. It also checks that the VM's Defender platform version is recent enough for discovery. The step shows three queries with a **Copy query** button to paste into Defender advanced hunting: the agents found on the lab VM (the same check the app makes), every local AI agent in the tenant, and whether the VM reports to Defender ([the queries](docs/follow-up-guide.md#ai-agents-on-the-lab-vm-defender-discovery)) |
+| Check that Defender sees the AI agents on the lab VM | Guided | You run an AI agent on the desktop, for example OpenClaw, and leave it running. The step is done when Defender's advanced hunting shows an AI agent on the lab VM, which can take a few hours. Advanced hunting keeps 30 days of records, so a replaced VM's records still carry the lab's VM name; when the app has recorded when it started building the current VM or when a Dehydrate finished (1.0.15 or later), only records from after that time count. It also checks that the VM's Defender platform version is recent enough for discovery. The step shows three queries with a **Copy query** button to paste into Defender advanced hunting: the agents found on the lab VM (the same check the app makes), every local AI agent in the tenant, and whether the VM reports to Defender ([the queries](docs/follow-up-guide.md#ai-agents-on-the-lab-vm-defender-discovery)) |
 
 ### MCP server behind Azure AI Gateway (lab option)
 
@@ -313,7 +313,7 @@ Cost: about US$0 a month. The Container App scales to zero and stays within Azur
 
 | Step | Who does it | What happens |
 | --- | --- | --- |
-| 1. Check Perception's prerequisites | The app, read only | Security Administrator for your admin account, unified RBAC, the lab workspace in the Defender portal, the right to grant the agents Azure roles, the Defender for Cloud plans and pay-as-you-go. Each is listed as **Done**, **Missing** or **Your choice** with its cost. Nothing is changed |
+| 1. Check Perception's prerequisites | The app, read only | Security Administrator for your admin account, unified RBAC, the lab workspace in the Defender portal, whether the lab workspace is the Primary Sentinel workspace (which you check in the portal), the right to grant the agents Azure roles, whether Perception's API can be read, the Defender for Cloud plans and pay-as-you-go. Each is listed as **Done**, **Missing**, **Your choice** (the items that cost money: pay-as-you-go, Defender CSPM, Defender for Servers Plan 2) or **Check yourself**, with its cost. Nothing is changed |
 | 2. Activate Defender unified RBAC | The app, **Do it for me** in its Defender window | Activates Defender for Endpoint, Office 365, Identity and Cloud Apps, each after importing that workload's existing roles so nobody loses access. A workload the tenant cannot activate is reported and the rest go on |
 | 3. Set up Microsoft Perception | You, guided | Perception's own wizard in the Defender portal: review **Estimate costs**, choose **Enable pay as you go** (bill it to the lab subscription and `rg-e7lab-<id>`), pick the agents, then **Start Perception**. Microsoft offers no API for this wizard, so the step shows the page and the clicks. It is done when the app finds Perception's pay-as-you-go billing |
 | 4. Give Perception's agents the access setup leaves out | The app, automatic | Finds each agent's Entra agent identity by name and grants only what is missing (see the table below). This replaces the script Microsoft asks administrators to run for the Recon Agent |
@@ -523,7 +523,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.15.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.16.md).
 
 ---
 

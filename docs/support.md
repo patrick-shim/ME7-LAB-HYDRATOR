@@ -14,11 +14,11 @@ The zip holds:
 
 | File | What it is |
 |---|---|
-| `status.json` | App version, operating system, what is running now, each step's state and last message, what the lab recorded, and the lab's settings (tenant, app registration ID, options). Recorded values whose names suggest something private (secret, password, token, key, access pass) are left out |
+| `status.json` | App version, operating system, what is running now, each step's state and last message, what the lab recorded, and the lab's settings (tenant, app registration ID, options). Recorded values whose names contain secret, password, token, tap, key or credential are left out |
 | `<lab>.jsonl` | The activity log: one line per note, step change, removal and failed Microsoft call |
 | `<lab>.1.jsonl` | The previous activity log, when the log has passed 20 MB once |
 
-It never holds passwords, access passes, tokens or cookies. For a failed Microsoft call the log keeps the method, host and path, the status, Microsoft's request ID and the names of the claims the token carried (for example `aud`, `tid`, `scp`), never their values or the token itself. Anything that looks like a token in a message is replaced with `[redacted]` before it is written.
+It never holds passwords, access passes, tokens or cookies. For a failed Microsoft call the log keeps the method, host and path, the status, Microsoft's request ID and the names of the claims the token carried (for example `aud`, `tid`, `scp`), never their values or the token itself. When Intune refuses the Global Secure Access client script, the line also names the app ID, the signed-in account and the tenant ID, and says whether the token carries `DeviceManagementScripts.ReadWrite.All`. Anything that looks like a token in a message is replaced with `[redacted]` before it is written.
 
 ## Follow a run as it happens
 
@@ -33,7 +33,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 ## Stop a run
 
-**Stop** on the Hydrate page, `cli stop --lab <lab>` from any terminal, or closing the window (it asks first) ends the run after the change under way. The step goes back to not built, and **Continue hydrating** picks up from there.
+**Stop** on the Hydrate page or `cli stop --lab <lab>` from any terminal ends a Hydrate run after the change under way. Closing the window during a Hydrate run asks whether to stop it first and then closes. The step goes back to not built, and **Continue hydrating** picks up from there. Dehydrate and Save cost cannot be stopped part-way: they finish what they started, `cli stop` says so, and closing the window during one waits until it ends.
 
 ## If Dehydrate says Not clean
 
@@ -61,6 +61,6 @@ The Windows installer writes what it found and installed (PowerShell 7, the Micr
 
 ## Updates
 
-The app checks for a newer published version each time it starts and installs it when no lab run is going on. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update keeps failing, the sidebar's **Updates** line says why; `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
+With **Install updates automatically** on (the default), the app checks for a newer published version each time it starts and installs it when no lab run is going on; with it off, the app does not check at start. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update keeps failing, the sidebar's **Updates** line says why; `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
 
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.
