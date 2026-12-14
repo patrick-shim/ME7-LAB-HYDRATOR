@@ -1214,8 +1214,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             // button, as plain text to paste into Defender.
             let id = lab_id()?;
             let include_vm = state.profiles.get(&id)?.options.map(|o| o.include_vm).unwrap_or(true);
-            let prefix = include_vm.then(|| engine::hunting::vm_prefix(&id));
-            print_queries(args.value("step"), prefix.as_deref())?;
+            let vms = if include_vm { Some(engine::hunting::LabVms::of(&state.journal, &id)?) } else { None };
+            print_queries(args.value("step"), vms.as_ref())?;
         }
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         "open" => crate::open_external(args.require("url")?.to_owned())?,
@@ -1394,14 +1394,14 @@ pub fn main(args: Vec<String>) -> i32 {
 
 /// Prints each step's advanced hunting queries: a QUERY line with the step
 /// and title, what it is for, then the query and a blank line.
-fn print_queries(step: Option<&str>, vm_prefix: Option<&str>) -> Result<(), String> {
+fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> Result<(), String> {
     let steps: Vec<&'static str> = match step {
         Some(step) => vec![crate::step_catalog().into_iter().find(|s| s.id == step).ok_or_else(|| format!("Unknown step {step}. See `steps`."))?.id],
         None => crate::step_catalog().into_iter().map(|s| s.id).collect(),
     };
     let mut any = false;
     for id in steps {
-        for query in engine::hunting::for_step(id, vm_prefix) {
+        for query in engine::hunting::for_step(id, vms) {
             any = true;
             println!("QUERY {id}: {}\n// {}\n{}\n", query.title, query.purpose, query.text);
         }
@@ -1586,7 +1586,7 @@ mod tests {
         assert!(!needs_session("queries"));
         assert!(parse_args(&v(&["queries", "--lab", "abc123", "--step", "local-agents"])).is_ok());
         assert!(print_queries(Some("no-such-step"), None).unwrap_err().contains("Unknown step"));
-        assert!(print_queries(Some("local-agents"), Some("e7lab-abc123")).is_ok());
+        assert!(print_queries(Some("local-agents"), Some(&engine::hunting::LabVms::new("abc123", None))).is_ok());
         assert!(include_str!("../../docs/cli.md").contains("`queries"));
     }
 

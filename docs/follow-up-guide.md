@@ -137,9 +137,17 @@ The app runs this check itself every 20 seconds while the step waits, and when y
 2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).
 3. Paste one of the queries below into the query editor and choose **Run query**.
 
-In the app, each query is on the step with a **Copy query** button and already holds your lab ID. `cli queries --lab <lab> --step local-agents` prints them too. If you copy them from here, replace `<id>` with your lab ID. Each query sets its own time range, the last 30 days.
+In the app, each query is on the step with a **Copy query** button and already holds your lab ID. `cli queries --lab <lab> --step local-agents` prints them too. If you copy them from here, replace `<id>` with your lab ID. Each query sets its own time range, at most the last 30 days.
 
 The queries find the lab's VMs by the start of their name, `e7lab-<id>`: a VM that a rebuild had to rename ends in `-2` to `-9`, and Defender can report the computer name with its domain after it. The app's own check matches the same way.
+
+The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So when the app on this computer built the current VM (version 1.0.15 or later), its queries and its own check also leave out everything from before that build, with one more line after the time range, for example:
+
+```kusto
+| where Timestamp > datetime(2026-12-14T04:05:09Z)
+```
+
+The queries below are without that line. After a rebuild, copy them from the app, or add the line with the time the VM was built.
 
 **AI agents Defender found on the lab VM (e7lab-<id>…)**, the same check the app makes. No rows yet means Defender has not reported an agent on the VM; that can take a few hours after the agent starts.
 

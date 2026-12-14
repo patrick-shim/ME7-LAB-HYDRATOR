@@ -613,6 +613,21 @@ async fn a_rebuilt_vm_gets_a_host_name_entra_does_not_already_hold() {
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "session-host" };
     assert_eq!(steps::SessionHost::choose_vm_name(&ctx).await.unwrap(), "e7lab-abc123-2");
     assert_eq!(ctx.vm_name().unwrap(), "e7lab-abc123-2");
+    // The hunting queries start at this build, so the replaced VM's records don't count.
+    let since = crate::engine::hunting::LabVms::of(&journal, "abc123").unwrap().since.expect("build time recorded");
+    assert!(crate::engine::hunting::local_agents_check(&crate::engine::hunting::LabVms::of(&journal, "abc123").unwrap()).contains(&format!("datetime({since})")));
+}
+
+#[tokio::test]
+async fn keeping_the_existing_vm_keeps_its_build_time() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "vmBuiltAt", "2026-12-01T00:00:00+00:00").unwrap();
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123", 200, json!({"name": "e7lab-abc123"}))
+        .expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Failed", "error": {"code": "Other"}}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "session-host" };
+    assert_eq!(steps::SessionHost::choose_vm_name(&ctx).await.unwrap(), "e7lab-abc123");
+    assert_eq!(journal.output("abc123", "vmBuiltAt").unwrap().as_deref(), Some("2026-12-01T00:00:00+00:00"));
 }
 
 #[test]

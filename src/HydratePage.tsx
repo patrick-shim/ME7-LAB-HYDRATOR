@@ -520,7 +520,7 @@ export function HuntingQueries({ queries, open, onError }: { queries: HuntingQue
   return <details className="hunt" open={open}>
     <summary>Watch it in Defender advanced hunting ({queries.length === 1 ? "1 query" : `${queries.length} queries`})</summary>
     <div className="hunt-how">
-      <p>Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, the last 30 days.</p>
+      <p>Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, at most the last 30 days.</p>
       <button className="button small" onClick={() => openLink(ADVANCED_HUNTING).catch(onError)}>Open advanced hunting<Icon name="external" size={13} /></button>
     </div>
     {queries.map((query, index) => <div className="hunt-query" key={query.title}>

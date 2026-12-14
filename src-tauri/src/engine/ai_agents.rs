@@ -120,8 +120,8 @@ impl Step for DefenderAiProtection {
 /// Agents Defender found on the lab's VMs and still installed there. The
 /// device is in RawAgentInfo.localAgentMetadata (AgentsInfo has no DeviceName
 /// column). The step shows the same query for advanced hunting (hunting.rs).
-pub fn local_agents_query(vm_prefix: &str) -> String {
-    super::hunting::local_agents_check(vm_prefix)
+pub fn local_agents_query(vms: &super::hunting::LabVms) -> String {
+    super::hunting::local_agents_check(vms)
 }
 
 /// Agent discovery needs this Defender platform version or later.
@@ -177,9 +177,10 @@ impl LocalAgents {
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {
         // Every VM of this lab, by the start of its name, as the step's
         // advanced hunting queries show it: a rebuilt VM is e7lab-<id>-2, and
-        // Defender may report the computer name with its domain.
-        let vm = super::hunting::vm_prefix(&ctx.lab.lab_id);
-        match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": local_agents_query(&vm) }))).await {
+        // Defender may report the computer name with its domain. Records from
+        // before the current VM was built (a replaced VM) don't count.
+        let vms = super::hunting::LabVms::of(ctx.journal, &ctx.lab.lab_id)?;
+        match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": local_agents_query(&vms) }))).await {
             Ok(result) => Ok(Ok(agent_names(&result))),
             Err(ApiError::Permission(_)) => Ok(Err(
                 "The lab app needs Defender hunting read (ThreatHunting.Read.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
@@ -236,7 +237,8 @@ mod tests {
 
     #[test]
     fn discovery_reads_only_the_lab_vm_and_installed_agents() {
-        let q = local_agents_query("e7lab-abc123\" or 1==1");
+        let vms = super::super::hunting::LabVms { prefix: "e7lab-abc123\" or 1==1".into(), since: None };
+        let q = local_agents_query(&vms);
         assert!(q.contains("Device startswith \"e7lab-abc123or11\""), "{q}");
         assert!(!q.contains("or 1==1\""), "the VM name is sanitised");
         assert!(q.contains("Uninstalled") && q.contains("RawAgentInfo.localAgentMetadata") && q.contains("tostring(AgentMetadata.deviceName)"));

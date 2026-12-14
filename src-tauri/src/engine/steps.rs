@@ -1360,6 +1360,9 @@ impl SessionHost {
             if name != current || ctx.output("vmName")?.is_none() {
                 ctx.set_output("vmName", &name)?;
             }
+            // A new VM: Defender records from before now belong to a VM it
+            // replaces, and the lab's hunting queries leave them out.
+            ctx.set_output(super::hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             if name != ctx.lab.vm_name() {
                 ctx.note(format!("The new VM will be named {name}."));
             }
