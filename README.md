@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.10.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.11.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -291,11 +291,11 @@ Off by default; turn it on under **Lab options**. It gives the lab one real MCP 
 | Step | How | What it does |
 | --- | --- | --- |
 | Run the lab's weather MCP server | Automatic | Creates the Container Apps environment `cae-e7lab-<id>` and the Container App `e7lab-<id>-weather` in the lab resource group. It runs a small MCP server (one tool, `get_current_weather`, which reads Open-Meteo; no key needed) on Microsoft's Python image `mcr.microsoft.com/azurelinux/base/python:3.12`, using only Python's standard library. It scales to zero, and it answers only requests that carry a random key that the app gives it and the gateway. The step asks the server for its tools to check that it runs |
-| Publish the weather server through Azure AI Gateway | Automatic | Creates the gateway `aigw-e7lab-<id>` in the lab region, or the nearest region that has Azure AI Gateway (for example `japaneast` for `koreacentral`). Registers the server as the tool server `weather`, which allows only `weather_get_current_weather` and at most 200 calls a day, and sends the server's key in a header. Gives the lab group and you **AI Gateway Tools User** on it |
+| Publish the weather server through Azure AI Gateway | Automatic | Creates the gateway `aigw-e7lab-<id>` in the lab region, or the nearest region that has Azure AI Gateway (for example `japaneast` for `koreacentral`). Registers the server as the tool server `weather`, which allows only `weather_get_current_weather` and at most 20 calls every 5 minutes, and sends the server's key in a header. Gives the lab group and you **AI Gateway Tools User** on it |
 | Give the lab agent the weather tool through the gateway | Automatic | Creates the Foundry connection `e7lab-<id>-weather-mcp` to the gateway, signed in with the agent's own Entra agent identity (no key), gives that identity **AI Gateway Tools User** on the tool server, and adds a new version of `e7lab-<id>-helpdesk` with the weather tool |
 | Let Agent 365 discover the gateway's MCP servers | Guided | As a Global Administrator, in the Microsoft 365 admin center: **Agents > Settings > Gateways**, turn on **Microsoft Azure** and accept the permissions (an AI Administrator can't). After a few minutes, **Agents > Tools** lists the weather server with publisher **AI Gateway**. Microsoft offers no API for this, so you confirm with **I've done it**. Microsoft marks this connection as preview |
 
-Cost: about US$0 a month. The Container App scales to zero and stays within Azure's free monthly Container Apps allowance at lab use. Microsoft's pricing gives Azure AI Gateway 10,000 free requests a month per subscription, counted across all its AI gateways. 200 calls a day keeps this lab's gateway at about 6,200 a month, which leaves headroom, and the plan names any other AI gateway the subscription already has, since its requests count too. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 connection is tenant-wide and stays; Dehydrate lists it as **You undo in portal**. Turning the option off later removes nothing by itself: the steps say what an earlier run left, and Dehydrate removes it.
+Cost: about US$0 a month. The Container App scales to zero and stays within Azure's free monthly Container Apps allowance at lab use. Microsoft's pricing gives Azure AI Gateway 10,000 free requests a month per subscription, counted across all its AI gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The gateway counts calls over at most 5 minutes, so the limit of 20 calls every 5 minutes slows a runaway caller but does not cap the month: remove the gateway with Dehydrate or Save cost when you are not using it. The plan names any other AI gateway the subscription already has, since its requests count too. Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 connection is tenant-wide and stays; Dehydrate lists it as **You undo in portal**. Turning the option off later removes nothing by itself: the steps say what an earlier run left, and Dehydrate removes it.
 
 ---
 
@@ -376,7 +376,7 @@ Everything is created in the tenant and the Azure subscription you chose on **Co
 | **Model deployment** gpt-5.4-mini | Global Standard, billed per token used | ~US$1 |
 | **Microsoft Foundry** `aif-e7lab-<id>` | The resource and project `lab-<id>` with the sample agent | no standing charge |
 | **Azure roles and budget alert** | Role assignments scoped to the lab resource group, and the budget alert | free |
-| **Weather MCP server and Azure AI Gateway** (lab option, off by default) | Container App `e7lab-<id>-weather` that scales to zero, and gateway `aigw-e7lab-<id>` limited to 200 calls a day | ~US$0 |
+| **Weather MCP server and Azure AI Gateway** (lab option, off by default) | Container App `e7lab-<id>-weather` that scales to zero, and gateway `aigw-e7lab-<id>` limited to 20 calls every 5 minutes | ~US$0 |
 | **Total** | | **~US$83** |
 
 These are the app's estimates, shown in the cost dialog before Hydrate starts. Actual charges depend on how long the VM runs and how much data the workspace takes in. Not included: E7 licenses (the app assigns licenses the tenant already has and never buys any) and Perception's pay-as-you-go usage, which Microsoft bills per agent outcome ([details](#what-it-costs-and-how-to-stop-it)). To stop the Azure charges, use **Save cost** or **Dehydrate**.
@@ -522,7 +522,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.10.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.11.md).
 
 ---
 

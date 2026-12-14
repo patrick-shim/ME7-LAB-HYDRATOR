@@ -5,8 +5,9 @@
 //!   Container App on a Microsoft Python image. It scales to zero and only
 //!   answers requests that carry the key the app gave it and the gateway.
 //! - Azure AI Gateway registers it as the tool server `weather`, allows only
-//!   its one tool, and limits it to [`DAILY_LIMIT`] calls a day so the lab
-//!   stays inside the gateway's free monthly requests.
+//!   its one tool, and limits it to [`CALL_LIMIT`] calls every
+//!   [`LIMIT_SECONDS`] seconds. Microsoft refuses windows longer than five
+//!   minutes, so the limit slows a runaway caller but does not cap the month.
 //! - The Foundry agent calls it through the gateway with its own Entra agent
 //!   identity (a RemoteTool connection), never with a key.
 //! - Agent 365 lists the gateway's MCP servers once a Global Administrator
@@ -34,10 +35,12 @@ pub const NAMESPACE: &str = "weather";
 pub const TOOL: &str = "get_current_weather";
 /// The tool's name at the gateway: `<namespace>_<tool>`.
 pub const GATEWAY_TOOL: &str = "weather_get_current_weather";
-/// Calls a day the gateway lets through to the weather server: at most about
-/// 6,200 a month, well under the 10,000 free requests a month that Microsoft
-/// counts per subscription, across all its AI gateways.
-pub const DAILY_LIMIT: u32 = 200;
+/// Calls the gateway lets through to the weather server in each window of
+/// [`LIMIT_SECONDS`]. The gateway's request limits take a window of 1 to 300
+/// seconds only, so nothing here caps a day or a month.
+pub const CALL_LIMIT: u32 = 20;
+/// The rate limit's window, in seconds: the longest Microsoft allows.
+pub const LIMIT_SECONDS: u32 = 300;
 /// Built-in role "AI Gateway Tools User": call the tools of a tool server.
 pub const TOOLS_USER: &str = "dce03f8d-857f-4e40-a90d-67770fa6ecd2";
 pub const GATEWAY_AUDIENCE: &str = "https://ai.gateway.azure.com";
@@ -204,11 +207,12 @@ pub fn gateway_body(lab_id: &str, region: &str) -> Value {
 
 /// The tool server. `legacy_limit` writes the rate limit in the older
 /// callsPerPeriod/periodSeconds form, for a gateway that refuses count/period.
+/// The window is an ISO 8601 duration (`PT300S`); "hour" and "day" are refused.
 pub fn tool_server_body(lab_id: &str, server_url: &str, key: &str, legacy_limit: bool) -> Value {
     let limit = if legacy_limit {
-        json!({ "type": "requestRateLimit", "scope": "resource", "callsPerPeriod": DAILY_LIMIT, "periodSeconds": 86400, "counterKey": [] })
+        json!({ "type": "requestRateLimit", "scope": "resource", "callsPerPeriod": CALL_LIMIT, "periodSeconds": LIMIT_SECONDS, "counterKey": [] })
     } else {
-        json!({ "type": "requestRateLimit", "count": DAILY_LIMIT, "period": "day", "counterKey": [] })
+        json!({ "type": "requestRateLimit", "count": CALL_LIMIT, "period": format!("PT{LIMIT_SECONDS}S"), "counterKey": [] })
     };
     json!({
         "properties": {
@@ -560,7 +564,7 @@ impl Step for McpGateway {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-gateway", stage: "AI agents", title: "Publish the weather server through Azure AI Gateway",
-            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 200 a day, and Agent 365 can discover and block it. Microsoft's pricing gives 10,000 free requests a month per subscription, counted across all its AI gateways; the daily limit keeps this lab's gateway at about 6,200 a month, leaving room for other gateways and refused calls. From 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month, so the app tells you when the subscription has other gateways.",
+            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 20 every 5 minutes, and Agent 365 can discover and block it. Microsoft's pricing gives 10,000 free requests a month per subscription, counted across all its AI gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it. The app tells you when the subscription has other gateways.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-gateway/",
             portal_url: Some(GATEWAY_PORTAL),
@@ -579,7 +583,7 @@ impl Step for McpGateway {
             None => {
                 let mut changes = vec![
                     format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month per subscription)", gateway_name(&ctx.lab.lab_id)),
-                    format!("Register the weather server as tool server '{TOOL_SERVER}': only {GATEWAY_TOOL}, at most {DAILY_LIMIT} calls a day"),
+                    format!("Register the weather server as tool server '{TOOL_SERVER}': only {GATEWAY_TOOL}, at most {CALL_LIMIT} calls every {} minutes", LIMIT_SECONDS / 60),
                     format!("AI Gateway Tools User on it for {} and you", ctx.lab.group_name()),
                 ];
                 changes.extend(shared_allowance(&other_gateways(ctx).await));
@@ -587,7 +591,7 @@ impl Step for McpGateway {
             }
         };
         let Some(tool_server) = ctx.api.get_opt(&tool_server_url(ctx)).await? else {
-            return Ok(Inspection::Needed { changes: vec![format!("Register the weather server as tool server '{TOOL_SERVER}' ({GATEWAY_TOOL} only, {DAILY_LIMIT} calls a day)")] });
+            return Ok(Inspection::Needed { changes: vec![format!("Register the weather server as tool server '{TOOL_SERVER}' ({GATEWAY_TOOL} only, {CALL_LIMIT} calls every {} minutes)", LIMIT_SECONDS / 60)] });
         };
         let mut needed = Vec::new();
         if matches!(state(&tool_server).as_str(), "Failed" | "Canceled") {
@@ -719,7 +723,7 @@ impl Step for McpGateway {
             ctx.record(Change::Created { label: format!("AI Gateway Tools User for {label}"), delete_url: role, purge_url: None })?;
             granted += 1;
         }
-        Ok(format!("Azure AI Gateway {} publishes {GATEWAY_TOOL} at {endpoint} ({DAILY_LIMIT} calls a day; {granted} new caller role(s)).", gateway_name(&id)))
+        Ok(format!("Azure AI Gateway {} publishes {GATEWAY_TOOL} at {endpoint} ({CALL_LIMIT} calls every {} minutes; {granted} new caller role(s)).", gateway_name(&id), LIMIT_SECONDS / 60))
     }
 }
 
@@ -908,7 +912,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tool_server_allows_one_tool_keeps_the_key_in_a_header_and_limits_calls_a_day() {
+    fn the_tool_server_allows_one_tool_keeps_the_key_in_a_header_and_limits_calls_per_five_minutes() {
         let body = tool_server_body("abc123", "https://srv/mcp", "k", false);
         let p = &body["properties"];
         assert_eq!(p["toolServerType"], "mcp");
@@ -917,10 +921,12 @@ mod tests {
         assert_eq!(p["endpoints"][0]["mcp"]["endpoint"]["url"], "https://srv/mcp");
         assert_eq!(p["endpoints"][0]["mcp"]["transport"], "streamableHttp");
         assert_eq!(p["endpoints"][0]["authentication"]["headers"][0], json!({ "name": "x-e7lab-key", "value": "k" }));
-        assert_eq!(p["policies"][0], json!({ "type": "requestRateLimit", "count": DAILY_LIMIT, "period": "day", "counterKey": [] }));
+        assert_eq!(p["policies"][0], json!({ "type": "requestRateLimit", "count": 20, "period": "PT300S", "counterKey": [] }));
         let legacy = tool_server_body("abc123", "https://srv/mcp", "k", true);
-        assert_eq!(legacy["properties"]["policies"][0]["periodSeconds"], 86400);
-        const { assert!(DAILY_LIMIT * 31 < 7_000, "a month of calls leaves room under the free allowance") };
+        assert_eq!(legacy["properties"]["policies"][0]["periodSeconds"], 300);
+        assert_eq!(legacy["properties"]["policies"][0]["callsPerPeriod"], 20);
+        // Microsoft takes windows of 1 to 300 seconds only: "hour" and "day" are refused.
+        const { assert!(LIMIT_SECONDS >= 1 && LIMIT_SECONDS <= 300) };
     }
 
     #[test]

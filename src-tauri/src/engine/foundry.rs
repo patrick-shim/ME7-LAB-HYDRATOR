@@ -399,10 +399,20 @@ impl Step for FoundryAgent {
         // An agent from an earlier try is reused: never POST it twice.
         if Self::read(ctx, true).await?.is_none() {
             let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
-            match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
-                Ok(_) => {}
-                Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
-                Err(e) => return Err(e.to_string()),
+            // Azure can let the role read agents before it lets it create one:
+            // a 403 here waits for the role like a 403 on reading does.
+            let polls = 60;
+            for poll in 0..polls {
+                match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
+                    Ok(_) => break,
+                    Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                    Err(ApiError::Permission(_)) if poll + 1 < polls => {
+                        ctx.note(ROLE_PROPAGATING);
+                        super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
+                    }
+                    Err(ApiError::Permission(m)) => return Err(format!("{ROLE_PROPAGATING} Still refused: {m}")),
+                    Err(e) => return Err(e.to_string()),
+                }
             }
             // Dehydrate deletes the agent, then checks its agent identity went too.
             ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;

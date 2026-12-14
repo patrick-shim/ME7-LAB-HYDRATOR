@@ -1089,6 +1089,25 @@ async fn a_foundry_agent_from_an_earlier_try_is_reused_not_posted_again() {
 }
 
 #[tokio::test]
+async fn creating_the_foundry_agent_waits_while_the_role_can_read_but_not_yet_write() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        // Reading already works; creating is still refused for a while.
+        .expect(Method::Post, "agents?", 403, json!({"error": {"code": "UserError", "message": "does not have permissions for Microsoft.CognitiveServices/accounts/AIServices/agents/write actions"}}))
+        .expect(Method::Post, "agents?", 201, json!({"name": "e7lab-abc123-helpdesk"}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 2, "the refused create is sent again");
+    assert!(message.contains("helpdesk identity"), "{message}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded once");
+}
+
+#[tokio::test]
 async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
     use super::foundry::FoundryAgent;
     let journal = Journal::in_memory().unwrap();
@@ -2089,7 +2108,7 @@ async fn the_gateway_publishes_the_server_with_its_key_and_grants_the_lab_and_yo
     let tool_puts = api.calls_matching(Method::Put, "toolServers/weather?");
     let sent = tool_puts[1].as_ref().unwrap();
     assert_eq!(sent["properties"]["endpoints"][0]["authentication"]["headers"][0]["value"], "k1");
-    assert_eq!(sent["properties"]["policies"][0]["periodSeconds"], 86400);
+    assert_eq!(sent["properties"]["policies"][0]["periodSeconds"], 300);
     assert_eq!(sent["properties"]["endpoints"][0]["mcp"]["endpoint"]["url"], "https://weather.example.io/mcp");
     let gateway_put = api.calls_matching(Method::Put, "aigateways/aigw-e7lab-abc123?");
     assert_eq!(gateway_put[0].as_ref().unwrap()["location"], "eastus2");

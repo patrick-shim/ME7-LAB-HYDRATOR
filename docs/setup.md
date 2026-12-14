@@ -88,7 +88,7 @@ Turn it on under **Lab options** (or `cli options --mcp on`). It adds four steps
 | Step | Mode | What you do |
 | --- | --- | --- |
 | Run the lab's weather MCP server | Automatic | Nothing. Container Apps environment `cae-e7lab-<id>` and Container App `e7lab-<id>-weather` in the lab resource group: one tool, `get_current_weather` (Open-Meteo, no key), scales to zero, answers only requests that carry the random key the app gives it and the gateway. |
-| Publish the weather server through Azure AI Gateway | Automatic | Nothing. Gateway `aigw-e7lab-<id>` in the lab region or the nearest region that offers it, tool server `weather` limited to `weather_get_current_weather` and 200 calls a day, **AI Gateway Tools User** for the lab group and you. |
+| Publish the weather server through Azure AI Gateway | Automatic | Nothing. Gateway `aigw-e7lab-<id>` in the lab region or the nearest region that offers it, tool server `weather` limited to `weather_get_current_weather` and 20 calls every 5 minutes, **AI Gateway Tools User** for the lab group and you. |
 | Give the lab agent the weather tool through the gateway | Automatic | Nothing. Foundry connection `e7lab-<id>-weather-mcp`, signed in with the agent's own Entra agent identity, which gets **AI Gateway Tools User** on the tool server; a new version of `e7lab-<id>-helpdesk` with the tool. |
 | Let Agent 365 discover the gateway's MCP servers | Your turn | As a Global Administrator, Microsoft 365 admin center > **Agents > Settings > Gateways**: turn on **Microsoft Azure** and accept the permissions, then choose **I've done it**. Microsoft offers no API for this step, and marks the connection as preview. |
 
