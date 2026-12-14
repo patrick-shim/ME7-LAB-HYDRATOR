@@ -78,6 +78,9 @@ async fn hydrate_records_changes_then_dehydrate_reverses_newest_first() {
     assert!(report.residuals.is_empty());
     assert!(journal.open_entries("abc123").unwrap().is_empty());
     assert!(journal.steps("abc123").unwrap().is_empty());
+    assert_eq!(journal.output("abc123", "groupId").unwrap(), None);
+    // The removed VM's Defender records no longer count for the lab's next VM.
+    assert!(crate::engine::hunting::LabVms::of(&journal, "abc123").unwrap().since.is_some());
     let restored = api.calls_matching(Method::Patch, "TemporaryAccessPass");
     assert_eq!(restored[1].as_ref().unwrap()["state"], "disabled");
 }

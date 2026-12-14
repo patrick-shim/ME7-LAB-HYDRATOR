@@ -11,8 +11,9 @@
 //! own time range, so the portal's time picker does not hide older rows.
 //!
 //! Advanced hunting keeps 30 days of records, so a deleted VM's records stay
-//! there under the same name. When the app knows when the current VM was built, the lab queries
-//! start there, so a VM that a rebuild replaced does not count.
+//! there under the same name. The lab queries start at [`VM_BUILT_AT`] when
+//! the app has it, so a VM that a rebuild or a Dehydrate replaced does not
+//! count.
 
 use serde::Serialize;
 
@@ -40,7 +41,9 @@ pub fn vm_prefix(lab_id: &str) -> String {
     safe(&super::default_vm_name(lab_id).chars().take(12).collect::<String>())
 }
 
-/// Output the VM step records when it starts building a new VM (RFC 3339).
+/// Since when Defender records can belong to the lab's current VM (RFC 3339):
+/// recorded when the VM step starts building a new VM, and when a Dehydrate
+/// that finished has removed the lab, VM included.
 pub const VM_BUILT_AT: &str = "vmBuiltAt";
 
 /// The lab's VMs as the queries find them.
@@ -48,9 +51,9 @@ pub const VM_BUILT_AT: &str = "vmBuiltAt";
 pub struct LabVms {
     /// Every VM name of this lab starts with this ([`vm_prefix`]).
     pub prefix: String,
-    /// When the current VM's build started, as a KQL datetime value
-    /// (2026-12-14T04:00:00Z). None for a VM built before the app recorded
-    /// it: the queries then cover the last 30 days.
+    /// [`VM_BUILT_AT`] as a KQL datetime value (2026-12-14T04:00:00Z).
+    /// None when the app has no such time for this lab (a VM an earlier
+    /// version built): the queries then cover the last 30 days.
     pub since: Option<String>,
 }
 
@@ -59,20 +62,27 @@ impl LabVms {
         Self { prefix: vm_prefix(lab_id), since: built_at.and_then(kql_time) }
     }
 
-    /// Read from the lab's journal. A Dehydrate clears the time with the
-    /// other outputs, and the next build records a new one.
+    /// Read from the lab's journal.
     pub fn of(journal: &Journal, lab_id: &str) -> Result<Self, String> {
         Ok(Self::new(lab_id, journal.output(lab_id, VM_BUILT_AT)?.as_deref()))
     }
 
-    /// The line that drops records from before the current VM was built.
+    /// The line that drops records older than the current VM.
     fn since_line(&self) -> String {
         self.since.as_deref().map(|t| format!("\n| where Timestamp > datetime({t})")).unwrap_or_default()
     }
 
-    /// How the query's first line and purpose describe the range.
+    /// How the query's first line describes the range.
     fn since_note(&self) -> String {
-        self.since.as_deref().map(|t| format!(", since the current VM was built at {t}")).unwrap_or_default()
+        self.since.as_deref().map(|t| format!(", records after {t}")).unwrap_or_default()
+    }
+
+    /// How the purpose explains the range, with a space before it.
+    fn since_purpose(&self) -> String {
+        match self.since.as_deref() {
+            Some(t) => format!(" It counts only records from after {t}: anything older is from a VM that a rebuild or a Dehydrate replaced."),
+            None => " An older row can be a VM that a rebuild replaced.".into(),
+        }
     }
 }
 
@@ -118,7 +128,7 @@ fn agents_on_vm(vms: &LabVms) -> HuntingQuery {
     let since = vms.since_note();
     HuntingQuery {
         title: format!("AI agents Defender found on the lab VM ({prefix}…)"),
-        purpose: format!("The same check the app makes, with the useful columns first. It matches every VM of this lab: their names start with {prefix}{since}. No rows yet: Defender has not reported an agent on the VM; it can take a few hours after the agent starts."),
+        purpose: format!("The same check the app makes, with the useful columns first. It matches every VM of this lab: their names start with {prefix}.{} No rows yet: Defender has not reported an agent on the VM; it can take a few hours after the agent starts.", if vms.since.is_some() { vms.since_purpose() } else { String::new() }),
         text: format!(
             "// AI agents that Defender for Endpoint found on the lab's VMs (names starting with {prefix}{since})\n{}
 | project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
@@ -150,7 +160,7 @@ AgentsInfo
 fn vm_reporting(vms: &LabVms) -> HuntingQuery {
     let prefix = safe(&vms.prefix);
     let since = vms.since_note();
-    let older = if vms.since.is_some() { "" } else { " An older row can be a VM that a rebuild replaced." };
+    let older = vms.since_purpose();
     HuntingQuery {
         title: format!("Is the lab VM ({prefix}…) reporting to Defender for Endpoint?"),
         purpose: format!("Onboarding status and sensor health of each VM of this lab (names starting with {prefix}{since}), newest first.{older} No row: the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts."),
@@ -209,16 +219,18 @@ mod tests {
         assert!(local_agents_check(&lab).contains(line), "{}", local_agents_check(&lab));
         let queries = for_step("local-agents", Some(&lab));
         assert!(queries[0].text.contains(line) && queries[2].text.contains(line), "{:?}", queries);
-        assert!(queries[0].text.lines().next().unwrap().contains("since the current VM was built at 2026-12-14T04:05:09Z"));
-        assert!(queries[0].purpose.contains("2026-12-14T04:05:09Z") && !queries[2].purpose.contains("older row"));
+        assert!(queries[0].text.lines().next().unwrap().contains("records after 2026-12-14T04:05:09Z"));
+        assert!(queries[0].purpose.contains("only records from after 2026-12-14T04:05:09Z") && queries[2].purpose.contains("only records from after 2026-12-14T04:05:09Z"));
+        assert!(!queries[2].purpose.contains("older row"));
         assert!(!queries[1].text.contains("datetime("), "the tenant-wide list stays the last 30 days");
         // Nothing recorded (a VM built by an older version): the last 30 days.
         assert!(!local_agents_check(&vms("e7lab-lbca96")).contains("datetime("));
-        assert!(for_step("local-agents", Some(&vms("e7lab-lbca96")))[2].purpose.contains("older row"));
+        let plain = for_step("local-agents", Some(&vms("e7lab-lbca96")));
+        assert!(plain[2].purpose.contains("older row") && !plain[0].purpose.contains("older row"), "{plain:?}");
     }
 
     #[test]
-    fn the_build_time_comes_from_the_journal_and_a_dehydrate_clears_it() {
+    fn the_time_comes_from_the_journal() {
         let journal = Journal::in_memory().unwrap();
         assert_eq!(LabVms::of(&journal, "abc123").unwrap(), LabVms { prefix: "e7lab-abc123".into(), since: None });
         journal.set_output("abc123", VM_BUILT_AT, "2026-12-14T04:05:09+00:00").unwrap();

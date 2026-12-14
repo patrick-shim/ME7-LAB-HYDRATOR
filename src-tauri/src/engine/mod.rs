@@ -1299,6 +1299,9 @@ impl Teardown {
         check_agent_identity_gone(lab, api, journal, &mut report).await;
         if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
             journal.reset_lab(&lab.lab_id)?;
+            // The lab's VM is gone: its Defender records, kept for 30 days
+            // under the same name, no longer count for the next one.
+            journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
         } else {
             // Partly undone: each step whose changes are all undone says so,
             // so the plan does not keep showing it as built.

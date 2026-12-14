@@ -141,13 +141,13 @@ In the app, each query is on the step with a **Copy query** button and already h
 
 The queries find the lab's VMs by the start of their name, `e7lab-<id>`: a VM that a rebuild had to rename ends in `-2` to `-9`, and Defender can report the computer name with its domain after it. The app's own check matches the same way.
 
-The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So when the app on this computer built the current VM (version 1.0.15 or later), its queries and its own check also leave out everything from before that build, with one more line after the time range, for example:
+The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So the app (version 1.0.15 or later) records the time when it starts building a new VM, and when a Dehydrate that finished removes the lab. The lab's queries and the app's own check then leave out everything from before that time, with one more line after the time range, for example:
 
 ```kusto
 | where Timestamp > datetime(2026-12-14T04:05:09Z)
 ```
 
-The queries below are without that line. After a rebuild, copy them from the app, or add the line with the time the VM was built.
+The tenant-wide query never has that line. The lab queries below are without it. After a rebuild, copy them from the app, or add the line with the time the VM was built.
 
 **AI agents Defender found on the lab VM (e7lab-<id>…)**, the same check the app makes. No rows yet means Defender has not reported an agent on the VM; that can take a few hours after the agent starts.
 
