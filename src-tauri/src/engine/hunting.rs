@@ -156,7 +156,8 @@ mod tests {
 
     #[test]
     fn the_follow_up_guide_shows_the_same_queries() {
-        let guide = include_str!("../../../docs/follow-up-guide.md");
+        // Windows checkouts may turn the guide's line endings into CRLF.
+        let guide = include_str!("../../../docs/follow-up-guide.md").replace("\r\n", "\n");
         for query in for_step("local-agents", Some("VMNAME")) {
             let text = query.text.replace("VMNAME", "e7lab-<id>");
             assert!(guide.contains(&format!("```kusto\n{text}\n```")), "docs/follow-up-guide.md lacks:\n{text}");
