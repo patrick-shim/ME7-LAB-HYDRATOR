@@ -49,6 +49,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |
 | Check now (only checks; exits non-zero while not visible) | `check --step <step>` |
+| Copy a query for Defender advanced hunting (shown on the steps you can watch there) | `queries [--step <step>]`: prints `QUERY <step>: <title>`, what it is for and the query, ready to paste into advanced hunting; needs no sign-in |
 | I've done it (your word, on steps Microsoft offers no way to check) | `confirm --step <step>` |
 | Do it for me | `portal --step <step>` |
 | What runs now | `operation` |

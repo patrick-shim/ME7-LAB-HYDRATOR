@@ -1209,6 +1209,14 @@ async fn run(mut args: Args) -> Result<(), String> {
             print(&serde_json::to_value(items).unwrap_or_default());
         }
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
+        "queries" => {
+            // The advanced hunting queries the window shows with a Copy
+            // button, as plain text to paste into Defender.
+            let id = lab_id()?;
+            let include_vm = state.profiles.get(&id)?.options.map(|o| o.include_vm).unwrap_or(true);
+            let vm = include_vm.then(|| state.journal.output(&id, "vmName")).transpose()?.map(|name| name.unwrap_or_else(|| engine::default_vm_name(&id)));
+            print_queries(args.value("step"), vm.as_deref())?;
+        }
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         "open" => crate::open_external(args.require("url")?.to_owned())?,
         "diagnostics" => {
@@ -1362,7 +1370,7 @@ pub fn main(args: Vec<String>) -> i32 {
             for (action, command) in PARITY {
                 eprintln!("  {command:<70} {}", action.replace('_', " "));
             }
-            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], get --url [--write], check-edr-api, sign-in --remember.");
             eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }
@@ -1384,11 +1392,32 @@ pub fn main(args: Vec<String>) -> i32 {
     }
 }
 
+/// Prints each step's advanced hunting queries: a QUERY line with the step
+/// and title, what it is for, then the query and a blank line.
+fn print_queries(step: Option<&str>, vm: Option<&str>) -> Result<(), String> {
+    let steps: Vec<&'static str> = match step {
+        Some(step) => vec![crate::step_catalog().into_iter().find(|s| s.id == step).ok_or_else(|| format!("Unknown step {step}. See `steps`."))?.id],
+        None => crate::step_catalog().into_iter().map(|s| s.id).collect(),
+    };
+    let mut any = false;
+    for id in steps {
+        for query in engine::hunting::for_step(id, vm) {
+            any = true;
+            println!("QUERY {id}: {}\n// {}\n{}\n", query.title, query.purpose, query.text);
+        }
+    }
+    if !any {
+        println!("NO QUERIES{}", step.map(|s| format!(" for {s}")).unwrap_or_default());
+    }
+    println!("Paste one into {} and choose Run query.", engine::hunting::ADVANCED_HUNTING);
+    Ok(())
+}
+
 /// Commands that work without signing in to the lab (and some without --lab).
 fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
     )
 }
 
@@ -1550,6 +1579,15 @@ mod tests {
         assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
         assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
         assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
+    }
+
+    #[test]
+    fn queries_need_no_sign_in_and_know_the_steps() {
+        assert!(!needs_session("queries"));
+        assert!(parse_args(&v(&["queries", "--lab", "abc123", "--step", "local-agents"])).is_ok());
+        assert!(print_queries(Some("no-such-step"), None).unwrap_err().contains("Unknown step"));
+        assert!(print_queries(Some("local-agents"), Some("e7lab-abc123")).is_ok());
+        assert!(include_str!("../../docs/cli.md").contains("`queries"));
     }
 
     fn v(items: &[&str]) -> Vec<String> {

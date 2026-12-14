@@ -161,7 +161,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         "local-agents" => vec![
             GuideItem {
                 url: Some("https://security.microsoft.com/v2/advanced-hunting"),
-                expect: Some("Advanced hunting opens."),
+                expect: Some("Advanced hunting opens. Paste a query from \"Watch it in Defender advanced hunting\" below and choose Run query."),
                 ..item("Optional: open Defender advanced hunting to watch for it yourself")
             },
             item("Connect to the lab VM with the Windows App (Lab overview > Open Windows App)"),

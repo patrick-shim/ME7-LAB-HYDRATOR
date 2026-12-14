@@ -155,8 +155,19 @@ export interface PlannedStep {
   state: StepState;
   selfAttested: boolean;
   guide: GuideItem[];
+  /** Queries to paste into Defender advanced hunting to watch this step. Missing in plans saved by older versions. */
+  queries?: HuntingQuery[];
   /** What the last run said: why it failed, what it waits for. */
   message: string;
+}
+
+/** A ready-made query for Defender advanced hunting. */
+export interface HuntingQuery {
+  title: string;
+  /** When to use it and how to read the result. */
+  purpose: string;
+  /** The query, ready to paste. */
+  text: string;
 }
 
 /** One line of the live activity log. */

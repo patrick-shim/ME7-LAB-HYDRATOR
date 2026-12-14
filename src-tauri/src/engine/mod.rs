@@ -2,6 +2,7 @@
 //! change it makes is written to the [`journal`] so dehydration can reverse it.
 
 pub mod guides;
+pub mod hunting;
 
 /// Human log lines from inside long steps (each poll, each wait), shown in
 /// the app's live log. The app or the CLI installs the sink at startup.
@@ -83,8 +84,7 @@ impl LabContext {
     }
 
     pub fn vm_name(&self) -> String {
-        // Windows computer names are limited to 15 characters.
-        format!("e7lab-{}", self.lab_id).chars().take(15).collect()
+        default_vm_name(&self.lab_id)
     }
 }
 
@@ -316,6 +316,8 @@ pub struct PlannedStep {
     pub self_attested: bool,
     /// Click-by-click portal instructions, for the parts with no API.
     pub guide: Vec<guides::GuideItem>,
+    /// Queries to paste into Defender advanced hunting to watch this step.
+    pub queries: Vec<hunting::HuntingQuery>,
     /// What the last run said about this step (why it failed, what it waits for).
     pub message: String,
 }
@@ -332,6 +334,12 @@ pub struct StepUpdate {
 /// cannot make the change itself (a missing permission, a portal-only
 /// switch). The engine then waits for the user instead of failing.
 pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
+
+/// The lab VM's first name (and Windows host name). Windows computer names
+/// are limited to 15 characters.
+pub fn default_vm_name(lab_id: &str) -> String {
+    format!("e7lab-{lab_id}").chars().take(15).collect()
+}
 
 /// A step that a run found blocked for its own reason (a missing role or
 /// license, Set up this tenant again) stays to do, with this before the
@@ -387,6 +395,9 @@ where
     }
     let journal_messages: std::collections::HashMap<String, String> =
         journal.steps(&lab.lab_id)?.into_iter().map(|r| (r.step_id, r.message)).collect();
+    // The lab VM's name for the advanced hunting queries (it may differ from
+    // the default after a rebuild).
+    let vm = if lab.options.include_vm { Some(journal.output(&lab.lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name())) } else { None };
     let mut planned: Vec<PlannedStep> = Vec::new();
     for (step, read) in catalog.iter().zip(reads) {
         let info = step.info();
@@ -415,6 +426,7 @@ where
             (None, None, read) => read,
         };
         let guide = guides::for_step(info.id);
+        let queries = hunting::for_step(info.id, vm.as_deref());
         // Built once, but the tenant no longer matches: show it as to do
         // again, with what changed, instead of a stale "done".
         let changed = state == StepState::Done && matches!(inspection, Inspection::Needed { .. });
@@ -429,7 +441,7 @@ where
             },
             _ => String::new(),
         };
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, message });
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message });
     }
     Ok(planned)
 }

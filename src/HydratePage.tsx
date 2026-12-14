@@ -6,9 +6,11 @@ import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from 
 import { AREA_BRAND, BrandIcon, STEP_BRAND } from "./brand/icons";
 import { JourneyRail } from "./components/JourneyRail";
 import { Icon, openLink, type IconName } from "./ui";
-import type { LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
+import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
 const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urbac"];
+/** Where the ready-made queries are pasted. */
+const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
 /** A plan read this recently is shown again without asking the tenant. */
 const PLAN_FRESH_MS = 5 * 60_000;
 
@@ -453,6 +455,7 @@ export function Timeline(props: {
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>Why it is blocked</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} onPortal={props.onPortal} onVerify={props.onVerify} onError={props.onError} />}
+              {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{step.info.why}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{change}</li>)}</ul>}
               {shown === "done" && inspection.status === "done" && <p className="tl-evidence"><Icon name="check" size={14} />{inspection.evidence}</p>}
@@ -503,6 +506,33 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, onPortal, onVeri
       </div>
     </details>}
   </div>;
+}
+
+/** Ready-made queries for Defender advanced hunting, each with a Copy button. */
+export function HuntingQueries({ queries, open, onError }: { queries: HuntingQuery[]; open: boolean; onError: (value: unknown) => void }) {
+  const [copied, setCopied] = useState<number | null>(null);
+  const [failed, setFailed] = useState<number | null>(null);
+  const copy = (index: number, text: string) => {
+    const done = () => { setFailed(null); setCopied(index); window.setTimeout(() => setCopied(null), 1500); };
+    if (!navigator.clipboard) { setFailed(index); return; }
+    navigator.clipboard.writeText(text).then(done).catch(() => setFailed(index));
+  };
+  return <details className="hunt" open={open}>
+    <summary>Watch it in Defender advanced hunting ({queries.length === 1 ? "1 query" : `${queries.length} queries`})</summary>
+    <div className="hunt-how">
+      <p>Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, the last 30 days.</p>
+      <button className="button small" onClick={() => openLink(ADVANCED_HUNTING).catch(onError)}>Open advanced hunting<Icon name="external" size={13} /></button>
+    </div>
+    {queries.map((query, index) => <div className="hunt-query" key={query.title}>
+      <div className="hunt-title">
+        <strong>{query.title}</strong>
+        <button className="button ghost small" onClick={() => copy(index, query.text)}><Icon name="copy" size={13} />{copied === index ? "Copied" : "Copy query"}</button>
+      </div>
+      <p className="hunt-purpose">{query.purpose}</p>
+      {failed === index && <p className="hunt-purpose" role="status">This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).</p>}
+      <pre className="hunt-text" tabIndex={0} aria-label={`Query: ${query.title}`}><code>{query.text}</code></pre>
+    </div>)}
+  </details>;
 }
 
 /** Stop: the run ends after the change under way, never in the middle of one. */

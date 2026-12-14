@@ -1,6 +1,6 @@
 # Follow-up guide: the parts you finish by hand
 
-The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365 and Purview DSPM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
+The app builds the lab end to end where Microsoft offers an API. A few settings exist only in an admin portal. For the first five sections, this guide gives the exact clicks, what you should see when it's done, and how the app checks it; in the app these steps show as **Your turn**, with the clicks and a link to the right portal page. Agent 365, Purview DSPM and the check that Defender sees the AI agents on the lab VM are **Your turn** steps too. The app checks them itself where Microsoft allows a read (see each section) and otherwise counts your **I've done it**. The Frontier preview is part of the Agent 365 step's instructions.
 
 Sign in to the portals as the lab tenant's admin account. The app opens them in the Edge profile signed in to the lab tenant, or in an Edge InPrivate window if you chose that on the Connect page.
 
@@ -15,7 +15,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 5. Assign it to `LAB-E7-<id>` and choose **Create**.
 6. In the app, choose **Check now**.
 
-**Done when:** the policy is assigned to the lab group. Within about 30 minutes the VM shows in Defender > **Assets** > **Devices**, and the `Sense` service runs on it. To speed this up, run **Sync** on the VM: Settings > Accounts > Access work or school > Info.
+**Done when:** the policy is assigned to the lab group. Within about 30 minutes the VM shows in Defender > **Assets** > **Devices**, and the `Sense` service runs on it. To speed this up, run **Sync** on the VM: Settings > Accounts > Access work or school > Info. The step offers the advanced hunting query **Is the lab VM reporting to Defender for Endpoint?** (also under [AI agents on the lab VM](#ai-agents-on-the-lab-vm-defender-discovery)) to see it there.
 
 ## Connect the workspace to the Defender portal
 
@@ -128,6 +128,64 @@ DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches A
 4. Leave pay-as-you-go billing for non-Microsoft AI apps off unless you have decided on that cost; the app never turns it on.
 
 **Done when:** both policies show as **On** under **Policies**.
+
+## AI agents on the lab VM: Defender discovery
+
+The app runs this check itself every 20 seconds while the step waits, and when you choose **Check now**. To watch for it yourself in Defender:
+
+1. Connect to the lab VM (Lab overview > **Open Windows App**), start an AI agent such as OpenClaw and leave it running.
+2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).
+3. Paste one of the queries below into the query editor and choose **Run query**.
+
+In the app, each query is on the step with a **Copy query** button and already holds your VM's name. `cli queries --lab <lab> --step local-agents` prints them too. If you copy them from here, replace `e7lab-<id>` with the VM name the app shows (after a rebuild it can end in `-2`). Each query sets its own time range, the last 30 days.
+
+**AI agents Defender found on the lab VM**, the same check the app makes. No rows yet means Defender has not reported an agent on the VM; that can take a few hours after the agent starts.
+
+```kusto
+// AI agents that Defender for Endpoint found on the lab VM e7lab-<id>
+AgentsInfo
+| where Timestamp > ago(30d)
+| where Platform == "LocalAgents"
+| summarize arg_max(Timestamp, *) by AgentId
+| where tostring(LifecycleStatus) !in~ ("Deleted", "Uninstalled")
+| extend AgentMetadata = RawAgentInfo.localAgentMetadata
+| extend Device = tostring(AgentMetadata.deviceName)
+| where Device =~ "e7lab-<id>" or Device startswith "e7lab-<id>."
+| project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
+          Process = tostring(AgentMetadata.relatedProcess), Account = tostring(AgentMetadata.accountName)
+| sort by Agent asc
+```
+
+**Every local AI agent Defender found in this tenant**, with the device name Defender reports. Use it when the first query shows nothing, to see whether the VM reports under another name.
+
+```kusto
+// Local AI agents that Defender for Endpoint found on any device in this tenant
+AgentsInfo
+| where Timestamp > ago(30d)
+| where Platform == "LocalAgents"
+| summarize arg_max(Timestamp, *) by AgentId
+| where tostring(LifecycleStatus) !in~ ("Deleted", "Uninstalled")
+| extend AgentMetadata = RawAgentInfo.localAgentMetadata
+| project LastSeen = Timestamp, Device = tostring(AgentMetadata.deviceName), Agent = Name,
+          Vendor = tostring(AgentMetadata.vendor), Version, Process = tostring(AgentMetadata.relatedProcess)
+| sort by Device asc, Agent asc
+```
+
+**Is the lab VM reporting to Defender for Endpoint?** The VM's onboarding status and sensor health from its latest report, newest first. No row means the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts.
+
+```kusto
+// Onboarding status and sensor health of the lab VM e7lab-<id>
+DeviceInfo
+| where Timestamp > ago(30d)
+| where DeviceName =~ "e7lab-<id>" or DeviceName startswith "e7lab-<id>."
+| where isnotempty(OSPlatform)
+| summarize arg_max(Timestamp, *) by DeviceId
+| project LastSeen = Timestamp, DeviceName, OnboardingStatus, SensorHealthState,
+          OSPlatform, OSVersion, ClientVersion, JoinType
+| sort by LastSeen desc
+```
+
+**Done when:** the first query returns a row; the step then moves on by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on; the step tells you when the VM's version is older.
 
 ## Not automated yet
 
