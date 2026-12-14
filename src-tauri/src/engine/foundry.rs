@@ -233,30 +233,40 @@ impl Step for FoundryModel {
 pub struct FoundryAccess;
 
 impl FoundryAccess {
-    fn url(ctx: &StepCtx<'_>, scope: &str, principal: &str, role: &str) -> String {
+    fn url(ctx: &StepCtx<'_>, scope: &str, principal: &str, name_key: &str) -> String {
         format!(
             "{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01",
-            super::steps::role_assignment_name(&ctx.lab.lab_id, principal, role)
+            super::steps::role_assignment_name(&ctx.lab.lab_id, principal, name_key)
         )
     }
 
-    /// (principal, type, label, role, role name, scope)
-    async fn grants(ctx: &StepCtx<'_>) -> Result<Vec<(String, &'static str, String, &'static str, &'static str, String)>, String> {
+    /// (principal, type, label, role, role name, scope, assignment name key).
+    /// The key is the role id, except for a second assignment of the same role
+    /// to the same principal at another scope: Azure needs its own name.
+    async fn grants(ctx: &StepCtx<'_>) -> Result<Vec<Grant>, String> {
         let group = ctx.require_output("groupId")?;
+        let operator = super::steps::operator_id(ctx).await?;
         Ok(vec![
-            (group.clone(), "Group", ctx.lab.group_name(), FOUNDRY_USER, "Foundry User", project_url(ctx)),
-            (group, "Group", ctx.lab.group_name(), READER, "Reader on the Foundry resource", account_url(ctx)),
-            (super::steps::operator_id(ctx).await?, "User", "you (operator)".into(), FOUNDRY_USER, "Foundry User", project_url(ctx)),
+            (group.clone(), "Group", ctx.lab.group_name(), FOUNDRY_USER, "Foundry User", project_url(ctx), FOUNDRY_USER.to_owned()),
+            (group, "Group", ctx.lab.group_name(), READER, "Reader on the Foundry resource", account_url(ctx), READER.to_owned()),
+            (operator.clone(), "User", "you (operator)".into(), FOUNDRY_USER, "Foundry User", project_url(ctx), FOUNDRY_USER.to_owned()),
+            // Creating an agent was refused live with only the project-scope
+            // role (403 on accounts/AIServices/agents/write), though Microsoft
+            // documents that role as enough. The lab's Foundry resource holds
+            // only the lab's project, so this widens nothing beyond the lab.
+            (operator, "User", "you (operator)".into(), FOUNDRY_USER, "Foundry User on the Foundry resource", account_url(ctx), format!("{FOUNDRY_USER}|account")),
         ])
     }
 }
+
+type Grant = (String, &'static str, String, &'static str, &'static str, String, String);
 
 #[async_trait]
 impl Step for FoundryAccess {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "foundry-access", stage: "Microsoft Foundry", title: "Give the lab access to the Foundry project",
-            why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. Publishing an agent needs Foundry Project Manager, which the lab does not grant.",
+            why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. You also get Foundry User on the lab's Foundry resource, so the app can create the sample agent. Publishing an agent needs Foundry Project Manager, which the lab does not grant.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/concepts/rbac-azure-ai-foundry",
             portal_url: None,
@@ -266,13 +276,13 @@ impl Step for FoundryAccess {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut needed = Vec::new();
-        for (id, _, label, role, role_name, scope) in Self::grants(ctx).await? {
-            if ctx.api.get_opt(&Self::url(ctx, &scope, &id, role)).await?.is_none() {
+        for (id, _, label, _, role_name, scope, key) in Self::grants(ctx).await? {
+            if ctx.api.get_opt(&Self::url(ctx, &scope, &id, &key)).await?.is_none() {
                 needed.push(format!("{role_name} → {label}"));
             }
         }
         Ok(if needed.is_empty() {
-            Inspection::Done { evidence: "Lab group and you have Foundry User on the project; the lab group can see the Foundry resource.".into() }
+            Inspection::Done { evidence: "Lab group and you have Foundry User on the project, and you on the Foundry resource; the lab group can see the Foundry resource.".into() }
         } else {
             Inspection::Needed { changes: needed }
         })
@@ -280,8 +290,8 @@ impl Step for FoundryAccess {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut count = 0;
-        for (id, kind, label, role, role_name, scope) in Self::grants(ctx).await? {
-            let url = Self::url(ctx, &scope, &id, role);
+        for (id, kind, label, role, role_name, scope, key) in Self::grants(ctx).await? {
+            let url = Self::url(ctx, &scope, &id, &key);
             if ctx.api.get_opt(&url).await?.is_some() {
                 continue;
             }
@@ -327,7 +337,7 @@ pub fn agent_body(lab_id: &str) -> Value {
 }
 
 const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.";
-const ROLE_PROPAGATING: &str = "Waiting for the Foundry User role on the project to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
+const ROLE_PROPAGATING: &str = "Waiting for your Foundry User role to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
 /// Checks every POLL (10 s) for up to 30 minutes.
 const ROLE_POLLS: u32 = 180;
 

@@ -2102,6 +2102,40 @@ async fn the_weather_server_is_recorded_then_created_and_its_address_kept() {
 }
 
 #[tokio::test]
+async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry_resource() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "foundry-access" };
+    ctx.set_output("groupId", "g1").unwrap();
+    api.expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}));
+    for _ in 0..4 {
+        api.expect(Method::Get, "roleAssignments/", 404, json!({"error": {"code": "RoleAssignmentNotFound"}}))
+            .expect(Method::Put, "roleAssignments/", 201, json!({}));
+    }
+    super::foundry::FoundryAccess.apply(&ctx).await.unwrap();
+    let puts: Vec<(String, Value)> = api
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _, _)| *m == Method::Put)
+        .map(|(_, u, b)| (u.clone(), b.clone().unwrap()))
+        .collect();
+    let mine: Vec<&(String, Value)> = puts
+        .iter()
+        .filter(|(_, b)| b["properties"]["principalId"] == "me1" && b["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(super::foundry::FOUNDRY_USER))
+        .collect();
+    assert_eq!(mine.len(), 2, "{puts:?}");
+    assert!(mine.iter().any(|(u, _)| u.contains("/projects/lab-abc123/providers/Microsoft.Authorization")), "on the project");
+    assert!(mine.iter().any(|(u, _)| u.contains("/accounts/aif-e7lab-abc123/providers/Microsoft.Authorization")), "on the Foundry resource");
+    let name = |u: &str| u.split("roleAssignments/").nth(1).unwrap().split('?').next().unwrap().to_owned();
+    assert_ne!(name(&mine[0].0), name(&mine[1].0), "the same role at two scopes needs two assignment names");
+    let labels: Vec<String> = journal.open_entries("abc123").unwrap().iter().map(|e| e.change.label().to_owned()).collect();
+    assert!(labels.contains(&"Foundry User on the Foundry resource for you (operator)".to_string()), "{labels:?}");
+}
+
+#[tokio::test]
 async fn the_gateway_publishes_the_server_with_its_key_and_grants_the_lab_and_you() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
