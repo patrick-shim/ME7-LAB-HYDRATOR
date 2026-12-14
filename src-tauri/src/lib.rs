@@ -1441,9 +1441,11 @@ fn validate_external_url(value: &str) -> Result<Url, String> {
         "myaccount.microsoft.com", "windows.cloud.microsoft", "admin.cloud.microsoft", "aka.ms", "ai.gateway.azure.com",
     ];
     let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
+    // The app's own release page, for downloading the newest version by hand.
+    let own_releases = url.host_str() == Some("github.com") && url.path().starts_with("/patrick-shim/ME7-LAB-HYDRATOR/releases");
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
         || url.port_or_known_default() != Some(443)
-        || !url.host_str().is_some_and(|host| HOSTS.contains(&host)) {
+        || !(own_releases || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
         return Err("Only approved Microsoft HTTPS help and admin portals can be opened.".into());
     }
     Ok(url)
@@ -1944,7 +1946,9 @@ mod tests {
     fn help_links_cannot_launch_arbitrary_urls_or_commands() {
         assert!(validate_external_url("https://learn.microsoft.com/en-us/graph/overview").is_ok());
         assert!(validate_external_url("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/TenantOverview.ReactView").is_ok());
-        for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/"] {
+        assert!(validate_external_url(updater::LATEST_PAGE).is_ok(), "the newest version can be downloaded by hand");
+        for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/",
+            "https://github.com/someone/else", "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/x", "http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest", "https://github.com.attacker.invalid/patrick-shim/ME7-LAB-HYDRATOR/releases"] {
             assert!(validate_external_url(invalid).is_err(), "accepted {invalid}");
         }
     }

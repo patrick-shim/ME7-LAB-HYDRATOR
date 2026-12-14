@@ -1,0 +1,147 @@
+name: Update test
+
+# Installs a published older version on a clean Windows x64, Windows ARM and
+# Mac machine, starts it the way a person does, and checks that the app's own
+# updater brings it to the newest published version and starts that version.
+# Nothing here signs in or touches a tenant.
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: "Published version to install first (for example 1.0.11)"
+        required: true
+        default: "1.0.11"
+
+permissions:
+  contents: read
+
+env:
+  REPO_URL: https://github.com/${{ github.repository }}
+  FROM: ${{ inputs.from_version }}
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-latest
+            chip: x64
+          - name: windows-arm64
+            runner: windows-11-arm
+            chip: arm64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - name: Newest published version
+        id: latest
+        shell: pwsh
+        run: |
+          $latest = Invoke-RestMethod "$env:REPO_URL/releases/latest/download/latest.json"
+          "Newest published: $($latest.version); installing $env:FROM first"
+          if ($latest.version -eq $env:FROM) { throw "$env:FROM is already the newest: nothing to update to." }
+          "version=$($latest.version)" >> $env:GITHUB_OUTPUT
+
+      - name: Install the older version as a person would (per-user, silent)
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "old-setup.exe"
+          Invoke-WebRequest "$env:REPO_URL/releases/download/v$env:FROM/E7-Lab-Hydrator-$env:FROM-windows-${{ matrix.chip }}-setup.exe" -OutFile $setup
+          $p = Start-Process $setup -ArgumentList "/S" -Wait -PassThru
+          "Installer exit code: $($p.ExitCode)"
+          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\E7 Lab Hydrator"
+          "Installed: $($key.DisplayVersion) at $($key.InstallLocation)"
+          if ($key.DisplayVersion -ne $env:FROM) { throw "Expected $env:FROM installed, found $($key.DisplayVersion)" }
+
+      - name: Start it and wait for its own updater
+        shell: pwsh
+        env:
+          WANT: ${{ steps.latest.outputs.version }}
+        run: |
+          $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\E7 Lab Hydrator"
+          $exe = ($key.DisplayIcon -split ',')[0].Trim('"')
+          if (-not (Test-Path $exe)) { $exe = Get-ChildItem $key.InstallLocation -Filter *.exe | Where-Object Name -notmatch 'uninstall' | Select-Object -First 1 -ExpandProperty FullName }
+          "Starting $exe"
+          Start-Process $exe
+          $log = Join-Path $env:LOCALAPPDATA "E7LabHydrator\logs\updates.jsonl"
+          $deadline = (Get-Date).AddMinutes(15)
+          $updated = $false
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 10
+            $now = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\E7 Lab Hydrator").DisplayVersion
+            if ($now -eq $env:WANT) { $updated = $true; break }
+          }
+          "--- updates log ---"
+          if (Test-Path $log) { Get-Content $log } else { "(no log yet)" }
+          if (-not $updated) { throw "The app did not update itself to $env:WANT within 15 minutes." }
+          "Installed version is now $env:WANT."
+          # The update restarts the app; the new version notes it in the log.
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+            if ((Test-Path $log) -and (Select-String -Path $log -SimpleMatch "Now running $env:WANT (updated from $env:FROM)" -Quiet)) {
+              "PASS: $env:FROM updated itself to $env:WANT and the new version started by itself."
+              exit 0
+            }
+          }
+          Get-Content $log
+          throw "Updated to $env:WANT, but the new version did not start by itself within 3 minutes."
+
+      - name: Log on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem (Join-Path $env:LOCALAPPDATA "E7LabHydrator") -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length
+          Get-Process | Where-Object { $_.ProcessName -match 'e7|hydrator|setup' } | Format-Table ProcessName, Id, StartTime
+
+  mac:
+    name: macos-apple-silicon
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - name: Newest published version
+        id: latest
+        run: |
+          want=$(curl -fsSL "$REPO_URL/releases/latest/download/latest.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          echo "Newest published: $want; installing $FROM first"
+          test "$want" != "$FROM" || { echo "$FROM is already the newest"; exit 1; }
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+
+      - name: Install the older version as the guide says (Applications, xattr)
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o old.tar.gz "$REPO_URL/releases/download/v$FROM/E7-Lab-Hydrator-$FROM-macos-apple-silicon.app.tar.gz"
+          tar -xzf old.tar.gz -C /Applications
+          xattr -cr "/Applications/E7 Lab Hydrator.app"
+          v=$(defaults read "/Applications/E7 Lab Hydrator.app/Contents/Info.plist" CFBundleShortVersionString)
+          echo "Installed: $v"
+          test "$v" = "$FROM"
+
+      - name: Start it and wait for its own updater
+        env:
+          WANT: ${{ steps.latest.outputs.version }}
+        run: |
+          open "/Applications/E7 Lab Hydrator.app"
+          log="$HOME/Library/Application Support/E7LabHydrator/logs/updates.jsonl"
+          updated=no
+          for i in $(seq 1 90); do
+            sleep 10
+            v=$(defaults read "/Applications/E7 Lab Hydrator.app/Contents/Info.plist" CFBundleShortVersionString 2>/dev/null || true)
+            if [ "$v" = "$WANT" ]; then updated=yes; break; fi
+          done
+          echo "--- updates log ---"; cat "$log" 2>/dev/null || echo "(no log yet)"
+          test "$updated" = yes || { echo "The app did not update itself to $WANT within 15 minutes."; exit 1; }
+          echo "Installed version is now $WANT."
+          for i in $(seq 1 36); do
+            sleep 5
+            if grep -qF "Now running $WANT (updated from $FROM)" "$log" 2>/dev/null; then
+              echo "PASS: $FROM updated itself to $WANT and the new version started by itself."
+              exit 0
+            fi
+          done
+          cat "$log"
+          echo "Updated to $WANT, but the new version did not start by itself within 3 minutes."
+          exit 1

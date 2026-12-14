@@ -20,6 +20,20 @@ pub const REPO: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR";
 /// Seconds to wait after start before checking, so the window has drawn.
 const START_DELAY_SECS: u64 = 4;
 
+/// After a failed check or download at start, the app tries again this many
+/// seconds later, once each, while it stays open.
+const RETRY_AFTER_SECS: [u64; 3] = [30, 120, 300];
+
+/// A connection that cannot be opened, or that stops sending, fails after
+/// these; a slow link that keeps sending is given until the cap.
+const CONNECT_SECS: u64 = 30;
+const STALL_SECS: u64 = 60;
+const DOWNLOAD_CAP_SECS: u64 = 30 * 60;
+const _: () = assert!(CONNECT_SECS < DOWNLOAD_CAP_SECS && STALL_SECS < DOWNLOAD_CAP_SECS);
+
+/// Where anyone can always get the newest installer by hand.
+pub const LATEST_PAGE: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest";
+
 /// What the app knows about updates now, for the window and the command line.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -176,8 +190,12 @@ fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
 /// the checks above.
 fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
     use tauri_plugin_updater::UpdaterExt;
+    use std::time::Duration;
     app.updater_builder()
-        .timeout(std::time::Duration::from_secs(120))
+        // The installer is 6 to 10 MB: a slow link may need minutes for it.
+        // Only a connection that cannot open or stops sending fails early.
+        .timeout(Duration::from_secs(DOWNLOAD_CAP_SECS))
+        .configure_client(|client| client.connect_timeout(Duration::from_secs(CONNECT_SECS)).read_timeout(Duration::from_secs(STALL_SECS)))
         .version_comparator(|current, release| is_newer(&release.version.to_string(), &current.to_string()))
         // Windows: the installer replaces the app; take the control channel down first.
         .on_before_exit(crate::control::forget)
@@ -263,7 +281,10 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
 
 /// At start: check, and install when nothing runs. Never interrupts a run;
 /// the next start tries again. Errors only go to the log and the window's
-/// update line: a failed check must never stop the app.
+/// update line: a failed check must never stop the app. A check or download
+/// that fails (no network yet, a dropped connection) is tried again a few
+/// times while the app stays open; a later try that finds the update only
+/// says so, so the app never restarts by itself in the middle of your work.
 pub fn on_start(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         use tauri::Emitter;
@@ -282,8 +303,11 @@ pub fn on_start(app: tauri::AppHandle) {
             log("check", "Automatic updates are off; not checking at start.");
             return;
         }
-        match check(&app).await {
-            Ok(None) => log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION"))),
+        let mut error = match check(&app).await {
+            Ok(None) => {
+                log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION")));
+                return;
+            }
             Ok(Some(update)) => {
                 if let Some(reason) = busy_reason(&app) {
                     let text = format!("Version {} is available. It installs at the next start, after {reason} ends.", update.version);
@@ -291,16 +315,57 @@ pub fn on_start(app: tauri::AppHandle) {
                     report("skipped", text);
                     return;
                 }
-                if let Err(e) = install(&app, update).await {
-                    report("failed", e);
+                match install(&app, update).await {
+                    Ok(()) => return,
+                    Err(e) => e,
                 }
             }
             Err(e) => {
                 log("failed", &e);
-                report("failed", e);
+                e
+            }
+        };
+        for (attempt, delay) in RETRY_AFTER_SECS.iter().enumerate() {
+            report("failed", retry_message(&error, Some(*delay)));
+            tokio::time::sleep(std::time::Duration::from_secs(*delay)).await;
+            // "Check for updates" in the window may be installing it already.
+            if installing(&app) {
+                return;
+            }
+            match check(&app).await {
+                Ok(None) => {
+                    log("check", &format!("Up to date ({}) on try {}", env!("CARGO_PKG_VERSION"), attempt + 2));
+                    report("up-to-date", format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION")));
+                    return;
+                }
+                Ok(Some(update)) => {
+                    let text = format!("Version {} is ready. Choose Check for updates to install it now; otherwise it installs at the next start.", update.version);
+                    log("available", &text);
+                    report("available", text);
+                    return;
+                }
+                Err(e) => {
+                    log("failed", &format!("Try {}: {e}", attempt + 2));
+                    error = e;
+                }
             }
         }
+        report("failed", retry_message(&error, None));
     });
+}
+
+fn installing(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    app.state::<crate::AppState>().busy.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|op| op.kind == "update"))
+}
+
+/// The window's line after a failed try: what failed, and what happens next.
+fn retry_message(error: &str, retry_in: Option<u64>) -> String {
+    match retry_in {
+        Some(seconds) if seconds < 60 => format!("{error} The app tries again in {seconds} seconds."),
+        Some(seconds) => format!("{error} The app tries again in {} minutes.", seconds / 60),
+        None => format!("{error} The app tries again at its next start; the newest version is also at {LATEST_PAGE}."),
+    }
 }
 
 /// The window's "Check for updates": installs at once when a newer version
@@ -438,6 +503,20 @@ mod tests {
         assert!(!url_matches("https://github.com/someone/else/releases/download/v0.3.34/x.exe", "0.3.34"));
         assert!(!url_matches(&format!("{REPO}/releases/download/v0.3.34.evil/x.exe"), "0.3.34"));
         assert!(!url_matches("http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/download/v0.3.34/x.exe", "0.3.34"));
+    }
+
+    #[test]
+    fn a_failed_try_says_when_the_next_one_is() {
+        assert!(retry_message("Could not check for updates: offline.", Some(30)).ends_with("tries again in 30 seconds."));
+        assert!(retry_message("x", Some(120)).ends_with("tries again in 2 minutes."));
+        assert!(retry_message("x", None).contains("next start") && retry_message("x", None).contains(LATEST_PAGE));
+        let mut total = 0;
+        for delay in RETRY_AFTER_SECS {
+            assert!(delay >= 30, "never hammers the server");
+            total += delay;
+        }
+        assert!(total <= 10 * 60, "all tries end within minutes of the start");
+        assert!(LATEST_PAGE.starts_with(REPO));
     }
 
     #[test]

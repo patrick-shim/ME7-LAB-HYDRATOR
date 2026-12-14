@@ -709,16 +709,22 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
 // ------------------------------------------------------------------ operation
 
 /** Shown on every page but Hydrate while a long lab operation runs, with its elapsed time. */
+/** The newest published installers, for a download by hand when an update fails. */
+const LATEST_RELEASE_PAGE = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest";
+
 /** Sidebar: install updates by themselves (on by default) and Check for updates. */
 function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null; onStatus: (next: UpdateStatus) => void; busy: boolean }) {
   const [checking, setChecking] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   useEvent<{ percent: number }>("update-progress", useCallback(next => setPercent(next.percent), []));
+  // A download that failed part way must not keep showing its percentage.
+  const failed = status?.last === "failed";
+  useEffect(() => { if (failed) setPercent(null); }, [failed, status?.message]);
   if (!desktop || !status) return null;
   async function check() {
     setChecking(true);
     try { onStatus(await invoke<UpdateStatus>("check_for_updates")); }
-    catch (value) { onStatus({ ...status!, last: "failed", message: errorText(value) }); }
+    catch (value) { setPercent(null); onStatus({ ...status!, last: "failed", message: errorText(value) }); }
     finally { setChecking(false); }
   }
   async function toggle(on: boolean) {
@@ -731,6 +737,7 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
     <button className="theme-toggle" onClick={check} disabled={checking || busy} title={busy ? "Wait for the running operation to end." : undefined}>
       <Icon name="refresh" size={14} spin={checking} /><span>{installing ? `Downloading update, ${percent}%` : checking ? "Checking…" : "Check for updates"}</span></button>
     {status.message && <p className={`updates-note ${status.last === "failed" ? "bad" : ""}`} role="status">{status.message}</p>}
+    {failed && <button className="link-button" onClick={() => openLink(LATEST_RELEASE_PAGE).catch(error => onStatus({ ...status, message: errorText(error) }))}>Download the newest version<Icon name="external" size={13} /></button>}
   </div>;
 }
 
