@@ -165,6 +165,9 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     if response.status == 429 {
         // Already retried with Microsoft's own waits.
         what.push_str(". Microsoft is throttling requests to this tenant: wait a few minutes, then choose Try again.");
+    } else if busy_conflict(response.status, &response.body.to_string()) {
+        // Already retried for about two minutes.
+        what.push_str(". Microsoft was still busy with other changes in this tenant after about two minutes: wait a few minutes, then choose Try again.");
     }
     Err(match response.status {
         401 | 403 => ApiError::Permission(what),
@@ -386,11 +389,10 @@ impl Api for HttpApi {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
             }
-            let transient = status == 429 || (matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url));
-            if transient && attempt < 5 {
-                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again.", method.as_str(), origin_of(url)));
-                let wait = retry_after.unwrap_or(2u64.pow(attempt)).min(60);
-                tokio::time::sleep(Duration::from_secs(wait)).await;
+            if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt) {
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str(), origin_of(url)));
+                // Microsoft refused this try, so a stop here leaves nothing half done.
+                crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
                 continue;
             }
             let body = if text.trim().is_empty() {
@@ -413,6 +415,45 @@ impl Api for HttpApi {
             return Ok(ApiResponse { status, body });
         }
     }
+}
+
+/// How long to wait before sending a request again, or None to give up and
+/// report the answer. Throttling (429) and "busy" conflicts (see
+/// [`busy_conflict`]) are retried for about two minutes, honouring
+/// Retry-After; a server error only when sending twice cannot create twice.
+fn retry_wait(method: Method, url: &str, status: u16, text: &str, retry_after: Option<u64>, attempt: u32) -> Option<u64> {
+    let busy = status == 429 || busy_conflict(status, text);
+    let server = matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url);
+    let limit = if busy { 7 } else { 5 };
+    ((busy || server) && attempt < limit).then(|| retry_after.unwrap_or(2u64.pow(attempt)).min(60))
+}
+
+/// Microsoft refused a change because the tenant or the resource was busy
+/// with another change: 409 with "Error due to concurrent requests being
+/// made to the tenant. Please wait briefly and retry." (Entra licensing) or
+/// AnotherOperationInProgress (Azure). Nothing was applied, so the same
+/// request can be sent again after a pause, whatever its method. A 409 that
+/// says the object already exists is not one of these.
+pub(crate) fn busy_conflict(status: u16, text: &str) -> bool {
+    if status != 409 {
+        return false;
+    }
+    let text = text.to_ascii_lowercase();
+    // Graph licensing's concurrency guard, Azure's operation lock, and a
+    // resource still being provisioned. "Already exists" is a real conflict.
+    [
+        "concurren",
+        "anotheroperationinprogress",
+        "operationinprogress",
+        "operation is in progress",
+        "another operation",
+        "wait briefly and retry",
+        "retry later",
+        "try again later",
+        "provisioning state is not terminal",
+    ]
+        .iter()
+        .any(|p| text.contains(p))
 }
 
 /// Whether a request can be sent again after a lost answer or a server error
@@ -577,5 +618,32 @@ mod resend_tests {
         assert_eq!(retry_after_seconds("7"), Some(7));
         assert!(retry_after_seconds("Wed, 21 Oct 2099 07:28:00 GMT").is_some_and(|s| s > 60));
         assert_eq!(retry_after_seconds("soon"), None);
+    }
+
+    #[test]
+    fn a_busy_tenant_is_waited_out_and_a_real_conflict_is_not() {
+        let licensing = r#"{"error":{"code":"Request_BadRequest","message":"Error due to concurrent requests being made to the tenant. Please wait briefly and retry."}}"#;
+        let azure = r#"{"error":{"code":"AnotherOperationInProgress","message":"Another operation on this or dependent resource is in progress."}}"#;
+        let exists = r#"{"error":{"code":"RoleAssignmentExists","message":"The role assignment already exists."}}"#;
+        let duplicate = r#"{"error":{"code":"Request_BadRequest","message":"Another object with the same value for property userPrincipalName already exists."}}"#;
+        assert!(busy_conflict(409, licensing) && busy_conflict(409, azure));
+        assert!(!busy_conflict(409, exists) && !busy_conflict(409, duplicate) && !busy_conflict(400, licensing));
+        let assign = "https://graph.microsoft.com/v1.0/users/u/assignLicense";
+        // Refused, so nothing was made: a POST is sent again too, about two minutes in all.
+        let waits: Vec<u64> = (1..10).map_while(|n| retry_wait(Method::Post, assign, 409, licensing, None, n)).collect();
+        assert_eq!(waits, vec![2, 4, 8, 16, 32, 60]);
+        assert_eq!(retry_wait(Method::Post, assign, 409, licensing, Some(5), 1), Some(5), "Microsoft's own wait first");
+        assert_eq!(retry_wait(Method::Put, "https://management.azure.com/x", 409, exists, None, 1), None);
+        assert_eq!(retry_wait(Method::Get, assign, 429, "", None, 6), Some(60), "throttling gets as long");
+        // A server error on a create may have created: never sent again.
+        assert_eq!(retry_wait(Method::Post, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 1), None);
+        assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 4), Some(16));
+        assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 5), None);
+        let failed = classify(Method::Post, assign, ApiResponse { status: 409, body: serde_json::from_str(licensing).unwrap() }).unwrap_err();
+        assert!(failed.to_string().contains("choose Try again") && failed.definitely_refused(), "{failed}");
+        let foundry = r#"{"error":{"code":"RequestConflict","message":"Cannot modify resource with id 'x' because the resource entity provisioning state is not terminal. Please wait for the provisioning state to become terminal and then retry the request."}}"#;
+        assert!(busy_conflict(409, foundry));
+        let summary = crate::engine::summarize_error(&failed.to_string());
+        assert_eq!(summary, "Microsoft was still busy with other changes in this tenant (409) after about two minutes of retries: wait a few minutes, then choose Try again.");
     }
 }

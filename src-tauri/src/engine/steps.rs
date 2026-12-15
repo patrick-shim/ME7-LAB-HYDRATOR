@@ -340,6 +340,20 @@ impl Step for Personas {
 
 pub struct Licenses;
 
+impl Licenses {
+    /// Whether the user already holds the license.
+    async fn holds(ctx: &StepCtx<'_>, user_id: &str, sku: &str) -> Result<bool, String> {
+        // A user made moments ago may not be readable yet: it holds nothing.
+        let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{user_id}?$select=assignedLicenses")).await? else {
+            return Ok(false);
+        };
+        Ok(user
+            .get("assignedLicenses")
+            .and_then(Value::as_array)
+            .is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku))))
+    }
+}
+
 #[async_trait]
 impl Step for Licenses {
     fn info(&self) -> StepInfo {
@@ -364,12 +378,7 @@ impl Step for Licenses {
                 needed.push(format!("License {}", upn(ctx, persona)));
                 continue;
             };
-            let user = ctx.api.get(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await?;
-            let has = user
-                .get("assignedLicenses")
-                .and_then(Value::as_array)
-                .is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku)));
-            if !has {
+            if !Self::holds(ctx, &id, sku).await? {
                 needed.push(format!("License {}", upn(ctx, persona)));
             }
         }
@@ -383,16 +392,16 @@ impl Step for Licenses {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let sku = &ctx.lab.options.license_sku_id;
         let mut count = 0;
+        // One persona at a time, and only those still without the license:
+        // a run that stopped part-way picks up where it was.
         for persona in selected_personas(ctx) {
             let id = ctx.require_output(&format!("user:{}", persona.alias))?;
-            if let Err(e) = ctx
-                .api
-                .call(Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(json!({
-                    "addLicenses": [{ "skuId": sku, "disabledPlans": [] }],
-                    "removeLicenses": []
-                })))
-                .await
-            {
+            if Self::holds(ctx, &id, sku).await? {
+                count += 1;
+                continue;
+            }
+            let body = json!({ "addLicenses": [{ "skuId": sku, "disabledPlans": [] }], "removeLicenses": [] });
+            if let Err(e) = call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(body), &upn(ctx, persona)).await {
                 let e = e.to_string();
                 // Microsoft answers 400 with "does not have any available licenses".
                 return Err(if e.contains("available licenses") || e.contains("CountViolation") {
@@ -496,12 +505,35 @@ impl Step for TapPolicy {
 }
 
 /// Adds a user to the lab group; already a member is fine.
+/// Seconds to wait while an object made moments ago reaches the rest of
+/// Microsoft Graph: about a minute in all.
+#[cfg(not(test))]
+const NEW_OBJECT_WAITS: [u64; 4] = [5, 10, 15, 30];
+#[cfg(test)]
+const NEW_OBJECT_WAITS: [u64; 4] = [0; 4];
+
+/// Sends a call that names an object made moments ago. Graph can answer 404
+/// for it for a short while after it was made, so a 404 is waited out
+/// before it counts.
+async fn call_new(ctx: &StepCtx<'_>, method: Method, url: &str, body: Option<Value>, what: &str) -> Result<Value, ApiError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match ctx.api.call(method, url, body.clone()).await {
+            Err(ApiError::NotFound(_)) if attempt <= NEW_OBJECT_WAITS.len() => {
+                ctx.note(format!("Waiting for {what} to reach Microsoft Graph (attempt {attempt} of {})…", NEW_OBJECT_WAITS.len()));
+                super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(NEW_OBJECT_WAITS[attempt - 1]))
+                    .await
+                    .map_err(ApiError::Failed)?;
+            }
+            other => return other,
+        }
+    }
+}
+
 async fn add_member(ctx: &StepCtx<'_>, group_id: &str, user_id: &str) -> Result<(), String> {
-    match ctx
-        .api
-        .call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(json!({ "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{user_id}") })))
-        .await
-    {
+    let body = json!({ "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{user_id}") });
+    match call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(body), "the new user").await {
         Ok(_) => Ok(()),
         Err(ApiError::Failed(m)) if m.contains("already exist") => Ok(()),
         Err(e) => Err(e.to_string()),

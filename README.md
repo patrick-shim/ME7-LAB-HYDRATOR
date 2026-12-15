@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.16.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.17.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -419,7 +419,7 @@ Dehydrate works from the journal: it undoes what this lab recorded on this compu
 | Part | What it does |
 | --- | --- |
 | **Window** (React) | The seven pages, the status bar, the progress bar and the live log |
-| **Engine** (Rust) | Runs the steps in dependency order, polls Microsoft during long waits, retries throttled and transient errors (honouring Retry-After), and allows one operation per lab at a time, across windows and the command line |
+| **Engine** (Rust) | Runs the steps in dependency order, polls Microsoft during long waits, retries throttled (429) and busy (409) answers for about two minutes and other transient errors (honouring Retry-After), and allows one operation per lab at a time, across windows and the command line |
 | **Journal** (SQLite, on your computer) | Every change the app made and how to undo it. Dehydrate and Save cost work only from it |
 | **Activity log** | One line per action, wait and Microsoft error, with Microsoft's request ids. Passwords, tokens and cookies are removed before anything is written |
 | **Command line** | A command for every window action. With the app open, commands run through its window, so you see them there |
@@ -523,7 +523,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.16.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.17.md).
 
 ---
 

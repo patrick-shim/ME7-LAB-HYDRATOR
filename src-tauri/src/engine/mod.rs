@@ -529,9 +529,12 @@ pub fn summarize_error(error: &str) -> String {
             403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
             403 => format!("Microsoft refused this (403, {code}): {first}."),
             429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
+            409 if crate::api::busy_conflict(409, message) => {
+                "Microsoft was still busy with other changes in this tenant (409) after about two minutes of retries: wait a few minutes, then choose Try again.".to_owned()
+            }
             _ => format!("Microsoft answered {status}{what}."),
         };
-        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission)) {
+        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission || crate::api::busy_conflict(status, message))) {
             let details: String = details.chars().take(240).collect();
             text = format!("{} Details: {}", text, details.trim_end_matches('.'));
             text.push('.');

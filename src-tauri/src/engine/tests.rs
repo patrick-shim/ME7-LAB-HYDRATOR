@@ -2754,3 +2754,38 @@ async fn a_grant_that_cannot_be_checked_is_reported_and_the_rest_go_on() {
     assert_eq!((found.count, found.unchecked.len()), (0, 0), "{found:?}");
     assert!(api.calls_matching(Method::Get, "roleDefinitions").is_empty());
 }
+
+#[tokio::test]
+async fn licensing_skips_personas_that_hold_the_license_and_waits_for_new_users() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.license_sku_id = "e7-sku".into();
+    lab.options.personas = vec!["lab-user1".into(), "lab-user2".into()];
+    journal.set_output("abc123", "user:lab-user1", "u1").unwrap();
+    journal.set_output("abc123", "user:lab-user2", "u2").unwrap();
+    // lab-user1 was licensed before the run stopped; lab-user2 was made
+    // moments ago, so Graph does not know it for a first try.
+    api.expect(Method::Get, "users/u1?$select=assignedLicenses", 200, json!({"assignedLicenses": [{"skuId": "E7-SKU"}]}))
+        .expect(Method::Get, "users/u2?$select=assignedLicenses", 404, json!({"error": {"code": "Request_ResourceNotFound", "message": "Resource 'u2' does not exist."}}))
+        .expect(Method::Post, "users/u2/assignLicense", 404, json!({"error": {"code": "Request_ResourceNotFound", "message": "Resource 'u2' does not exist."}}))
+        .expect(Method::Post, "users/u2/assignLicense", 200, json!({}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
+    let message = steps::Licenses.apply(&ctx).await.unwrap();
+    assert_eq!(message, "Assigned licenses to 2 persona(s).");
+    assert_eq!(api.remaining(), 0);
+    assert!(api.calls_matching(Method::Post, "users/u1/assignLicense").is_empty(), "the licensed persona is left alone");
+
+    // A user Graph never finds fails after the waits, with Microsoft's words.
+    let api = FakeApi::new();
+    lab.options.personas = vec!["lab-user2".into()];
+    let gone = json!({"error": {"code": "Request_ResourceNotFound", "message": "Resource 'u2' does not exist."}});
+    api.expect(Method::Get, "users/u2?$select=assignedLicenses", 200, json!({"assignedLicenses": []}));
+    for _ in 0..5 {
+        api.expect(Method::Post, "users/u2/assignLicense", 404, gone.clone());
+    }
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
+    let err = steps::Licenses.apply(&ctx).await.unwrap_err();
+    assert!(err.contains("404") && err.contains("does not exist"), "{err}");
+    assert_eq!(api.remaining(), 0);
+}
