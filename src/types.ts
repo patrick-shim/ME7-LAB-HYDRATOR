@@ -111,6 +111,8 @@ export interface SignedIn {
   labId: string;
   info: SessionInfo;
   notice: TenantLabNotice | null;
+  /** Set when the account is not an active Global Administrator of the tenant. */
+  roleWarning?: string | null;
 }
 
 export interface LicenseSku {

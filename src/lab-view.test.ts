@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, INTERRUPTED_MESSAGE } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -96,7 +96,7 @@ describe("run status", () => {
     const status = runStatus(stale, {}, null);
     expect(status.kind).toBe("failed");
     expect(status.step?.info.id).toBe("b");
-    expect(status.step?.message).toBe("Interrupted. Try again.");
+    expect(status.step?.message).toBe(INTERRUPTED_MESSAGE);
     expect(runHeadline(status)).toBe("Stopped at: b");
     expect(runStatus(stale, { c: "running" }, null).kind).toBe("failed");
     expect(runStatus(stale, {}, op).kind).toBe("running");

@@ -320,7 +320,7 @@ impl RefreshError {
         match self {
             RefreshError::Network => format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection and choose Try again."),
             RefreshError::Refused(reason) => match resource {
-                Resource::Azure => "Azure access could not be acquired. In the same app registration, add and consent to Azure Service Management > user_impersonation, then sign in again. Conditional Access may also require fresh sign-in. Tenant checks can still run without Azure access.",
+                Resource::Azure => "The app could not get Azure access for this sign-in. Choose Set up this tenant again on Connect, then sign in again. If your organization asks for extra verification for Azure, sign in again and finish it when asked.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                 Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
                 Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
@@ -494,7 +494,7 @@ where
         .set_pkce_verifier(verifier)
         .request_async(&http)
         .await
-        .map_err(|_| "Microsoft could not complete sign-in. Check that the app is configured as a Mobile and desktop application with redirect URI http://localhost, that required read permissions have admin consent, and that tenant policy permits this app. Then retry.".to_string())?;
+        .map_err(|e| format!("Microsoft did not finish the sign-in.{} Choose Set up this tenant again on Connect, then sign in again.", token_error_reason(&e)))?;
     Ok(AuthSession {
         config,
         graph: cached_token(&response)?,
@@ -624,8 +624,23 @@ fn valid_tenant_domain(value: &str) -> bool {
 
 enum Callback {
     Code(String),
-    Denied,
+    /// Microsoft's error code and description, without trace IDs.
+    Denied(String),
     Invalid,
+}
+
+/// What a declined sign-in means and what to do, from the error Microsoft
+/// sent back (error, error_description). No token or code is in it.
+fn denied_reason(error: &str, description: &str) -> String {
+    let start = description.find("AADSTS").unwrap_or(0);
+    let detail = &description[start..];
+    let end = ["Trace ID", "Correlation ID", "Timestamp"].iter().filter_map(|m| detail.find(m)).min().unwrap_or(detail.len());
+    let detail: String = detail[..end].trim().trim_end_matches('.').chars().take(300).collect();
+    let said = if detail.is_empty() { error.chars().take(60).collect::<String>() } else { detail.clone() };
+    if ["AADSTS65001", "AADSTS65004", "AADSTS90094"].iter().any(|c| detail.contains(c)) || error == "consent_required" {
+        return format!("This account has not approved the lab app (Microsoft said: {said}). Sign in with the admin account that set up this tenant, or choose Set up this tenant again with this account.");
+    }
+    format!("Microsoft did not let you in (Microsoft said: {said}). Check that you picked the lab tenant's admin account, not your everyday work account, and finish any extra verification Microsoft asks for. Then sign in again.")
 }
 
 /// Parse only the exact callback origin/path and a unique, matching state.
@@ -670,7 +685,8 @@ fn parse_callback(request: &str, port: u16, expected_state: &str) -> Callback {
     if codes.len() == 1 && !codes[0].1.is_empty() && errors.is_empty() {
         Callback::Code(codes[0].1.to_string())
     } else if errors.len() == 1 && !errors[0].1.is_empty() && codes.is_empty() {
-        Callback::Denied
+        let description = pairs.iter().find(|(name, _)| name == "error_description").map(|(_, v)| v.to_string()).unwrap_or_default();
+        Callback::Denied(denied_reason(&errors[0].1, &description))
     } else {
         Callback::Invalid
     }
@@ -698,7 +714,7 @@ async fn wait_for_callback(
         let outcome = parse_callback(&request, port, state);
         let (status, body) = match &outcome {
             Callback::Invalid => ("400 Bad Request", "This request is not a valid sign-in callback. Return to the app or finish sign-in in the original browser tab."),
-            Callback::Denied => ("200 OK", "Microsoft sign-in was not completed. Return to E7 Lab Hydrator for next steps."),
+            Callback::Denied(_) => ("200 OK", "Microsoft sign-in was not completed. Return to E7 Lab Hydrator: it shows why and what to do."),
             Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this tab and return to E7 Lab Hydrator."),
         };
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -709,7 +725,7 @@ async fn wait_for_callback(
         .await;
         match outcome {
             Callback::Code(code) => return Ok(code),
-            Callback::Denied => return Err("Microsoft sign-in was declined or blocked. Check admin consent and tenant access policies, then try again.".into()),
+            Callback::Denied(reason) => return Err(reason),
             Callback::Invalid => continue,
         }
     }
@@ -835,6 +851,15 @@ mod tests {
     }
 
     #[test]
+    fn a_declined_sign_in_says_why_without_trace_ids() {
+        let reason = denied_reason("access_denied", "AADSTS65004: User declined to consent to access the app. Trace ID: 1 Correlation ID: 2 Timestamp: 3");
+        assert!(reason.starts_with("This account has not approved the lab app") && reason.contains("AADSTS65004: User declined") && !reason.contains("Trace ID"), "{reason}");
+        let other = denied_reason("invalid_request", "AADSTS50011: The redirect URI does not match. Trace ID: x");
+        assert!(other.starts_with("Microsoft did not let you in (Microsoft said: AADSTS50011") && !other.contains("Trace"), "{other}");
+        assert!(denied_reason("access_denied", "").contains("Microsoft said: access_denied"));
+    }
+
+    #[test]
     fn error_callback_also_requires_matching_state() {
         assert!(matches!(
             parse_callback(
@@ -842,7 +867,7 @@ mod tests {
                 4567,
                 "expected"
             ),
-            Callback::Denied
+            Callback::Denied(_)
         ));
         assert!(matches!(
             parse_callback(

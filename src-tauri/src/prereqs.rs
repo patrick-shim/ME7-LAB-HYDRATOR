@@ -84,8 +84,8 @@ where
         })
         .await
         {
-            Err(_) => Err("The PowerShell check took longer than 20 minutes.".into()),
-            Ok(_) => result.ok_or_else(|| "The PowerShell check gave no result.".to_owned()),
+            Err(_) => Err("The computer check took longer than 20 minutes (a slow network can cause this). Choose Check again.".into()),
+            Ok(_) => result.ok_or_else(|| "The computer check did not finish: PowerShell gave no answer (security software sometimes blocks it). Choose Check again. If it keeps failing, ask your IT team to allow PowerShell to run.".to_owned()),
         };
         break;
     }

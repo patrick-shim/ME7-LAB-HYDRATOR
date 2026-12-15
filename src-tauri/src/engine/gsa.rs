@@ -31,7 +31,9 @@ impl Step for GsaTenant {
             mode: StepMode::Auto, reversibility: Reversibility::Irreversible,
             learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-get-started-with-global-secure-access",
             portal_url: Some(GSA_PORTAL),
-            depends_on: &["operator-roles"], est_monthly_usd: 0,
+            // Activation needs Global Secure Access or Security Administrator,
+            // not the subscription Owner that operator-roles may still wait for.
+            depends_on: &[], est_monthly_usd: 0,
         }
     }
 
@@ -183,7 +185,7 @@ impl Step for GsaClient {
             Ok(list) => list,
             Err(ApiError::Permission(_)) => {
                 return Ok(Inspection::Blocked {
-                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
+                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.".into(),
                 })
             }
             Err(e) => return Err(e.to_string()),
@@ -203,7 +205,7 @@ impl Step for GsaClient {
             .api
             .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}/deviceRunStates?$expand=managedDevice($select=deviceName)", s(script, "id")))
             .await?;
-        let vm = ctx.output("vmName")?.unwrap_or_default();
+        let vm = ctx.vm_name()?;
         let state = states
             .iter()
             .find(|r| r.pointer("/managedDevice/deviceName").and_then(Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case(&vm)))
@@ -240,7 +242,7 @@ pub(super) async fn ensure_platform_script(ctx: &StepCtx<'_>, name: &str, descri
     let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await {
         Ok(list) => list,
         Err(ApiError::Permission(m)) => return Err(format!(
-            "{m} If it lacks the permission: on Connect choose Set up this tenant again, sign in as a Global Administrator, then Try again. If it includes it, Intune has not caught up yet: Try again in a few minutes."
+            "{m} If it lacks the permission: on Connect choose Set up this tenant again, sign in as a Global Administrator, then choose Continue hydrating. If it includes it, Intune has not caught up yet: choose Continue hydrating in a few minutes."
         )),
         Err(e) => return Err(e.to_string()),
     };

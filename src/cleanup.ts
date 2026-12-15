@@ -4,9 +4,13 @@ import type { DehydrateReport } from "./types";
 export const UNCHECKED = "Could not check: ";
 
 /** How one item Dehydrate left is shown, and whether it makes the result "not clean". */
-export function residualKind(residual: { label: string; reason: string; portalUrl?: string | null }): "bad" | "unknown" | "kept" | "note" | "portal" | "failed" {
+/** Before the reason of an item Azure is still deleting. */
+export const STILL_DELETING = "Still being deleted:";
+
+export function residualKind(residual: { label: string; reason: string; portalUrl?: string | null }): "bad" | "unknown" | "kept" | "note" | "portal" | "pending" | "failed" {
   const { label, reason } = residual;
   if (reason.startsWith("Still costs money")) return "bad";
+  if (reason.startsWith(STILL_DELETING)) return "pending";
   if (label.startsWith("Billing check: could not check") || label.startsWith(UNCHECKED)) return "unknown";
   if (reason.startsWith("Kept:")) return "kept";
   if (reason.startsWith("Left as is")) return "note";
@@ -30,6 +34,9 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   if (failed) {
     const unchecked = what ? ` ${what[0].toUpperCase()}${what.slice(1)} could not be checked either.` : "";
     return { tone: "unknown", headline: `Not clean: ${failed} item(s) could not be removed yet.${unchecked} Each line says why; fix it and run this again.`, detail };
+  }
+  if (count("pending")) {
+    return { tone: "unknown", headline: `Almost clean: Azure is still deleting ${count("pending")} item(s). Run this again in 15 minutes to confirm they are gone.`, detail };
   }
   if (unknown) {
     return { tone: "unknown", headline: `Not confirmed clean: ${what} could not be checked. Check the items below and run this again.`, detail };

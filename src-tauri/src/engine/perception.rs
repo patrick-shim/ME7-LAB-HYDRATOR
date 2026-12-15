@@ -183,7 +183,7 @@ pub async fn agents(api: &dyn Api) -> Result<Vec<Agent>, String> {
     Ok(match_agents(&identities, &users))
 }
 
-const NEEDS_CONSENT: &str = "On Connect, choose Set up this tenant again and sign in as a Global Administrator, then try again.";
+const NEEDS_CONSENT: &str = "On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.";
 
 fn read_error(what: &str, e: ApiError) -> String {
     match e {

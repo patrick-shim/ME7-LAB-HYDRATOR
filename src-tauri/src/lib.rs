@@ -47,6 +47,8 @@ type SharedSession = Arc<Mutex<Option<ConnectedSession>>>;
 pub(crate) struct AppState {
     pub(crate) session: SharedSession,
     auth_cancel: Mutex<Option<CancellationToken>>,
+    /// Cancels a tenant setup while it waits for the browser sign-in.
+    setup_cancel: Mutex<Option<CancellationToken>>,
     generation: AtomicU64,
     pub(crate) client: reqwest::Client,
     pub(crate) profiles: ProfileStore,
@@ -76,6 +78,7 @@ impl AppState {
         Ok(Self {
             session: Arc::new(Mutex::new(None)),
             auth_cancel: Mutex::new(None),
+            setup_cancel: Mutex::new(None),
             generation: AtomicU64::new(0),
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
@@ -255,7 +258,7 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     if !remove {
         return Ok(json!({ "leftovers": found, "unchecked": findings.unchecked }));
     }
-    let report = engine::sweep::remove(&api, found, |message| {
+    let report = engine::sweep::remove(&api, found, "Remove leftovers again", |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
@@ -326,7 +329,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api:
         }
     };
     notify(format!("Removing {} object(s) of lab {}…", findings.leftovers.len(), ctx.lab_id));
-    let swept = engine::sweep::remove(api.as_ref(), &findings.leftovers, &mut notify).await;
+    let swept = engine::sweep::remove(api.as_ref(), &findings.leftovers, &format!("Remove lab {}'s objects again", ctx.lab_id), &mut notify).await;
     mark.end().await;
     let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
     for (label, reason) in swept.left {
@@ -444,10 +447,16 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
 async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
     let mut profile = state.profiles.get(&lab_id)?;
     let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), |step| {
+    let cancel = CancellationToken::new();
+    if let Some(previous) = state.setup_cancel.lock().await.replace(cancel.clone()) {
+        previous.cancel();
+    }
+    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &cancel, |step| {
         let _ = app.emit("setup-progress", step);
     })
-    .await?;
+    .await;
+    state.setup_cancel.lock().await.take();
+    let result = result?;
     profile.client_id = result.app_id;
     if !result.tenant_id.is_empty() {
         profile.tenant_id = result.tenant_id;
@@ -486,6 +495,8 @@ pub(crate) struct SignedIn {
     pub(crate) lab_id: String,
     pub(crate) info: SessionInfo,
     pub(crate) notice: Option<TenantLabNotice>,
+    /// Set when the account is not an active Global Administrator.
+    pub(crate) role_warning: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -570,13 +581,14 @@ async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppStat
         previous.cancel();
     }
     *state.session.lock().await = None;
-    let result: Result<SessionInfo, String> = async {
+    let result: Result<(SessionInfo, Option<String>), String> = async {
         let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
             browser::open(url)
         })
         .await?;
         let graph_token = authenticated.access_token(Resource::Graph).await?;
         let info = readiness::get_profile(&state.client, &graph_token, authenticated.requested_tenant()).await?;
+        let warning = readiness::admin_role_warning(&state.client, &graph_token, &info).await;
         state.ensure_current(generation)?;
         if cancel.is_cancelled() {
             return Err("Sign-in cancelled.".into());
@@ -584,13 +596,13 @@ async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppStat
         let mut session = state.session.lock().await;
         state.ensure_current(generation)?;
         *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone() });
-        Ok(info)
+        Ok((info, warning))
     }
     .await;
     if state.generation.load(Ordering::SeqCst) == generation {
         state.auth_cancel.lock().await.take();
     }
-    let info = result?;
+    let (info, role_warning) = result?;
     profile.tenant_id = info.tenant_id.clone();
     profile.tenant_name = info.tenant_name.clone();
     profile.default_domain = info.default_domain.clone();
@@ -600,7 +612,16 @@ async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppStat
     if let Some(notice) = &notice {
         let _ = app.emit("lab-continued", notice);
     }
-    Ok(SignedIn { lab_id: now, info, notice })
+    Ok(SignedIn { lab_id: now, info, notice, role_warning })
+}
+
+/// Cancel on Connect while tenant setup waits for the browser sign-in.
+#[tauri::command]
+async fn cancel_setup(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(cancel) = state.setup_cancel.lock().await.take() {
+        cancel.cancel();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -716,10 +737,14 @@ async fn list_subscriptions(state: State<'_, AppState>) -> Result<SubscriptionLi
     };
     let result = match token {
         Ok(token) => match readiness::list_subscriptions(&state.client, &token).await {
-            Ok(subscriptions) => SubscriptionList {
-                subscriptions: subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect(),
-                warning: None,
-            },
+            Ok(subscriptions) => {
+                let subscriptions: Vec<_> = subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect();
+                // Azure lists only subscriptions where the account holds a role.
+                let warning = subscriptions.is_empty().then(|| {
+                    "No Azure subscription in this tenant gives your account access. The lab's VM, logs and Foundry need one where you are Owner. Ask the person who gave you the tenant to create one or add you as Owner, then choose Refresh.".to_owned()
+                });
+                SubscriptionList { subscriptions, warning }
+            }
             Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
         },
         Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
@@ -905,7 +930,15 @@ pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str, action: &s
     activitylog::write(lab_id, "check", "", &format!("Billing check before {action}: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
     if !findings.leftovers.is_empty() {
         let names: Vec<String> = findings.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
-        return Err(format!("Not done: still costs money: {}. Remove it (Dehydrate, or sweep --remove --yes) before {action}.", names.join("; ")));
+        let (perception, rest): (Vec<_>, Vec<_>) = findings.leftovers.iter().partition(|l| l.kind.contains("Perception"));
+        let mut how = vec![];
+        if !rest.is_empty() {
+            how.push("Remove it with Dehydrate lab or Remove leftovers (command line: dehydrate, or sweep --remove --yes)");
+        }
+        if !perception.is_empty() {
+            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings)");
+        }
+        return Err(format!("Not done: still costs money: {}. {} before {action}.", names.join("; "), how.join(". ")));
     }
     if !findings.unchecked.is_empty() {
         return Err(format!("Not done: could not check {}. Try again when it can be read, before {action}.", findings.unchecked.join("; ")));
@@ -1260,12 +1293,22 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
             .collect(),
         Err(_) => Default::default(),
     };
+    // Look-alikes (the lab's name without its marker, say): never deleted
+    // unasked, but named so a Clean result does not hide them. What costs
+    // money is named by the billing check that follows.
+    for item in findings.leftovers.iter().filter(|l| l.delete_url.is_none() && !l.billable && !l.kind.contains("being deleted")) {
+        report.residuals.push(engine::Residual {
+            label: format!("Check in the portal: {}", item.name),
+            reason: format!("Left as is: {} It carries the lab's name, but the app cannot tell it is the lab's, so it is not deleted. Delete it in the portal if it is.", item.kind),
+            portal_url: None,
+        });
+    }
     let removable: Vec<_> = findings.leftovers.into_iter().filter(|l| l.delete_url.as_deref().is_some_and(|u| !recorded.contains(&engine::sweep::key(u)))).collect();
     if removable.is_empty() {
         return;
     }
     notify(format!("Removing {} object(s) of this lab that are not on this computer's record (made on another computer or by an interrupted run)…", removable.len()));
-    let swept = engine::sweep::remove(api, &removable, &mut notify).await;
+    let swept = engine::sweep::remove(api, &removable, "Dehydrate lab again", &mut notify).await;
     report.removed.extend(swept.removed);
     for (label, reason) in swept.left {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
@@ -1275,6 +1318,21 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
 #[tauri::command]
 fn dehydrate_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
     engine::dehydrate_preview(&state.journal, &lab_id)
+}
+
+/// You checked in Entra the grants Dehydrate could not check: it stops asking.
+#[tauri::command]
+fn grants_checked(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
+    state.journal.delete_output(&lab_id, engine::journal::GRANTS_TO_CHECK)?;
+    activitylog::write(&lab_id, "undo", "", "You checked the grants Dehydrate could not check: it no longer asks about them.");
+    Ok(())
+}
+
+/// Why the tenant setup cannot be removed yet; nothing when it can.
+#[tauri::command]
+fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    engine::setup_removal_blocker(&state.journal, &lab_id)
 }
 
 #[tauri::command]
@@ -1340,6 +1398,11 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
                 lines.push(format!("Still costs money: {label}"));
             }
+            for (label, reason) in &found.notes {
+                if !report.residuals.iter().any(|r| &r.label == label) {
+                    report.residuals.push(engine::Residual { label: label.clone(), reason: reason.clone(), portal_url: None });
+                }
+            }
             for why in &found.unchecked {
                 report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Fix the access and check again.".into(), portal_url: None });
                 lines.push(format!("Could not check: {why}"));
@@ -1383,8 +1446,35 @@ fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, Strin
 /// What "Remove billable resources only" would delete, with the monthly saving.
 #[tauri::command]
 async fn billable_preview(lab_id: String, state: State<'_, AppState>) -> Result<engine::BillablePreview, String> {
-    let licensed = persona_user_ids(&state, &lab_id)?.len();
+    let licensed = license_holders(&state, &lab_id).await?.len();
     engine::billable_preview(&state.journal, &lab_id, &engine::steps::catalog(), licensed)
+}
+
+/// The lab's personas that hold the lab's license now. One that cannot be
+/// read (not signed in, say) is counted: Save cost checks it again.
+pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
+    let ids = persona_user_ids(state, lab_id)?;
+    let sku = state.profiles.get(lab_id)?.options.map(|o| o.license_sku_id).unwrap_or_default();
+    if sku.is_empty() || ids.is_empty() {
+        return Ok(vec![]);
+    }
+    if signed_in(state, lab_id).await.is_err() {
+        return Ok(ids);
+    }
+    let api = engine_api(state, lab_id, false);
+    let mut held = Vec::new();
+    for id in ids {
+        match api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await {
+            Ok(Some(user)) => {
+                if user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.get("skuId").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(&sku)))) {
+                    held.push(id);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => held.push(id),
+        }
+    }
+    Ok(held)
 }
 
 /// Deletes the lab's billable Azure resources (and, if asked, its persona
@@ -1413,15 +1503,15 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
 async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
-    if !engine::only_kept_left(&state.journal, &lab_id)? {
-        return Err("Dehydrate the lab first; its resources are still recorded.".into());
+    if let Some(why) = engine::setup_removal_blocker(&state.journal, &lab_id)? {
+        return Err(why);
     }
     refuse_if_not_clean(&state.journal, &lab_id)?;
     refuse_if_billing(&state, &lab_id, "removing the tenant setup").await?;
     let profile = state.profiles.get(&lab_id)?;
     let mut kept = String::new();
     if !profile.client_id.is_empty() {
-        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| {
+        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| {
             let _ = app.emit("setup-progress", step);
         })
         .await?
@@ -1770,10 +1860,10 @@ pub fn run() {
             set_browser_profile,
             vm_access,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
-            sign_in, cancel_sign_in, sign_out, list_subscriptions, select_subscription,
+            sign_in, cancel_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
-            issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup,
+            issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup, setup_removal_blocker, grants_checked,
             open_external, stop_operation,
             update_status, check_for_updates, set_auto_update,
             computer_check, computer_status
@@ -1813,6 +1903,7 @@ mod tests {
         let state = AppState {
             session: Arc::new(Mutex::new(None)),
             auth_cancel: Mutex::new(None),
+            setup_cancel: Mutex::new(None),
             generation: AtomicU64::new(0),
             client: reqwest::Client::new(),
             profiles: ProfileStore::new(&dir),

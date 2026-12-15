@@ -132,6 +132,23 @@ pub async fn get_profile(client: &Client, graph_token: &str, requested_tenant: &
     })
 }
 
+/// A warning when the signed-in account holds no active tenant-wide Global
+/// Administrator (or Privileged Role Administrator) role, directly or through
+/// a group. None when it does, or when the roles could not be read.
+pub async fn admin_role_warning(client: &Client, graph_token: &str, session: &SessionInfo) -> Option<String> {
+    let principals = memberships(client, graph_token, &session.user_id).await;
+    let roles = directory_roles(client, graph_token, &principals).await.ok()?;
+    let admin = roles.iter().filter(|role| field(role, "directoryScopeId") == "/").any(|role| {
+        let definition = &role["roleDefinition"];
+        definition.get("isBuiltIn").and_then(Value::as_bool) == Some(true)
+            && ["Global Administrator", "Privileged Role Administrator"].iter().any(|name| field(definition, "displayName").eq_ignore_ascii_case(name))
+    });
+    (!admin).then(|| format!(
+        "You are signed in as {}, which is not an active Global Administrator of {} right now. Hydrate changes tenant-wide settings and needs that role. If the role is eligible for you in Privileged Identity Management, activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles), then sign in again. Otherwise sign in with the lab tenant's admin account.",
+        session.user_principal_name, session.tenant_name
+    ))
+}
+
 fn tenant_matches(org: &Value, requested: &str) -> bool {
     let requested = requested.trim();
     field(org, "id").eq_ignore_ascii_case(requested)
@@ -353,7 +370,7 @@ fn connector_checks(mtd: &Result<Vec<Value>, ProbeError>, gsa: &Result<Vec<Value
 fn manual_checks() -> Vec<ReadinessCheck> {
     vec![
         manual("license-purview", "Purview source-specific entitlement", CheckCategory::Licenses, vec![Scenario::LocalAi,Scenario::SecurityOperations], "Collection-policy licensing depends on the data source and protection feature. An E7 label alone is not a complete entitlement test.", "Review the intended collection source and its required service plans in Purview.", "https://purview.microsoft.com", "https://learn.microsoft.com/en-us/purview/collection-policies-policy-reference"),
-        manual("license-perception", "Perception / ISOC eligibility", CheckCategory::Licenses, vec![Scenario::SecurityOperations], "Eligible E5/E7 tenants can expose Perception and ISOC, but tenant rollout and feature eligibility are not proven by directory licenses alone.", "Confirm the Perception and ISOC experiences appear for this tenant in Defender.", "https://security.microsoft.com", "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started"),
+        manual("license-perception", "Perception / iSOC eligibility", CheckCategory::Licenses, vec![Scenario::SecurityOperations], "Eligible E5/E7 tenants can expose Perception and iSOC, but tenant rollout and feature eligibility are not proven by directory licenses alone.", "Confirm the Perception and iSOC experiences appear for this tenant in Defender.", "https://security.microsoft.com", "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started"),
         manual("role-purview", "Purview role groups", CheckCategory::Roles, vec![Scenario::LocalAi,Scenario::SecurityOperations], "Purview workload role groups are separate from Entra administrator assignments; this build does not read Security & Compliance PowerShell.", "Verify the operator has the applicable collection/DLP role group for the chosen scenario.", "https://purview.microsoft.com", "https://learn.microsoft.com/en-us/purview/collection-policies-create-deploy-policy"),
         manual("connector-urbac", "Defender unified RBAC and Perception agent access", CheckCategory::Connectors, vec![Scenario::SecurityOperations], "No verified public read adapter is implemented for workload activation, agent data scopes, or run/view grants.", "In Defender, verify URBAC is active for at least one required workload and inspect each agent's data and run/view access.", "https://security.microsoft.com", "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-permissions"),
         manual("connector-purview", "Purview collection and protection policies", CheckCategory::Connectors, vec![Scenario::LocalAi,Scenario::SecurityOperations], "Collection policy presence, source integration, and enforcement are distinct checks. This build does not run preview PowerShell policy reads.", "Inspect the scoped collection policy and separate protection policy. A synthetic activity test belongs to the next implementation phase.", "https://purview.microsoft.com", "https://learn.microsoft.com/en-us/purview/collection-policies-create-deploy-policy"),
@@ -437,7 +454,7 @@ async fn arm_checks(client: &Client, token: &str, session: &SessionInfo, subscri
     let mut sentinel = check("azure-sentinel","Sentinel onboarding and data connectors",CheckCategory::Connectors,vec![Scenario::SecurityOperations],"https://security.microsoft.com","https://learn.microsoft.com/en-us/rest/api/securityinsights/data-connectors/list?view=rest-securityinsights-2025-09-01", &["Microsoft.SecurityInsights/dataConnectors/read"]);
     if workspaces.is_empty() {
         sentinel.status = CheckStatus::ManualCheck;
-        sentinel.summary = "No visible Log Analytics workspace was available for connector inspection. Tenant-level ISOC may exist independently.".into();
+        sentinel.summary = "No visible Log Analytics workspace was available for connector inspection. Tenant-level iSOC may exist independently.".into();
     } else if workspaces.len() > 20 {
         sentinel.status = CheckStatus::Unknown;
         sentinel.summary = "More than 20 workspaces are visible; choose a narrower lab scope before connector inspection.".into();
@@ -460,10 +477,10 @@ async fn arm_checks(client: &Client, token: &str, session: &SessionInfo, subscri
         if let Some(error) = failure { sentinel = failed(sentinel,&error); }
         else {
             sentinel.status = CheckStatus::ManualCheck;
-            sentinel.summary = if any { "Sentinel connector configuration is visible. Connector presence does not prove data arrival, XDR portal linkage, or ISOC readiness." } else { "No connector objects were returned from visible workspaces. Defender/ISOC integration still requires a separate check." }.into();
+            sentinel.summary = if any { "Sentinel connector configuration is visible. Connector presence does not prove data arrival, XDR portal linkage, or iSOC readiness." } else { "No connector objects were returned from visible workspaces. Defender/iSOC integration still requires a separate check." }.into();
         }
     }
-    sentinel.remediation = "Verify the chosen Sentinel/ISOC path in Defender and check source data arrival. Never migrate Sentinel to ISOC simply to clear this result.".into();
+    sentinel.remediation = "Verify the chosen Sentinel/iSOC path in Defender and check source data arrival. Never migrate Sentinel to iSOC simply to clear this result.".into();
     result.push(sentinel);
     Ok(result)
 }

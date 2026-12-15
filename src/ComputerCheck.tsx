@@ -107,7 +107,9 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
   return <dialog ref={dialog} className="cost-dialog computer-dialog" aria-labelledby="computer-title" onCancel={event => { event.preventDefault(); if (!running) onClose(); }}>
     <div className="cost-head">
       <span className={`cost-icon computer-head ${ready ? "ok" : running ? "work" : needs.length ? "turn" : ""}`}><Icon name={ready ? "check" : running ? "refresh" : "device"} size={20} spin={!!running} /></span>
-      <div><h2 id="computer-title">Get this computer ready</h2><p className="computer-headline" role="status">{headline(items, running)}</p></div>
+      <div><h2 id="computer-title">Get this computer ready</h2>
+        <p className="computer-headline">The app uses PowerShell 7 and a few Microsoft modules to set up your tenant. Fix everything adds only what is missing on this computer and changes nothing in your tenant; rows marked optional can stay missing.</p>
+        <p className="computer-headline" role="status">{headline(items, running)}</p></div>
     </div>
     <div className={`computer-bar ${running ? "live" : ""} ${ready ? "done" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={running ? percent : 100} aria-label="Check progress">
       <span style={{ width: `${running ? Math.max(percent, 6) : items.length ? 100 : 0}%` }} />

@@ -156,7 +156,7 @@ impl LocalAgents {
     /// Why discovery cannot work on the VM yet, read from Intune.
     async fn prerequisite_gap(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
         let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
-        let vm = ctx.output("vmName")?.unwrap_or_default();
+        let vm = ctx.vm_name()?;
         let state = match ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await {
             Ok(Some(state)) => state,
             // Not readable: don't guess, let the query speak.
@@ -183,7 +183,7 @@ impl LocalAgents {
         match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": local_agents_query(&vms) }))).await {
             Ok(result) => Ok(Ok(agent_names(&result))),
             Err(ApiError::Permission(_)) => Ok(Err(
-                "The lab app needs Defender hunting read (ThreatHunting.Read.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
+                "The lab app needs Defender hunting read (ThreatHunting.Read.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.".into(),
             )),
             Err(e) => Err(e.to_string()),
         }

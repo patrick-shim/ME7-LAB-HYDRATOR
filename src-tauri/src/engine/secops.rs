@@ -1,5 +1,5 @@
 //! Security operations recipe (milestone M3): Microsoft Sentinel on the lab
-//! workspace, the Defender portal connection (unified SecOps / ISOC),
+//! workspace, the Defender portal connection (unified SecOps / iSOC),
 //! Defender unified RBAC, and Microsoft Perception.
 //!
 //! Microsoft documents the Defender portal connection, unified RBAC
@@ -55,7 +55,7 @@ impl Step for SentinelOnboard {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "sentinel", stage: "Security operations", title: "Turn on Microsoft Sentinel for the lab workspace",
-            why: "Sentinel on the lab workspace gives you a SIEM with the Entra logs already flowing in. It is the workspace you connect to the Defender portal for unified security operations and Perception investigations.",
+            why: "Sentinel on the lab workspace gives you a SIEM (a system that collects logs and raises alerts) with the Entra logs already flowing in. It is the workspace you connect to the Defender portal for unified security operations and Perception investigations.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/sentinel/quickstart-onboard",
             portal_url: Some("https://portal.azure.com/#browse/microsoft.securityinsightsarg%2Fsentinel"),
@@ -77,7 +77,7 @@ impl Step for SentinelOnboard {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        register_provider(ctx.api, &ctx.lab.subscription_id, "Microsoft.SecurityInsights").await?;
+        register_provider(ctx, "Microsoft.SecurityInsights").await?;
         ctx.api
             .call(Method::Put, &onboarding_url(ctx), Some(json!({ "properties": { "customerManagedKey": false } })))
             .await?;
@@ -92,7 +92,8 @@ impl Step for SentinelOnboard {
 
 /// Registers a resource provider and waits until Azure reports it registered.
 /// Registration is subscription-wide and harmless, so it is not undone.
-pub async fn register_provider(api: &dyn Api, subscription_id: &str, namespace: &str) -> Result<(), String> {
+pub async fn register_provider(ctx: &StepCtx<'_>, namespace: &str) -> Result<(), String> {
+    let (api, subscription_id) = (ctx.api, &ctx.lab.subscription_id);
     let url = format!("{ARM}/subscriptions/{subscription_id}/providers/{namespace}?api-version=2021-04-01");
     let state = |v: &Value| v.get("registrationState").and_then(Value::as_str).unwrap_or_default().to_owned();
     if state(&api.get(&url).await?) == "Registered" {
@@ -103,9 +104,9 @@ pub async fn register_provider(api: &dyn Api, subscription_id: &str, namespace: 
         if state(&api.get(&url).await?) == "Registered" {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(10)).await?;
     }
-    Err(format!("Azure is still registering {namespace}. Try again in a few minutes."))
+    Err(format!("Azure is still registering {namespace}. Choose Continue hydrating in a few minutes."))
 }
 
 // ---------------------------------------------------------------- Defender portal
@@ -310,6 +311,11 @@ pub async fn perception_entitlement(api: &dyn Api) -> Result<Option<String>, Str
 
 /// The same read for money checks: no permission is "could not check", never "off".
 pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String> {
+    Ok(perception_billing_at(api).await?.map(|(subscription, group)| format!("subscription {subscription}, resource group {group}")))
+}
+
+/// Where Perception pay-as-you-go is enabled: (subscription, resource group).
+pub async fn perception_billing_at(api: &dyn Api) -> Result<Option<(String, String)>, String> {
     let body = json!({
         "query": "resources | where type =~ 'microsoft.security/serviceentitlements' | where properties.serviceType =~ 'Perception' and properties.state =~ 'Enabled' | project subscriptionId, resourceGroup | limit 1"
     });
@@ -318,7 +324,7 @@ pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String>
             .get("data")
             .and_then(Value::as_array)
             .and_then(|rows| rows.first())
-            .map(|row| format!("subscription {}, resource group {}", row.get("subscriptionId").and_then(Value::as_str).unwrap_or("?"), row.get("resourceGroup").and_then(Value::as_str).unwrap_or("?")))),
+            .map(|row| (row.get("subscriptionId").and_then(Value::as_str).unwrap_or("?").to_owned(), row.get("resourceGroup").and_then(Value::as_str).unwrap_or("?").to_owned()))),
         Err(e) => Err(e.to_string()),
     }
 }

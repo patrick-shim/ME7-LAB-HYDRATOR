@@ -37,6 +37,9 @@ pub struct Findings {
     /// "Source: why" for every source that could not be read. Not empty
     /// means the answer is incomplete: never report it as clean.
     pub unchecked: Vec<String>,
+    /// Found but not counted as the lab's: (label, "Left as is: …").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<(String, String)>,
 }
 
 /// The users the lab creates carry this, so a sweep can tell them from
@@ -343,7 +346,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             });
         }
     }
-    Ok(Findings { leftovers: found, unchecked })
+    Ok(Findings { leftovers: found, unchecked, notes: vec![] })
 }
 
 /// After Dehydrate or Save cost: what of the lab still costs money, read
@@ -354,18 +357,34 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
     let all = search(lab, api, journal, false).await?;
     let mut leftovers: Vec<Leftover> = all.leftovers.into_iter().filter(|l| l.billable).collect();
     let mut unchecked = all.unchecked;
-    match super::secops::perception_billing(api).await {
-        Ok(Some(where_)) => leftovers.push(Leftover {
-            kind: "Microsoft Perception pay-as-you-go (enabled; charges while agents run)".into(),
-            name: where_,
-            delete_url: None,
-            purge_url: None,
-            billable: true,
-        }),
+    let mut notes = vec![];
+    match super::secops::perception_billing_at(api).await {
+        Ok(Some((subscription, group))) => {
+            let place = format!("subscription {subscription}, resource group {group}");
+            // Perception is tenant-wide and may have been on before the lab:
+            // it is the lab's only when billed to the lab's resource group or
+            // the lab recorded turning it on.
+            let ours = group.eq_ignore_ascii_case(&lab.resource_group())
+                || journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == "perception");
+            if ours {
+                leftovers.push(Leftover {
+                    kind: "Microsoft Perception pay-as-you-go (enabled; charges while agents run)".into(),
+                    name: place,
+                    delete_url: None,
+                    purge_url: None,
+                    billable: true,
+                });
+            } else {
+                notes.push((
+                    "Microsoft Perception pay-as-you-go".into(),
+                    format!("Left as is: it is turned on and billed to {place}, which is not this lab's, so it may serve more than the lab. If you turned it on for this lab, turn it off in the Defender portal (Perception > Settings); otherwise leave it."),
+                ));
+            }
+        }
         Ok(None) => {}
         Err(e) => unchecked.push(format!("Perception billing: {e}")),
     }
-    Ok(Findings { leftovers, unchecked })
+    Ok(Findings { leftovers, unchecked, notes })
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -379,7 +398,8 @@ pub struct SweepReport {
 /// Removes the leftovers it can, the way Dehydrate does: an Azure delete
 /// counts only once Azure answers 404, and a recycle-bin purge is retried
 /// until it takes. The rest is listed with why.
-pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftover], mut notify: F) -> SweepReport {
+/// `again`: the button (or command) that runs this again, named in a failure.
+pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
     let mut report = SweepReport::default();
     for item in leftovers {
         let label = format!("{} {}", item.kind, item.name);
@@ -395,7 +415,7 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftove
         notify(format!("Removing leftover {label}…"));
         match super::remove_object(api, url, item.purge_url.as_deref()).await {
             Ok(()) => report.removed.push(label),
-            Err(e) => report.left.push((label, e)),
+            Err(e) => report.left.push((label, super::cleanup_reason(&e, again))),
         }
     }
     report

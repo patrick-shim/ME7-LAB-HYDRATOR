@@ -295,7 +295,7 @@ async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> R
         let current = ctx.api.get(url).await?;
         match state(&current).as_str() {
             "Succeeded" | "Active" => return Ok(current),
-            "Failed" | "Canceled" => return Err(format!("{what} ended as {}. Hydrate again to retry.", state(&current))),
+            "Failed" | "Canceled" => return Err(format!("{what} ended as {}. Choose Continue hydrating to retry.", state(&current))),
             other => {
                 if attempt % 6 == 5 {
                     ctx.note(format!("{what} is still being created ({other})."));
@@ -304,7 +304,7 @@ async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> R
             }
         }
     }
-    Err(format!("{what} is still being created. Hydrate again in a few minutes."))
+    Err(format!("{what} is still being created. Choose Continue hydrating in a few minutes."))
 }
 
 /// Whether an ARM resource must be written: it is missing, or its last
@@ -340,7 +340,7 @@ async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
         .and_then(|list| list.iter().find(|s| text(s, "/name") == "mcp-key"))
         .map(|s| text(s, "/value"))
         .filter(|k| !k.is_empty())
-        .ok_or_else(|| format!("The weather server {} has no key. Hydrate again: the app sets a new one.", app_name(&ctx.lab.lab_id)))
+        .ok_or_else(|| format!("The weather server {} has no key. Choose Continue hydrating: the app sets a new one.", app_name(&ctx.lab.lab_id)))
 }
 
 /// Where the lab keeps a fingerprint of the key it gave the gateway, to notice
@@ -472,7 +472,7 @@ impl Step for McpServer {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
         let region = ctx.lab.options.region.clone();
-        register_provider(ctx.api, &ctx.lab.subscription_id, "Microsoft.App").await?;
+        register_provider(ctx, "Microsoft.App").await?;
 
         let env_url = environment_url(ctx);
         let env = match ctx.api.get_opt(&env_url).await? {
@@ -523,7 +523,7 @@ impl Step for McpServer {
         };
         let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
         if fqdn.is_empty() {
-            return Err("The weather MCP server has no public address yet. Hydrate again in a minute.".into());
+            return Err("The weather MCP server has no public address yet. Choose Continue hydrating in a minute.".into());
         }
         let server = format!("https://{fqdn}/mcp");
         ctx.set_output("mcpServerUrl", &server)?;
@@ -541,7 +541,7 @@ impl Step for McpServer {
                 }
             }
         }
-        Err(format!("The weather MCP server at {server} did not answer: {last}. Hydrate again in a few minutes."))
+        Err(format!("The weather MCP server at {server} did not answer: {last}. Choose Continue hydrating in a few minutes."))
     }
 }
 
@@ -622,7 +622,7 @@ impl Step for McpGateway {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
-        register_provider(ctx.api, &ctx.lab.subscription_id, "Microsoft.ApiManagement").await?;
+        register_provider(ctx, "Microsoft.ApiManagement").await?;
 
         let url = gateway_url(ctx);
         let region = gateway_region(&ctx.lab.options.region);
@@ -656,7 +656,7 @@ impl Step for McpGateway {
         // old address or key; otherwise it is left as it is.
         let server = server_address(ctx)
             .await?
-            .ok_or_else(|| format!("Weather MCP server {} has no address yet. Hydrate again: its step runs first.", app_name(&id)))?;
+            .ok_or_else(|| format!("Weather MCP server {} has no address yet. Choose Continue hydrating: its step runs first.", app_name(&id)))?;
         let key = read_key(ctx).await?;
         let print = fingerprint(&key);
         let server_url = tool_server_url(ctx);
@@ -705,7 +705,7 @@ impl Step for McpGateway {
             }
         };
         ctx.set_output(KEY_PRINT, &print)?;
-        let endpoint = mcp_endpoint(&gateway, &tool_server).ok_or("The AI Gateway did not return its address. Hydrate again in a few minutes.")?;
+        let endpoint = mcp_endpoint(&gateway, &tool_server).ok_or("The AI Gateway did not return its address. Choose Continue hydrating in a few minutes.")?;
         ctx.set_output("mcpEndpoint", &endpoint)?;
 
         let mut granted = 0;
@@ -794,7 +794,7 @@ impl Step for McpAgentTool {
         let id = ctx.lab.lab_id.clone();
         let endpoint = gateway_endpoint(ctx)
             .await?
-            .ok_or_else(|| format!("Azure AI Gateway {} is not ready yet. Hydrate again: its step runs first.", gateway_name(&id)))?;
+            .ok_or_else(|| format!("Azure AI Gateway {} is not ready yet. Choose Continue hydrating: its step runs first.", gateway_name(&id)))?;
         ctx.set_output("mcpEndpoint", &endpoint)?;
 
         let connection = connection_url(ctx);
@@ -818,9 +818,9 @@ impl Step for McpAgentTool {
             .get_opt(&format!("{}?api-version=v1", agent_base(ctx)))
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Agent {} is not there yet. Hydrate again: its step creates it first.", agent_name(&id)))?;
+            .ok_or_else(|| format!("Agent {} is not there yet. Choose Continue hydrating: its step creates it first.", agent_name(&id)))?;
         let identity = agent_identity(&agent).ok_or_else(|| {
-            format!("Agent {} has no Entra agent identity yet. Foundry makes it a few minutes after the agent; Hydrate again then.", agent_name(&id))
+            format!("Agent {} has no Entra agent identity yet. Foundry makes it a few minutes after the agent; choose Continue hydrating then.", agent_name(&id))
         })?;
         let role = role_url(ctx, &identity);
         if ctx.api.get_opt(&role).await?.is_none() {

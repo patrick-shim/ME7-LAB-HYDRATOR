@@ -1,4 +1,4 @@
-import { cleanupVerdict, residualKind } from "./cleanup";
+import { cleanupVerdict, residualKind, UNCHECKED } from "./cleanup";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
@@ -13,7 +13,7 @@ import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
 import { JourneyRail } from "./components/JourneyRail";
 import { areaProgress } from "./journey";
-import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, PRODUCT_NAME, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
+import { AUTHOR, CLOSING_LINE, DEHYDRATE_TAGLINE, HOW_IT_WORKS, PRODUCT_NAME, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
 import type { EdgeProfile,
   DesktopAccess, BillablePreview, TenantWideItem, Leftover, SweepResult,
   OtherLabs,
@@ -34,7 +34,7 @@ const pages: { id: Page; name: string; icon: IconName; caption: string; needs: s
 ];
 
 const stateLabels: Record<StepState, string> = {
-  pending: "Pending", running: "Running", done: "Done", waiting_for_user: "Your turn", failed: "Failed", skipped: "Skipped", undone: "Undone",
+  pending: "To do", running: "Working", done: "Done", waiting_for_user: "Your turn", failed: "Failed", skipped: "Skipped", undone: "Removed",
 };
 
 const LAST_LAB_KEY = "e7lab.lastLab";
@@ -385,6 +385,7 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
       <div className="hero-copy">
         <h1>{PRODUCT_TAGLINE}</h1>
         <p>{PRODUCT_SUBLINE}</p>
+        <p>{HOW_IT_WORKS}</p>
       </div>
       <JourneyRail areas={areaProgress(null, {}, null)} mode="showcase" />
     </section>
@@ -416,7 +417,7 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
     <form className="panel form-panel add-lab" onSubmit={create}>
       <div className="panel-title"><Icon name="plus" size={19} /><h2>{labs.length ? "Add another lab tenant" : "Add your lab tenant"}</h2></div>
       <label className="field">Tenant ID or verified domain<input value={tenant} onChange={event => setTenant(event.target.value)} placeholder="contoso-lab.onmicrosoft.com" autoComplete="off" autoCapitalize="none" spellCheck={false} required disabled={busy} />
-        <span className="field-hint">Use your lab (diamond) tenant, not your employee home tenant. You need Global Administrator there.</span></label>
+        <span className="field-hint">The Microsoft 365 test tenant you were given for demos (a CDX or diamond tenant), for example contoso-lab.onmicrosoft.com. Not the tenant of your everyday work account. You must be a Global Administrator (the top admin role) there.</span></label>
       <div className="form-actions"><button className="button primary" type="submit" disabled={!desktop || busy || !tenant.trim()}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />Add lab</button></div>
     </form>
   </>;
@@ -476,6 +477,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
   const [clientId, setClientId] = useState("");
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [subsWarning, setSubsWarning] = useState<string | null>(null);
+  const [roleWarning, setRoleWarning] = useState<string | null>(null);
 
   async function setup() {
     setBusy("setup"); setSetupFrom(Date.now()); setAgain(false);
@@ -501,6 +503,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
     setBusy("sign-in");
     try {
       const result = await invoke<SignedIn>("sign_in", { labId: lab.labId });
+      setRoleWarning(result.roleWarning ?? null);
       if (result.notice) await onNotice(result.notice);
       onSession({ labId: result.labId, info: result.info });
       onLab((await invoke<LabProfile[]>("list_labs")).find(item => item.labId === result.labId) ?? lab);
@@ -523,12 +526,13 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
     <Heading kicker={`Lab ${lab.labId}`} title="Connect your tenant." text="Three short steps: a one-time sign-in app for this tenant, your Microsoft sign-in, and the Azure subscription that pays for the VM and logs." />
 
     <StepPanel n={1} done={ready} brand="powershell" icon="key" title="Set up this tenant (one time)"
-      text={<>Creates a sign-in app registration in <strong>{labLabel(lab)}</strong>, tagged <code>e7-lab-hydrator</code>, and consents its permissions for your account only. A PowerShell window and a Microsoft sign-in open: sign in as a Global Administrator of the lab tenant.</>}>
+      text={<>Creates a small sign-in app (an "app registration", named E7 Lab Hydrator and tagged <code>e7-lab-hydrator</code>) in <strong>{labLabel(lab)}</strong> that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept.</>}>
       {ready && !again ? <div className="done-row"><span className="field-hint">App registration ready, client ID <code>{lab.clientId}</code></span>
         <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title="Run setup again when a new version needs more permissions or the app registration was removed.">Set up this tenant again</button></div> : <>
         {again && <p className="field-hint">Setting up again adds any permission a newer version needs and keeps everything the lab built.</p>}
         <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? "Setting up…" : again ? "Run setup again" : "Set up tenant"}</button>
-          {again ? <button className="button ghost" onClick={() => setAgain(false)}>Cancel</button> : <button className="button ghost" onClick={() => setManual(value => !value)}>I already have an app registration</button>}</div>
+          {busy === "setup" ? <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title="Stops waiting for the browser sign-in. Nothing in the tenant has changed yet.">Cancel</button>
+          : again ? <button className="button ghost" onClick={() => setAgain(false)}>Cancel</button> : <button className="button ghost" onClick={() => setManual(value => !value)} title="Most people skip this">Advanced: use an app registration an admin already made</button>}</div>
         {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">Application (client) ID<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">Use this app</button></form>}
         <PowerShellNote />
       </>}
@@ -542,10 +546,12 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName}, tenant {session.info.tenantId}</div></div></div>
         : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in with Microsoft"}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>Cancel</button>}</div>}
+      {session && roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{roleWarning}</div></div>}
+      {busy === "sign-in" && <p className="field-hint">Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account.</p>}
     </StepPanel>
 
     <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title="Choose the Azure subscription"
-      text="The VM, Log Analytics workspace, Foundry and budget go into a new resource group in this subscription. You need Owner on it.">
+      text="The test VM, its logs (a Log Analytics workspace), Foundry and a budget alert go into a new resource group (a folder for the lab's Azure resources) in this subscription. You need the Owner role on it: Global Administrator does not include Azure access.">
       {session && <div className="subscription-row"><label className="field">Azure subscription<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={!!busy}>
         <option value="">Choose a subscription…</option>
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${item.state})` : ""}</option>)}
@@ -553,6 +559,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
       </select>{lab.subscriptionId && <span className="field-hint">{lab.subscriptionId}</span>}</label>
         <button className="button small" onClick={loadSubs} disabled={!!busy}><Icon name="refresh" size={14} spin={busy === "subs"} />Refresh</button></div>}
       {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{subsWarning}</div></div>}
+      {subs.some(item => item.state.toLowerCase() !== "enabled") && <p className="field-hint">Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.</p>}
     </StepPanel>
 
     <div className="form-actions end">
@@ -599,6 +606,14 @@ const TIME_ZONES: [windows: string, label: string, iana: string][] = [
   ["AUS Eastern Standard Time", "(UTC+10:00) Canberra, Melbourne, Sydney", "Australia/Sydney"],
   ["New Zealand Standard Time", "(UTC+12:00) Auckland, Wellington", "Pacific/Auckland"],
 ];
+/** Friendly names of the licenses a lab usually uses, by part number. */
+const LICENSE_NAMES: Record<string, string> = {
+  SPE_E7: "Microsoft 365 E7", Microsoft_365_E7: "Microsoft 365 E7", SPE_E5: "Microsoft 365 E5", SPE_E3: "Microsoft 365 E3",
+  ENTERPRISEPREMIUM: "Office 365 E5", ENTERPRISEPACK: "Office 365 E3", EMSPREMIUM: "Enterprise Mobility + Security E5",
+  IDENTITY_THREAT_PROTECTION: "Microsoft 365 E5 Security", INFORMATION_PROTECTION_COMPLIANCE: "Microsoft 365 E5 Compliance",
+  Microsoft_365_Copilot: "Microsoft 365 Copilot", DEVELOPERPACK_E5: "Microsoft 365 E5 Developer",
+};
+const licenseName = (part: string) => LICENSE_NAMES[part] ? `${LICENSE_NAMES[part]} (${part})` : part;
 const REGIONS = ["eastus", "eastus2", "westus2", "westus3", "centralus", "northeurope", "westeurope", "uksouth", "swedencentral", "koreacentral", "japaneast", "southeastasia", "australiaeast"];
 const VM_SIZES = ["Standard_D4s_v5", "Standard_D4s_v3", "Standard_D2s_v5", "Standard_D8s_v5"];
 /** Calls the gateway lets through to the weather server every 5 minutes (engine/mcp.rs CALL_LIMIT). */
@@ -614,6 +629,7 @@ function localWindowsZone(): string | null {
 function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
   const [options, setOptions] = useState<LabOptions | null>(lab.options);
   const [skus, setSkus] = useState<LicenseSku[] | null>(null);
+  const [skuError, setSkuError] = useState<string | null>(null);
   const [personas, setPersonas] = useState<PersonaInfo[]>([]);
   const [busy, setBusy] = useState(false);
 
@@ -627,7 +643,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       setSkus(list);
       const pick = list.find(item => item.recommended);
       if (pick) setOptions(previous => previous && !previous.licenseSkuId ? { ...previous, licenseSkuId: pick.skuId } : previous);
-    }).catch(value => { setSkus([]); onError(value); });
+    }).catch(value => { setSkus([]); setSkuError(String(value)); });
   }, [lab.labId, lab.options, onError]);
 
   if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /><span>Reading the tenant's licenses…</span></div>;
@@ -653,13 +669,14 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       </label>)}</div>
       <label className="field">License for personas<select value={options.licenseSkuId} onChange={event => set("licenseSkuId", event.target.value)}>
         <option value="">Don't assign licenses</option>
-        {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{sku.skuPartNumber}, {sku.available} available{sku.recommended ? " (recommended)" : ""}</option>)}
+        {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{licenseName(sku.skuPartNumber)}, {sku.available} free{sku.recommended ? ", recommended" : ""}</option>)}
       </select><span className="field-hint">{skus === null ? "Loading the tenant's licenses…" : "E7 (or E5 plus add-ons) unlocks Defender, Purview, Intune and Agent 365 features for the personas."}</span></label>
       {(() => {
         if (skus === null) return null;
+        if (skuError) return <div className="notice turn"><Icon name="warning" size={17} /><div>Could not read the tenant's licenses ({skuError}). Choose Save and review the plan to go on without licenses, or sign in again on Connect and reopen Lab options.</div></div>;
         if (!options.licenseSkuId) return <div className="notice turn"><Icon name="warning" size={17} /><div>Personas get no license, so Defender, Purview, Intune and Agent 365 features stay off for them. Choose a license if the tenant has one.</div></div>;
         const sku = skus.find(item => item.skuId === options.licenseSkuId);
-        if (sku && sku.available < options.personas.length) return <div className="notice turn"><Icon name="warning" size={17} /><div>Only {sku.available} {sku.skuPartNumber} license(s) are free for {options.personas.length} personas. Personas that already hold it keep theirs; for the others, free up or buy licenses, or pick fewer personas.</div></div>;
+        if (sku && sku.available < options.personas.length) return <div className="notice turn"><Icon name="warning" size={17} /><div>Only {sku.available} {licenseName(sku.skuPartNumber)} license(s) are free for {options.personas.length} personas. Personas that already hold it keep theirs; for the others, free up or buy licenses, or pick fewer personas.</div></div>;
         return null;
       })()}
     </section>
@@ -668,8 +685,10 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Test VM</h2></div>
       <label className="check-line"><input type="checkbox" checked={options.includeVm} onChange={event => set("includeVm", event.target.checked)} />Create an Entra-joined Windows 11 VM, enrolled in Intune and reachable through Azure Virtual Desktop</label>
       <div className="field-row">
-        <label className="field">Azure region<input value={options.region} onChange={event => set("region", event.target.value.trim())} list="regions" spellCheck={false} /><datalist id="regions">{REGIONS.map(region => <option key={region} value={region} />)}</datalist></label>
-        <label className="field">VM size<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} list="vm-sizes" spellCheck={false} disabled={!options.includeVm} /><datalist id="vm-sizes">{VM_SIZES.map(size => <option key={size} value={size} />)}</datalist></label>
+        <label className="field">Azure region<input value={options.region} onChange={event => set("region", event.target.value.trim())} list="regions" spellCheck={false} /><datalist id="regions">{REGIONS.map(region => <option key={region} value={region} />)}</datalist>
+          <span className="field-hint">Where the lab's Azure resources live. Pick one from the list, near you; eastus2 suits most labs.</span></label>
+        <label className="field">VM size<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} list="vm-sizes" spellCheck={false} disabled={!options.includeVm} /><datalist id="vm-sizes">{VM_SIZES.map(size => <option key={size} value={size} />)}</datalist>
+          <span className="field-hint">Keep the default unless told otherwise: about US$60 a month with the daily shutdown below. Changing it on a built lab does not resize the VM.</span></label>
       </div>
       <fieldset className="choice-cards" disabled={!options.includeVm}>
         <legend>Desktop type</legend>
@@ -680,7 +699,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
         <small>Changing this on a built lab rebuilds the VM on the next Hydrate (about 15 minutes); anything installed on the VM is lost.</small>
       </fieldset>
       <div className="field-row">
-        <label className="field">Daily shutdown<input type="time" value={shutdown} onChange={event => set("shutdownTime", event.target.value.replace(":", ""))} disabled={!options.includeVm} required /></label>
+        <label className="field">Daily shutdown<input type="time" value={shutdown} onChange={event => set("shutdownTime", event.target.value.replace(":", ""))} disabled={!options.includeVm} required />
+          <span className="field-hint">The VM switches itself off at this time every day to save money. Start it again from Lab overview &gt; Start the VM.</span></label>
         <label className="field">Time zone<select value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm}>
           {!knownZone && <option value={options.timeZone}>{options.timeZone || "Choose a time zone"}</option>}
           {TIME_ZONES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -698,8 +718,10 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agent" /><h2>MCP server behind Azure AI Gateway</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.mcpGateway} onChange={event => set("mcpGateway", event.target.checked)} />Run a weather MCP server, publish it through Azure AI Gateway, and give the lab agent its tool</label>
+      <p className="panel-copy">Optional. MCP (Model Context Protocol) is a standard way to give an AI agent a tool it can call, here a weather lookup. Azure AI Gateway is the checkpoint that decides which agent may call which tool. Leave this off unless you will show agent tool governance.</p>
+      <p className="panel-copy"><strong>Cost: about US$0, but from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Remove it with Dehydrate or Save cost when you stop.</strong></p>
       <p className="panel-copy">The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App that scales to zero. Azure AI Gateway allows only that tool and at most {MCP_CALL_LIMIT} calls every 5 minutes. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents &gt; Settings &gt; Gateways; the app shows you where.</p>
-      <span className="field-hint">Cost: about US$0 a month. Container Apps stay within Azure's free monthly allowance at lab use. Azure AI Gateway gives 10,000 free requests a month per subscription, counted across all its gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it; the plan names any other gateway the subscription has. Dehydrate removes the server and the gateway; the Agent 365 connection is tenant-wide and Dehydrate asks about it.</span>
+      <span className="field-hint">In detail: Container Apps stay within Azure's free monthly allowance at lab use. Azure AI Gateway gives 10,000 free requests a month per subscription, counted across all its gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it; the plan names any other gateway the subscription has. Dehydrate removes the server and the gateway; the Agent 365 connection is tenant-wide and Dehydrate asks about it.</span>
     </section>
 
     <section className="panel form-panel">
@@ -823,18 +845,18 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
     {status && <>
       <div className="summary-strip">
         <div className="summary-stat"><BrandIcon name="resource-groups" size={18} /><span><strong>{status.resourceGroup}</strong>Resource group</span></div>
-        <div className="summary-stat"><BrandIcon name="virtual-machine" size={18} /><span><strong>{status.vmName}</strong>Desktop VM</span></div>
+        <div className="summary-stat"><BrandIcon name="virtual-machine" size={18} /><span><strong>{status.vmName}</strong>Lab VM</span></div>
         <div className="summary-stat"><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>Recorded changes</span></div>
       </div>
 
       {lab.options?.includeVm !== false && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : "wait"}`}>
-        <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the desktop</h2></div>
+        <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the lab VM</h2></div>
         <div className="desktop-status" role="status">
           <i className="status-dot" />
           {desktopState === undefined ? "Checking the desktop…"
             : desktopState === null ? "The desktop is not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built."
             : available ? <><strong>{desktopState.host}</strong> is ready to connect.</>
-            : <><strong>{desktopState.host}</strong>: {stopped ? "the VM is stopped. Choose Start VM, then wait 2 to 3 minutes." : `${desktopState.status}. Azure Virtual Desktop can take a few minutes after a build or start.`}</>}
+            : <><strong>{desktopState.host}</strong>: {stopped ? "the VM is stopped. Choose Start the VM, then wait 2 to 3 minutes." : `${desktopState.status}. Azure Virtual Desktop can take a few minutes after a build or start.`}</>}
         </div>
         <ol className="connect-steps">
           <li>Choose the account. <strong>Your admin account{operator ? <> (<code>{operator}</code>)</> : null}</strong> signs in as a VM administrator. {lab1 && <>Lab users sign in as <code>{lab1.upn}</code>, <code>lab-user2</code> or <code>lab-endpoint</code>; get them an access pass below.</>}</li>
@@ -843,10 +865,10 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || available}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start VM</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop and deallocate</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || available}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
+          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
         </div>
-        <p className="field-hint">The VM shuts down daily at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>
+        <p className="field-hint">Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>
         {note && <div className="field-hint" role="status">{note}</div>}
       </section>}
 
@@ -905,6 +927,10 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   const [sweeping, setSweeping] = useState<"find" | "remove" | null>(null);
   const [confirmSweep, setConfirmSweep] = useState(false);
   const [confirmSetup, setConfirmSetup] = useState("");
+  const [grantsChecked, setGrantsChecked] = useState(false);
+  useEffect(() => setGrantsChecked(false), [report]);
+  // Why the tenant setup cannot be removed yet (null: it can; undefined: not read yet).
+  const [removalBlocker, setRemovalBlocker] = useState<string | null | undefined>(undefined);
 
   async function findLeftovers() {
     setSweeping("find"); setRemoved(null);
@@ -950,6 +976,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       setTenantWide(items);
       setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
     }, onError).then(() => invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId })).then(setEntries),
+    invoke<string | null>("setup_removal_blocker", { labId: lab.labId }).then(setRemovalBlocker),
   ]).catch(onError), [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
 
@@ -979,12 +1006,16 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
   const stillBilling = !!report && report.residuals.some(item => residualKind(item) === "bad");
   const unchecked = !!report && report.residuals.some(item => residualKind(item) === "unknown");
   // Removing the setup takes away the access a retry needs.
-  const notClean = !!report && report.residuals.some(item => residualKind(item) === "failed");
+  const notClean = !!report && report.residuals.some(item => residualKind(item) === "failed" || residualKind(item) === "pending");
   const otherVerdict = otherResult ? cleanupVerdict(otherResult.report, null) : null;
+  // Only tenant-wide changes you chose to keep are left on the record.
+  const keptOnly = !!entries && entries.length > 0 && removalBlocker === null;
+  const perceptionOnly = !!removalBlocker && removalBlocker.startsWith("Perception");
   const kinds = { created: "Delete", patched: "Restore setting", role_assigned: "Remove role", manual: "You undo in portal" } as const;
   const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
   return <>
     <Heading kicker={`Dehydrate lab ${lab.labId}`} title={DEHYDRATE_TAGLINE} text="Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten." />
+    <p className="panel-copy chooser">Done with the lab: <strong>Dehydrate lab</strong>. Pausing it to stop the monthly charges: <strong>Save cost</strong>. Something left from an interrupted run: <strong>Leftovers</strong>.</p>
     {!signedIn && <NeedSignIn onGo={onGo} />}
     {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="warning" size={17} /><div>{gap} <button className="button small ghost" onClick={onGo}>Open Connect</button></div></div>)}
     {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div>Another lab is busy: <strong>{operation.label}</strong>. Cleanup here waits until it ends.</div></div>}
@@ -997,13 +1028,16 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
       <strong>{residual.label}</strong> <span>{residual.reason}</span>
       {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>Open portal <Icon name="external" size={12} /></button>}
+      {residual.label.startsWith(UNCHECKED) && (grantsChecked
+        ? <span className="field-hint">Noted: the next Dehydrate no longer asks about these.</span>
+        : <button className="button small" disabled={!!busy || !!operation} onClick={() => invoke("grants_checked", { labId: lab.labId }).then(() => setGrantsChecked(true), onError)}><Icon name="check" size={12} />I've checked these</button>)}
     </li>)}</ul>}
 
     {lines.length > 0 && <ActivityLog lines={lines} live={!!busy || !!sweeping} title="Cleanup log" />}
 
     {billable && (billable.items.length > 0 || billable.licensedPersonas > 0) && <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="cost-management" icon="billing" /><h2>Save cost: remove billable resources only</h2></div>
-      <p className="panel-copy">Deletes what costs money every month and keeps the tenant set up: users, the lab group, roles, policies, the Defender and Intune connections, unified RBAC and Perception stay. Hydrate again later to rebuild the deleted parts.</p>
+      <p className="panel-copy">Deletes what costs money every month and keeps the tenant set up: users, the lab group, roles, policies, the Defender and Intune connections and unified RBAC stay. If you billed Perception pay-as-you-go to the lab resource group, as the guide suggests, that billing ends with the group, and Perception cannot run agents until you set billing up again after the next Hydrate. Hydrate again later to rebuild the deleted parts.</p>
       <div className="mini-head">Will be deleted, saving about <strong>US${billable.monthlyUsd} a month</strong></div>
       <ul className="change-list">{billable.items.map((item, index) => <li key={index}>{item.label}{item.monthlyUsd > 0 && <span className="cost-tag">about US${item.monthlyUsd} a month</span>}</li>)}</ul>
       {billable.licensedPersonas > 0 && <label className="check-field"><input type="checkbox" checked={removeLicenses} onChange={event => setRemoveLicenses(event.target.checked)} />Also take the license back from {billable.licensedPersonas} persona(s); the users stay</label>}
@@ -1012,8 +1046,10 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     </section>}
 
     {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">
-      <div className="panel-title"><Icon name="undo" size={19} /><h2>{entries.length > 0 ? "Dehydrate this lab" : "Dehydrate again"}</h2></div>
-      {entries.length > 0
+      <div className="panel-title"><Icon name="undo" size={19} /><h2>{keptOnly ? "Tenant-wide changes you kept" : entries.length > 0 ? "Dehydrate this lab" : "Dehydrate again"}</h2></div>
+      {keptOnly
+        ? <p className="panel-copy">The lab's own objects are gone. What is left are tenant-wide changes you chose to keep, and they stay as they are. To turn any of them back, choose Undo for it below and Dehydrate lab again. Otherwise you can remove the tenant setup further down.</p>
+        : entries.length > 0
         ? <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.</p>
         : <p className="panel-copy">This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Other tenant settings changed on another computer are undone from that computer's Dehydrate.</p>}
       {entries.length > 0 && <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
@@ -1079,12 +1115,15 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       <div className="form-actions"><button className="button" onClick={findOtherLabs} disabled={locked || lookingForOthers} title={lockReason}><Icon name={lookingForOthers ? "refresh" : "search"} size={15} spin={lookingForOthers} />{lookingForOthers ? "Looking…" : others ? "Look again" : "Look for other labs"}</button></div>
     </section>
 
-    {entries && entries.length === 0 && <section className="panel form-panel">
+    {entries && (entries.length === 0 || keptOnly || perceptionOnly) && <section className="panel form-panel">
       <div className="panel-title"><Icon name="trash" size={19} /><h2>Remove the tenant setup</h2></div>
-      <p className="panel-copy">This computer has no recorded changes of this lab left. Once Dehydrate ends Clean, finish a full teardown by removing the sign-in app registration this tool created. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
+      <p className="panel-copy">{keptOnly
+        ? "Nothing of this lab is left apart from the tenant-wide changes you kept. Those stay in the tenant, and stay on this computer's record: they come back to this list if you set the tenant up again for this lab."
+        : "This computer has no recorded changes of this lab left."} Once Dehydrate ends Clean, finish a full teardown by removing the small sign-in app (the app registration) this tool created in the tenant. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
+      {perceptionOnly && <div className="notice turn"><Icon name="warning" size={17} /><div>{removalBlocker}</div></div>}
       {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.</div></div>}
       <label className="field">Type <code>remove</code> to confirm<input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
-      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
+      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />Remove tenant setup and forget this lab</button></div>
     </section>}
   </>;
 }

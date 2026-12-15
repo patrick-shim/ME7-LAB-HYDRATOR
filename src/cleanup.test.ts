@@ -8,6 +8,21 @@ describe("the cleanup result", () => {
     expect(cleanupVerdict(report([]), "dehydrate")).toMatchObject({ tone: "ok", headline: expect.stringMatching(/^Clean: everything/) });
   });
 
+  it("is almost clean while Azure is still deleting, and a look-alike is only a note", () => {
+    const deleting = { label: "Resource group rg-e7lab-abc123", reason: "Still being deleted: Azure is still deleting rg-e7lab-abc123." };
+    const lookAlike = { label: "Check in the portal: LAB-E7-abc123", reason: "Left as is: Entra group (has the lab's name but not its marker)." };
+    expect(residualKind(deleting)).toBe("pending");
+    expect(residualKind(lookAlike)).toBe("note");
+    const v = cleanupVerdict(report([deleting, lookAlike]), "dehydrate");
+    expect(v.tone).toBe("unknown");
+    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting 1 item/);
+  });
+
+  it("is not clean while your roles wait for the rest", () => {
+    const held = { label: "Your admin roles and subscription Owner", reason: "Kept for now: removing the 1 item(s) above may still need them." };
+    expect(residualKind(held)).toBe("failed");
+  });
+
   it("is clean apart from portal-only reminders", () => {
     const v = cleanupVerdict(report([{ label: "Agent 365 connected to Azure AI Gateway", reason: "Tenant-wide; usually left on.", portalUrl: "https://admin.cloud.microsoft/" }]), "dehydrate");
     expect(v.tone).toBe("ok");

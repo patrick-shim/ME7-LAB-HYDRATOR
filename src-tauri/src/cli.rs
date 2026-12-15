@@ -294,6 +294,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("set_client_id", "setup --id <app id>"),
     ("sign_in", "sign-in"),
     ("cancel_sign_in", "sign-in (Ctrl+C cancels)"),
+    ("cancel_setup", "setup (Ctrl+C cancels)"),
     ("sign_out", "forget-sign-in"),
     ("list_subscriptions", "subscriptions"),
     ("select_subscription", "subscription --id <subscription>"),
@@ -319,6 +320,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("billable_preview", "billable"),
     ("remove_billable", "save-cost --yes [--keep-licenses]"),
     ("remove_tenant_setup", "remove-setup"),
+    ("setup_removal_blocker", "remove-setup --check-only"),
+    ("grants_checked", "grants-checked"),
     ("open_external", "open --url <Microsoft page>"),
     ("stop_operation", "stop"),
     ("update_status", "update --check-only"),
@@ -475,12 +478,21 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 .filter(|r| !text(r, "label").starts_with(engine::UNCHECKED))
                 .filter(|r| {
                     let (reason, label) = (text(r, "reason"), text(r, "label"));
-                    !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || label.starts_with("Billing check:"))
+                    !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || reason.starts_with(engine::STILL_DELETING) || label.starts_with("Billing check:"))
                 })
                 .map(|r| format!("{}: {}", text(r, "label"), text(r, "reason")))
                 .collect();
+            // Azure accepted the delete and is still at it: not failed, not done.
+            let deleting: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with(engine::STILL_DELETING)).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
             for f in &failed {
                 println!("NOT REMOVED {f}");
+            }
+            for d in &deleting {
+                println!("STILL BEING DELETED {d}");
+            }
+            // Notes: found, not the lab's to remove (Perception billed elsewhere, say).
+            for r in residuals.iter().filter(|r| text(r, "reason").starts_with("Left as is")) {
+                println!("LEFT AS IS {}: {}", text(r, "label"), text(r, "reason"));
             }
             for u in &unknown {
                 println!("COULD NOT CHECK {u}");
@@ -523,6 +535,9 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
             .collect();
             if !problems.is_empty() {
                 println!("{}", if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" });
+            } else if !deleting.is_empty() {
+                println!("ALMOST CLEAN: Azure is still deleting {} item(s). Run {command} again in 15 minutes to confirm they are gone.", deleting.len());
+                problems.push("Azure is still deleting some of the lab.".into());
             } else if command != "remove-billable" && !apart.is_empty() {
                 println!("CLEAN apart from {}", apart.join(" and "));
             } else if command != "remove-billable" {
@@ -828,7 +843,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), |step| eprintln!("SETUP: {step}")).await?;
+            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
                 profile.tenant_id = result.tenant_id;
@@ -863,6 +878,21 @@ async fn run(mut args: Args) -> Result<(), String> {
             })
             .await?;
             let mut summary = connect(&state, &id, auth, args.flag("remember")).await?;
+            // As in the window: say so when the account is not an active Global Administrator.
+            let warning = {
+                let mut guard = state.session.lock().await;
+                match guard.as_mut() {
+                    Some(session) => match session.auth.access_token(Resource::Graph).await {
+                        Ok(token) => readiness::admin_role_warning(&state.client, &token, &session.info).await,
+                        Err(_) => None,
+                    },
+                    None => None,
+                }
+            };
+            if let Some(warning) = warning {
+                println!("NOTE {warning}");
+                summary["roleWarning"] = json!(warning);
+            }
             // One tenant, one lab: this computer may continue the lab another one made.
             if let Some(notice) = crate::continue_tenant_lab(&state, &id).await? {
                 let now = if notice.continued { notice.tenant_lab.clone() } else { id.clone() };
@@ -1115,7 +1145,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
             let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
             if remove && !findings.leftovers.is_empty() {
-                let report = crate::engine::sweep::remove(&api, &findings.leftovers, |m| {
+                let report = crate::engine::sweep::remove(&api, &findings.leftovers, "the same command again", |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("UNDO {m}");
                 })
@@ -1338,11 +1368,24 @@ async fn run(mut args: Args) -> Result<(), String> {
             print(&value);
             headlines("remove-billable", &value)?;
         }
+        "grants-checked" => {
+            let id = lab_id()?;
+            state.journal.delete_output(&id, engine::journal::GRANTS_TO_CHECK)?;
+            crate::activitylog::write(&id, "undo", "", "You checked the grants Dehydrate could not check: it no longer asks about them.");
+            println!("NOTED: Dehydrate no longer asks about the grants it could not check for lab {id}.");
+        }
+        "remove-setup" if args.flag("check-only") => {
+            let id = lab_id()?;
+            match engine::setup_removal_blocker(&state.journal, &id)? {
+                Some(why) => println!("NOT YET: {why}"),
+                None => println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept. Run remove-setup to remove the tenant setup."),
+            }
+        }
         "remove-setup" => {
             let id = lab_id()?;
             let _lock = crate::lablock::acquire(&id, &format!("Removing the tenant setup of lab {id}"))?;
-            if !engine::only_kept_left(&state.journal, &id)? {
-                return Err("Dehydrate the lab first; its resources are still recorded.".into());
+            if let Some(why) = engine::setup_removal_blocker(&state.journal, &id)? {
+                return Err(why);
             }
             resume(&state, &id).await?;
             crate::refuse_if_not_clean(&state.journal, &id)?;
@@ -1350,7 +1393,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             let profile = state.profiles.get(&id)?;
             let mut kept = String::new();
             if !profile.client_id.is_empty() {
-                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, |step| eprintln!("SETUP: {step}")).await?.kept;
+                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?.kept;
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.
@@ -1424,7 +1467,7 @@ fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> R
 fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "open" | "remove-setup" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
     )
 }
 
@@ -1541,7 +1584,7 @@ mod tests {
     fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
         assert!(super::is_refusal("This run starts about US$90 a month in Azure charges. Run again with --yes to go ahead."));
         assert!(super::is_refusal(&crate::lablock::acquire("refusal-test", "Hydrate").and_then(|_l| crate::lablock::acquire("refusal-test", "Hydrate").map(|_| ())).unwrap_err()));
-        assert!(!super::is_refusal("VM deployment is still running after 50 minutes. Resume later to check again."));
+        assert!(!super::is_refusal("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again."));
         assert!(!super::is_refusal("Sign in first."));
         assert!(!super::is_refusal("The app did not answer."));
     }

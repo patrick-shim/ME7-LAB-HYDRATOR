@@ -98,7 +98,7 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
         .lines()
         .rev()
         .find_map(|l| l.trim().strip_prefix(RESULT_PREFIX))
-        .ok_or("Tenant setup finished without a result. Check the PowerShell window for errors and try again.")?;
+        .ok_or("Tenant setup finished without a result. Look at the Setup log for the error, then choose Set up tenant again.")?;
     let result: BootstrapResult = serde_json::from_str(line).map_err(|_| "Tenant setup returned an unreadable result.")?;
     if !result.removed && uuid::Uuid::parse_str(&result.app_id).is_err() {
         return Err("Tenant setup did not return a valid application ID.".into());
@@ -110,20 +110,28 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
 /// `known_app_id`: the app this lab set up before (its profile's client ID).
 /// It is checked like any other; when it carries the lab tag and you own it
 /// but it fails a check, setup stops and names what to undo.
-pub async fn run<F>(tenant: &str, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, mut progress: F) -> Result<BootstrapResult, String>
+pub async fn run<F>(
+    tenant: &str,
+    graph_scopes: &[&str],
+    remove_app_id: Option<&str>,
+    known_app_id: Option<&str>,
+    cancel: &tokio_util::sync::CancellationToken,
+    mut progress: F,
+) -> Result<BootstrapResult, String>
 where
     F: FnMut(String) + Send,
 {
+    progress("Waiting for your sign-in in the browser (up to 5 minutes). Use a Global Administrator account of the lab tenant.".into());
+    // Cancel works while the browser sign-in waits; nothing has changed yet.
+    let token = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("Tenant setup was cancelled before anything changed.".into()),
+        token = crate::auth::admin_setup_token(tenant, crate::browser::open) => token?,
+    };
     let dir = std::env::temp_dir().join(format!("e7lab-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder for tenant setup.")?;
     let script = dir.join("bootstrap.ps1");
     tokio::fs::write(&script, SCRIPT).await.map_err(|_| "Could not write the tenant setup script.")?;
-
-    progress("Sign in as a Global Administrator of the lab tenant in the browser window...".into());
-    let token = crate::auth::admin_setup_token(tenant, |url| {
-        crate::browser::open(url)
-    })
-    .await?;
     let mut last_error = String::from(if cfg!(windows) {
         "PowerShell was not found. Install PowerShell 7 (winget install Microsoft.PowerShell) and try again."
     } else {
@@ -148,6 +156,10 @@ where
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // The app signs in itself and passes the token: the script needs no
+        // console, so none flashes up (closing it would stop the setup).
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         if let Some(app_id) = remove_app_id {
             command.arg("-RemoveAppId").arg(app_id);
         }
@@ -182,7 +194,12 @@ where
         if output.status.success() {
             return parse_output(&stdout);
         }
-        last_error = format!("Tenant setup failed: {}", failure_detail(&errors));
+        let detail = failure_detail(&errors);
+        last_error = if detail.trim().is_empty() {
+            "Tenant setup stopped before it finished, without saying why. Choose Set up tenant again. If it stops again, open This computer in the sidebar and check that PowerShell shows Ready.".to_owned()
+        } else {
+            format!("Tenant setup failed: {detail}")
+        };
         break;
     }
     let _ = tokio::fs::remove_dir_all(&dir).await;

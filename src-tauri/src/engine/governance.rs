@@ -62,7 +62,8 @@ impl Step for Agent365 {
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/microsoft-agent-365/admin/",
             portal_url: Some(AGENT365_URL),
-            depends_on: &["foundry-agent"], est_monthly_usd: 0,
+            // A tenant switch: it does not wait for the lab's Foundry agent.
+            depends_on: &[], est_monthly_usd: 0,
         }
     }
 
@@ -85,7 +86,7 @@ impl Step for Agent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
-            format!("Check that Agents > All agents lists the lab agent e7lab-{}-helpdesk", ctx.lab.lab_id),
+            format!("If the lab's Foundry agent is built, check that Agents > All agents lists e7lab-{}-helpdesk", ctx.lab.lab_id),
         ])
     }
 

@@ -5,7 +5,10 @@
 export const PRODUCT_NAME = "E7 Lab Hydrator";
 export const PRODUCT_TAGLINE = "From identity to iSOC. One tenant, one run.";
 export const PRODUCT_SUBLINE =
-  "A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC. Built by the app, taken down by the app, with nothing left on the bill.";
+  "A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC (the unified security operations view, where incidents, hunting, Sentinel and Perception meet in the Defender portal). Built by the app, taken down by the app, with nothing left on the bill.";
+/** What the two big buttons do, said once on the Labs page. */
+export const HOW_IT_WORKS =
+  "Hydrate builds the lab in your test tenant; Dehydrate removes everything it built. Opening either page changes nothing until you press its button.";
 export const DEHYDRATE_TAGLINE = "Leave nothing behind. Not even the bill.";
 export const CLOSING_LINE = "Hydrate in an afternoon. Dehydrate in minutes. Nothing left on the bill.";
 export const AUTHOR = "Patrick Shim";

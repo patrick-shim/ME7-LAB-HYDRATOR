@@ -564,8 +564,8 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let missing = "Could not read the lab group: Not found: GET /v1.0/groups/x returned 404 (Request_ResourceNotFound): Resource 'x' does not exist. Check the id.";
     assert_eq!(summarize_error(missing), "Could not read the lab group Microsoft answered 404: Resource 'x' does not exist.");
 
-    let throttled = "GET /v1.0/users returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then choose Try again.";
-    assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.");
+    let throttled = "GET /v1.0/users returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then choose Continue hydrating.";
+    assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.");
 
     let expired = "Permission required: GET /v1.0/me returned 401 (InvalidAuthenticationToken): Access token has expired or is not yet valid.";
     assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Sign in again on Connect"));
@@ -584,7 +584,7 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection and choose Try again.";
     assert_eq!(summarize_error(own), own);
     // The license message reads in order, without stray brackets.
-    let license = format!("No free license left for a@contoso.com (0 persona(s) licensed so far). {} Free up licenses, then choose Try again.", summarize_error("POST /v1.0/users/u/assignLicense returned 400 (Request_BadRequest): License assignment failed because service plans are not available. Details: x"));
+    let license = format!("No free license left for a@contoso.com (0 persona(s) licensed so far). {} Free up licenses, then choose Continue hydrating.", summarize_error("POST /v1.0/users/u/assignLicense returned 400 (Request_BadRequest): License assignment failed because service plans are not available. Details: x"));
     assert_eq!(readable_message(&license), license);
     assert!(!license.contains("(POST") && !license.contains(".."), "{license}");
 
@@ -637,7 +637,7 @@ async fn keeping_the_existing_vm_keeps_its_build_time() {
 #[test]
 fn a_stored_vm_join_failure_reads_as_a_next_step() {
     let raw = "VM deployment failed: ... 'AAD Join failed ... The hostname is already used by another device in this tenant, please change the VM name to redeploy the extension.'";
-    assert!(crate::engine::readable_message(raw).contains("Choose Try again"));
+    assert!(crate::engine::readable_message(raw).contains("Choose Continue hydrating"));
 }
 
 #[tokio::test]
@@ -673,9 +673,16 @@ async fn saving_cost_keeps_licenses_only_for_users_another_lab_recorded() {
     ctx.other_labs = vec!["xyz789".into()];
     // The other lab's personas are different users: this lab's licenses go back.
     journal.set_output("xyz789", "user:lab-user1", "u9").unwrap();
-    api.expect(Method::Post, "users/u1/assignLicense", 200, json!({}));
-    remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    api.expect(Method::Get, "users/u1?$select=userPrincipalName,assignedLicenses", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": [{"skuId": "SKU"}]}))
+        .expect(Method::Post, "users/u1/assignLicense", 200, json!({}));
+    let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Post, "assignLicense").len(), 1);
+    assert!(report.removed.iter().any(|r| r == "License of lab-user1@contoso.onmicrosoft.com"), "{report:?}");
+    // Asked again: the persona no longer holds it, so nothing is posted.
+    let api = FakeApi::new();
+    api.expect(Method::Get, "users/u1?$select=userPrincipalName,assignedLicenses", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": []}));
+    remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "assignLicense").is_empty());
     // Same user recorded by the other lab: kept.
     let api = FakeApi::new();
     journal.set_output("xyz789", "user:lab-user1", "u1").unwrap();
@@ -1304,7 +1311,8 @@ async fn the_entra_device_is_journaled_even_before_intune_links_it() {
     let mut with_vm = lab();
     with_vm.options.include_vm = true;
     journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
-    api.expect(Method::Get, "managedDevices", 200, json!({"value": [{"id": "m1", "deviceName": "e7lab-abc123", "azureADDeviceId": ""}]}))
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}]}))
+        .expect(Method::Get, "managedDevices", 200, json!({"value": [{"id": "m1", "deviceName": "e7lab-abc123", "azureADDeviceId": ""}]}))
         .expect(Method::Get, "devices?$filter=displayName", 200, json!({"value": [{"id": "d1", "displayName": "e7lab-abc123"}]}));
     let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "intune-enrollment" };
     let err = steps::IntuneEnrollment.apply(&ctx).await.unwrap_err();
@@ -1658,9 +1666,20 @@ async fn perception_still_enabled_is_still_billing() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
-        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-perception"}]}));
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-e7lab-abc123"}]}));
     let billing = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
     assert!(billing.leftovers.iter().any(|l| l.kind.contains("Perception") && l.billable), "{billing:?}");
+}
+
+#[tokio::test]
+async fn perception_billed_outside_the_lab_is_a_note_not_the_labs_bill() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-perception"}]}));
+    let billing = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(billing.leftovers.is_empty(), "{billing:?}");
+    assert!(billing.notes.iter().any(|(label, reason)| label.contains("Perception") && reason.starts_with("Left as is:") && reason.contains("rg-perception")), "{billing:?}");
 }
 
 #[tokio::test]
@@ -1683,7 +1702,7 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
         super::sweep::Leftover { kind: "Entra group".into(), name: "LAB-E7-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g1".into()), purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/g1".into()), billable: false },
         super::sweep::Leftover { kind: "Entra device".into(), name: "e7lab-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/devices/e1".into()), purge_url: None, billable: false },
     ];
-    let report = super::sweep::remove(&api, &items, |_| {}).await;
+    let report = super::sweep::remove(&api, &items, "Remove leftovers again", |_| {}).await;
     assert_eq!(report.removed.len(), 2, "{report:?}");
     assert_eq!(report.left.len(), 1, "{report:?}");
     assert!(report.left[0].0.contains("e7lab-abc123"));
@@ -2882,11 +2901,158 @@ async fn a_failed_install_says_what_is_missing_and_where_the_log_is() {
     let lab = agents_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "vm-agents" };
     let err = super::vm_agents::VmAgents.apply(&ctx).await.unwrap_err();
-    assert!(err.contains("npm could not install OpenClaw") && err.contains("agents-install.log") && err.contains("Try again"), "{err}");
+    assert!(err.contains("npm could not install OpenClaw") && err.contains("agents-install.log") && err.contains("Continue hydrating"), "{err}");
 
     // The option off, or no VM: nothing to do.
     let mut off = agents_lab();
     off.options.vm_agents = false;
     let api = FakeApi::new();
     assert!(matches!(super::vm_agents::VmAgents.inspect(&StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" }).await.unwrap(), Inspection::Done { .. }));
+}
+
+#[tokio::test]
+async fn an_app_built_step_waiting_for_you_is_done_once_the_tenant_shows_it() {
+    // operator-roles waits for a subscription Owner: Check now (and the
+    // 20-second check) must be able to finish it, and the plan must not keep
+    // showing it as your turn.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "auto", StepState::WaitingForUser, "Ask a subscription Owner to add you.").unwrap();
+    let waiting = Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: false, verify_error: false };
+    assert!(!confirm_guided(&lab(), &api, &journal, &waiting, false).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "auto").unwrap(), StepState::WaitingForUser);
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: true, verify_error: false })];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Done, "the tenant shows it: no longer your turn");
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "auto").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
+async fn a_vm_switched_off_by_its_daily_shutdown_is_built_not_rebuilt() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    // Built on another computer under a new name: the deployment knows it.
+    api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"type": "String", "value": "e7lab-abc123-2"}}}}))
+        .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}))
+        .expect(Method::Get, "sessionHosts", 200, json!({"value": [{"properties": {"status": "Unavailable"}}]}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123-2/instanceView", 200, json!({"statuses": [{"code": "ProvisioningState/succeeded"}, {"code": "PowerState/deallocated"}]}))
+        .expect(Method::Get, "schedules/shutdown-computevm-e7lab-abc123-2", 200, json!({"properties": {"dailyRecurrence": {"time": "1900"}, "timeZoneId": "Korea Standard Time"}}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("e7lab-abc123-2 is built and switched off") && evidence.contains("19:00")), "{inspection:?}");
+    assert_eq!(journal.output("abc123", "vmName").unwrap().as_deref(), Some("e7lab-abc123-2"));
+    assert_eq!(api.remaining(), 0);
+
+    // Lab options now ask for 22:00: only the schedule changes, the VM stays.
+    with_vm.options.shutdown_time = "2200".into();
+    let built = || {
+        api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"value": "e7lab-abc123-2"}}}}))
+            .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled"}}))
+            .expect(Method::Get, "sessionHosts", 200, json!({"value": [{"properties": {"status": "Available"}}]}));
+    };
+    built();
+    api.expect(Method::Get, "schedules/shutdown-computevm-e7lab-abc123-2", 200, json!({"properties": {"dailyRecurrence": {"time": "1900"}, "timeZoneId": "Korea Standard Time"}}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0] == "Change the daily shutdown from 19:00 (Korea Standard Time) to 22:00 (Korea Standard Time)"), "{inspection:?}");
+    built();
+    api.expect(Method::Get, "schedules/shutdown-computevm-e7lab-abc123-2", 200, json!({"location": "eastus2", "properties": {"status": "Enabled", "dailyRecurrence": {"time": "1900"}, "timeZoneId": "Korea Standard Time"}}))
+        .expect(Method::Put, "schedules/shutdown-computevm-e7lab-abc123-2", 200, json!({}));
+    let message = steps::SessionHost.apply(&ctx).await.unwrap();
+    assert!(message.contains("22:00"), "{message}");
+    let put = api.calls_matching(Method::Put, "schedules/").pop().flatten().unwrap();
+    assert_eq!(put["properties"]["dailyRecurrence"]["time"], "2200");
+    assert_eq!(put["properties"]["status"], "Enabled");
+    assert!(api.calls_matching(Method::Put, "deployments/").is_empty(), "the VM is never deployed again");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_setting_gone_from_the_tenant_is_left_as_is_and_closed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    tap_entry(&journal);
+    api.expect(Method::Get, "policies/tap", 404, json!({"error": {"code": "NotFound"}}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Left as is: this setting no longer exists")), "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing to retry");
+    assert_eq!(super::not_removed(&report), 0);
+}
+
+fn lab_group_rg_entry(journal: &Journal) {
+    journal.record("abc123", "resource-group", &Change::Created {
+        label: "Resource group rg-e7lab-abc123".into(),
+        delete_url: "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01".into(),
+        purge_url: None,
+    }).unwrap();
+}
+
+#[tokio::test]
+async fn your_admin_roles_stay_until_everything_else_is_removed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "r1".into() }).unwrap();
+    lab_group_rg_entry(&journal);
+    api.expect(Method::Delete, "rg-e7lab-abc123", 403, json!({"error": {"code": "AuthorizationFailed", "message": "no access"}}))
+        .expect(Method::Get, "rg-e7lab-abc123", 200, json!({"name": "rg-e7lab-abc123"}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").is_empty(), "the roles are not removed while the group still needs them");
+    let held = report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
+    assert!(held.reason.starts_with("Kept for now:") && !held.reason.starts_with("Kept:"), "{held:?}");
+    assert_eq!(super::not_removed(&report), 2, "the group and the roles both keep the run not clean");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_resource_group_azure_is_still_deleting_is_not_a_failure() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    lab_group_rg_entry(&journal);
+    api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null));
+    for _ in 0..90 {
+        api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Deleting"}}));
+    }
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let line = report.residuals.iter().find(|r| r.label.contains("rg-e7lab-abc123")).expect("a line for the group");
+    assert!(line.reason.starts_with(super::STILL_DELETING) && line.reason.contains("Dehydrate lab again"), "{line:?}");
+    assert_eq!(super::not_removed(&report), 1, "Remove tenant setup waits until it is gone");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the next Dehydrate confirms it");
+}
+
+#[test]
+fn the_tenant_setup_waits_for_perceptions_reminder_with_its_own_reason() {
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(super::setup_removal_blocker(&journal, "abc123").unwrap(), None, "nothing recorded");
+    journal.record("abc123", "perception", &Change::Manual { label: "Perception pay-as-you-go".into(), undo_hint: "Turn it off".into(), portal_url: "https://security.microsoft.com".into() }).unwrap();
+    assert!(super::setup_removal_blocker(&journal, "abc123").unwrap().is_some_and(|why| why.starts_with("Perception pay-as-you-go is still on")));
+    lab_group_rg_entry(&journal);
+    assert!(super::setup_removal_blocker(&journal, "abc123").unwrap().is_some_and(|why| why.starts_with("Dehydrate the lab first")));
+}
+
+#[tokio::test]
+async fn a_region_without_free_cores_is_named_before_the_first_build() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = json!({"value": [{"resourceType": "virtualMachines", "name": with_vm.options.vm_size, "family": "standardDSv5Family", "restrictions": [], "capabilities": []}]});
+    api.expect(Method::Get, "deployments/e7lab-session-host", 404, json!(null))
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, sku.clone())
+        .expect(Method::Get, "Microsoft.Compute/locations/", 200, json!({"value": [
+            {"name": {"value": "cores"}, "currentValue": 8, "limit": 10},
+            {"name": {"value": "standardDSv5Family"}, "currentValue": 0, "limit": 10}
+        ]}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Blocked { reason } if reason.contains("fewer than 4 free cores") && reason.contains("Lab options")), "{inspection:?}");
+    // Room for it: the build is planned as usual.
+    let api = FakeApi::new();
+    api.expect(Method::Get, "deployments/e7lab-session-host", 404, json!(null))
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, sku)
+        .expect(Method::Get, "Microsoft.Compute/locations/", 200, json!({"value": [{"name": {"value": "cores"}, "currentValue": 0, "limit": 10}]}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    assert!(matches!(steps::SessionHost.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
 }

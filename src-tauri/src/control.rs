@@ -41,7 +41,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("portal", "Do it for me on a step (--step): runs in the app's Defender window"),
     ("status", "Lab overview: personas, VM, step history"),
     ("access-pass", "Access pass for a persona (--alias)"),
-    ("vm", "Start VM / Stop and deallocate (--action start|deallocate)"),
+    ("vm", "Start the VM / Stop the VM (--action start|deallocate)"),
     ("vm-access", "Whether the desktop is ready to connect"),
     ("billable", "What Save cost would remove"),
     ("remove-billable", "Save cost (--keep-licenses keeps the licenses)"),

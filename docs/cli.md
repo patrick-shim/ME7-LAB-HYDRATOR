@@ -22,7 +22,7 @@ In PowerShell the app returns at once (it is a window program); to wait for it a
 
 ## With the app open, or without it
 
-- **App open:** the commands for the app's buttons (Hydrate, Continue hydrating, Check now, I've done it, Do it for me, Access pass, Start VM, Save cost, Dehydrate, Leftovers, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
+- **App open:** the commands for the app's buttons (Hydrate, Continue hydrating, Check now, I've done it, Do it for me, Access pass, Start the VM, Save cost, Dehydrate, Leftovers, Save diagnostics) run **through the open window**. You see them there as if clicked, and the terminal prints the lab's activity log while they work. "Do it for me" steps use the app's Defender window, where you sign in once per app session.
 - **App closed:** the same commands run on their own in the terminal, with the sign-in saved by `cli sign-in --remember`. Only Do it for me (it needs the Defender window) and the session, license and readiness checks need the window, and say so. `check` and `confirm` run here too.
 - `--local` runs a command in the terminal even while the app is open.
 - Exit codes: 0 done or ready, 1 failed or stopped, 2 wrong command or option, 3 waiting for you (also from a plain `hydrate` that leaves steps waiting).
@@ -35,8 +35,8 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 |---|---|
 | Labs: the labs on this computer | `labs` |
 | Connect: add a tenant | `add-lab --tenant <domain>` |
-| Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` |
-| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too). When the tenant's lab was made on another computer, `sign-in` continues it here and prints `CONTINUED …` and `LAB <id>`: use that `--lab` from then on (a remembered sign-in moves with it); `NOTE …` when this computer's own lab must be dehydrated first |
+| Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` (Ctrl+C cancels `setup`, as Cancel does in the window) |
+| Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too). When the tenant's lab was made on another computer, `sign-in` continues it here and prints `CONTINUED …` and `LAB <id>`: use that `--lab` from then on (a remembered sign-in moves with it); `NOTE …` when this computer's own lab must be dehydrated first, or when the account is not an active Global Administrator or Privileged Role Administrator (activate the role in Privileged Identity Management, then sign in again) |
 | Who is signed in | `session` |
 | Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
@@ -56,12 +56,13 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Lab overview | `status` |
 | Permissions the lab app lacks | `permissions`: lists permissions added in later versions that this tenant's lab app was set up without (`MISSING ...`), or `LAB APP PERMISSIONS OK`. Fix with `setup`. `dehydrate` prints the same as `WARN` lines first. |
 | Access pass for a persona | `access-pass --alias <persona>` (shown once, never logged). Add `--copy` to copy it instead of showing it: it is cleared from the clipboard after a minute |
-| Start VM / Stop and deallocate / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
+| Start the VM / Stop the VM / desktop ready? | `vm --action start` / `vm --action deallocate` / `vm-access` |
 | Save cost: preview / run | `billable` (or `cost`: what the lab costs now, a month) / `save-cost --yes [--keep-licenses]` |
-| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. When it first finds grants this lab gave from another computer that `tenant-wide` has not listed yet, it lists them and stops too, so `--undo-all` or `--undo-tenant-wide` never removes one you have not seen: run it again. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, `NOT CONFIRMED CLEAN` after `COULD NOT CHECK` lines, or `NOT CLEAN` after the `NOT REMOVED` lines that say why. |
+| Dehydrate: preview / run | `dehydrate-preview` / `dehydrate --yes` plus a choice for the tenant-wide changes: `--undo-tenant-wide <step,step>` (undo those, leave the rest), `--keep-all` or `--undo-all`. Without one it lists them and stops. When it first finds grants this lab gave from another computer that `tenant-wide` has not listed yet, it lists them and stops too, so `--undo-all` or `--undo-tenant-wide` never removes one you have not seen: run it again. It ends with a check against Azure and Entra: `NOTHING BILLABLE LEFT`, or `STILL BILLING` and what. Then one verdict line: `CLEAN`, `CLEAN apart from N change(s) only you can undo in a Microsoft portal`, `NOT CONFIRMED CLEAN` after `COULD NOT CHECK` lines, `ALMOST CLEAN` after `STILL BEING DELETED` lines (Azure is still deleting; run it again in 15 minutes), or `NOT CLEAN` after the `NOT REMOVED` lines that say why. `LEFT AS IS` lines name what was found but is not the lab's to remove (a setting that no longer exists, a look-alike with the lab's name but not its marker, Perception billed outside the lab resource group). Your admin roles and subscription Owner are removed last, only by a run that removes everything else. |
 | Dehydrate: the tenant-wide changes and what each affects | `tenant-wide` (with a remembered sign-in it first records the roles and permissions this lab gave from another computer, as the window does, so the list is the one `dehydrate --undo-all` acts on) |
 | Other labs in this tenant: find / remove one | `other-labs` (prints `OTHER LAB <id>: what was seen`, or `NO OTHER LABS`) / `other-labs --remove-lab <id> --yes` (prints `REMOVED`, `NOT REMOVED` and `CLEAN` or `NOT CLEAN`) |
-| Remove tenant setup | `remove-setup` |
+| Dehydrate could not check the grants this lab made on another computer, and you checked them in Entra yourself | `grants-checked` (the window's I've checked these): Dehydrate stops listing them |
+| Remove tenant setup: can it be removed yet? / remove | `remove-setup --check-only` (prints `READY` or `NOT YET` and why) / `remove-setup` (refused while anything of the lab is not removed, Perception pay-as-you-go is still on, or the last Dehydrate was not clean; tenant-wide changes you kept do not stop it) |
 | Forget a lab on this computer (the tenant is not changed; refused only while the lab runs) | `forget-lab` (prints `FORGOTTEN <id>` and a `NOTE` with what stays in the tenant) |
 | Forget the remembered sign-ins of every lab on this computer (the Windows uninstaller runs it when you delete the app's data) | `forget-sign-ins` (no `--lab`) |
 | Save diagnostics | `diagnostics` |
@@ -102,7 +103,7 @@ Lines start with what they are:
 - Progress: `APP`, `LOG`, `STEP`, `RUN`, `RETRY`, `SWEEP`, `UNDO`, `NOTE`, `WARN`, `SETUP`, `INSTALLING`, `STOPPING`.
 - Hydrate and readiness: `SUMMARY`, `YOUR TURN`, `BLOCKED`, `WAITING_FOR_USER`, `FAILED`, `DONE`, `READY`, `MISSING`, `PREREQS`, `ITEM`, `COST`, `LAB APP PERMISSIONS`.
 - Dehydrate and cleanup: `TENANT-WIDE` (a change you choose to undo or leave, each followed by `UNDO WOULD REMOVE` lines), `REMOVED`, `NOT REMOVED`, `KEPT`, `STILL BILLING`, `NOTHING BILLABLE LEFT`, `COULD NOT CHECK`, `LEFTOVER`, `LEFT`, `NONE FOUND`, `OTHER LAB`, `NO OTHER`.
-- The verdict, last: `CLEAN`, `CLEAN apart from …` (portal-only changes, changes kept on purpose), `NOT CONFIRMED CLEAN` (the bill, or a grant made on another computer, could not be checked) or `NOT CLEAN`.
+- The verdict, last: `CLEAN`, `CLEAN apart from …` (portal-only changes, changes kept on purpose), `ALMOST CLEAN` (Azure is still deleting something), `NOT CONFIRMED CLEAN` (the bill, or a grant made on another computer, could not be checked) or `NOT CLEAN`.
 - Other: `COPIED` and `CLEARED` (access pass), `FORGOTTEN`, `LAB`, `CONFIRMED`, `AUTO UPDATE`, `UP TO DATE`, `ERROR`.
 
 Results are printed as JSON. The exit code is 0 only when the command did what it was asked.

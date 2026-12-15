@@ -462,6 +462,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .residual.unknown { border-left-color: var(--turn); }
 .residual.kept { border-left-color: var(--ms); }
 .residual.failed { border-left-color: var(--turn); }
+.residual.pending { border-left-color: var(--ms); }
 .tenant-wide { display: flex; flex-direction: column; gap: 8px; }
 .tenant-wide-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; align-items: center; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-raised); margin: 0; }
 .tenant-wide-row legend { float: left; display: flex; gap: 8px; align-items: center; padding: 0; }

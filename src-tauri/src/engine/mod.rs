@@ -222,7 +222,7 @@ impl StepCtx<'_> {
     /// id keeps it pending (found by name later) and fails the step.
     pub fn created(&self, entry_id: i64, label: &str, id: &str, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
         if id.trim().is_empty() {
-            return Err(format!("Microsoft did not return the id of {label}. Choose Try again: the app looks for it by name first."));
+            return Err(format!("Microsoft did not return the id of {label}. Choose Continue hydrating: the app looks for it by name first."));
         }
         self.journal.replace(entry_id, &Change::Created {
             label: label.to_owned(),
@@ -258,7 +258,7 @@ impl StepCtx<'_> {
         if self.recorded(delete_url)? {
             return Ok(());
         }
-        self.note(format!("{label} was made for this lab on another computer: continuing with it."));
+        self.note(format!("{label} already exists for this lab (from an earlier run that was cut off, or another computer): continuing with it."));
         self.journal
             .record(&self.lab.lab_id, self.step_id, &Change::Created { label: label.to_owned(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) })
             .map(|_| ())
@@ -414,7 +414,8 @@ where
             // A step whose inputs come from an earlier step can't be
             // inspected until that step has run; show it as needed.
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![info.title.to_owned()] },
-            Err(e) => Inspection::Blocked { reason: summarize_error(&e) },
+            // Read while planning: the button beside a blocked step is Re-check.
+            Err(e) => Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") },
         };
         let inspection = match (blocked_dep, pending_dep, read) {
             (_, _, done @ Inspection::Done { .. }) => done,
@@ -429,6 +430,12 @@ where
             }
             (None, None, read) => read,
         };
+        // A portal task the user has finished since: the tenant shows it, so
+        // the step is done (the user's word is needed only where Microsoft
+        // offers no way to check).
+        if state == StepState::WaitingForUser && matches!(inspection, Inspection::Done { .. }) && !step.self_attested() {
+            state = StepState::Done;
+        }
         let guide = guides::for_step(info.id);
         let queries = hunting::for_step(info.id, vms.as_ref());
         // Built once, but the tenant no longer matches: show it as to do
@@ -440,7 +447,7 @@ where
         let message = match state {
             StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
             StepState::Pending if changed => match &inspection {
-                Inspection::Needed { changes } => format!("Changed since it was built: {}. Hydrate puts it back.", changes.join("; ")),
+                Inspection::Needed { changes } => format!("Changed since it was built: {}. Continue hydrating puts it right.", changes.join("; ")),
                 _ => String::new(),
             },
             _ => String::new(),
@@ -450,7 +457,7 @@ where
     Ok(planned)
 }
 
-const INTERRUPTED: &str = "Interrupted: the app stopped while this step ran. Choose Try again: it checks what exists first.";
+const INTERRUPTED: &str = "Interrupted: the app closed while this step ran. Choose Continue hydrating: it checks what already exists first, so nothing is made twice.";
 
 /// Steps left "running" by an app that stopped mid-step become failed, so
 /// they are retried instead of showing "Applying…" for ever.
@@ -464,9 +471,15 @@ pub fn mark_interrupted(journal: &Journal, lab_id: &str) -> Result<(), String> {
 }
 
 /// A stored step message as the user should read it.
+/// A cleanup failure as the user should read it: Microsoft's answer in one
+/// sentence, naming the button that runs the cleanup again.
+pub fn cleanup_reason(error: &str, again: &str) -> String {
+    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again)
+}
+
 pub fn readable_message(message: &str) -> String {
     if message.contains("hostname is already used") {
-        return "The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Try again: the app replaces the VM under a new name.".into();
+        return "The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into();
     }
     if api_failure(message).is_some() || (message.contains(" returned ") && message.contains('{')) {
         return summarize_error(message);
@@ -532,13 +545,18 @@ pub fn summarize_error(error: &str) -> String {
         let mut text = match status {
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
-            401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Try again."),
-            403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Try again."),
+            401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Continue hydrating."),
+            // Azure's own refusal: Global Administrator is not an Azure role,
+            // and setting up the tenant again does not change it.
+            403 if ["AuthorizationFailed", "LinkedAuthorizationFailed"].iter().any(|c| c.eq_ignore_ascii_case(code)) => format!(
+                "Microsoft refused this (403){what}. Your account may not do this in the Azure subscription: Global Administrator is not enough for Azure, you need the Owner role on the subscription. Ask a subscription Owner to add you (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then choose Continue hydrating."
+            ),
+            403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Continue hydrating."),
             403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
             403 => format!("Microsoft refused this (403, {code}): {first}."),
-            429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
+            429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.".to_owned(),
             409 if busy => {
-                "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Try again.".to_owned()
+                "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Continue hydrating.".to_owned()
             }
             _ => format!("Microsoft answered {status}{what}."),
         };
@@ -623,7 +641,8 @@ where
             // Its prerequisite needs the user (or is not built yet): skip it, go on with the rest.
             // A step already built stays Done: it is not undone because something before it now waits.
             if journal.step_state(&lab.lab_id, info.id)? != StepState::Done {
-                update(StepState::Pending, format!("Waiting for '{dep}'."))?;
+                let title = catalog.iter().map(|s| s.info()).find(|i| i.id == dep).map_or(dep, |i| i.title);
+                update(StepState::Pending, format!("Runs after '{title}'. It starts once that step is done."))?;
             }
             continue;
         }
@@ -665,7 +684,12 @@ where
                     continue;
                 }
             }
-            update(StepState::WaitingForUser, "Finish this step in the portal, then choose Check now.".into())?;
+            let ask = if step.self_attested() {
+                "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it."
+            } else {
+                "Do this in the portal (the steps are below). The app checks every 20 seconds and carries on by itself; Check now checks at once."
+            };
+            update(StepState::WaitingForUser, ask.into())?;
             continue;
         }
         update(StepState::Running, "Applying…".into())?;
@@ -699,7 +723,7 @@ where
         if verified {
             update(StepState::Done, applied)?;
         } else {
-            let message = format!("{applied} The change was submitted but is not visible yet. Resume later to check again.");
+            let message = format!("{applied} Microsoft accepted the change but does not show it yet. Choose Continue hydrating in a few minutes to check again.");
             update(StepState::Failed, message.clone())?;
             failures.push(format!("{}: {message}", info.title));
         }
@@ -732,12 +756,22 @@ async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, S
 pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, step: &dyn Step, done: bool) -> Result<bool, String> {
     let info = step.info();
     let ctx = StepCtx { lab, api, journal, step_id: info.id };
-    if info.mode != StepMode::Guided {
-        return Err(format!("'{}' is built by the app itself, not by you: Continue hydrating builds it.", info.id));
-    }
     let state = journal.step_state(&lab.lab_id, info.id)?;
     if state != StepState::WaitingForUser {
-        return Err(format!("'{}' is not waiting for you (it is {state:?}). Continue hydrating gets it there first.", info.id));
+        return Err(format!("'{}' is not waiting for you yet. Choose Continue hydrating first.", info.title));
+    }
+    if info.mode != StepMode::Guided {
+        // A step the app builds handed you a portal task (or an access it
+        // could not give itself): it is done once the tenant shows the result.
+        // Continue hydrating then builds whatever is left.
+        return match step.inspect(&ctx).await {
+            Ok(Inspection::Done { evidence }) => {
+                journal.set_step(&lab.lab_id, info.id, StepState::Done, &evidence)?;
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(e) => Err(readable_message(&e)),
+        };
     }
     if done && step.self_attested() {
         secops::attest(&ctx)?;
@@ -750,7 +784,7 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
         let current = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id);
         let keep = current.as_ref().is_some_and(|r| r.state == StepState::WaitingForUser && !r.message.is_empty());
         if !keep {
-            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Finish the portal step, then choose Check now in a few minutes.")?;
+            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.")?;
         }
     }
     Ok(ok)
@@ -897,7 +931,10 @@ where
             Err(e) if device_delete_refused(&e) => {
                 report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) });
             }
-            Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
+            Err(e) => {
+                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Save cost: could not remove {label}: {e}"));
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove billable resources again"), portal_url: None })
+            }
         }
     }
     // The workspace goes with the resource group: the portal reminders that
@@ -929,20 +966,34 @@ where
     if !sku.is_empty() && !licenses_shared {
         let mut returned_all = true;
         for id in persona_user_ids {
-            notify("Returning persona licenses to the pool…".into());
+            // Only a persona that holds the license gives one back: a second
+            // Save cost, or a persona that never got one, has nothing to return.
+            let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses")).await {
+                Ok(Some(user)) => user,
+                Ok(None) => continue,
+                Err(e) => serde_json::json!({ "userPrincipalName": id, "readError": e.to_string() }),
+            };
+            let name = user.get("userPrincipalName").and_then(serde_json::Value::as_str).unwrap_or(id).to_owned();
+            let holds = user.get("readError").is_some()
+                || user.get("assignedLicenses").and_then(serde_json::Value::as_array).is_some_and(|l| l.iter().any(|x| x.get("skuId").and_then(serde_json::Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(sku))));
+            if !holds {
+                continue;
+            }
+            notify(format!("Returning the license of {name} to the pool…"));
             match api
                 .call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": [sku] })))
                 .await
             {
-                Ok(_) => report.removed.push(format!("License for persona {id}")),
+                Ok(_) => report.removed.push(format!("License of {name}")),
                 Err(e) => {
                     returned_all = false;
-                    report.residuals.push(Residual { label: format!("License for persona {id}"), reason: e.to_string(), portal_url: None });
+                    crate::activitylog::write(&lab.lab_id, "error", "licenses", &format!("Save cost: could not return the license of {name}: {e}"));
+                    report.residuals.push(Residual { label: format!("License of {name}"), reason: cleanup_reason(&e.to_string(), "Remove billable resources again"), portal_url: None });
                 }
             }
         }
         if !persona_user_ids.is_empty() && returned_all {
-            journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Hydrate again to reassign.")?;
+            journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Continue hydrating gives them back.")?;
         }
     }
     // A step is shown as removed only when nothing it recorded is still open.
@@ -955,7 +1006,7 @@ where
     }
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
         if journal.step_state(&lab.lab_id, step)? == StepState::Done && !still_open.iter().any(|s| s == step) {
-            journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Hydrate again to rebuild.")?;
+            journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
         }
     }
     // Perception may have billed the lab subscription: read it again on the
@@ -964,6 +1015,7 @@ where
     if journal.step_state(&lab.lab_id, "perception")? == StepState::Done {
         journal.set_step(&lab.lab_id, "perception", StepState::Pending, "Check Perception billing again after saving cost.")?;
     }
+    check_agent_identity_gone(lab, api, journal, &mut report).await;
     Ok(report)
 }
 
@@ -993,6 +1045,19 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
 pub fn only_kept_left(journal: &Journal, lab_id: &str) -> Result<bool, String> {
     // Perception's reminder is never dropped while it may still bill.
     Ok(journal.open_entries(lab_id)?.iter().all(|e| is_tenant_wide(e) && e.step_id != "perception"))
+}
+
+/// Why the tenant setup cannot be removed yet, or None when it can.
+pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
+    if only_kept_left(journal, lab_id)? {
+        return Ok(None);
+    }
+    let open = journal.open_entries(lab_id)?;
+    if open.iter().all(is_tenant_wide) {
+        // Only Perception's reminder stands in the way.
+        return Ok(Some("Perception pay-as-you-go is still on for this lab. Turn it off in the Defender portal (Perception > Settings), choose Dehydrate lab again so the app sees it is off, then remove the tenant setup.".into()));
+    }
+    Ok(Some("Dehydrate the lab first: this computer still records objects of the lab that are not removed yet.".into()))
 }
 
 /// A change to a tenant setting (or your own roles) rather than an object
@@ -1093,7 +1158,8 @@ const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune
 async fn drop_lab_group_target(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry) -> Result<(), String> {
     if let Change::Patched { url, applied, .. } = &entry.change {
         if let (Some(_), Some(group)) = (applied.get("includeTargets"), journal.output(&lab.lab_id, "groupId")?) {
-            let current = api.get(url).await?;
+            // The policy is gone already: nothing targets the lab group.
+            let Some(current) = api.get_opt(url).await? else { return Ok(()) };
             let all = current.get("includeTargets").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
             let targets: Vec<serde_json::Value> = all.iter().filter(|t| t.get("id").and_then(serde_json::Value::as_str) != Some(group.as_str())).cloned().collect();
             if !targets.is_empty() && targets.len() < all.len() {
@@ -1165,7 +1231,7 @@ pub const UNCHECKED: &str = "Could not check: ";
 pub fn unchecked_grants(error: &str) -> Residual {
     Residual {
         label: format!("{UNCHECKED}grants this lab may have made on another computer"),
-        reason: format!("{error}. Look in Entra for admin roles the lab gave and for Perception's agents' permissions, and remove those you do not want, or Dehydrate again from the computer that ran the lab."),
+        reason: format!("{error}. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."),
         portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade".into()),
     }
 }
@@ -1234,6 +1300,20 @@ impl Teardown {
         // bills to the lab's resource group, deleting that group ends it, so
         // an earlier check would report billing that is about to stop.
         order.sort_by_key(|e| e.step_id == "perception");
+        // Your roles go only once everything else is gone: a retried delete
+        // or purge may still need them.
+        let left = not_removed(report);
+        if pass == Pass::Operator && left > 0 {
+            let before = order.len();
+            order.retain(|e| keep.iter().any(|s| s == &e.step_id));
+            if order.len() < before {
+                report.residuals.push(Residual {
+                    label: "Your admin roles and subscription Owner".into(),
+                    reason: format!("Kept for now: removing the {left} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again."),
+                    portal_url: None,
+                });
+            }
+        }
         for entry in order {
         match keep_for_other_lab(lab, api, journal, &entry, report).await {
             Ok(true) => continue,
@@ -1287,6 +1367,11 @@ impl Teardown {
         match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
+                // The lab group is gone, and the lab's list of grants with it:
+                // its id no longer stands for a list that can be read.
+                if matches!(&entry.change, Change::Created { delete_url, .. } if entry.step_id == "lab-group" && delete_url.contains("/groups/") && !delete_url.contains("/members")) {
+                    journal.delete_output(&lab.lab_id, "groupId")?;
+                }
                 report.removed.push(label);
             }
             Ok(UndoOutcome::Drifted(reason)) => {
@@ -1299,7 +1384,11 @@ impl Teardown {
             }
             // Kept open, so Dehydrate retries it after Set up this tenant again.
             Err(e) if device_delete_refused(&e) => report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) }),
-            Err(e) => report.residuals.push(Residual { label, reason: e, portal_url: None }),
+            Err(e) => {
+                // Microsoft's full answer goes to the activity log; the line says what to do.
+                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not remove {label}: {e}"));
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Dehydrate lab again"), portal_url: None })
+            }
         }
         }
         Ok(())
@@ -1330,7 +1419,8 @@ impl Teardown {
 /// and point to Entra Agent ID if it is still there.
 async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
     let Ok(Some(id)) = journal.output(&lab.lab_id, "agentIdentityId") else { return };
-    if !report.removed.iter().any(|r| r.starts_with("Foundry agent")) {
+    // The agent goes with itself, its Foundry account or the resource group.
+    if !report.removed.iter().any(|r| r.starts_with("Foundry") || r.starts_with("Resource group")) {
         return;
     }
     if let Ok(Some(_)) = api.get_opt(&format!("{}/beta/servicePrincipals/{id}?$select=id", crate::api::GRAPH)).await {
@@ -1471,17 +1561,24 @@ async fn foundry_account_gone(api: &dyn Api, agent_url: &str) -> bool {
 
 /// Poll the resource until it answers 404. Each poll waits `step`.
 async fn wait_until_gone(api: &dyn Api, url: &str, polls: u32, step: Duration) -> Result<(), String> {
+    let mut deleting = false;
     for _ in 0..polls {
-        if api.get_opt(url).await?.is_none() {
-            return Ok(());
+        match api.get_opt(url).await? {
+            None => return Ok(()),
+            Some(body) => deleting = body.pointer("/properties/provisioningState").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("Deleting")),
         }
         tokio::time::sleep(step).await;
     }
-    Err(format!(
-        "Azure accepted the delete but {} still exists. Check it in the Azure portal, then dehydrate again.",
-        url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("the resource")
-    ))
+    let name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("the resource");
+    if deleting {
+        // Not a failure: Azure is still at it, and costs stop as it goes.
+        return Err(format!("{STILL_DELETING} Azure is still deleting {name}; large resource groups can take half an hour. Choose Dehydrate lab again in 15 minutes to confirm it is gone."));
+    }
+    Err(format!("Azure accepted the delete but {name} still exists. Check it in the Azure portal, then choose Dehydrate lab again."))
 }
+
+/// Starts the reason of an item Azure is still deleting.
+pub const STILL_DELETING: &str = "Still being deleted:";
 
 #[cfg(test)]
 const POLL: Duration = Duration::from_millis(1);
@@ -1680,7 +1777,9 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
             Ok(UndoOutcome::Removed)
         }
         Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => {
-            let current = api.get(url).await?;
+            let Some(current) = api.get_opt(url).await? else {
+                return Ok(UndoOutcome::Drifted("Left as is: this setting no longer exists in the tenant, so there is nothing to put back.".into()));
+            };
             let drifted = compare_keys.iter().any(|k| current.get(k) != applied.get(k));
             // Already back at the value from before the lab: an earlier run
             // restored it, or the change was recorded but never made.

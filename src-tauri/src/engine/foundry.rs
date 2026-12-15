@@ -85,7 +85,7 @@ async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), 
             }
         }
     }
-    Err(format!("{what} is still provisioning. Hydrate again in a few minutes."))
+    Err(format!("{what} is still provisioning. Choose Continue hydrating in a few minutes."))
 }
 
 async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: String) -> Result<Inspection, String> {
@@ -128,11 +128,19 @@ impl Step for FoundryAccount {
         if ctx.api.get_opt(&deleted).await?.is_some() {
             ctx.note(format!("Purging the earlier, soft-deleted {} first…", account_name(&ctx.lab.lab_id)));
             ctx.api.delete(&deleted).await?;
+            let mut purged = false;
             for _ in 0..60 {
                 if ctx.api.get_opt(&deleted).await?.is_none() {
+                    purged = true;
                     break;
                 }
-                tokio::time::sleep(super::POLL).await;
+                super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
+            }
+            if !purged {
+                return Err(format!(
+                    "Azure is still permanently deleting the earlier {} (a deleted Foundry resource is kept for 48 hours unless purged). Choose Continue hydrating in a few minutes.",
+                    account_name(&ctx.lab.lab_id)
+                ));
             }
         }
         let entry = ctx.record_first(&Change::Created {
@@ -336,7 +344,7 @@ pub fn agent_body(lab_id: &str) -> Value {
     })
 }
 
-const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.";
+const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.";
 const ROLE_PROPAGATING: &str = "Waiting for your Foundry User role to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
 /// Checks every POLL (10 s) for up to 30 minutes.
 const ROLE_POLLS: u32 = 180;
@@ -394,6 +402,11 @@ impl Step for FoundryAgent {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         match ctx.api.get_opt(&agent_url(ctx)).await {
+            // Made by a run that was cut off, or on another computer: take it
+            // over, so Dehydrate here removes it and checks its identity went.
+            Ok(Some(_)) if !ctx.recorded(&agent_url(ctx))? => Ok(Inspection::Needed {
+                changes: vec![format!("Continue with agent {}, already made for this lab (by an earlier run that was cut off, or on another computer)", agent_name(&ctx.lab.lab_id))],
+            }),
             Ok(Some(agent)) => Ok(match Self::identity(ctx, &agent).await? {
                 Some(name) => Inspection::Done { evidence: format!("Agent {} exists; its Entra agent identity is '{name}'. It appears in Agent 365 once Agent 365 is activated in the tenant.", agent_name(&ctx.lab.lab_id)) },
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
@@ -409,7 +422,9 @@ impl Step for FoundryAgent {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = agent_url(ctx);
         // An agent from an earlier try is reused: never POST it twice.
-        if Self::read(ctx, true).await?.is_none() {
+        if Self::read(ctx, true).await?.is_some() {
+            ctx.adopt(&format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), &url, None)?;
+        } else {
             let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
             // Reading an agent that is not there answers 404, which does not
             // show that the role works yet: a 403 on creating it waits for the

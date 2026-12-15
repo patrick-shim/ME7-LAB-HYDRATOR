@@ -126,7 +126,7 @@ export function isDependencyBlock(step: PlannedStep): boolean {
   return step.inspection.status === "blocked" && step.inspection.reason.startsWith("Waits for");
 }
 
-export const INTERRUPTED_MESSAGE = "Interrupted. Try again.";
+export const INTERRUPTED_MESSAGE = "Interrupted when the app closed. Choose Continue hydrating: it checks what already exists first.";
 
 /** A run leaves a step blocked by a missing role or license to do, with this before the reason. */
 export const BLOCKED_PREFIX = "Blocked: ";
@@ -212,11 +212,15 @@ export function runHeadline(run: RunStatus, operationLabel: string | null = null
 }
 
 /** Recurring monthly cost of the steps a hydrate run would still build. */
+/** The plan's message for a step that was built and no longer matches Lab options or the tenant. */
+export const CHANGED_PREFIX = "Changed since it was built";
+
 export function remainingCost(plan: PlannedStep[], live: Record<string, StepState> = {}): { steps: { title: string; usd: number }[]; total: number } {
   const steps = plan
     // A step blocked for its own reason (say, a read error) may still be built; one that
     // waits for another step is not started until that one is.
-    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step))
+    // A step built before and only changed since (a new shutdown time, say) already bills: it adds nothing.
+    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step) && !(step.message ?? "").startsWith(CHANGED_PREFIX))
     .map(step => ({ title: step.info.title, usd: step.info.estMonthlyUsd }));
   return { steps, total: steps.reduce((sum, step) => sum + step.usd, 0) };
 }

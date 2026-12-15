@@ -37,7 +37,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Scroll to the switch below and turn it On")
             },
             GuideItem { control: Some("Save preferences"), expect: Some("A confirmation banner appears."), ..item("Click the button at the bottom of the page") },
-            item("Come back here. The app finishes the Intune side and checks it by itself."),
+            item("Come back here. The app finishes the Intune side and checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
         ],
         "mde-onboarding" => vec![
             GuideItem {
@@ -109,7 +109,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         "agent365" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
             GuideItem { control: Some("Activate"), ..item("Follow the Agent 365 activation prompt, accept the terms, then click") },
-            GuideItem { control: Some("Agents > All agents"), expect: Some("The lab agent e7lab-{lab}-helpdesk is listed."), ..item("Open") },
+            GuideItem { control: Some("Agents > All agents"), expect: Some("Once the lab's Foundry agent is built, e7lab-{lab}-helpdesk is listed."), ..item("Open") },
             GuideItem {
                 control: Some("Copilot > Settings > Frontier"),
                 expect: Some("Agents shows a Shadow AI page, where agents found on devices such as OpenClaw appear."),
@@ -147,7 +147,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Access control (IAM) > Add > Add role assignment"), ..item("Click") },
             GuideItem { control: Some("Privileged administrator roles > Owner"), ..item("Pick the role, then Next") },
             GuideItem { control: Some("Select members"), value: Some("{you}"), ..item("Add your admin account, then Review + assign") },
-            item("Come back here. The app checks it by itself."),
+            item("Come back here. The app checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
         ],
         "gsa-tenant" => vec![
             GuideItem {
@@ -156,7 +156,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Open Entra admin center > Global Secure Access > Get started")
             },
             GuideItem { control: Some("Activate"), expect: Some("The page says Global Secure Access is activated."), ..item("Click (needs Global Secure Access Administrator or Security Administrator)") },
-            item("Come back here. The app checks it by itself."),
+            item("Come back here. The app checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
         ],
         "local-agents" => vec![
             GuideItem {

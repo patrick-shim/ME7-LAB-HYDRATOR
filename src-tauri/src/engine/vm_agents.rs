@@ -262,7 +262,7 @@ impl VmAgents {
                 started = true;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("{vm} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Try again."));
+                return Err(format!("{vm} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Continue hydrating."));
             }
             ctx.note(format!("Waiting for {vm} to be running with its Azure agent ready…"));
             super::stop::pause(&ctx.lab.lab_id, timing::VM_POLL).await?;
@@ -296,7 +296,7 @@ impl VmAgents {
                 break rc;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("{what} on {vm} had not finished after {} minutes. Choose Try again; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
+                return Err(format!("{what} on {vm} had not finished after {} minutes. Choose Continue hydrating; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
             }
             ctx.note(format!("{what} on {vm}: {} min so far…", started.elapsed().as_secs() / 60));
         };
@@ -312,7 +312,7 @@ impl VmAgents {
         }
         let detail: Vec<&str> = error.lines().chain(output.lines()).map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
         Err(format!(
-            "{what} on {vm} ended with {state} (exit code {exit}): {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Try again; the script only adds what is missing.",
+            "{what} on {vm} ended with {state} (exit code {exit}): {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the script only adds what is missing.",
             if detail.is_empty() { "no output".to_owned() } else { detail.join(" | ") }
         ))
     }
@@ -355,7 +355,7 @@ impl Step for VmAgents {
             Ok(list) => list,
             Err(ApiError::Permission(_)) => {
                 return Ok(Inspection::Blocked {
-                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
+                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.".into(),
                 })
             }
             Err(e) => return Err(e.to_string()),
@@ -429,7 +429,7 @@ impl Step for VmAgents {
         }
         let gaps = found.gaps();
         if !gaps.is_empty() {
-            return Err(format!("On {vm}: {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Try again; the install only adds what is missing.", gaps.join("; ")));
+            return Err(format!("On {vm}: {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the install only adds what is missing.", gaps.join("; ")));
         }
         ctx.set_output(VERIFIED, &format!("{vm}|{}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))?;
         Ok(format!(
