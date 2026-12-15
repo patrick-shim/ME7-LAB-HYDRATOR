@@ -200,7 +200,7 @@ impl Step for LocalAgents {
             mode: StepMode::Guided, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-discovery",
             portal_url: Some("https://security.microsoft.com/v2/advanced-hunting"),
-            depends_on: &["mde-onboarding"], est_monthly_usd: 0,
+            depends_on: &["mde-onboarding", "vm-agents"], est_monthly_usd: 0,
         }
     }
 
@@ -213,9 +213,7 @@ impl Step for LocalAgents {
             Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered: {}.", names.join(", ")) },
             Ok(_) => match Self::prerequisite_gap(ctx).await? {
                 Some(gap) => Inspection::Needed { changes: vec![gap] },
-                None => Inspection::Needed { changes: vec![
-                    "Run an AI agent on the lab VM (for example OpenClaw) and leave it running. Defender can take a few hours to discover it; choose Check now later.".into(),
-                ] },
+                None => Inspection::Needed { changes: vec![Self::what_to_do(ctx).into()] },
             },
             Err(reason) => Inspection::Blocked { reason },
         })
@@ -226,8 +224,19 @@ impl Step for LocalAgents {
         let _ = Duration::ZERO;
         Ok(match Self::prerequisite_gap(ctx).await? {
             Some(gap) => gap,
-            None => "Run an AI agent such as OpenClaw on the lab VM, then choose Check now.".into(),
+            None => Self::what_to_do(ctx).into(),
         })
+    }
+}
+
+impl LocalAgents {
+    /// The person's part: with the lab option on, only a sign-in.
+    fn what_to_do(ctx: &StepCtx<'_>) -> &'static str {
+        if ctx.lab.options.vm_agents {
+            "Sign in to the lab VM once (Lab overview > Open Windows App) and stay signed in for a few minutes: Claude Desktop and OpenClaw start by themselves. Defender can take a few hours to list them; choose Check now later."
+        } else {
+            "Run an AI agent on the lab VM (for example OpenClaw) and leave it running, or turn on Lab options > Install Claude Desktop and OpenClaw on the VM. Defender can take a few hours to discover it; choose Check now later."
+        }
     }
 }
 

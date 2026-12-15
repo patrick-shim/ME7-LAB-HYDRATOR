@@ -66,6 +66,8 @@ export interface LabOptions {
   singleSession?: boolean;
   /** Lab option: the weather MCP server behind Azure AI Gateway. */
   mcpGateway?: boolean;
+  /** Lab option: Claude Desktop and OpenClaw on the VM, for Defender's AI agent discovery. */
+  vmAgents?: boolean;
 }
 
 export interface EdgeProfile {

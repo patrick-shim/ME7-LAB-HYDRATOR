@@ -826,6 +826,8 @@ pub(crate) fn initial_options() -> LabOptions {
         // New labs get the desktop that runs every ME7 feature, the GSA client included.
         single_session: true,
         mcp_gateway: false,
+        // New labs give Defender AI agents to discover without a manual install.
+        vm_agents: true,
     }
 }
 

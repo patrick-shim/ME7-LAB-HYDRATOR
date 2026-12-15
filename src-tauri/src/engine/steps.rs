@@ -88,6 +88,7 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::mcp::McpAgent365),
         Box::new(super::governance::PurviewDspm),
         // Last: it waits for you to run an agent on the VM.
+        Box::new(super::vm_agents::VmAgents),
         Box::new(super::ai_agents::LocalAgents),
     ]
 }

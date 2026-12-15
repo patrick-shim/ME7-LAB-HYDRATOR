@@ -1,0 +1,470 @@
+//! Lab option: Claude Desktop and OpenClaw on the lab VM, so Defender has AI
+//! agents to discover. Intune installs them with a platform script (the way
+//! a real rollout would); when Intune has not run it within a few minutes,
+//! the app runs the same script on the VM with Azure Run Command. Either
+//! way the app then checks the VM itself, including a test start of the
+//! OpenClaw gateway, before the step counts as done.
+
+use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
+use crate::api::{ApiError, Method, GRAPH};
+use async_trait::async_trait;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn s(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Installs both agents for every user of the VM and starts them when
+/// someone signs in. Safe to run again: it only adds what is missing.
+/// Runs as SYSTEM (Intune or Run Command).
+pub const INSTALL_SCRIPT: &str = r#"# E7 Lab Hydrator: installs Claude Desktop and OpenClaw on this lab VM for every
+# user and starts both when someone signs in. Running it again adds only what is missing.
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$root = Join-Path $env:ProgramData 'E7Lab'
+New-Item -ItemType Directory -Force -Path $root | Out-Null
+$log = Join-Path $root 'agents-install.log'
+function Say([string]$m) { Add-Content -Path $log -Value "$(Get-Date -Format s) $m"; Write-Output $m }
+# Windows PowerShell stops on a program's warnings when they are redirected; run programs with Continue.
+function Invoke-Program([scriptblock]$block) { $keep = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $block } finally { $ErrorActionPreference = $keep } }
+# Intune and the app may both run this script: one at a time.
+$mutex = New-Object System.Threading.Mutex($false, 'Global\E7LabAgentsInstall')
+if (-not $mutex.WaitOne([TimeSpan]::FromMinutes(30))) { throw 'Another install of the lab agents is still running after 30 minutes.' }
+try {
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+
+    # 1. Claude Desktop: Anthropic's MSIX, staged for every user of this computer.
+    if (Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Claude*' }) {
+        Say 'Claude Desktop: already installed for every user.'
+    } else {
+        $msix = Join-Path $root 'Claude.msix'
+        Invoke-WebRequest -UseBasicParsing -Uri "https://claude.ai/api/desktop/win32/$arch/msix/latest/redirect" -OutFile $msix
+        Add-AppxProvisionedPackage -Online -PackagePath $msix -SkipLicense -Regions 'all' | Out-Null
+        Remove-Item $msix -Force -ErrorAction SilentlyContinue
+        if (-not (Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Claude*' })) { throw 'Claude Desktop is not listed for every user after installing it.' }
+        Say 'Claude Desktop: installed for every user.'
+    }
+
+    # 2. Node.js 24 LTS, which OpenClaw runs on (24.16 or later, or 26.1 or later).
+    $nodeDir = Join-Path $env:ProgramFiles 'nodejs'
+    $node = Join-Path $nodeDir 'node.exe'
+    function Test-Node {
+        if (-not (Test-Path $node)) { return $false }
+        $v = [version]((& $node --version).Trim().TrimStart('v'))
+        return (($v.Major -eq 24 -and $v -ge [version]'24.16.0') -or $v -ge [version]'26.1.0')
+    }
+    if (Test-Node) {
+        Say "Node.js $(& $node --version): already installed."
+    } else {
+        $index = Invoke-RestMethod -UseBasicParsing -Uri 'https://nodejs.org/dist/index.json'
+        $pick = $index | Where-Object { $_.lts -and $_.version -like 'v24.*' -and $_.files -contains "win-$arch-msi" } | Select-Object -First 1
+        if (-not $pick) { throw 'nodejs.org lists no Node.js 24 LTS installer for this computer.' }
+        $file = "node-$($pick.version)-$arch.msi"
+        $msi = Join-Path $root $file
+        Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$($pick.version)/$file" -OutFile $msi
+        $sums = (Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$($pick.version)/SHASUMS256.txt").Content
+        $want = ($sums -split "`n" | Where-Object { $_.Trim().EndsWith(" $file") } | Select-Object -First 1)
+        if (-not $want -or (Get-FileHash -Algorithm SHA256 $msi).Hash -ne ($want.Trim() -split '\s+')[0].ToUpper()) {
+            Remove-Item $msi -Force -ErrorAction SilentlyContinue
+            throw "The Node.js installer does not match the checksum nodejs.org lists for $file."
+        }
+        for ($try = 1; $try -le 10; $try++) {
+            $p = Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 1618) { break }
+            Say 'Windows Installer is busy with another install; trying again in 30 seconds.'
+            Start-Sleep -Seconds 30
+        }
+        Remove-Item $msi -Force -ErrorAction SilentlyContinue
+        if ($p.ExitCode -notin 0, 3010) { throw "The Node.js installer ended with code $($p.ExitCode)." }
+        if (-not (Test-Node)) { throw 'Node.js is not usable after installing it.' }
+        Say "Node.js $(& $node --version): installed."
+    }
+
+    # 3. OpenClaw, from npm, next to Node.js so it is on every user's PATH.
+    $env:Path = "$nodeDir;$env:Path"
+    $npm = Join-Path $nodeDir 'npm.cmd'
+    $claw = Join-Path $nodeDir 'openclaw.cmd'
+    if (Test-Path $claw) {
+        Say "OpenClaw $(Invoke-Program { & $claw --version 2>$null } | Select-Object -Last 1): already installed."
+    } else {
+        $npmArgs = @('install', '--global', '--prefix', $nodeDir, 'openclaw@latest', '--no-fund', '--no-audit')
+        # npm 11.16 and later runs a package's install scripts only when allowed.
+        if ([version]("$(Invoke-Program { & $npm --version 2>$null } | Select-Object -Last 1)".Trim()) -ge [version]'11.16.0') { $npmArgs += '--allow-scripts=openclaw' }
+        Invoke-Program { & $npm @npmArgs 2>&1 | ForEach-Object { Add-Content -Path $log -Value "$_" } }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $claw)) { throw "npm could not install OpenClaw (exit code $LASTEXITCODE); the details are in $log." }
+        Say "OpenClaw $(Invoke-Program { & $claw --version 2>$null } | Select-Object -Last 1): installed."
+    }
+
+    # 4. Start both for whoever signs in: Claude Desktop, and the OpenClaw
+    #    gateway (the agent's always-on process) on its standard local port.
+    $start = Join-Path $root 'start-agents.ps1'
+    Set-Content -Path $start -Encoding UTF8 -Value @'
+# E7 Lab Hydrator: starts the lab's AI agents for the person who signed in.
+$log = Join-Path $env:LOCALAPPDATA 'E7Lab\start-agents.log'
+New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+function Say([string]$m) { Add-Content -Path $log -Value "$(Get-Date -Format s) $m" }
+# Windows adds the staged Claude Desktop to each person at their first sign-in; that can take a minute.
+$pkg = $null
+for ($i = 0; $i -lt 24 -and -not $pkg; $i++) {
+    $pkg = Get-AppxPackage | Where-Object { $_.Name -like '*Claude*' } | Select-Object -First 1
+    if (-not $pkg) { Start-Sleep -Seconds 5 }
+}
+if ($pkg) {
+    if (Get-Process -Name 'claude' -ErrorAction SilentlyContinue) { Say 'Claude Desktop is already running.' } else {
+        $app = (Get-AppxPackageManifest $pkg).Package.Applications.Application | Select-Object -First 1
+        Start-Process "shell:AppsFolder\$($pkg.PackageFamilyName)!$($app.Id)"
+        Say 'Started Claude Desktop.'
+    }
+} else { Say 'Claude Desktop is not installed for this user yet.' }
+$claw = Join-Path $env:ProgramFiles 'nodejs\openclaw.cmd'
+if (-not (Test-Path $claw)) { Say 'OpenClaw is not installed.'; exit 0 }
+if (Get-NetTCPConnection -State Listen -LocalPort 18789 -ErrorAction SilentlyContinue) { Say 'The OpenClaw gateway is already running.'; exit 0 }
+$out = Join-Path $env:LOCALAPPDATA 'E7Lab\openclaw-gateway.log'
+# cmd /c drops the outer quotes of a command that starts with one, so the whole line is quoted once more.
+Start-Process -WindowStyle Hidden -FilePath "$env:ComSpec" -ArgumentList '/c', "`"`"$claw`" gateway run --allow-unconfigured > `"$out`" 2>&1`""
+Say 'Started the OpenClaw gateway.'
+'@
+    $users = (New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-545').Translate([System.Security.Principal.NTAccount]).Value
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$start`""
+    $trigger = New-ScheduledTaskTrigger -AtLogOn
+    $principal = New-ScheduledTaskPrincipal -GroupId $users -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskPath '\E7Lab\' -TaskName 'Start AI agents' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Say 'Claude Desktop and OpenClaw start when someone signs in.'
+} finally {
+    $mutex.ReleaseMutex()
+}
+"#;
+
+/// Reads what is on the VM and test-starts the OpenClaw gateway for 40
+/// seconds in a throwaway profile on a spare port. Prints one JSON line.
+pub const CHECK_SCRIPT: &str = r#"$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+$r = [ordered]@{ claude = ''; node = ''; openclaw = ''; task = $false; gateway = '' }
+$pkg = Get-AppxProvisionedPackage -Online | Where-Object { $_.DisplayName -like '*Claude*' } | Select-Object -First 1
+if ($pkg) { $r.claude = "$($pkg.Version)" }
+$nodeDir = Join-Path $env:ProgramFiles 'nodejs'
+if (Test-Path "$nodeDir\node.exe") { $r.node = "$((& "$nodeDir\node.exe" --version))".Trim() }
+$claw = Join-Path $nodeDir 'openclaw.cmd'
+if (Test-Path $claw) { $r.openclaw = "$((& $claw --version 2>$null) | Select-Object -Last 1)".Trim() }
+$r.task = [bool](Get-ScheduledTask -TaskPath '\E7Lab\' -TaskName 'Start AI agents' -ErrorAction SilentlyContinue)
+if ($r.openclaw) {
+    $port = 18998
+    $dir = Join-Path $env:TEMP "e7lab-gateway-test-$(Get-Random)"
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    $out = Join-Path $dir 'gateway.log'
+    $cmd = "set `"USERPROFILE=$dir`"&& set `"HOME=$dir`"&& set `"PATH=$nodeDir;%PATH%`"&& `"$claw`" gateway run --allow-unconfigured --port $port > `"$out`" 2>&1"
+    Start-Process -WindowStyle Hidden -FilePath "$env:ComSpec" -ArgumentList '/c', $cmd | Out-Null
+    for ($i = 0; $i -lt 20 -and -not $r.gateway; $i++) {
+        Start-Sleep -Seconds 2
+        if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { $r.gateway = 'ok' }
+    }
+    if (-not $r.gateway) {
+        $tail = if (Test-Path $out) { (Get-Content $out -Tail 6) -join ' | ' } else { 'no output' }
+        $r.gateway = "did not start within 40 seconds: $tail"
+    }
+    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like "*--port $port*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+$r | ConvertTo-Json -Compress
+"#;
+
+pub fn script_name(lab_id: &str) -> String {
+    format!("E7 Lab {lab_id} AI agents (Claude Desktop and OpenClaw)")
+}
+
+/// "<vm>|<time>": the VM where the app last saw both agents working.
+const VERIFIED: &str = "vmAgentsVerified";
+
+#[cfg(not(test))]
+mod timing {
+    use std::time::Duration;
+    /// How long the app gives Intune to run the script before running it itself.
+    pub const INTUNE_WAIT: Duration = Duration::from_secs(10 * 60);
+    pub const INTUNE_POLL: Duration = Duration::from_secs(60);
+    pub const VM_POLL: Duration = Duration::from_secs(15);
+    pub const RUN_POLL: Duration = Duration::from_secs(20);
+}
+#[cfg(test)]
+mod timing {
+    use std::time::Duration;
+    pub const INTUNE_WAIT: Duration = Duration::ZERO;
+    pub const INTUNE_POLL: Duration = Duration::from_millis(1);
+    pub const VM_POLL: Duration = Duration::from_millis(1);
+    pub const RUN_POLL: Duration = Duration::from_millis(1);
+}
+
+/// What the check found on the VM.
+#[derive(Debug, Default, PartialEq)]
+pub struct VmCheck {
+    pub claude: String,
+    pub node: String,
+    pub openclaw: String,
+    pub task: bool,
+    pub gateway: String,
+}
+
+impl VmCheck {
+    /// The check's JSON line, wherever it is in the output.
+    pub fn parse(output: &str) -> Option<Self> {
+        let line = output.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
+        let v: Value = serde_json::from_str(line).ok()?;
+        Some(Self { claude: s(&v, "claude"), node: s(&v, "node"), openclaw: s(&v, "openclaw"), task: v.get("task").and_then(Value::as_bool).unwrap_or(false), gateway: s(&v, "gateway") })
+    }
+
+    /// What is still missing, in plain words; empty when all is in place.
+    pub fn gaps(&self) -> Vec<String> {
+        let mut gaps = Vec::new();
+        if self.claude.is_empty() {
+            gaps.push("Claude Desktop is not installed for every user".to_owned());
+        }
+        if self.openclaw.is_empty() {
+            gaps.push(if self.node.is_empty() { "Node.js and OpenClaw are not installed".to_owned() } else { "OpenClaw is not installed".to_owned() });
+        } else if self.gateway != "ok" {
+            gaps.push(format!("OpenClaw is installed but its gateway {}", if self.gateway.is_empty() { "was not tested".to_owned() } else { self.gateway.clone() }));
+        }
+        if !self.task {
+            gaps.push("the sign-in task that starts both agents is missing".to_owned());
+        }
+        gaps
+    }
+}
+
+pub struct VmAgents;
+
+impl VmAgents {
+    fn vm_url(ctx: &StepCtx<'_>, vm: &str) -> String {
+        format!("{}/providers/Microsoft.Compute/virtualMachines/{vm}", ctx.lab.rg_url())
+    }
+
+    /// Starts the VM if it is stopped, and waits until its Azure agent can
+    /// take a Run Command.
+    async fn ensure_running(ctx: &StepCtx<'_>, vm: &str) -> Result<(), String> {
+        let view = format!("{}/instanceView?api-version=2024-03-01", Self::vm_url(ctx, vm));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
+        let mut started = false;
+        loop {
+            let iv = ctx.api.get(&view).await?;
+            let codes: Vec<String> = iv.get("statuses").and_then(Value::as_array).map(|a| a.iter().map(|x| s(x, "code")).collect()).unwrap_or_default();
+            let running = codes.iter().any(|c| c == "PowerState/running");
+            let agent_ready = iv.pointer("/vmAgent/statuses").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| s(x, "displayStatus").eq_ignore_ascii_case("Ready")));
+            if running && agent_ready {
+                return Ok(());
+            }
+            let stopped = codes.iter().any(|c| c == "PowerState/deallocated" || c == "PowerState/stopped");
+            if stopped && !started {
+                ctx.note(format!("{vm} is stopped. Starting it to install the AI agents; it shuts down again at the lab's daily shutdown time."));
+                ctx.api.call(Method::Post, &format!("{}/start?api-version=2024-03-01", Self::vm_url(ctx, vm)), None).await?;
+                started = true;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{vm} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Try again."));
+            }
+            ctx.note(format!("Waiting for {vm} to be running with its Azure agent ready…"));
+            super::stop::pause(&ctx.lab.lab_id, timing::VM_POLL).await?;
+        }
+    }
+
+    /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
+    /// its output. The command is removed afterwards.
+    async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration) -> Result<String, String> {
+        let name = format!("e7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S"));
+        let url = format!("{}/runCommands/{name}?api-version=2024-07-01", Self::vm_url(ctx, vm));
+        ctx.api
+            .call(Method::Put, &url, Some(json!({
+                "location": ctx.lab.options.region,
+                "properties": {
+                    "source": { "script": script },
+                    "asyncExecution": false,
+                    "timeoutInSeconds": timeout.as_secs(),
+                    "treatFailureAsDeploymentFailure": false
+                }
+            })))
+            .await?;
+        let view = url.replace("?api-version", "?$expand=instanceView&api-version");
+        let started = tokio::time::Instant::now();
+        let deadline = started + timeout + Duration::from_secs(5 * 60);
+        let result = loop {
+            super::stop::pause(&ctx.lab.lab_id, timing::RUN_POLL).await?;
+            let rc = ctx.api.get(&view).await?;
+            let state = rc.pointer("/properties/instanceView/executionState").and_then(Value::as_str).unwrap_or("").to_owned();
+            if matches!(state.as_str(), "Succeeded" | "Failed" | "TimedOut" | "Canceled") {
+                break rc;
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("{what} on {vm} had not finished after {} minutes. Choose Try again; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
+            }
+            ctx.note(format!("{what} on {vm}: {} min so far…", started.elapsed().as_secs() / 60));
+        };
+        let iv = result.pointer("/properties/instanceView").cloned().unwrap_or(Value::Null);
+        let state = s(&iv, "executionState");
+        let exit = iv.get("exitCode").and_then(Value::as_i64).unwrap_or(-1);
+        let output = s(&iv, "output");
+        let error = s(&iv, "error");
+        // Tidy only: the VM's run commands go with the VM on Dehydrate.
+        let _ = ctx.api.delete(&url).await;
+        if state == "Succeeded" && exit == 0 {
+            return Ok(output);
+        }
+        let detail: Vec<&str> = error.lines().chain(output.lines()).map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
+        Err(format!(
+            "{what} on {vm} ended with {state} (exit code {exit}): {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Try again; the script only adds what is missing.",
+            if detail.is_empty() { "no output".to_owned() } else { detail.join(" | ") }
+        ))
+    }
+
+    /// Intune's run state of the script on the VM: success, fail, pending or none.
+    async fn intune_state(ctx: &StepCtx<'_>, script_id: &str, vm: &str) -> Result<Option<String>, String> {
+        let states = ctx
+            .api
+            .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{script_id}/deviceRunStates?$expand=managedDevice($select=deviceName)"))
+            .await?;
+        Ok(states
+            .iter()
+            .find(|r| r.pointer("/managedDevice/deviceName").and_then(Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case(vm)))
+            .map(|r| s(r, "runState")))
+    }
+}
+
+#[async_trait]
+impl Step for VmAgents {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "vm-agents", stage: "AI agents", title: "Install Claude Desktop and OpenClaw on the lab VM",
+            why: "Defender discovers AI agents that run on onboarded devices. Intune installs Claude Desktop and OpenClaw on the lab VM for every user, the way you would roll them out to real devices, and both start when someone signs in. If Intune has not run the install within 10 minutes, the app runs it on the VM itself with Azure Run Command, then checks the VM, including a test start of OpenClaw.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/discover-local-ai-agents",
+            portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesMenu/~/powershell"),
+            depends_on: &["intune-enrollment"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+        }
+        if !ctx.lab.options.vm_agents {
+            return Ok(Inspection::Done { evidence: "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.".into() });
+        }
+        let name = script_name(&ctx.lab.lab_id);
+        let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {
+            Ok(list) => list,
+            Err(ApiError::Permission(_)) => {
+                return Ok(Inspection::Blocked {
+                    reason: "The lab app needs the Intune scripts permission (DeviceManagementScripts.ReadWrite.All). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then hydrate again.".into(),
+                })
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        let vm = ctx.vm_name()?;
+        let group_id = ctx.output("groupId")?.unwrap_or_default();
+        let assigned = scripts.iter().find(|x| s(x, "displayName") == name).is_some_and(|script| {
+            script
+                .get("assignments")
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|x| x.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id.as_str())))
+        });
+        if !assigned {
+            return Ok(Inspection::Needed { changes: vec![format!("Intune script '{name}', assigned to {}, then install and check both agents on {vm}", ctx.lab.group_name())] });
+        }
+        // Checked on this VM, after it was built (a rebuilt VM starts empty).
+        let built = ctx.output(super::hunting::VM_BUILT_AT)?.unwrap_or_default();
+        let checked = ctx.output(VERIFIED)?.and_then(|v| v.split_once('|').map(|(m, t)| (m.to_owned(), t.to_owned())));
+        let time = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+        Ok(match checked {
+            Some((machine, at)) if machine.eq_ignore_ascii_case(&vm) && (built.is_empty() || time(&at) >= time(&built)) => Inspection::Done {
+                evidence: format!("Claude Desktop and OpenClaw are installed on {vm} for every user (checked {at}) and start when someone signs in."),
+            },
+            _ => Inspection::Needed { changes: vec![format!("Install and check Claude Desktop and OpenClaw on {vm}")] },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let vm = ctx.vm_name()?;
+        let name = script_name(&ctx.lab.lab_id);
+        let description = format!("Installs Claude Desktop and OpenClaw on {} devices for every user and starts them at sign-in. Managed by E7 Lab Hydrator.", ctx.lab.group_name());
+        let script_id = super::gsa::ensure_platform_script(ctx, &name, &description, "install-ai-agents.ps1", INSTALL_SCRIPT).await?;
+        // A script made by an earlier version: bring it up to date.
+        let ours = base64::engine::general_purpose::STANDARD.encode(INSTALL_SCRIPT);
+        let url = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{script_id}");
+        if let Some(current) = ctx.api.get_opt(&url).await? {
+            if s(&current, "scriptContent") != ours {
+                ctx.api.call(Method::Patch, &url, Some(json!({ "@odata.type": "#microsoft.graph.deviceManagementScript", "scriptContent": ours }))).await?;
+                ctx.note("Updated the Intune script to the current version.");
+            }
+        }
+
+        Self::ensure_running(ctx, &vm).await?;
+        let check = |output: String| VmCheck::parse(&output).ok_or_else(|| format!("The check on {vm} gave no result: {}", output.chars().take(300).collect::<String>()));
+        let first = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+        let mut how = "already in place";
+        let mut found = first;
+        if !found.gaps().is_empty() {
+            // Give Intune its chance first: that is the path a real rollout takes.
+            let deadline = tokio::time::Instant::now() + timing::INTUNE_WAIT;
+            let mut intune = Self::intune_state(ctx, &script_id, &vm).await?;
+            while !matches!(intune.as_deref(), Some("success" | "fail" | "scriptError")) && tokio::time::Instant::now() < deadline {
+                ctx.note(format!("Waiting for Intune to run the install on {vm} (up to 10 minutes; Intune says: {}).", intune.as_deref().unwrap_or("not started yet")));
+                super::stop::pause(&ctx.lab.lab_id, timing::INTUNE_POLL).await?;
+                intune = Self::intune_state(ctx, &script_id, &vm).await?;
+            }
+            if intune.as_deref() == Some("success") {
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+                how = "installed by Intune";
+            }
+            if !found.gaps().is_empty() {
+                ctx.note(match intune.as_deref() {
+                    Some("success") => format!("Intune ran the install, but {}; installing directly on {vm}.", found.gaps().join("; ")),
+                    Some(state) => format!("Intune reports '{state}' for the install on {vm}; installing directly with Azure Run Command."),
+                    None => format!("Intune has not run the install on {vm} yet; installing directly with Azure Run Command so the lab is ready now."),
+                });
+                Self::run_on_vm(ctx, &vm, "Installing the AI agents", INSTALL_SCRIPT, Duration::from_secs(40 * 60)).await?;
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+                how = "installed by the app with Azure Run Command";
+            }
+        }
+        let gaps = found.gaps();
+        if !gaps.is_empty() {
+            return Err(format!("On {vm}: {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Try again; the install only adds what is missing.", gaps.join("; ")));
+        }
+        ctx.set_output(VERIFIED, &format!("{vm}|{}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))?;
+        Ok(format!(
+            "Claude Desktop {} and OpenClaw {} (on Node.js {}) are on {vm} for every user, {how}; OpenClaw's gateway started in a test. Both start when someone signs in: sign in to the VM once so Defender sees them running.",
+            found.claude, found.openclaw, found.node
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_check_line_is_read_and_gaps_are_plain() {
+        let all = VmCheck::parse("noise\n{\"claude\":\"1.2.3.0\",\"node\":\"v24.17.0\",\"openclaw\":\"2026.12.1\",\"task\":true,\"gateway\":\"ok\"}\n").unwrap();
+        assert!(all.gaps().is_empty(), "{:?}", all.gaps());
+        let none = VmCheck::parse("{\"claude\":\"\",\"node\":\"\",\"openclaw\":\"\",\"task\":false,\"gateway\":\"\"}").unwrap();
+        assert_eq!(none.gaps(), vec!["Claude Desktop is not installed for every user", "Node.js and OpenClaw are not installed", "the sign-in task that starts both agents is missing"]);
+        let broken = VmCheck { gateway: "did not start within 40 seconds: Error x".into(), ..all };
+        assert_eq!(broken.gaps(), vec!["OpenClaw is installed but its gateway did not start within 40 seconds: Error x"]);
+        assert!(VmCheck::parse("no json here").is_none());
+    }
+
+    #[test]
+    fn the_scripts_are_idempotent_and_use_official_sources() {
+        assert!(INSTALL_SCRIPT.contains("https://claude.ai/api/desktop/win32/$arch/msix/latest/redirect"));
+        assert!(INSTALL_SCRIPT.contains("Add-AppxProvisionedPackage -Online -PackagePath $msix -SkipLicense -Regions 'all'"));
+        assert!(INSTALL_SCRIPT.contains("https://nodejs.org/dist/index.json") && INSTALL_SCRIPT.contains("SHASUMS256.txt"));
+        assert!(INSTALL_SCRIPT.contains("openclaw@latest") && INSTALL_SCRIPT.contains("--allow-scripts=openclaw"));
+        assert!(INSTALL_SCRIPT.contains("Global\\E7LabAgentsInstall"), "Intune and Run Command never install at the same time");
+        assert!(INSTALL_SCRIPT.contains("already installed"), "a second run adds only what is missing");
+        // The gateway runs as the signed-in person, never as SYSTEM.
+        assert!(INSTALL_SCRIPT.contains("-RunLevel Limited") && INSTALL_SCRIPT.contains("S-1-5-32-545"));
+        assert!(CHECK_SCRIPT.contains("--port $port") && CHECK_SCRIPT.contains("ConvertTo-Json -Compress"));
+        assert_eq!(script_name("abc123"), "E7 Lab abc123 AI agents (Claude Desktop and OpenClaw)");
+    }
+}

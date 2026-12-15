@@ -165,7 +165,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Optional: open Defender advanced hunting to watch for it yourself")
             },
             item("Connect to the lab VM with the Windows App (Lab overview > Open Windows App)"),
-            GuideItem { control: Some("OpenClaw"), expect: Some("The agent is running in the tray."), ..item("Start an AI agent on the VM and leave it running") },
+            GuideItem { control: Some("OpenClaw"), expect: Some("The agent is running. With Lab options > Install Claude Desktop and OpenClaw on the VM, Claude Desktop opens and OpenClaw starts by themselves when you sign in."), ..item("Start an AI agent on the VM and leave it running (with the lab option on, signing in is enough)") },
             item("Come back later. Defender can take a few hours to discover it; choose Check now."),
         ],
         _ => vec![],

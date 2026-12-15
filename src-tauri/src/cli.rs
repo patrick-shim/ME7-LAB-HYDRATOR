@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -300,7 +300,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("list_license_skus", "licenses"),
     ("persona_catalog", "personas"),
     ("default_options", "options"),
-    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop/--mcp"),
+    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop/--mcp/--agents"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -939,6 +939,12 @@ async fn run(mut args: Args) -> Result<(), String> {
                 Some("on") => options.mcp_gateway = true,
                 Some("off") => options.mcp_gateway = false,
                 Some(_) => return Err("--mcp must be on or off.".into()),
+                None => {}
+            }
+            match args.value("agents") {
+                Some("on") => options.vm_agents = true,
+                Some("off") => options.vm_agents = false,
+                Some(_) => return Err("--agents must be on or off.".into()),
                 None => {}
             }
             crate::validate_options(&options)?;

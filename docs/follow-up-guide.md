@@ -142,7 +142,7 @@ DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches A
 
 The app runs this check itself every 20 seconds while the step waits, and when you choose **Check now**. To watch for it yourself in Defender:
 
-1. Connect to the lab VM (Lab overview > **Open Windows App**), start an AI agent such as OpenClaw and leave it running.
+1. Connect to the lab VM (Lab overview > **Open Windows App**) and stay signed in for a few minutes. With the lab option **Install Claude Desktop and OpenClaw on the VM** (on for new labs), both start by themselves when you sign in: Claude Desktop opens its sign-in window, and the OpenClaw gateway runs in the background. Without it, start an AI agent such as OpenClaw yourself and leave it running. Defender lists an agent once it has seen the agent's process running.
 2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).
 3. Paste one of the queries below into the query editor and choose **Run query**.
 
@@ -205,6 +205,15 @@ DeviceInfo
 ```
 
 **Done when:** the first query returns a row; the step then moves on by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on; the step tells you when the VM's version is older.
+
+## Claude Desktop and OpenClaw on the lab VM
+
+The step **Install Claude Desktop and OpenClaw on the lab VM** does this by itself. To see what it did, or to follow up on the VM:
+
+- **Intune:** Intune admin center > **Devices** > **Scripts and remediations** > **Platform scripts** > `E7 Lab <id> AI agents (Claude Desktop and OpenClaw)` > **Device status** shows whether Intune ran it on the VM. If Intune had not run it within 10 minutes, the app ran the same script with Azure Run Command, so Intune may later report it again; the script then finds everything in place.
+- **On the VM:** `C:\ProgramData\E7Lab\agents-install.log` lists each install step. Each person's start log is `%LOCALAPPDATA%\E7Lab\start-agents.log`, and the OpenClaw gateway's output is `%LOCALAPPDATA%\E7Lab\openclaw-gateway.log`. Task Scheduler > `E7Lab` > **Start AI agents** is the sign-in task.
+- **Connect OpenClaw to a model:** OpenClaw runs without one. To chat with it, sign in to the VM and run `openclaw onboard` in a terminal, then follow its prompts. It asks for an AI provider and its key; use one your organization allows.
+- **Claude Desktop:** each person signs in with their own Claude account the first time it opens.
 
 ## Not automated yet
 

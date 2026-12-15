@@ -38,6 +38,7 @@ pub mod secops;
 pub mod steps;
 pub mod stop;
 pub mod sweep;
+pub mod vm_agents;
 
 use crate::api::{Api, ApiError, Method};
 use async_trait::async_trait;
@@ -111,6 +112,10 @@ pub struct LabOptions {
     /// Lab option: the weather MCP server behind Azure AI Gateway (1.0.7).
     #[serde(default)]
     pub mcp_gateway: bool,
+    /// Lab option: Claude Desktop and OpenClaw on the VM, for Defender's AI
+    /// agent discovery (1.0.18). Labs saved before keep it off.
+    #[serde(default)]
+    pub vm_agents: bool,
 }
 
 impl LabOptions {

@@ -689,6 +689,13 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     </section>
 
     <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="device-security-windows" icon="agent" /><h2>AI agents on the VM</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.vmAgents && options.includeVm} disabled={!options.includeVm} onChange={event => set("vmAgents", event.target.checked)} />Install Claude Desktop and OpenClaw on the VM, so Defender has AI agents to discover</label>
+      <p className="panel-copy">Intune installs both for every user of the VM, the way you would roll them out to real devices, and both start when someone signs in. If Intune has not done it within 10 minutes, the app installs them on the VM itself with Azure Run Command, then checks that they are there and that OpenClaw starts. Defender lists them under Assets &gt; AI agents after someone has signed in to the VM; that can take a few hours.</p>
+      <span className="field-hint">Cost: nothing extra. Claude Desktop asks each person to sign in with their own Claude account. OpenClaw runs without an AI model until someone connects one (<code>openclaw onboard</code> on the VM). Dehydrate removes the Intune script, and both apps go with the VM.</span>
+    </section>
+
+    <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agent" /><h2>MCP server behind Azure AI Gateway</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.mcpGateway} onChange={event => set("mcpGateway", event.target.checked)} />Run a weather MCP server, publish it through Azure AI Gateway, and give the lab agent its tool</label>
       <p className="panel-copy">The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App that scales to zero. Azure AI Gateway allows only that tool and at most {MCP_CALL_LIMIT} calls every 5 minutes. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents &gt; Settings &gt; Gateways; the app shows you where.</p>

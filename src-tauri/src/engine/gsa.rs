@@ -226,59 +226,67 @@ impl Step for GsaClient {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let group_id = ctx.require_output("groupId")?;
-        let name = script_name(&ctx.lab.lab_id);
-        let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await {
-            Ok(list) => list,
-            Err(ApiError::Permission(m)) => return Err(format!(
-                "{m} If it lacks the permission: on Connect choose Set up this tenant again, sign in as a Global Administrator, then Try again. If it includes it, Intune has not caught up yet: Try again in a few minutes."
-            )),
-            Err(e) => return Err(e.to_string()),
-        };
-        let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
-            Some(existing) => {
-                ctx.adopt(&format!("Intune script {name}"), &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(existing, "id")), None)?;
-                s(existing, "id")
-            }
-            None => {
-                let label = format!("Intune script {name}");
-                let delete_tpl = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{{id}}");
-                let entry = ctx.pending(&label, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName"), Some(("displayName", &name)), &delete_tpl, None)?;
-                let created = ctx
-                    .api
-                    .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts"), Some(json!({
-                        "@odata.type": "#microsoft.graph.deviceManagementScript",
-                        "displayName": name,
-                        "description": format!("Installs the Global Secure Access client on {} devices. Managed by E7 Lab Hydrator.", ctx.lab.group_name()),
-                        "scriptContent": base64::engine::general_purpose::STANDARD.encode(CLIENT_SCRIPT),
-                        "runAsAccount": "system",
-                        "enforceSignatureCheck": false,
-                        "fileName": "install-gsa-client.ps1",
-                        "runAs32Bit": false
-                    })))
-                    .await;
-                let created = match created {
-                    Ok(created) => created,
-                    Err(e) => {
-                        ctx.abandon(entry, &e)?;
-                        return Err(e.to_string());
-                    }
-                };
-                let id = s(&created, "id");
-                ctx.created(entry, &label, &id, &delete_tpl, None)?;
-                id
-            }
-        };
-        ctx.api
-            .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{id}/assign"), Some(json!({
-                "deviceManagementScriptAssignments": [{
-                    "@odata.type": "#microsoft.graph.deviceManagementScriptAssignment",
-                    "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id }
-                }]
-            })))
-            .await?;
+        let description = format!("Installs the Global Secure Access client on {} devices. Managed by E7 Lab Hydrator.", ctx.lab.group_name());
+        ensure_platform_script(ctx, &script_name(&ctx.lab.lab_id), &description, "install-gsa-client.ps1", CLIENT_SCRIPT).await?;
         Ok(format!("Intune will install the Global Secure Access client on {} devices.", ctx.lab.group_name()))
     }
+}
+
+/// Makes (or adopts) the lab's Intune platform script `name` and assigns it
+/// to the lab group. Runs as SYSTEM, 64-bit, at the device's next check-in.
+/// Returns the script's id.
+pub(super) async fn ensure_platform_script(ctx: &StepCtx<'_>, name: &str, description: &str, file_name: &str, content: &str) -> Result<String, String> {
+    let group_id = ctx.require_output("groupId")?;
+    let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await {
+        Ok(list) => list,
+        Err(ApiError::Permission(m)) => return Err(format!(
+            "{m} If it lacks the permission: on Connect choose Set up this tenant again, sign in as a Global Administrator, then Try again. If it includes it, Intune has not caught up yet: Try again in a few minutes."
+        )),
+        Err(e) => return Err(e.to_string()),
+    };
+    let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
+        Some(existing) => {
+            ctx.adopt(&format!("Intune script {name}"), &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(existing, "id")), None)?;
+            s(existing, "id")
+        }
+        None => {
+            let label = format!("Intune script {name}");
+            let delete_tpl = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{{id}}");
+            let entry = ctx.pending(&label, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName"), Some(("displayName", name)), &delete_tpl, None)?;
+            let created = ctx
+                .api
+                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts"), Some(json!({
+                    "@odata.type": "#microsoft.graph.deviceManagementScript",
+                    "displayName": name,
+                    "description": description,
+                    "scriptContent": base64::engine::general_purpose::STANDARD.encode(content),
+                    "runAsAccount": "system",
+                    "enforceSignatureCheck": false,
+                    "fileName": file_name,
+                    "runAs32Bit": false
+                })))
+                .await;
+            let created = match created {
+                Ok(created) => created,
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    return Err(e.to_string());
+                }
+            };
+            let id = s(&created, "id");
+            ctx.created(entry, &label, &id, &delete_tpl, None)?;
+            id
+        }
+    };
+    ctx.api
+        .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{id}/assign"), Some(json!({
+            "deviceManagementScriptAssignments": [{
+                "@odata.type": "#microsoft.graph.deviceManagementScriptAssignment",
+                "target": { "@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group_id }
+            }]
+        })))
+        .await?;
+    Ok(id)
 }
 
 #[cfg(test)]

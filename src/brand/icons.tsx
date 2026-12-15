@@ -57,6 +57,7 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   agent365: null,
   "mcp-agent365": null,
   "purview-dspm": "azure-information-protection",
+  "vm-agents": "intune",
   "local-agents": "device-security-windows",
 };
 
