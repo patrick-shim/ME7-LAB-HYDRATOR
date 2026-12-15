@@ -54,7 +54,7 @@ where
         // The window's computer check runs this on every start: no console
         // window may flash up.
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000);
+        command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
         let Ok(mut child) = command.spawn() else { continue };
         let stdout = child.stdout.take().expect("piped stdout");
         let mut reader_in = BufReader::new(stdout);

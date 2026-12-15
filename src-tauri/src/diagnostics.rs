@@ -51,7 +51,13 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
     let target_dir = into.map(Path::to_path_buf).or_else(dirs::desktop_dir).unwrap_or_else(std::env::temp_dir);
     let zip = target_dir.join(format!("{name}.zip"));
     // bsdtar ships with Windows 10+ and macOS; -a picks zip from the name.
-    let ok = std::process::Command::new("tar")
+    let mut tar = std::process::Command::new("tar");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
+    }
+    let ok = tar
         .arg("-a")
         .arg("-c")
         .arg("-f")

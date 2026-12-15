@@ -203,7 +203,13 @@ fn machine_name() -> String {
             return name;
         }
     }
-    std::process::Command::new("hostname")
+    let mut hostname = std::process::Command::new("hostname");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        hostname.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
+    }
+    hostname
         .output()
         .ok()
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())

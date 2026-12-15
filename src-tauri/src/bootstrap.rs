@@ -61,6 +61,15 @@ pub struct BootstrapResult {
     pub kept: String,
 }
 
+/// Windows: start a console program (PowerShell, tar, tasklist, hostname)
+/// with no window at all. The app has no console of its own, so without
+/// this flag Windows opens one for the child; where Windows Terminal is the
+/// default terminal, an empty terminal window covers the app until the child
+/// ends (a Purview read can take minutes). Every console program the app
+/// starts sets it; a test checks the source for any that does not.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// PowerShell 7 if present, else Windows PowerShell (which also runs the Graph module).
 /// PowerShell 7 is also looked for where its installer puts it, because an
 /// app started before (or by) that installer, or from the Mac Dock, may not
@@ -159,7 +168,7 @@ where
         // The app signs in itself and passes the token: the script needs no
         // console, so none flashes up (closing it would stop the setup).
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000);
+        command.creation_flags(CREATE_NO_WINDOW);
         if let Some(app_id) = remove_app_id {
             command.arg("-RemoveAppId").arg(app_id);
         }
@@ -209,6 +218,43 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No console program the app starts may open a window over it (an empty
+    /// terminal on Windows). Programs with windows of their own (Edge, the
+    /// update installer) and macOS-only tools are the only exceptions.
+    #[test]
+    fn every_console_program_starts_without_a_window() {
+        let windowed = ["Command::new(&edge)", "Command::new(\"open\")", "Command::new(&path).args([\"/P\"", "Command::new(\"osascript\")", "Command::new(\"/usr/", "Command::new(\"scutil\")", "Command::new(\"ps\")"];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        let mut dirs = vec![src];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "tests.rs") {
+                    files.push(path);
+                }
+            }
+        }
+        let mut checked = 0;
+        for path in files {
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Tests run PowerShell from the test runner's own console.
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            let lines: Vec<&str> = code.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                if !line.contains("Command::new(") || windowed.iter().any(|w| line.contains(w)) {
+                    continue;
+                }
+                checked += 1;
+                let next = lines[index..lines.len().min(index + 30)].join("\n");
+                assert!(next.contains("creation_flags(crate::bootstrap::CREATE_NO_WINDOW)") || next.contains("creation_flags(CREATE_NO_WINDOW)"), "{}:{} starts a program that may open a window: {line}", path.display(), index + 1);
+            }
+        }
+        assert!(checked >= 7, "the check found the launches ({checked})");
+    }
 
     /// PowerShell 7 comes first, by name and then where its installer puts
     /// it; Windows PowerShell is the last resort; no path is listed twice.

@@ -330,7 +330,7 @@ async fn find_pwsh() -> Option<(String, String)> {
         let mut command = tokio::process::Command::new(&shell);
         command.args(["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
         #[cfg(windows)]
-        command.creation_flags(0x0800_0000); // no console window flashes up
+        command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
         let output = command.output();
         if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), output).await {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();

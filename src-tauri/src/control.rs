@@ -82,7 +82,7 @@ fn app_process_alive(pid: u32) -> bool {
         use std::os::windows::process::CommandExt;
         let mut system = std::process::Command::new("tasklist");
         system.args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"]);
-        system.creation_flags(0x0800_0000); // no console window flashes up
+        system.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
         system.output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains(&format!("\"{name}\"")))
     }
     #[cfg(unix)]

@@ -34,7 +34,8 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
     std::fs::write(&script, SCRIPT).map_err(|_| ApiError::Failed("Could not prepare the Purview check.".into()))?;
     let mut result = Err(ApiError::Failed("PowerShell was not found, so the Purview settings could not be read.".into()));
     for shell in crate::bootstrap::shells() {
-        let child = Command::new(shell)
+        let mut command = Command::new(shell);
+        command
             .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&script)
             .arg("-Organization")
@@ -45,8 +46,12 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn();
+            .kill_on_drop(true);
+        // The plan read and the 20-second check of a portal step run this
+        // while you work: it must never open a window.
+        #[cfg(windows)]
+        command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
+        let child = command.spawn();
         let Ok(child) = child else { continue };
         result = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
             Err(_) => Err(ApiError::Failed("The Purview check took longer than four minutes.".into())),
