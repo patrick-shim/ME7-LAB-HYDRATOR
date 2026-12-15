@@ -167,7 +167,8 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
         what.push_str(". Microsoft is throttling requests to this tenant: wait a few minutes, then choose Try again.");
     } else if busy_conflict(response.status, &response.body.to_string()) {
         // Already retried for about two minutes.
-        what.push_str(". Microsoft was still busy with other changes in this tenant after about two minutes: wait a few minutes, then choose Try again.");
+        what.push_str(". ");
+        what.push_str(BUSY_ADVICE);
     }
     Err(match response.status {
         401 | 403 => ApiError::Permission(what),
@@ -287,11 +288,20 @@ pub struct HttpApi {
     tokens: std::sync::Arc<dyn TokenSource>,
     /// The lab whose log gets this client's retries and failures.
     lab_id: String,
+    /// A Stop on the lab ends this client's waits. Only Hydrate stops
+    /// part-way: Dehydrate, cleanups and reads finish what they started,
+    /// even if an old stop request was left behind.
+    stoppable: bool,
 }
 
 impl HttpApi {
     pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>, lab_id: &str) -> Self {
-        Self { client, tokens, lab_id: lab_id.to_owned() }
+        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false }
+    }
+
+    /// The client of a Hydrate run, whose waits a Stop ends.
+    pub fn stoppable(self) -> Self {
+        Self { stoppable: true, ..self }
     }
 }
 
@@ -391,8 +401,14 @@ impl Api for HttpApi {
             }
             if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt) {
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str(), origin_of(url)));
-                // Microsoft refused this try, so a stop here leaves nothing half done.
-                crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
+                if self.stoppable {
+                    // A busy or throttled answer means Microsoft refused this
+                    // try; after a server error a PUT or DELETE may have been
+                    // applied, and callers keep their record for that case.
+                    crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
+                } else {
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                }
                 continue;
             }
             let body = if text.trim().is_empty() {
@@ -434,6 +450,9 @@ fn retry_wait(method: Method, url: &str, status: u16, text: &str, retry_after: O
 /// AnotherOperationInProgress (Azure). Nothing was applied, so the same
 /// request can be sent again after a pause, whatever its method. A 409 that
 /// says the object already exists is not one of these.
+/// What a busy 409 says once the retries are used up.
+pub(crate) const BUSY_ADVICE: &str = "Microsoft was still busy with other changes in this tenant after the app tried again for a few minutes: wait a few minutes, then choose Try again.";
+
 pub(crate) fn busy_conflict(status: u16, text: &str) -> bool {
     if status != 409 {
         return false;
@@ -644,6 +663,9 @@ mod resend_tests {
         let foundry = r#"{"error":{"code":"RequestConflict","message":"Cannot modify resource with id 'x' because the resource entity provisioning state is not terminal. Please wait for the provisioning state to become terminal and then retry the request."}}"#;
         assert!(busy_conflict(409, foundry));
         let summary = crate::engine::summarize_error(&failed.to_string());
-        assert_eq!(summary, "Microsoft was still busy with other changes in this tenant (409) after about two minutes of retries: wait a few minutes, then choose Try again.");
+        assert_eq!(summary, "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Try again.");
+        // Busy wording only in the code, as the retry saw it: the same advice.
+        let coded = classify(Method::Put, "https://management.azure.com/x", ApiResponse { status: 409, body: serde_json::json!({"error": {"code": "AnotherOperationInProgress"}}) }).unwrap_err();
+        assert_eq!(crate::engine::summarize_error(&coded.to_string()), summary);
     }
 }

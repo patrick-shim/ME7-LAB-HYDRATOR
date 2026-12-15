@@ -958,7 +958,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             // An old stop request must not stop this run.
             engine::stop::clear(&id);
             let ctx = crate::lab_context(&state, &id).await?;
-            let api = crate::engine_api(&state, &id, true);
+            // Stop ends this run's waits too.
+            let api = crate::engine_api(&state, &id, true).stoppable();
             let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
             // Same rule as the window: show what starts billing and ask first.
             let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;

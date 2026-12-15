@@ -392,12 +392,14 @@ impl Step for Licenses {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let sku = &ctx.lab.options.license_sku_id;
         let mut count = 0;
+        let mut held = 0;
         // One persona at a time, and only those still without the license:
         // a run that stopped part-way picks up where it was.
         for persona in selected_personas(ctx) {
             let id = ctx.require_output(&format!("user:{}", persona.alias))?;
             if Self::holds(ctx, &id, sku).await? {
                 count += 1;
+                held += 1;
                 continue;
             }
             let body = json!({ "addLicenses": [{ "skuId": sku, "disabledPlans": [] }], "removeLicenses": [] });
@@ -417,7 +419,10 @@ impl Step for Licenses {
             count += 1;
         }
         // No journal entry: licenses return to the pool when the user is deleted.
-        Ok(format!("Assigned licenses to {count} persona(s)."))
+        Ok(match held {
+            0 => format!("Assigned licenses to {count} persona(s)."),
+            _ => format!("Assigned licenses to {} persona(s); {held} already held it.", count - held),
+        })
     }
 }
 
@@ -504,7 +509,6 @@ impl Step for TapPolicy {
     }
 }
 
-/// Adds a user to the lab group; already a member is fine.
 /// Seconds to wait while an object made moments ago reaches the rest of
 /// Microsoft Graph: about a minute in all.
 #[cfg(not(test))]
@@ -531,6 +535,7 @@ async fn call_new(ctx: &StepCtx<'_>, method: Method, url: &str, body: Option<Val
     }
 }
 
+/// Adds a user to the lab group; already a member is fine.
 async fn add_member(ctx: &StepCtx<'_>, group_id: &str, user_id: &str) -> Result<(), String> {
     let body = json!({ "@odata.id": format!("{GRAPH}/v1.0/directoryObjects/{user_id}") });
     match call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/members/$ref"), Some(body), "the new user").await {

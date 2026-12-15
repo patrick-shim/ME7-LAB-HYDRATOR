@@ -972,7 +972,8 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
         mark.end().await;
         return Err(stopped);
     }
-    let api = engine_api(&state, &lab_id, true);
+    // Stop ends this run's waits too.
+    let api = engine_api(&state, &lab_id, true).stoppable();
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         let _ = app.emit("lab-progress", shown(update));

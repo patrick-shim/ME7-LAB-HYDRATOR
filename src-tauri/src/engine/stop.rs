@@ -53,8 +53,9 @@ pub async fn pause(lab_id: &str, wait: Duration) -> Result<(), String> {
     }
 }
 
+/// Also when a step put its own words before the stop message.
 pub fn is_stopped(message: &str) -> bool {
-    message.starts_with(STOPPED)
+    message.contains(STOPPED)
 }
 
 #[cfg(test)]
@@ -70,6 +71,8 @@ mod tests {
         let started = std::time::Instant::now();
         let err = pause(&lab, Duration::from_secs(30)).await.unwrap_err();
         assert!(is_stopped(&err), "{err}");
+        assert!(is_stopped(&format!("Security Administrator for lab-user1@contoso.com: {err}")), "a step's own words before it");
+        assert!(!is_stopped("Microsoft answered 409."));
         assert!(started.elapsed() < Duration::from_secs(2));
         clear(&lab);
         assert!(!requested(&lab));

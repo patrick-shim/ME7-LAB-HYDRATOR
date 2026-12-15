@@ -521,6 +521,9 @@ pub fn summarize_error(error: &str) -> String {
         // deny, a disabled subscription, Conditional Access) need what
         // Microsoft says, Details included.
         let permission = status == 403 && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
+        // The API layer adds its advice once it has tried again; an older
+        // record carries only Microsoft's words.
+        let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));
         let mut text = match status {
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
@@ -529,12 +532,12 @@ pub fn summarize_error(error: &str) -> String {
             403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
             403 => format!("Microsoft refused this (403, {code}): {first}."),
             429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Try again.".to_owned(),
-            409 if crate::api::busy_conflict(409, message) => {
-                "Microsoft was still busy with other changes in this tenant (409) after about two minutes of retries: wait a few minutes, then choose Try again.".to_owned()
+            409 if busy => {
+                "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Try again.".to_owned()
             }
             _ => format!("Microsoft answered {status}{what}."),
         };
-        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission || crate::api::busy_conflict(status, message))) {
+        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission || busy)) {
             let details: String = details.chars().take(240).collect();
             text = format!("{} Details: {}", text, details.trim_end_matches('.'));
             text.push('.');
@@ -573,13 +576,14 @@ where
     // still counts: the caller clears old requests when it takes the lab.
     mark_interrupted(journal, &lab.lab_id)?;
     let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
+    // The run has stopped: the list below is written in full.
+    stop::clear(&lab.lab_id);
     // Grants that carry no mark of their own go on the lab's list in the
     // tenant, so Dehydrate on another computer can find them.
     match ledger::remember(&lab.lab_id, api, journal).await {
         Ok(Some(note)) | Err(note) => activity::note(&lab.lab_id, "", &note),
         Ok(None) => {}
     }
-    stop::clear(&lab.lab_id);
     result
 }
 
@@ -1653,7 +1657,10 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
                         // Not listed yet: the soft delete is still settling.
                         Ok(r) if r.status == 404 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
                         Ok(r) if r.status == 404 => {}
-                        Ok(r) if (r.status == 429 || r.status >= 500) && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
+                        // A 429 comes back only after the client's own waits
+                        // (a few minutes): try it twice more, not 19 times.
+                        Ok(r) if r.status == 429 && attempt < 2 => tokio::time::sleep(PURGE_WAIT).await,
+                        Ok(r) if r.status >= 500 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
                         Ok(r) => return Err(format!("Deleted, but could not purge it (HTTP {}). Dehydrate again to purge it.", r.status)),
                         Err(_) if attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
                         Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),

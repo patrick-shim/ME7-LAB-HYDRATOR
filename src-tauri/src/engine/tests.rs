@@ -2772,7 +2772,7 @@ async fn licensing_skips_personas_that_hold_the_license_and_waits_for_new_users(
         .expect(Method::Post, "users/u2/assignLicense", 200, json!({}));
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
     let message = steps::Licenses.apply(&ctx).await.unwrap();
-    assert_eq!(message, "Assigned licenses to 2 persona(s).");
+    assert_eq!(message, "Assigned licenses to 1 persona(s); 1 already held it.");
     assert_eq!(api.remaining(), 0);
     assert!(api.calls_matching(Method::Post, "users/u1/assignLicense").is_empty(), "the licensed persona is left alone");
 
