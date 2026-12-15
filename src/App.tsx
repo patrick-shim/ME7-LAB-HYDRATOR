@@ -761,7 +761,7 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
   }
   const installing = percent !== null && percent < 100;
   return <div className="updates" aria-label="Updates">
-    <label className="updates-auto" title="When the app starts and no lab run is going on, it installs the newest published version and restarts.">
+    <label className="updates-auto" title="On (the default): when the app starts and no lab run is going on, it installs the newest published version and restarts. While it stays open it looks every 6 hours and says here when a newer version is ready.">
       <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} />Install updates automatically</label>
     <button className="theme-toggle" onClick={check} disabled={checking || busy} title={busy ? "Wait for the running operation to end." : undefined}>
       <Icon name="refresh" size={14} spin={checking} /><span>{installing ? `Downloading update, ${percent}%` : checking ? "Checking…" : "Check for updates"}</span></button>

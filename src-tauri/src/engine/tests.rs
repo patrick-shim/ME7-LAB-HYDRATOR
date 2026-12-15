@@ -3056,3 +3056,84 @@ async fn a_region_without_free_cores_is_named_before_the_first_build() {
     let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
     assert!(matches!(steps::SessionHost.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
 }
+
+#[tokio::test]
+async fn the_plan_says_where_each_change_lands_and_what_the_run_does_there() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}));
+    let journal = Journal::in_memory().unwrap();
+    let planned = plan(&lab(), &api, &journal, &catalog()).await.unwrap();
+    let group = &planned[0];
+    assert_eq!((group.scope, group.tenant_wide, group.effect), ("tenant", false, Effect::Create), "a new lab group is the lab's own");
+    let tap = &planned[1];
+    assert_eq!((tap.scope, tap.tenant_wide, tap.effect), ("tenant", true, Effect::TenantWide), "the access pass policy is a tenant setting");
+    let shown = serde_json::to_value(group).unwrap();
+    assert_eq!((shown["scope"].as_str(), shown["tenantWide"].as_bool(), shown["effect"].as_str()), (Some("tenant"), Some(false), Some("create")));
+}
+
+#[test]
+fn each_effect_follows_what_the_plan_read_found() {
+    let info = |id: &'static str, mode: StepMode| StepInfo { id, mode, ..secops::DefenderUrbac.info() };
+    let done = |evidence: &str| Inspection::Done { evidence: evidence.into() };
+    let needed = Inspection::Needed { changes: vec!["x".into()] };
+    let auto = info("lab-group", StepMode::Auto);
+    assert_eq!(effect_of(&auto, &done("Group exists."), &StepState::Pending), Effect::Reused);
+    assert_eq!(effect_of(&auto, &done("Group exists."), &StepState::Done), Effect::Built);
+    for skipped in ["VM skipped by choice.", "Licensing skipped by choice.", "Not chosen in Lab options.", "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off."] {
+        assert_eq!(effect_of(&auto, &done(skipped), &StepState::Pending), Effect::Skipped, "{skipped}");
+    }
+    assert_eq!(effect_of(&auto, &needed, &StepState::Pending), Effect::Create);
+    assert_eq!(effect_of(&auto, &needed, &StepState::WaitingForUser), Effect::You, "the app handed you a task");
+    assert_eq!(effect_of(&info("perception", StepMode::Guided), &needed, &StepState::Pending), Effect::You);
+    assert_eq!(effect_of(&info("gsa-tenant", StepMode::Auto), &needed, &StepState::Pending), Effect::TenantWide);
+    assert_eq!(effect_of(&auto, &Inspection::Blocked { reason: "Waits for 'Create the lab resource group'.".into() }, &StepState::Pending), Effect::Waits);
+    assert_eq!(effect_of(&auto, &Inspection::Blocked { reason: "No free cores.".into() }, &StepState::Pending), Effect::Blocked);
+}
+
+#[test]
+fn every_azure_and_tenant_wide_step_is_a_real_step_and_azure_stages_are_azure() {
+    let all = steps::catalog();
+    let ids: Vec<&str> = all.iter().map(|s| s.info().id).collect();
+    for id in AZURE_STEPS.iter().chain(TENANT_WIDE_STEPS) {
+        assert!(ids.contains(id), "{id} is not a step");
+    }
+    for step in &all {
+        let info = step.info();
+        if matches!(info.stage, "Azure" | "Microsoft Foundry") || info.est_monthly_usd > 0 {
+            assert!(AZURE_STEPS.contains(&info.id), "{} changes the subscription", info.id);
+        }
+        assert!(!(AZURE_STEPS.contains(&info.id) && TENANT_WIDE_STEPS.contains(&info.id)), "{} is in both lists", info.id);
+    }
+}
+
+#[test]
+fn the_command_line_summary_counts_each_place_and_never_deletes() {
+    let step = |id: &'static str, scope: &'static str, effect: Effect, usd: u32, inspection: Inspection| PlannedStep {
+        info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
+        inspection,
+        state: StepState::Pending,
+        self_attested: false,
+        guide: vec![],
+        queries: vec![],
+        message: String::new(),
+        scope,
+        tenant_wide: effect == Effect::TenantWide,
+        effect,
+    };
+    let needed = || Inspection::Needed { changes: vec!["x".into()] };
+    let plan = vec![
+        step("lab-group", "tenant", Effect::Create, 0, needed()),
+        step("tap-policy", "tenant", Effect::TenantWide, 0, needed()),
+        step("mdm-scope", "tenant", Effect::Reused, 0, Inspection::Done { evidence: "on".into() }),
+        step("perception", "tenant", Effect::You, 0, needed()),
+        step("session-host", "azure", Effect::Create, 60, needed()),
+        step("log-analytics", "azure", Effect::Create, 10, needed()),
+        step("foundry-account", "azure", Effect::Blocked, 0, Inspection::Blocked { reason: "quota".into() }),
+        step("foundry-project", "azure", Effect::Waits, 0, Inspection::Blocked { reason: "Waits for 'x'.".into() }),
+    ];
+    let lines = change_summary(&plan);
+    assert_eq!(lines[0], "CHANGES Microsoft 365 tenant: 1 new for the lab, 1 tenant-wide setting(s) changed, 1 portal task(s) for you, 1 already there, used as is");
+    assert_eq!(lines[1], "CHANGES Azure subscription: 2 new for the lab, 0 already there, used as is, about US$70 a month until you dehydrate");
+    assert_eq!(lines[2], "CHANGES blocked: 1 step(s) cannot start yet, 1 more wait for them");
+    assert!(lines.last().unwrap().contains("nothing that was there before the lab"));
+}

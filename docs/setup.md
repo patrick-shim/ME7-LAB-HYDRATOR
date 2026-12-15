@@ -40,7 +40,7 @@ Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the
 
 ## 5. Hydrate
 
-The plan is read from the tenant without changing anything. **Hydrate lab** runs the steps in order:
+The plan is read from the tenant without changing anything. Under the status bar, **What hydrating changes** sums it up before anything is created: what the run adds for the lab, which tenant settings it changes, which portal tasks it leaves to you and which steps cannot start yet, for the Microsoft 365 tenant and the Azure subscription side by side, with the monthly Azure charges and the Lab options it follows. Nothing that was there before the lab is deleted. **Hydrate lab** runs the steps in order:
 
 | Mode | Meaning |
 | --- | --- |

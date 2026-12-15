@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.18.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.19.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -80,7 +80,7 @@ If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and ru
 
 **This computer**, at the bottom of the sidebar, shows whether PowerShell 7 (required on a Mac; on Windows the app uses Windows PowerShell when PowerShell 7 is missing), the two optional modules (Microsoft.Graph.Authentication and ExchangeOnlineManagement) and the connections to Microsoft's sign-in, Microsoft Graph, Azure Resource Manager, the PowerShell Gallery (optional) and GitHub (optional, for updates) are in place. **Get this computer ready** shows each as a row, and **Fix everything** installs what is missing. It opens by itself at start when something required is missing.
 
-**Updates install themselves.** From 0.3.33 on, the app checks this repository's latest published release each time it starts. When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key, installs it and restarts, then shows what changed. Your labs, sign-ins and logs stay as they are. A download that fails or is cut off installs nothing, and the app keeps working. From 1.0.13 on, the app tries again 30 seconds, 2 minutes and 5 minutes later while it stays open (a try that finds the update says so and waits for **Check for updates** or the next start, so the app never restarts in the middle of your work), gives a slow link up to 30 minutes for the download as long as data keeps arriving, and offers **Download the newest version** when it cannot update by itself. It needs github.com and its download host reachable, and uses the computer's proxy settings (not proxy auto-configuration scripts). Turn it off with **Install updates automatically** in the sidebar (or `cli update --auto off`); **Check for updates** next to it checks at once. Versions before 0.3.33 update once by hand.
+**Updates install themselves.** From 0.3.33 on, the app checks this repository's latest published release each time it starts. When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key, installs it and restarts, then shows what changed. Your labs, sign-ins and logs stay as they are. A download that fails or is cut off installs nothing, and the app keeps working. From 1.0.13 on, the app tries again 30 seconds, 2 minutes and 5 minutes later while it stays open (a try that finds the update says so and waits for **Check for updates** or the next start, so the app never restarts in the middle of your work), gives a slow link up to 30 minutes for the download as long as data keeps arriving, and offers **Download the newest version** when it cannot update by itself. It needs github.com and its download host reachable, and uses the computer's proxy settings (not proxy auto-configuration scripts). Automatic updates are on by default. 1.0.19 turns them on once on every computer where they were off, and says so under **Install updates automatically**; turn them off there again (or with `cli update --auto off`) and they stay off. From 1.0.19 on, an app left open also looks for a newer version every 6 hours and says when one is ready; it installs at the next start, or at once with **Check for updates**. **Check for updates** checks at once. Versions before 0.3.33 update once by hand.
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 
@@ -131,10 +131,15 @@ Choose **Save and review the plan**.
 ### 5. Hydrate
 
 1. The app reads the tenant and lists each step as **Done** (already in place), a change it will make, or **Blocked** with the reason. The list shows the monthly cost of what it will build.
-2. Choose **Hydrate lab**. A dialog lists the monthly Azure cost of each step it will build; choose **Start** to agree, or **Cancel**. On the command line, `hydrate --yes` is that agreement.
-3. Watch the status bar. It says what is happening now: **Working**, **Waiting on Microsoft** (with what Azure or Intune is doing and when it checks next), **Your turn**, **Stopped at** a step, or **Your lab is ready**. The progress bar has one segment per step, and the live log shows every action, wait and Microsoft error.
-4. When it says **Your turn**, open the step. It shows the portal page and the exact clicks. Make the change, then choose **Check now** (the app reads it back) or, where Microsoft offers no way to read it, **I've done it**. On the two Defender portal steps, choose **Do it for me**: the app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You sign in to that window once.
-5. If a step fails, it says why. Fix the cause, then choose **Continue hydrating**: it checks the step again and carries on with the rest. A step **Blocked** by something only you can fix (a missing role or license) is not a failure: the run builds every step that does not need it, the status bar then shows **Blocked** and the step with its reason, and the notification says **Your turn**. Fix it, choose **Re-check**, then **Continue hydrating** to build it and the steps that wait for it. **Stop** ends the run after the change under way, never in the middle of one, and **Continue hydrating** picks up from there.
+2. Read **What hydrating changes**, under the status bar. Before anything is created it shows, from that tenant read and your Lab options:
+   - a count of what the run adds for the lab (**+**), the tenant settings it changes (**~**), the portal tasks it leaves to you (**◆**), and that it deletes nothing that was there before;
+   - the **Microsoft 365 tenant** and the **Azure subscription** side by side, each with a bar of what is in place now and after the run, and the list of changes (a step that cannot start yet is marked **!** with its reason; what is already there and what Lab options turned off are folded under one line);
+   - the monthly Azure charges the run starts, how long it usually takes, and the Lab options it follows.
+   Choose a line to jump to its step. Continuing a lab built before shows only what is left, with the list folded. On the command line, `plan` prints the same counts as `CHANGES` lines after the plan.
+3. Choose **Hydrate lab**. A dialog lists the monthly Azure cost of each step it will build; choose **Start** to agree, or **Cancel**. On the command line, `hydrate --yes` is that agreement.
+4. Watch the status bar. It says what is happening now: **Working**, **Waiting on Microsoft** (with what Azure or Intune is doing and when it checks next), **Your turn**, **Stopped at** a step, or **Your lab is ready**. The progress bar has one segment per step, and the live log shows every action, wait and Microsoft error.
+5. When it says **Your turn**, open the step. It shows the portal page and the exact clicks. Make the change, then choose **Check now** (the app reads it back) or, where Microsoft offers no way to read it, **I've done it**. On the two Defender portal steps, choose **Do it for me**: the app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You sign in to that window once.
+6. If a step fails, it says why. Fix the cause, then choose **Continue hydrating**: it checks the step again and carries on with the rest. A step **Blocked** by something only you can fix (a missing role or license) is not a failure: the run builds every step that does not need it, the status bar then shows **Blocked** and the step with its reason, and the notification says **Your turn**. Fix it, choose **Re-check**, then **Continue hydrating** to build it and the steps that wait for it. **Stop** ends the run after the change under way, never in the middle of one, and **Continue hydrating** picks up from there.
 
 The app sends a desktop notification when it needs you, stops or finishes, so you can leave it in the background.
 
@@ -471,7 +476,7 @@ Exit codes: `0` done, `1` failed or stopped, `2` wrong command or option, `3` wa
 - **No shared passwords.** Personas get random passwords nobody sees and sign in with Temporary Access Passes, valid for 8 hours, shown once and never stored.
 - **Stop is safe.** **Stop**, `cli stop` and closing the window during a run all end the run after the change under way, never in the middle of one. Closing the window asks first.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender window is signed in to any tenant other than the lab's.
-- **Signed updates only.** The app checks this repository's latest published release when it starts. When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key built into the app, installs it and restarts. Draft releases never reach anyone. Turn this off with **Install updates automatically** in the sidebar, or `cli update --auto off`.
+- **Signed updates only.** The app checks this repository's latest published release when it starts (and every 6 hours while it stays open, only to say a newer version is ready). When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key built into the app, installs it and restarts. Draft releases never reach anyone. Turn this off with **Install updates automatically** in the sidebar, or `cli update --auto off`.
 - **No telemetry.** The app talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for updates. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
 
 ---
@@ -526,7 +531,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.18.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.19.md).
 
 ---
 

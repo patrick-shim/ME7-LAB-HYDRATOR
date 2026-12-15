@@ -325,6 +325,99 @@ pub struct PlannedStep {
     pub queries: Vec<hunting::HuntingQuery>,
     /// What the last run said about this step (why it failed, what it waits for).
     pub message: String,
+    /// Where the change lands: "tenant" (Microsoft 365) or "azure" (the subscription).
+    pub scope: &'static str,
+    /// A setting of the whole tenant, not only the lab: Dehydrate asks before it undoes it.
+    pub tenant_wide: bool,
+    /// What a run does here, for the before-and-after summary.
+    pub effect: Effect,
+}
+
+/// What hydrating does to one step's part of the tenant or subscription.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// There before the lab: used as it is, not changed.
+    Reused,
+    /// Made or checked by an earlier run of this lab, and still in place.
+    Built,
+    /// Off in Lab options: the run does nothing here.
+    Skipped,
+    /// The run makes it for the lab; Dehydrate removes it.
+    Create,
+    /// The run changes a setting of the whole tenant; Dehydrate asks to undo or keep it.
+    TenantWide,
+    /// A task for you in a Microsoft portal, with the steps shown in the app.
+    You,
+    /// Cannot go ahead until its reason is fixed.
+    Blocked,
+    /// Waits for a blocked step.
+    Waits,
+}
+
+/// Steps whose change lands in the Azure subscription: the lab resource
+/// group and what is in it, or (Entra logs) a setting whose data and cost
+/// land there. Every other step changes the Microsoft 365 tenant.
+pub const AZURE_STEPS: &[&str] = &[
+    "resource-group", "log-analytics", "entra-diagnostics", "budget", "azure-roles", "session-host", "sentinel",
+    "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
+    "mcp-server", "mcp-gateway", "mcp-agent-tool",
+];
+
+/// Evidence of a step that Lab options turned off.
+pub fn skipped_by_options(evidence: &str) -> bool {
+    evidence.contains("skipped by choice") || evidence.starts_with("Not chosen")
+}
+
+/// What a run does to this step, from what the plan read found.
+pub fn effect_of(info: &StepInfo, inspection: &Inspection, state: &StepState) -> Effect {
+    match inspection {
+        Inspection::Done { evidence } if skipped_by_options(evidence) => Effect::Skipped,
+        Inspection::Done { .. } if *state == StepState::Done => Effect::Built,
+        Inspection::Done { .. } => Effect::Reused,
+        Inspection::Blocked { reason } if reason.starts_with("Waits for") => Effect::Waits,
+        Inspection::Blocked { .. } => Effect::Blocked,
+        Inspection::Needed { .. } if info.mode == StepMode::Guided || *state == StepState::WaitingForUser => Effect::You,
+        Inspection::Needed { .. } if TENANT_WIDE_STEPS.contains(&info.id) => Effect::TenantWide,
+        Inspection::Needed { .. } => Effect::Create,
+    }
+}
+
+/// The summary before a run, for the command line (the window draws its own
+/// from the same `effect` of each step).
+pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
+    let count = |scope: &str, effect: Effect| plan.iter().filter(|p| p.scope == scope && p.effect == effect).count();
+    let mut lines = Vec::new();
+    for (scope, name) in [("tenant", "Microsoft 365 tenant"), ("azure", "Azure subscription")] {
+        let mut parts = vec![format!("{} new for the lab", count(scope, Effect::Create))];
+        let wide = count(scope, Effect::TenantWide);
+        if wide > 0 {
+            parts.push(format!("{wide} tenant-wide setting(s) changed"));
+        }
+        let you = count(scope, Effect::You);
+        if you > 0 {
+            parts.push(format!("{you} portal task(s) for you"));
+        }
+        parts.push(format!("{} already there, used as is", count(scope, Effect::Reused) + count(scope, Effect::Built)));
+        let skipped = count(scope, Effect::Skipped);
+        if skipped > 0 {
+            parts.push(format!("{skipped} off in Lab options"));
+        }
+        if scope == "azure" {
+            let usd: u32 = remaining_cost(plan, &[]).iter().map(|(_, usd)| usd).sum();
+            if usd > 0 {
+                parts.push(format!("about US${usd} a month until you dehydrate"));
+            }
+        }
+        lines.push(format!("CHANGES {name}: {}", parts.join(", ")));
+    }
+    let blocked = plan.iter().filter(|p| p.effect == Effect::Blocked).count();
+    if blocked > 0 {
+        let waits = plan.iter().filter(|p| p.effect == Effect::Waits).count();
+        lines.push(format!("CHANGES blocked: {blocked} step(s) cannot start yet{}", if waits > 0 { format!(", {waits} more wait for them") } else { String::new() }));
+    }
+    lines.push("CHANGES deleted: nothing that was there before the lab".into());
+    lines
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -452,7 +545,9 @@ where
             },
             _ => String::new(),
         };
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message });
+        let effect = effect_of(&info, &inspection, &state);
+        let (scope, tenant_wide) = (if AZURE_STEPS.contains(&info.id) { "azure" } else { "tenant" }, TENANT_WIDE_STEPS.contains(&info.id));
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect });
     }
     Ok(planned)
 }

@@ -675,6 +675,8 @@ fn is_refusal(e: &str) -> bool {
 /// the installer.
 async fn update(args: &Args) -> Result<(), String> {
     use crate::updater;
+    // As the app does at start, so both report the same setting.
+    updater::bring_defaults_up_to_date();
     let action = if args.value("auto").is_some() { "auto" } else if args.flag("check-only") { "check" } else { "install" };
     match action {
         "auto" => {
@@ -986,7 +988,10 @@ async fn run(mut args: Args) -> Result<(), String> {
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
-            print(&serde_json::to_value(plan).unwrap_or_default());
+            print(&serde_json::to_value(&plan).unwrap_or_default());
+            for line in engine::change_summary(&plan) {
+                println!("{line}");
+            }
         }
         "hydrate" => {
             let id = lab_id()?;

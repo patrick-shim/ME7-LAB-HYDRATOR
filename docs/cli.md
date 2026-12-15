@@ -43,7 +43,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Readiness scan | `readiness` |
 | Lab options (personas, license, VM, budget, region, desktop, MCP server, AI agents on the VM) | `options [--personas a,b] [--license <sku>\|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single\|multi] [--mcp on\|off] [--agents on\|off]` |
 | License choices / persona list / step list | `licenses` / `personas` / `steps` |
-| Hydrate: Re-check | `plan` |
+| Hydrate: Re-check, and the summary **What hydrating changes** | `plan` (after the plan, `CHANGES` lines count what the run adds and changes in the Microsoft 365 tenant and in the Azure subscription, what needs you, what cannot start yet, and that nothing there before the lab is deleted) |
 | Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
 | Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
@@ -77,7 +77,7 @@ Tests check this table against the window: a window action without a command, or
 
 The window's **Get this computer ready** check: `prereqs [--check-only] [--only <item>]` checks PowerShell 7, the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules, and the way through to Microsoft sign-in, Microsoft Graph, Azure, the PowerShell Gallery and GitHub, and installs what is missing: PowerShell 7 (Windows asks for administrator approval; on a Mac the app installs Microsoft's signed and notarized .pkg and macOS asks for your password) and the modules for your user. Each item is tried up to three times. It prints an `ITEM` line per change and ends with `READY` or `NOT READY` and what is missing; `--check-only` installs nothing; `--only <item>` (for example `--only module:ExchangeOnlineManagement` or `--only net:graph`) redoes one row, like its **Try again** button. `--skip-powershell` runs only the module script, as a silent Windows install does. It needs no `--lab`.
 
-`update` needs no `--lab` either. Every check and install is logged to `logs/updates.jsonl` (`log --lab updates`).
+`update` needs no `--lab` either. Every check and install is logged to `logs/updates.jsonl` (`log --lab updates`). Automatic updates are on by default; 1.0.19 turned them on once on computers where they were off, and `update --auto off` keeps them off from then on.
 
 ## A full run from the terminal
 

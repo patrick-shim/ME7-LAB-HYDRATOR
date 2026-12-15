@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import { clock, fillGuide, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
-import { AREA_BRAND, BrandIcon, STEP_BRAND } from "./brand/icons";
+import { AREA_BRAND, BrandIcon } from "./brand/icons";
+import { ChangeSummary } from "./components/ChangeSummary";
 import { JourneyRail } from "./components/JourneyRail";
+import { StepIcon } from "./components/StepIcon";
 import { Icon, openLink, type IconName } from "./ui";
 import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
@@ -189,6 +191,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} readAt={readAt}
       onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
+    {plan && !running && !busy && !reading && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note}</div></div>}
     <ActivityLog lines={log} live={!!running} />
@@ -413,11 +416,6 @@ export function ActivityLog({ lines, live = false, title = "Live log" }: { lines
 }
 
 // ------------------------------------------------------------------ timeline
-
-function StepIcon({ stepId }: { stepId: string }) {
-  const brand = stepId in STEP_BRAND ? STEP_BRAND[stepId] : AREA_BRAND[areaOf(stepId)];
-  return <span className="tl-brand">{brand ? <BrandIcon name={brand} size={20} /> : <Icon name={stepId === "perception" ? "sparkle" : "agents"} size={18} />}</span>;
-}
 
 export function Timeline(props: {
   plan: PlannedStep[]; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>; lab: LabProfile; run: RunStatus;

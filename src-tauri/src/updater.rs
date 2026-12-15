@@ -24,6 +24,21 @@ const START_DELAY_SECS: u64 = 4;
 /// seconds later, once each, while it stays open.
 const RETRY_AFTER_SECS: [u64; 3] = [30, 120, 300];
 
+/// While the app stays open, it looks for a newer version this often and
+/// says so in the window. It never restarts by itself in the middle of work:
+/// the update installs at the next start, or at once with Check for updates.
+const RECHECK_SECS: u64 = 6 * 60 * 60;
+// Never hammers the server.
+const _: () = assert!(RECHECK_SECS >= 60 * 60);
+
+/// The defaults this computer's update setting has been brought up to.
+/// 2 (1.0.19): automatic updates are on for everyone, once. A computer where
+/// they were off gets them on, with a note; turning them off again sticks.
+const DEFAULTS: u32 = 2;
+
+/// The window's note after `DEFAULTS` turned automatic updates back on.
+pub const TURNED_ON: &str = "Automatic updates are now on: this version turns them on for everyone, so fixes reach every lab computer. To install updates yourself, clear Install updates automatically.";
+
 /// A connection that cannot be opened, or that stops sending, fails after
 /// these; a slow link that keeps sending is given until the cap.
 const CONNECT_SECS: u64 = 30;
@@ -65,6 +80,9 @@ struct Stored {
     auto: bool,
     #[serde(default)]
     pending: Option<JustUpdated>,
+    /// A file from before 1.0.19 has none (0).
+    #[serde(default)]
+    defaults: u32,
 }
 
 fn yes() -> bool {
@@ -73,7 +91,7 @@ fn yes() -> bool {
 
 impl Default for Stored {
     fn default() -> Self {
-        Self { auto: true, pending: None }
+        Self { auto: true, pending: None, defaults: DEFAULTS }
     }
 }
 
@@ -105,7 +123,10 @@ pub fn auto_enabled() -> bool {
 pub fn set_auto(on: bool) -> Result<(), String> {
     let mut stored = load_from(&file());
     stored.auto = on;
+    // The person's own choice: no later default changes it.
+    stored.defaults = DEFAULTS;
     save_to(&file(), &stored)?;
+    TURNED_ON_NOW.store(false, std::sync::atomic::Ordering::Relaxed);
     log("setting", if on { "Updates install by themselves: on" } else { "Updates install by themselves: off" });
     Ok(())
 }
@@ -129,9 +150,47 @@ fn take_just_updated() -> Option<JustUpdated> {
         .clone()
 }
 
+/// Brings the stored setting up to `DEFAULTS`, once per computer. True when
+/// that turned automatic updates on (they were off).
+fn apply_defaults(path: &Path) -> bool {
+    let mut stored = match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<Stored>(&text) {
+            Ok(stored) => stored,
+            // A damaged file already reads as the default (on).
+            Err(_) => return false,
+        },
+        // No file yet: the defaults apply as they are.
+        Err(_) => return false,
+    };
+    if stored.defaults >= DEFAULTS {
+        return false;
+    }
+    let was_off = !stored.auto;
+    stored.auto = true;
+    stored.defaults = DEFAULTS;
+    if save_to(path, &stored).is_err() {
+        return false;
+    }
+    was_off
+}
+
+/// Set for this run of the app when `apply_defaults` turned updates on, so
+/// the window says why the switch changed. Cleared when the person sets it.
+static TURNED_ON_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// At start, before anything reads the setting.
+pub fn bring_defaults_up_to_date() {
+    if apply_defaults(&file()) {
+        TURNED_ON_NOW.store(true, std::sync::atomic::Ordering::Relaxed);
+        log("setting", "Updates install by themselves: on (turned on once by version 1.0.19 for every computer)");
+    }
+}
+
 /// What the window shows.
 pub fn status() -> Status {
-    Status { current: env!("CARGO_PKG_VERSION").to_owned(), auto: auto_enabled(), just_updated: JUST_UPDATED.get().cloned().flatten(), ..Default::default() }
+    let auto = auto_enabled();
+    let note = (auto && TURNED_ON_NOW.load(std::sync::atomic::Ordering::Relaxed)).then(|| TURNED_ON.to_owned());
+    Status { current: env!("CARGO_PKG_VERSION").to_owned(), auto, just_updated: JUST_UPDATED.get().cloned().flatten(), message: note, ..Default::default() }
 }
 
 fn remember_pending(from: &str, to: &str, notes: &str) {
@@ -301,79 +360,124 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
 /// that fails (no network yet, a dropped connection) is tried again a few
 /// times while the app stays open; a later try that finds the update only
 /// says so, so the app never restarts by itself in the middle of your work.
+/// After that, the app keeps looking every few hours while it stays open.
 pub fn on_start(app: tauri::AppHandle) {
+    bring_defaults_up_to_date();
     tauri::async_runtime::spawn(async move {
-        use tauri::Emitter;
-        let report = |last: &str, message: String| {
-            let mut status = status();
-            status.last = Some(last.into());
-            status.message = Some(message);
-            let _ = app.emit("update-status", status);
-        };
         take_just_updated();
         if cfg!(debug_assertions) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_secs(START_DELAY_SECS)).await;
-        if !auto_enabled() {
-            log("check", "Automatic updates are off; not checking at start.");
+        if first_check(&app).await {
             return;
         }
-        let mut error = match check(&app).await {
-            Ok(None) => {
-                log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION")));
-                return;
+        keep_looking(&app).await;
+    });
+}
+
+fn report(app: &tauri::AppHandle, last: &str, message: String) {
+    use tauri::Emitter;
+    let mut status = status();
+    status.last = Some(last.into());
+    status.message = Some(message);
+    let _ = app.emit("update-status", status);
+}
+
+/// The check at start, with its retries. True when an install took over or
+/// the window shows a newer version already (nothing more to look for).
+async fn first_check(app: &tauri::AppHandle) -> bool {
+    if !auto_enabled() {
+        log("check", "Automatic updates are off; not checking at start.");
+        return false;
+    }
+    let mut error = match check(app).await {
+        Ok(None) => {
+            log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION")));
+            return false;
+        }
+        Ok(Some(update)) => {
+            if let Some(reason) = busy_reason(app) {
+                let text = format!("Version {} is available. It installs at the next start, after {reason} ends.", update.version);
+                log("skipped", &text);
+                report(app, "skipped", text);
+                return true;
             }
-            Ok(Some(update)) => {
-                if let Some(reason) = busy_reason(&app) {
-                    let text = format!("Version {} is available. It installs at the next start, after {reason} ends.", update.version);
-                    log("skipped", &text);
-                    report("skipped", text);
-                    return;
-                }
-                match install(&app, update).await {
-                    Ok(()) => return,
-                    Err(e) => e,
-                }
-            }
-            Err(e) => {
-                log("failed", &e);
-                e
-            }
-        };
-        for (attempt, delay) in RETRY_AFTER_SECS.iter().enumerate() {
-            report("failed", retry_message(&error, Some(*delay)));
-            tokio::time::sleep(std::time::Duration::from_secs(*delay)).await;
-            // "Check for updates" in the window may be installing it already.
-            if installing(&app) {
-                return;
-            }
-            let result = check(&app).await;
-            // The person may have pressed Check for updates, or turned
-            // automatic updates off, while this try waited or ran.
-            if installing(&app) {
-                return;
-            }
-            match result {
-                Ok(None) => {
-                    log("check", &format!("Up to date ({}) on try {}", env!("CARGO_PKG_VERSION"), attempt + 2));
-                    report("up-to-date", format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION")));
-                    return;
-                }
-                Ok(Some(update)) => {
-                    let text = available_message(&update.version, &error, auto_enabled());
-                    log("available", &text);
-                    report(if install_failed(&error) { "failed" } else { "available" }, text);
-                    return;
-                }
-                Err(e) => {
-                    log("failed", &format!("Try {}: {e}", attempt + 2));
-                    error = e;
-                }
+            match install(app, update).await {
+                Ok(()) => return true,
+                Err(e) => e,
             }
         }
-        report("failed", retry_message(&error, None));
-    });
+        Err(e) => {
+            log("failed", &e);
+            e
+        }
+    };
+    for (attempt, delay) in RETRY_AFTER_SECS.iter().enumerate() {
+        report(app, "failed", retry_message(&error, Some(*delay)));
+        tokio::time::sleep(std::time::Duration::from_secs(*delay)).await;
+        // "Check for updates" in the window may be installing it already.
+        if installing(app) {
+            return true;
+        }
+        let result = check(app).await;
+        // The person may have pressed Check for updates, or turned
+        // automatic updates off, while this try waited or ran.
+        if installing(app) {
+            return true;
+        }
+        match result {
+            Ok(None) => {
+                log("check", &format!("Up to date ({}) on try {}", env!("CARGO_PKG_VERSION"), attempt + 2));
+                report(app, "up-to-date", format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION")));
+                return false;
+            }
+            Ok(Some(update)) => {
+                let text = available_message(&update.version, &error, auto_enabled());
+                log("available", &text);
+                report(app, if install_failed(&error) { "failed" } else { "available" }, text);
+                return true;
+            }
+            Err(e) => {
+                log("failed", &format!("Try {}: {e}", attempt + 2));
+                error = e;
+            }
+        }
+    }
+    report(app, "failed", retry_message(&error, None));
+    false
+}
+
+/// While the app stays open: look again every `RECHECK_SECS` and say when a
+/// newer version is out. Never installs by itself here, so the app does not
+/// restart while someone reads or works in it.
+async fn keep_looking(app: &tauri::AppHandle) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(RECHECK_SECS)).await;
+        if installing(app) {
+            return;
+        }
+        if !auto_enabled() {
+            continue;
+        }
+        match check(app).await {
+            Ok(Some(update)) if !installing(app) => {
+                let text = later_message(&update.version);
+                log("available", &text);
+                report(app, "available", text);
+                return;
+            }
+            Ok(Some(_)) => return,
+            Ok(None) => log("check", &format!("Up to date ({}), checked while open", env!("CARGO_PKG_VERSION"))),
+            // A quiet failure: the next look, or the next start, tries again.
+            Err(e) => log("failed", &format!("Check while open: {e}")),
+        }
+    }
+}
+
+/// A newer version found while the app was open.
+fn later_message(version: &str) -> String {
+    format!("Version {version} is ready. It installs the next time the app starts, or choose Check for updates to install it now (the app restarts).")
 }
 
 fn installing(app: &tauri::AppHandle) -> bool {
@@ -590,13 +694,45 @@ mod tests {
         let path = dir.join("updates.json");
         let _ = std::fs::remove_file(&path);
         assert!(load_from(&path).auto, "automatic updates are on by default");
-        save_to(&path, &Stored { auto: false, pending: Some(JustUpdated { from: "0.3.33".into(), to: "0.3.34".into(), notes: "n".into() }) }).unwrap();
+        save_to(&path, &Stored { auto: false, pending: Some(JustUpdated { from: "0.3.33".into(), to: "0.3.34".into(), notes: "n".into() }), defaults: DEFAULTS }).unwrap();
         let back = load_from(&path);
         assert!(!back.auto);
         assert_eq!(back.pending.unwrap().to, "0.3.34");
         std::fs::write(&path, "{ not json").unwrap();
         assert!(load_from(&path).auto, "a damaged file falls back to the default");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn automatic_updates_are_turned_on_once_for_a_computer_that_had_them_off() {
+        let dir = std::env::temp_dir().join(format!("e7lab-update-defaults-{}", std::process::id()));
+        let path = dir.join("updates.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!apply_defaults(&path), "no file: nothing to change, the default is on");
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file saved by 1.0.18 or older, with updates off and an update pending.
+        std::fs::write(&path, r#"{ "auto": false, "pending": { "from": "1.0.17", "to": "1.0.18", "notes": "n" } }"#).unwrap();
+        assert!(apply_defaults(&path), "off before 1.0.19: turned on, and the window says so");
+        let back = load_from(&path);
+        assert!(back.auto && back.defaults == DEFAULTS);
+        assert_eq!(back.pending.unwrap().to, "1.0.18", "the pending notice is kept");
+        assert!(!apply_defaults(&path), "only once");
+        // The person turns them off again: that sticks at every later start.
+        save_to(&path, &Stored { auto: false, pending: None, defaults: DEFAULTS }).unwrap();
+        assert!(!apply_defaults(&path));
+        assert!(!load_from(&path).auto);
+        // An old file with updates on: brought up to date without a note.
+        std::fs::write(&path, r#"{ "auto": true }"#).unwrap();
+        assert!(!apply_defaults(&path));
+        assert_eq!(load_from(&path).defaults, DEFAULTS);
+        assert!(TURNED_ON.contains("Install updates automatically"), "the note names the switch in the window");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_version_found_while_open_waits_for_the_next_start_or_the_button() {
+        let text = later_message("1.0.20");
+        assert!(text.contains("1.0.20") && text.contains("next time the app starts") && text.contains("Check for updates"), "{text}");
     }
 
     #[test]

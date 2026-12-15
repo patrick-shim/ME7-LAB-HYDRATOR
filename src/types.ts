@@ -163,7 +163,16 @@ export interface PlannedStep {
   queries?: HuntingQuery[];
   /** What the last run said: why it failed, what it waits for. */
   message: string;
+  /** Where the change lands: the Microsoft 365 tenant or the Azure subscription. Missing in plans from before 1.0.19. */
+  scope?: "tenant" | "azure";
+  /** A setting of the whole tenant, not only the lab: Dehydrate asks before it undoes it. */
+  tenantWide?: boolean;
+  /** What a run does here, for the before-and-after summary. */
+  effect?: StepEffect;
 }
+
+/** What hydrating does to one step (engine/mod.rs Effect). */
+export type StepEffect = "reused" | "built" | "skipped" | "create" | "tenant_wide" | "you" | "blocked" | "waits";
 
 /** A ready-made query for Defender advanced hunting. */
 export interface HuntingQuery {
