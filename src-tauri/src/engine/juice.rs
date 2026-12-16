@@ -561,7 +561,7 @@ impl Step for JuiceDomain {
         };
         let others: Vec<String> = custom_domains(&app).iter().map(|d| text(d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
         if host_bound(&app, &host) && others.is_empty() {
-            return Ok(Inspection::Done { evidence: format!("https://{host} serves Juice Shop with Azure's free certificate. In Perception > Approved targets, choose Verify on {host}, then start the pen test.") });
+            return Ok(Inspection::Done { evidence: format!("https://{host} serves Juice Shop with Azure's free certificate. In Perception > Approved targets, use the Verify button on {host}, then start the pen test.") });
         }
         let mut changes: Vec<String> = others.iter().map(|o| format!("Disconnect the earlier host name {o}")).collect();
         if !host_bound(&app, &host) {
@@ -626,7 +626,7 @@ impl Step for JuiceDomain {
         let origin = format!("https://{host}");
         ctx.set_output("juiceShopHostUrl", &origin)?;
         wait_for_version(ctx, &origin, 30, &format!("Waiting for {origin} to answer…")).await?;
-        Ok(format!("{origin} serves OWASP Juice Shop {VERSION} with Azure's free certificate. Next, in Perception > Approved targets, choose Verify on {host}, then start the pen test."))
+        Ok(format!("{origin} serves OWASP Juice Shop {VERSION} with Azure's free certificate. Next, in Perception > Approved targets, use the Verify button on {host}, then start the pen test."))
     }
 }
 

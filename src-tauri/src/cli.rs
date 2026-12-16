@@ -33,8 +33,8 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -301,7 +301,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("list_license_skus", "licenses"),
     ("persona_catalog", "personas"),
     ("default_options", "options"),
-    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop/--mcp/--agents"),
+    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -979,6 +979,22 @@ async fn run(mut args: Args) -> Result<(), String> {
                 Some(_) => return Err("--agents must be on or off.".into()),
                 None => {}
             }
+            match args.value("juice") {
+                Some("on") => options.juice_shop = true,
+                Some("off") => options.juice_shop = false,
+                Some(_) => return Err("--juice must be on or off.".into()),
+                None => {}
+            }
+            // An empty value clears the field.
+            if let Some(d) = args.value("juice-domain") {
+                options.juice_domain = d.trim().trim_end_matches('.').to_ascii_lowercase();
+            }
+            if let Some(h) = args.value("juice-host") {
+                options.juice_host = h.trim().to_ascii_lowercase();
+            }
+            if let Some(t) = args.value("juice-token") {
+                options.juice_token = t.trim().to_owned();
+            }
             crate::validate_options(&options)?;
             profile.options = Some(options);
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
@@ -1251,6 +1267,33 @@ async fn run(mut args: Args) -> Result<(), String> {
             print(&serde_json::to_value(items).unwrap_or_default());
         }
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
+        "juice-dns" => {
+            // The Juice Shop DNS records the window lists with Copy buttons,
+            // with what public DNS shows for each; --wait checks every 20
+            // seconds until the required ones are there.
+            let id = lab_id()?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            let api = crate::engine_api(&state, &id, true);
+            let step = engine::StepCtx { lab: &ctx, api: &api, journal: &state.journal, step_id: "juice-dns" };
+            loop {
+                let records = engine::juice::current_records(&step).await?;
+                if records.is_empty() {
+                    println!("No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.");
+                    break;
+                }
+                for line in juice_lines(&records) {
+                    println!("{line}");
+                }
+                if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
+                    println!("READY: the required records are there. Continue hydrating connects the host name.");
+                    break;
+                }
+                if !args.flag("wait") {
+                    return Err("Waiting for you on: juice-dns".into());
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            }
+        }
         "queries" => {
             // The advanced hunting queries the window shows with a Copy
             // button, as plain text to paste into Defender.
@@ -1425,7 +1468,7 @@ pub fn main(args: Vec<String>) -> i32 {
             for (action, command) in PARITY {
                 eprintln!("  {command:<70} {}", action.replace('_', " "));
             }
-            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], get --url [--write], check-edr-api, sign-in --remember.");
+            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
             eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
             return 2;
         }
@@ -1445,6 +1488,19 @@ pub fn main(args: Vec<String>) -> i32 {
             exit_code(&error)
         }
     }
+}
+
+/// One line per Juice Shop DNS record: its status, type, name and value,
+/// then what to do.
+fn juice_lines(records: &[engine::juice::DnsRecord]) -> Vec<String> {
+    records
+        .iter()
+        .map(|r| {
+            let status = serde_json::to_value(r.status).ok().and_then(|v| v.as_str().map(str::to_ascii_uppercase)).unwrap_or_default();
+            let value = if r.value.is_empty() { "(not known yet)" } else { r.value.as_str() };
+            format!("{status:<9} {:<5} {:<32} {value}  {}{}", r.kind, r.name, if r.required { "" } else { "(optional) " }, r.note)
+        })
+        .collect()
 }
 
 /// Prints each step's advanced hunting queries: a QUERY line with the step
@@ -1634,6 +1690,19 @@ mod tests {
         assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
         assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
         assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
+    }
+
+    #[test]
+    fn juice_shop_has_its_options_and_a_dns_command() {
+        assert!(parse_args(&v(&["options", "--lab", "abc123", "--juice", "on", "--juice-domain", "contoso.com", "--juice-host", "juice", "--juice-token", "tok"])).is_ok());
+        assert!(parse_args(&v(&["juice-dns", "--lab", "abc123", "--wait"])).is_ok());
+        assert!(needs_session("juice-dns"));
+        let options = engine::LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..crate::initial_options() };
+        let lines = juice_lines(&engine::juice::expected_records(&options, "app.azurecontainerapps.io", ""));
+        assert!(lines[0].starts_with("WAITING") && lines[0].contains("CNAME") && lines[0].contains("app.azurecontainerapps.io"), "{}", lines[0]);
+        assert!(lines[1].contains("(not known yet)") && lines[2].contains("(optional)"));
+        let docs = include_str!("../../docs/cli.md");
+        assert!(docs.contains("`juice-dns") && docs.contains("--juice-domain"));
     }
 
     #[test]

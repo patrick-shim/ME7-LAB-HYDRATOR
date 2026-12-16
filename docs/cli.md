@@ -41,7 +41,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Browser for sign-ins: list / choose | `browser-profile` / `browser-profile --browser-profile <name>` where `<name>` is an Edge profile (name, folder or account), `inprivate` (a new Edge InPrivate window each time) or `default` (the system browser) |
 | Subscription list / choose | `subscriptions` / `subscription --id <subscription>` |
 | Readiness scan | `readiness` |
-| Lab options (personas, license, VM, budget, region, desktop, MCP server, AI agents on the VM) | `options [--personas a,b] [--license <sku>\|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single\|multi] [--mcp on\|off] [--agents on\|off]` |
+| Lab options (personas, license, VM, budget, region, desktop, MCP server, AI agents on the VM, Juice Shop) | `options [--personas a,b] [--license <sku>\|none] [--no-vm] [--budget <usd>] [--region <name>] [--desktop single\|multi] [--mcp on\|off] [--agents on\|off] [--juice on\|off] [--juice-domain <your domain>] [--juice-host <name>] [--juice-token <token>]`. An empty value (`--juice-token ""`) clears a Juice Shop field |
 | License choices / persona list / step list | `licenses` / `personas` / `steps` |
 | Hydrate: Re-check, and the summary **What hydrating changes** | `plan` (after the plan, `CHANGES` lines count what the run adds and changes in the Microsoft 365 tenant and in the Azure subscription, what needs you, what cannot start yet, and that nothing there before the lab is deleted) |
 | Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
@@ -49,6 +49,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |
 | Check now (only checks; exits non-zero while not visible) | `check --step <step>` |
+| Juice Shop's DNS records (the list with Copy buttons on the Hydrate page) | `juice-dns [--wait]`: prints one line per record: `FOUND`, `MISSING`, `WRONG`, `ADDRESSES`, `UNCHECKED` or `WAITING`, then the type, the name as most DNS providers want it, the value and what to do. Exits 0 when the required records are there, 3 when it is your turn; `--wait` checks every 20 seconds until they are there |
 | Copy a query for Defender advanced hunting (shown on the steps you can watch there) | `queries [--step <step>]`: prints `QUERY <step>: <title>`, what it is for and the query, ready to paste into advanced hunting; needs no sign-in |
 | I've done it (your word, on steps Microsoft offers no way to check) | `confirm --step <step>` |
 | Do it for me | `portal --step <step>` |
