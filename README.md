@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
 
-E7 Lab Hydrator is a desktop app for Windows and macOS that builds a Microsoft 365 E7 lab in a test tenant you administer, and takes it down again. It creates the lab's users and roles, a managed Windows 11 desktop, a Log Analytics workspace with Microsoft Sentinel, the Defender connections, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID, and what Microsoft Perception needs. It runs 36 steps in dependency order (40 with the MCP server lab option) and records every change on your computer, so that **Dehydrate** can undo it.
+E7 Lab Hydrator is a desktop app for Windows and macOS that builds a Microsoft 365 E7 lab in a test tenant you administer, and takes it down again. It creates the lab's users and roles, a managed Windows 11 desktop, a Log Analytics workspace with Microsoft Sentinel, the Defender connections, Global Secure Access, a Microsoft Foundry agent with its own Entra Agent ID, and what Microsoft Perception needs. It runs 36 steps in dependency order (4 more with the MCP server lab option, 3 more with the Juice Shop lab option) and records every change on your computer, so that **Dehydrate** can undo it.
 
 Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
 
@@ -23,12 +23,12 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 | <img src="docs/img/brand/log-analytics-workspaces.svg" width="20" alt=""> **Signals** | A Log Analytics workspace, Entra sign-in and audit logs sent to it, and Microsoft Sentinel on it |
 | <img src="docs/img/brand/security.svg" width="20" alt=""> **Defender** | The workspace connected to the Defender portal, and Defender unified RBAC for every workload |
 | <img src="docs/img/brand/foundry-agent-service.svg" width="20" alt=""> **AI agents** | A Foundry resource, project, model and access; a sample agent with its own Entra Agent ID; Agent 365 (guided); optionally a weather MCP server behind Azure AI Gateway; Defender protection for AI agents; Claude Desktop and OpenClaw on the desktop (on for new labs); a check that Defender sees the AI agents on the desktop |
-| ✦ **Perception** | A check of Perception's prerequisites, its setup wizard (guided: you turn on its pay-as-you-go billing there), the access its agents need beyond that setup, and a final readiness check ([details](#microsoft-perception)) |
+| ✦ **Perception** | A check of Perception's prerequisites, its setup wizard (guided: you turn on its pay-as-you-go billing there), the access its agents need beyond that setup, a final readiness check, and optionally OWASP Juice Shop as the target of its Web App Pen Test Agent ([details](#microsoft-perception)) |
 | <img src="docs/img/brand/microsoft-sentinel.svg" width="20" alt=""> **iSOC** | No steps of its own. Once Signals, Defender and Perception are done, incidents, hunting, Sentinel and Perception work together in the Defender portal |
 
 | | |
 | --- | --- |
-| **Steps** | 36, in eight stages, and 4 more with the MCP server lab option (3 by API, 1 guided). Of the 36, 28 run by API, 2 wait on Azure and Intune, 2 run in the app's own Defender portal window (**Do it for me**), and 4 are guided: you make the change in a Microsoft portal and the app checks it where Microsoft allows a read |
+| **Steps** | 36, in eight stages, 4 more with the MCP server lab option (3 by API, 1 guided) and 3 more with the Juice Shop lab option (2 by API, 1 where you add DNS records). Of the 36, 28 run by API, 2 wait on Azure and Intune, 2 run in the app's own Defender portal window (**Do it for me**), and 4 are guided: you make the change in a Microsoft portal and the app checks it where Microsoft allows a read |
 | **Time** | In the live run on 13 December 2026, about 35 minutes of unattended build, most of it Azure building the VM and Intune enrolling it, then a few minutes for the guided steps |
 | **Azure cost** | About **US$83 a month** while the lab exists (the app's estimate, shown before you start). E7 licenses and Perception's pay-as-you-go usage are not included. The app never buys licenses |
 | **Removal** | **Save cost** deletes only the billable Azure resources. **Dehydrate** undoes everything the app recorded, asks about each tenant-wide change, and then reads the tenant back to check that nothing the lab created still bills |
@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.19.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.20.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -125,6 +125,7 @@ After an update that needs new permissions (1.0.4 did), choose **Set up this ten
 | Monthly budget alert | US$300 | An Azure budget on the lab resource group that emails you at 50, 80 and 100 percent. It notifies; it does not stop spending |
 | Install Claude Desktop and OpenClaw on the VM | On for new labs (off for labs saved before 1.0.18) | Intune installs both on the VM for every user and starts them at sign-in, so Defender has AI agents to discover; the app installs them itself with Azure Run Command if Intune is slow. See the step **Install Claude Desktop and OpenClaw on the lab VM** under [AI agents](#ai-agents). From the command line: `options --agents on` or `off` |
 | MCP server behind Azure AI Gateway | Off | On adds four steps: a weather MCP server, its publication through Azure AI Gateway, the weather tool for the lab agent, and the Agent 365 connection to the gateway (guided). See [MCP server behind Azure AI Gateway](#mcp-server-behind-azure-ai-gateway-lab-option). From the command line: `options --mcp on` |
+| OWASP Juice Shop for Perception's pen test | Off | On adds three steps under Security operations: Juice Shop in its own Container Apps environment (about US$12 a month), the DNS records you add for your own host name, and Azure's free certificate for it. **Your domain** and **Host name** (both optional, such as `contoso.com` and `juice`) name the host Perception tests; empty, Juice Shop answers only at its Azure address. **Perception token** (optional) lets the app check Perception's TXT record. See [OWASP Juice Shop for Perception's pen test](#owasp-juice-shop-for-perceptions-pen-test-lab-option). From the command line: `options --juice on --juice-domain contoso.com --juice-host juice` |
 
 Choose **Save and review the plan**.
 
@@ -155,7 +156,7 @@ On **Lab overview**:
 
 ### 7. Save cost or Dehydrate
 
-- **Save cost** (**Remove billable resources**) deletes the billable Azure resources the app recorded: the VM and desktop, Sentinel, the Entra log export, the workspace, the budget, the Foundry resources, the weather MCP server and its AI Gateway (when that option is on) and the resource group. With the box ticked (the default) it also takes the licenses back from the personas. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
+- **Save cost** (**Remove billable resources**) deletes the billable Azure resources the app recorded: the VM and desktop, Sentinel, the Entra log export, the workspace, the budget, the Foundry resources, the weather MCP server and its AI Gateway, Juice Shop and its certificate (when those options are on) and the resource group. With the box ticked (the default) it also takes the licenses back from the personas. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
 - **Dehydrate** undoes everything the app recorded. See [Dehydrate: what it removes and what it asks](#dehydrate-what-it-removes-and-what-it-asks).
 
 ![Lab lifecycle](docs/img/lifecycle.png)
@@ -179,7 +180,7 @@ A tenant holds one lab. You can run it from any of your computers, for example a
 
 ![The Hydrate steps, in eight stages](docs/img/steps.png)
 
-*The 36 steps in eight stages, and how each one runs. The MCP server lab option adds four more under AI agents.*
+*The 36 steps in eight stages, and how each one runs. The MCP server lab option adds four more under AI agents, and the Juice Shop lab option three more under Security operations.*
 
 Every step runs the same loop:
 
@@ -196,10 +197,10 @@ How a step runs:
 
 | | What happens | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end through Microsoft's APIs | 28, and 3 more with the MCP server option |
+| **Automatic** | The app does it end to end through Microsoft's APIs | 28, 3 more with the MCP server option and 2 more with the Juice Shop option |
 | **Waits on Microsoft** | The app starts the work, then checks on Azure or Intune and says what it is waiting for and when it checks next | The VM build (checked every 30 seconds, for up to 50 minutes) and Intune enrollment (checked every 60 seconds, for up to 30 minutes) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You can also make the change yourself, following the clicks the step shows | Workspace in the Defender portal, unified RBAC |
-| **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM for AI, AI agents on the desktop |
+| **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM for AI, AI agents on the desktop, and Juice Shop's DNS records (Juice Shop option; you add them at your DNS provider, the app reads them back) |
 
 An automatic step can also stop with **Your turn** when Microsoft refuses the change to the app, for example when a Defender portal switch is off or your account lacks a role. The step then names the page and the click.
 
@@ -304,6 +305,20 @@ Off by default; turn it on under **Lab options**. It gives the lab one real MCP 
 
 Cost: about US$0 a month. The Container App scales to zero and stays within Azure's free monthly Container Apps allowance at lab use. Microsoft's pricing gives Azure AI Gateway 10,000 free requests a month per subscription, counted across all its AI gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The gateway counts calls over at most 5 minutes, so the limit of 20 calls every 5 minutes slows a runaway caller but does not cap the month: remove the gateway with Dehydrate or Save cost when you are not using it. The plan names any other AI gateway the subscription already has, since its requests count too. Dehydrate removes the server, the gateway, the connection and the role assignments with the lab resource group; the Agent 365 connection is tenant-wide and stays; Dehydrate lists it as **You undo in portal**. Turning the option off later removes nothing by itself: the steps say what an earlier run left, and Dehydrate removes it.
 
+### OWASP Juice Shop for Perception's pen test (lab option)
+
+Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you prove you control, with a TXT record `_msft-verify.<host name>` that holds the token Perception gives for that target ([Microsoft's setup page](https://learn.microsoft.com/en-us/security/agentic-security/web-app-pen-test-agent-setup)). The lab has no web app of its own, so this option runs [OWASP Juice Shop](https://owasp.org/www-project-juice-shop/) 20.5.0, a shop app that is vulnerable on purpose, as the target. You bring your own domain and keep its DNS where it is (Cloudflare, GoDaddy, Azure DNS or your company's DNS team): the app never asks for a DNS login. Each person who hydrates a lab uses their own domain.
+
+| Step | How | What the app does |
+| --- | --- | --- |
+| Run OWASP Juice Shop for Perception's pen test | Automatic | Creates the Container Apps environment `cae-e7lab-<id>-juice` (its own, apart from the weather server's) and the Container App `e7lab-<id>-juice` in the lab resource group: image `bkimminich/juice-shop` pinned to the digest of tag v20.5.0, 0.5 vCPU and 1 GiB, always exactly one copy running, public HTTPS only on port 3000, no Azure identity, no secrets. It checks that `/rest/admin/application-version` answers 20.5.0. Azure downloads the image from Docker Hub, which limits anonymous downloads; if that fails, wait an hour and choose **Continue hydrating** |
+| Add Juice Shop's DNS records at your DNS provider | You (the app checks) | Only with a host name. The step lists three records, each with **Copy** buttons: a CNAME `<host>` to Juice Shop's Azure address, a TXT `asuid.<host>` with Azure's verification id, and a TXT `_msft-verify.<host>` with Perception's token (required only once you paste the token). Names are relative to your domain, as most DNS providers want them. In Cloudflare, set the CNAME to **DNS only**. The app reads the records through public DNS every 20 seconds and marks each **Found**, **Not found yet**, **Wrong value**, **Not a CNAME** (a proxy or an A record answers instead) or **Couldn't check**; it carries on by itself once the required ones are there. Where public DNS can't be reached, Azure's own check of the host name decides |
+| Connect your host name to Juice Shop with a free certificate | Automatic | Adds the host name to Juice Shop, gets Azure's free managed certificate for it (checked through the CNAME; a few minutes, at most about 20), serves the host name with it, and checks that `https://<host>` answers as Juice Shop 20.5.0. A host name changed in Lab options is disconnected and its certificate removed on the next Hydrate |
+
+Then, in the Defender portal: **Perception > Agents > Web App Pen Test Agent > Set up > Approved targets**, use **Verify** on the host name, and start the test there. Test only this lab's copy: proving you control the domain does not replace permission to test.
+
+Cost: about US$12 a month while quiet, up to about US$40 if it is busy all month (US list prices, 0.5 vCPU and 1 GiB always on). Perception's pen test is billed by Perception. **Save cost** and **Dehydrate** delete Juice Shop and its certificate; Dehydrate then lists your three DNS records under what only you can remove. A new Juice Shop after a rebuild gets a new Azure address, and the step shows the new CNAME value. On the command line: `juice-dns [--wait]` prints the records and their state.
+
 ---
 
 ## Microsoft Perception
@@ -340,7 +355,7 @@ Microsoft groups the agents into blue team (defend), red team (attack, to find w
 | Posture Prioritization Agent | Green | Ranks posture issues by real-world risk, exposure and asset criticality. Recommends; changes nothing | None |
 | Identity Risk Reduction Agent (preview) | Green | Recommends Conditional Access changes for an administrator to review and approve | None |
 | Risk Reduction Agent (preview) | Green | Plans remediation and protection, with explicit approval for high-impact actions | Entra Security Reader on its agent identity |
-| Web App Pen Test Agent (preview) | Red | Tests an internet-reachable web app whose domain you have verified you own | None. The lab has no web app; targets are approved in Perception |
+| Web App Pen Test Agent (preview) | Red | Tests an internet-reachable web app whose domain you have verified you own | None. Targets are approved in Perception; the [Juice Shop lab option](#owasp-juice-shop-for-perceptions-pen-test-lab-option) gives the lab one to test |
 | Web App Risk Reduction Agent | Green | Plans protections, such as Azure Front Door WAF, after a web app pen test | Not granted by the app: it reads the subscriptions that host the web app, and the lab has none |
 
 Every grant is read-only. The app grants only what is missing, leaves grants that already exist alone, and records each one so that **Dehydrate** can take it back. Because the grants are tenant-wide, Dehydrate asks first (**Undo** or **Leave as is**). Granting needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, which the app gives your admin account earlier in the run.
@@ -384,6 +399,7 @@ Everything is created in the tenant and the Azure subscription you chose on **Co
 | **Microsoft Foundry** `aif-e7lab-<id>` | The resource and project `lab-<id>` with the sample agent | no standing charge |
 | **Azure roles and budget alert** | Role assignments scoped to the lab resource group, and the budget alert | free |
 | **Weather MCP server and Azure AI Gateway** (lab option, off by default) | Container App `e7lab-<id>-weather` that scales to zero, and gateway `aigw-e7lab-<id>` limited to 20 calls every 5 minutes | ~US$0 |
+| **OWASP Juice Shop** (lab option, off by default) | Container App `e7lab-<id>-juice`, always one copy of 0.5 vCPU and 1 GiB, and its free certificate | ~US$12 (up to ~US$40 if busy all month); not in the total |
 | **Total** | | **~US$83** |
 
 These are the app's estimates, shown in the cost dialog before Hydrate starts. Actual charges depend on how long the VM runs and how much data the workspace takes in. Not included: E7 licenses (the app assigns licenses the tenant already has and never buys any) and Perception's pay-as-you-go usage, which Microsoft bills per agent outcome ([details](#what-it-costs-and-how-to-stop-it)). To stop the Azure charges, use **Save cost** or **Dehydrate**.
@@ -404,7 +420,7 @@ Dehydrate works from the journal: it undoes what this lab recorded on this compu
 4. **Objects not on this computer's record.** Next, Dehydrate removes what still carries this lab's marker but is not on this computer's record, made while another computer ran the lab or left by an interrupted run. These are the same objects **Find leftovers** removes (see below). Something that has the lab's name but not its marker is not deleted; the result lists it as **Check in the portal**.
 5. **Your admin roles and subscription Owner go last**, and only when everything else is removed: a retried delete may still need them. While anything else is left, they stay and the result says so; the next Dehydrate that removes the rest removes them too.
 6. **Settings the app changed are restored only if they still hold the value the lab set.** A setting you changed by hand afterwards is kept and listed, and so is one that no longer exists in the tenant (there is nothing to put back).
-7. **Changes you undo in a portal.** Some changes exist only in a Microsoft portal: the Defender portal connection, unified RBAC, Perception, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option) and Purview DSPM. The list of recorded changes marks each one **You undo in portal**, and the result lists each with what to do and an **Open portal** button. Global Secure Access activation cannot be undone; turn off the traffic profiles if you no longer want traffic routed.
+7. **Changes you undo in a portal.** Some changes exist only in a Microsoft portal: the Defender portal connection, unified RBAC, Perception, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM, and the DNS records of the Juice Shop option, which stay in your domain until you remove them. The list of recorded changes marks each one **You undo in portal**, and the result lists each with what to do and an **Open portal** button. Global Secure Access activation cannot be undone; turn off the traffic profiles if you no longer want traffic routed.
 8. **Billing check.** Dehydrate ends by reading the tenant and the subscription back and says whether anything the lab created still costs money, including whether Perception's pay-as-you-go is still on. Perception counts as the lab's when it bills to the lab resource group or the lab recorded turning it on; billed anywhere else, it is listed as **Left as is** with where it bills, since it may serve more than the lab. A source it could not read is reported as "could not check", never as clean.
 9. **The result.** One line says **Clean** (everything the lab made is removed and nothing billable is left), **Clean, apart from** the changes only you can undo in a portal and those kept on purpose (you chose **Leave as is**, or another lab still uses them), **Almost clean** while Azure is still deleting something (Dehydrate again in 15 minutes to confirm), **Not confirmed clean** when the bill could not be checked, or **Not clean** with each item that is left and why. Each line that is not removed says what to do next. The command line prints the same as `CLEAN`, `CLEAN apart from …`, `ALMOST CLEAN`, `NOT CONFIRMED CLEAN` or `NOT CLEAN`, with a `KEPT`, `STILL BEING DELETED` or `LEFT AS IS` line for each such item.
 
@@ -477,7 +493,7 @@ Exit codes: `0` done, `1` failed or stopped, `2` wrong command or option, `3` wa
 - **Stop is safe.** **Stop**, `cli stop` and closing the window during a run all end the run after the change under way, never in the middle of one. Closing the window asks first.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender window is signed in to any tenant other than the lab's.
 - **Signed updates only.** The app checks this repository's latest published release when it starts (and every 6 hours while it stays open, only to say a newer version is ready). When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key built into the app, installs it and restarts. Draft releases never reach anyone. Turn this off with **Install updates automatically** in the sidebar, or `cli update --auto off`.
-- **No telemetry.** The app talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for updates. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
+- **No telemetry.** The app talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for updates. With the Juice Shop option it also asks Juice Shop for its version, and, with a host name, reads your DNS records through public DNS (Cloudflare's resolver, or Google's), which sees the host name. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
 
 ---
 
@@ -507,6 +523,7 @@ The app has run end to end in one tenant so far. That tenant already had Microso
 | Perception's agents and the "Perception is ready" check (1.0.4) | Read live on 13 December: the agents were found by name, and the Recon Agent had none of its permissions or roles, which is what the new step grants. Granting has not run live yet |
 | Microsoft Foundry resource, project, model, access and agent with Entra Agent ID | Proven live: created by the app; Agent 365 listed the agent |
 | MCP server behind Azure AI Gateway (lab option, 1.0.7) | Not run live yet. The weather server was tested locally; the Container Apps, AI Gateway and Foundry calls are covered by tests with scripted Azure answers. The AI Gateway requests follow the Azure CLI's AI Gateway extension, as Microsoft has no REST reference for it yet |
+| OWASP Juice Shop lab option (1.0.20) | Not run live yet. Checked against Microsoft's Container Apps API (2024-03-01: managed certificates, host name analysis), the published v20.5.0 image and Juice Shop's source; the steps are covered by tests with scripted answers |
 | Defender for AI agents policy, and AI agents discovered on the VM | Proven live: created and checked; Defender discovered OpenClaw |
 | Purview DSPM for AI | Proven live: read through Purview and Exchange PowerShell; confirmed in the app |
 | Dehydrate, the nothing-billable check and the leftover search | Proven live with 0.3.25 (billing check extended to Perception in 0.3.26) |
@@ -531,7 +548,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.19.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.20.md).
 
 ---
 

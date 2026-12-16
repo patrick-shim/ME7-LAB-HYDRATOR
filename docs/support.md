@@ -45,6 +45,17 @@ Each item that is left says why and what to do. The common ones:
 
 Objects from an earlier lab, or from a lab another computer started, are found under **Other labs in this tenant** on the Dehydrate page (`cli other-labs --lab <lab>`).
 
+## If Juice Shop's DNS records are not found
+
+The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says, for each record, what public DNS shows:
+
+- **Not found yet**: the record is not there, or DNS has not caught up. New records usually show within minutes; a name that was looked up before can take as long as its old record's time to live.
+- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. After a rebuild, Juice Shop has a new Azure address, so the CNAME needs the new value.
+- **Not a CNAME**: the name answers with addresses. In Cloudflare, set the record to **DNS only**; elsewhere, delete the A record and add the CNAME.
+- **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
+
+If the certificate step says Azure could not issue the certificate, check the same CNAME, then choose **Continue hydrating**.
+
 ## If the app does not start
 
 **On a Mac, "damaged" or "cannot be opened":** this is required once after every download, because the app is not signed with an Apple Developer ID. Choose **Cancel** (not Move to Trash), make sure the app is in **Applications** (drag it there from the .dmg first), then run in Terminal:

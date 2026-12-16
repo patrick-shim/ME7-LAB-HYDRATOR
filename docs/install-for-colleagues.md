@@ -77,7 +77,7 @@ The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7
 1. **Labs**: type your lab tenant's domain, for example `contoso-lab.onmicrosoft.com`, and choose **Add lab**.
 2. **Connect**: on a shared or work computer, first choose **Edge InPrivate window** under **Open sign-ins and portals in**, so every sign-in starts clean with the lab account. Then **Set up tenant**: a PowerShell window and a Microsoft sign-in open. Sign in as the lab tenant's Global Administrator and accept. Setup needs no PowerShell module, so it works even where your organisation blocks the PowerShell Gallery. This happens once per tenant.
 3. **Sign in with Microsoft**, then pick your Azure subscription.
-4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget.
+4. **Lab options**: the defaults are fine. Check the time zone and the monthly budget. To try Perception's Web App Pen Test Agent, turn on **OWASP Juice Shop** and enter a domain whose DNS you control and a host name: it is your own domain, and you add three DNS records there when Hydrate asks (no domain is provided for you).
 5. **Hydrate**: read the plan, then choose **Hydrate lab**. Steps marked **Your turn** pause and tell you exactly what to click in the Microsoft portal. The app checks again every 20 seconds and moves on when it sees the change; you can also choose **Check now**, or **I've done it** where Microsoft offers no way to check.
 6. **Lab overview**: connect to the VM with the Windows App as **your own admin account** (Hydrate gives it VM admin sign-in, desktop access, Security Administrator and Sentinel Contributor), or get a Temporary Access Pass (valid 8 hours) to sign in as a lab persona. Start or stop the VM there too.
 

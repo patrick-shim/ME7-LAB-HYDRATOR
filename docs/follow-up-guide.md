@@ -83,6 +83,17 @@ In the app: the step **Check that Perception is ready to use**. It changes nothi
 
 If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
 
+## Juice Shop: your DNS records and Perception's pen test
+
+In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS every 20 seconds and carries on by itself.
+
+1. Defender portal (security.microsoft.com), as a Security Administrator: **Perception** > **Agents** > **Web App Pen Test Agent** > **Set up** > **Approved targets**. Add the host name the step shows, such as `juice.contoso.com`, without `https://` and without a path. Perception shows a token for it.
+2. Paste the token in the step's **Perception token** box and choose **Save token** (or `cli options --lab <lab> --juice-token <token>`).
+3. Where your domain's DNS is kept, add the three records the step lists, with the names and values exactly as shown (each has a **Copy** button). Most providers add the domain to the name themselves, so the names are relative to it, such as `juice`, `asuid.juice` and `_msft-verify.juice`.
+4. In Cloudflare, set the CNAME to **DNS only** (grey cloud). Proxied, Azure can't issue the certificate and Perception's test goes through Cloudflare's firewall.
+
+**Done when:** each required record shows **Found**. The next step connects the host name with Azure's free certificate (a few minutes, at most about 20). Then, under **Approved targets**, use **Verify** on the host name and start the pen test there.
+
 ## Global Secure Access
 
 The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine. New labs get a single-session desktop, and Intune installs the client on it. A lab saved earlier with a multi-session desktop: choose **Lab options > Desktop type > Single-session** and hydrate again (this rebuilds the VM), or install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:

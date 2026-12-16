@@ -61,7 +61,7 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
               <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={`Copy the value for ${record.name}`}><Icon name="copy" size={12} />{copied === `${key}-value` ? "Copied" : "Copy"}</button></>
               : <em>{record.name.startsWith("_msft-verify.") ? "Perception's token" : "Known once Juice Shop runs"}</em>}
           </span>
-          <p className="dns-note" role="cell">{record.note}</p>
+          {record.status !== "found" && <p className="dns-note" role="cell">{record.note}</p>}
         </div>;
       })}
     </div>

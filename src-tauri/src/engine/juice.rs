@@ -279,7 +279,8 @@ pub fn judge(record: &mut DnsRecord, answer: Option<&Answer>) {
 #[cfg(not(test))]
 async fn resolve(name: &str, kind: &str) -> Option<Answer> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok()?;
@@ -301,11 +302,12 @@ async fn resolve(_name: &str, _kind: &str) -> Option<Answer> {
     None
 }
 
-/// The records with what public DNS shows for each.
+/// The records with what public DNS shows for each, all asked at once so a
+/// network that blocks public DNS costs seconds, not minutes.
 pub async fn look_up(records: &mut [DnsRecord]) {
-    for record in records.iter_mut() {
-        // An address query shows a CNAME chain, or the addresses a proxy answers with.
-        let answer = resolve(&record.fqdn, if record.kind == "CNAME" { "A" } else { "TXT" }).await;
+    // An address query shows a CNAME chain, or the addresses a proxy answers with.
+    let answers = futures_util::future::join_all(records.iter().map(|r| resolve(&r.fqdn, if r.kind == "CNAME" { "A" } else { "TXT" }))).await;
+    for (record, answer) in records.iter_mut().zip(answers) {
         judge(record, answer.as_ref());
     }
 }
@@ -601,21 +603,13 @@ impl Step for JuiceDomain {
                 ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &domains))).await.map_err(|e| e.to_string())?;
                 wait_ready(ctx, &url, "Juice Shop", 10).await?;
             }
-            // 2. Azure's free certificate, checked through the CNAME.
+            // 2. Azure's free certificate, checked through the CNAME. It lives in
+            // Juice Shop's environment and goes with it, so it is not recorded on
+            // its own: Azure refuses to delete a certificate the app still uses.
             let cert_url = certificate_url(ctx, &host);
             let existing = ctx.api.get_opt(&cert_url).await?;
             if needs_put(existing.as_ref()) {
-                let entry = if existing.is_none() && !ctx.recorded(&cert_url)? {
-                    Some(ctx.record_first(&Change::Created { label: format!("Certificate for {host}"), delete_url: cert_url.clone(), purge_url: None })?)
-                } else {
-                    None
-                };
-                if let Err(e) = ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&id, &region, &host))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
-                    }
-                    return Err(e.to_string());
-                }
+                ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&id, &region, &host))).await.map_err(|e| e.to_string())?;
             }
             let cert = wait_certificate(ctx, &cert_url, &host).await?;
             // 3. Serve the host name with it.

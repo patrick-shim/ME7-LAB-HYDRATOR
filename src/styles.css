@@ -414,13 +414,15 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .dns-status.wrong, .dns-status.addresses { color: var(--bad); }
 .dns-status.missing, .dns-status.waiting, .dns-status.unchecked { color: var(--muted); }
 .dns-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
-.dns-token { display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; }
+.dns-token { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; }
+.dns-token > .button { margin-top: 26px; }
 .dns-token .field { flex: 1; margin: 0; }
 .dns-ready { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 12.5px; color: var(--ok); }
 @media (max-width: 900px) {
   .dns-row { grid-template-columns: 1fr; }
   .dns-row.head { display: none; }
   .dns-token { flex-direction: column; align-items: stretch; }
+  .dns-token > .button { margin-top: 0; }
 }
 .turn-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .check-result { font-size: 12.5px; color: var(--muted); }
