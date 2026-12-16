@@ -483,7 +483,7 @@ impl Step for JuiceDns {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "juice-dns", stage: "Security operations", title: "Add Juice Shop's DNS records at your DNS provider",
-            why: "Your host name must point at Juice Shop before Azure can give it a certificate, and Perception tests only host names whose owner added its TXT record. The records go in your own domain's DNS (Cloudflare, GoDaddy, Azure DNS or your company's DNS team); the app never asks for a DNS login. It reads public DNS every 20 seconds and carries on when the records are there.",
+            why: "Your host name must point at Juice Shop before Azure can give it a certificate, and Perception tests only host names whose owner added its TXT record. The records go in your own domain's DNS (Cloudflare, GoDaddy, Azure DNS or your company's DNS team); the app never asks for a DNS login. It reads public DNS every 20 seconds and marks this step done when the records are there; Continue hydrating then connects your host name.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: CUSTOM_DOMAINS_DOC,
             portal_url: Some("https://security.microsoft.com/"),
@@ -530,7 +530,7 @@ impl Step for JuiceDns {
     }
 
     fn waiting_text(&self) -> Option<&'static str> {
-        Some("Add the records below at your DNS provider. The app reads public DNS every 20 seconds and carries on by itself; Check now checks at once.")
+        Some("Add the records below at your DNS provider. The app reads public DNS every 20 seconds and marks this step done once they are there; then choose Continue hydrating to connect your host name. Check now checks at once.")
     }
 
     fn verify_timeout(&self) -> std::time::Duration {

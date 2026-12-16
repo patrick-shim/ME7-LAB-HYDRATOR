@@ -808,7 +808,7 @@ where
             } else if step.self_attested() {
                 "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it."
             } else {
-                "Do this in the portal (the steps are below). The app checks every 20 seconds and carries on by itself; Check now checks at once."
+                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once."
             };
             update(StepState::WaitingForUser, ask.into())?;
             continue;

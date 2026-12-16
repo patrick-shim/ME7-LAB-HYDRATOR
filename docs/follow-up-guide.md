@@ -85,7 +85,7 @@ If a Conditional Access policy blocks agents, open Entra admin center > **Condit
 
 ## Juice Shop: your DNS records and Perception's pen test
 
-In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS every 20 seconds and carries on by itself.
+In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS every 20 seconds and marks the step done once the required ones are there; then choose **Continue hydrating** to connect the host name.
 
 1. Defender portal (security.microsoft.com), as a Security Administrator: **Perception** > **Agents** > **Web App Pen Test Agent** > **Set up** > **Approved targets**. Add the host name the step shows, such as `juice.contoso.com`, without `https://` and without a path. Perception shows a token for it.
 2. Paste the token in the step's **Perception token** box and choose **Save token** (or `cli options --lab <lab> --juice-token <token>`).
@@ -215,7 +215,7 @@ DeviceInfo
 | sort by LastSeen desc
 ```
 
-**Done when:** the first query returns a row; the step then moves on by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on; the step tells you when the VM's version is older.
+**Done when:** the first query returns a row; the app then marks the step done by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on; the step tells you when the VM's version is older.
 
 ## Claude Desktop and OpenClaw on the lab VM
 
