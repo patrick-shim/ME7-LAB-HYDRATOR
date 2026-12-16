@@ -68,6 +68,14 @@ export interface LabOptions {
   mcpGateway?: boolean;
   /** Lab option: Claude Desktop and OpenClaw on the VM, for Defender's AI agent discovery. */
   vmAgents?: boolean;
+  /** Lab option: OWASP Juice Shop for Perception's Web App Pen Test Agent. */
+  juiceShop?: boolean;
+  /** Your own domain for Juice Shop, such as contoso.com. */
+  juiceDomain?: string;
+  /** The host name label under that domain, such as juice. */
+  juiceHost?: string;
+  /** The token Perception shows for the host name under Approved targets. */
+  juiceToken?: string;
 }
 
 export interface EdgeProfile {
@@ -169,6 +177,23 @@ export interface PlannedStep {
   tenantWide?: boolean;
   /** What a run does here, for the before-and-after summary. */
   effect?: StepEffect;
+  /** DNS records to add at your own DNS provider, with what public DNS shows now. Missing in plans from before 1.0.20. */
+  records?: DnsRecord[];
+}
+
+/** One DNS record for Juice Shop (engine/juice.rs DnsRecord). */
+export interface DnsRecord {
+  kind: "CNAME" | "TXT";
+  /** The name as most DNS providers want it, relative to the domain. */
+  name: string;
+  fqdn: string;
+  /** The value to enter; empty until it is known. */
+  value: string;
+  required: boolean;
+  status: "found" | "missing" | "wrong" | "addresses" | "unchecked" | "waiting";
+  /** What public DNS has now, when it differs. */
+  seen: string[];
+  note: string;
 }
 
 /** What hydrating does to one step (engine/mod.rs Effect). */

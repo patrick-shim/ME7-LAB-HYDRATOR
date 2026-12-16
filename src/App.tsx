@@ -7,7 +7,7 @@ import { useEvent } from "./events";
 import { ActivityLog, HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { blockedReason, labLabel, notificationTitle, operationOutcome, shownMessage, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
+import { blockedReason, juiceHostName, labLabel, notificationTitle, operationOutcome, shownMessage, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
@@ -312,7 +312,7 @@ export default function App() {
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
-          ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} />
+          ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
           : <><Heading kicker="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
         {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); if (kept) setError(kept); }} onError={fail} onGo={() => go("connect")} />}
@@ -618,6 +618,9 @@ const REGIONS = ["eastus", "eastus2", "westus2", "westus3", "centralus", "northe
 const VM_SIZES = ["Standard_D4s_v5", "Standard_D4s_v3", "Standard_D2s_v5", "Standard_D8s_v5"];
 /** Calls the gateway lets through to the weather server every 5 minutes (engine/mcp.rs CALL_LIMIT). */
 const MCP_CALL_LIMIT = 20;
+/** Juice Shop's cost (engine/juice.rs MONTHLY_USD, BUSY_MONTHLY_USD). */
+const JUICE_MONTHLY_USD = 12;
+const JUICE_BUSY_MONTHLY_USD = 40;
 
 function localWindowsZone(): string | null {
   try {
@@ -722,6 +725,23 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <p className="panel-copy"><strong>Cost: about US$0, but from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. Remove it with Dehydrate or Save cost when you stop.</strong></p>
       <p className="panel-copy">The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App that scales to zero. Azure AI Gateway allows only that tool and at most {MCP_CALL_LIMIT} calls every 5 minutes. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents &gt; Settings &gt; Gateways; the app shows you where.</p>
       <span className="field-hint">In detail: Container Apps stay within Azure's free monthly allowance at lab use. Azure AI Gateway gives 10,000 free requests a month per subscription, counted across all its gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it; the plan names any other gateway the subscription has. Dehydrate removes the server and the gateway; the Agent 365 connection is tenant-wide and Dehydrate asks about it.</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="security" icon="shield" /><h2>Pen test web app (OWASP Juice Shop)</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => set("juiceShop", event.target.checked)} />Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent</label>
+      <p className="panel-copy">Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment in the lab resource group, always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Leave this off unless you will run Perception's pen test.</p>
+      <p className="panel-copy"><strong>Cost: about US${JUICE_MONTHLY_USD} a month while quiet, up to about US${JUICE_BUSY_MONTHLY_USD} if it is busy all month. Remove it with Dehydrate or Save cost when you stop.</strong></p>
+      {options.juiceShop && <div className="notice turn"><Icon name="warning" size={17} /><div>Juice Shop is open to the internet and vulnerable on purpose. Test only this lab's copy, and only with tools you are allowed to use; proving that you own the domain does not replace that permission.</div></div>}
+      <div className="field-row">
+        <label className="field">Your domain<input value={options.juiceDomain ?? ""} onChange={event => set("juiceDomain", event.target.value.trim().toLowerCase())} placeholder="contoso.com" spellCheck={false} disabled={!options.juiceShop} />
+          <span className="field-hint">A domain whose DNS you control (Cloudflare, GoDaddy, Azure DNS or your company's DNS team). Leave both fields empty to use only Juice Shop's Azure address: enough to open it, not for Perception.</span></label>
+        <label className="field">Host name<input value={options.juiceHost ?? ""} onChange={event => set("juiceHost", event.target.value.trim().toLowerCase())} placeholder="juice" spellCheck={false} disabled={!options.juiceShop} />
+          <span className="field-hint">{juiceHostName(options) ? `Perception tests https://${juiceHostName(options)}.` : "One word, such as juice. A bare domain can't point at Juice Shop, so a host name is needed."}</span></label>
+      </div>
+      <label className="field">Perception token (optional)<input value={options.juiceToken ?? ""} onChange={event => set("juiceToken", event.target.value.trim())} placeholder="Paste it now or later on the Hydrate page" spellCheck={false} autoComplete="off" disabled={!options.juiceShop} />
+        <span className="field-hint">Perception shows it when you add the host name under Approved targets. The app then checks that your _msft-verify TXT record holds it.</span></label>
+      <span className="field-hint">In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. Dehydrate removes Juice Shop and its certificate, and lists the DNS records for you to remove.</span>
     </section>
 
     <section className="panel form-panel">

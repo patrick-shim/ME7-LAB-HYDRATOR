@@ -397,6 +397,31 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .hunt-purpose { margin: 4px 0 6px; font-size: 12.5px; color: var(--muted); }
 .hunt-text { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; background: var(--hover); border: 1px solid var(--line-soft); border-radius: 8px; }
 .hunt-text code { background: none; border: 0; padding: 0; font-size: inherit; overflow-wrap: normal; }
+/* Juice Shop's DNS records: one row per record, Copy beside each name and value. */
+.dns { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); margin-bottom: 10px; }
+.dns-head { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.dns-head span { font-size: 12.5px; color: var(--muted); }
+.dns-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.dns-row { display: grid; grid-template-columns: 128px 52px minmax(0, 1fr) minmax(0, 1.4fr); gap: 4px 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; font-size: 12.5px; }
+.dns-row.head { border: 0; padding: 0 10px; font-size: 11.5px; color: var(--muted); }
+.dns-row code { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.dns-name, .dns-value { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.dns-name small { flex-basis: 100%; color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.dns-value em { color: var(--muted); }
+.dns-status { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.dns-status em { font-style: normal; font-weight: 400; color: var(--muted); margin-left: 2px; }
+.dns-status.found { color: var(--ok); }
+.dns-status.wrong, .dns-status.addresses { color: var(--bad); }
+.dns-status.missing, .dns-status.waiting, .dns-status.unchecked { color: var(--muted); }
+.dns-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; }
+.dns-token { display: flex; align-items: flex-end; gap: 10px; margin-top: 10px; }
+.dns-token .field { flex: 1; margin: 0; }
+.dns-ready { display: flex; align-items: center; gap: 6px; margin: 10px 0 0; font-size: 12.5px; color: var(--ok); }
+@media (max-width: 900px) {
+  .dns-row { grid-template-columns: 1fr; }
+  .dns-row.head { display: none; }
+  .dns-token { flex-direction: column; align-items: stretch; }
+}
 .turn-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .check-result { font-size: 12.5px; color: var(--muted); }
 

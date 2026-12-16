@@ -62,7 +62,31 @@ export function optionProblems(options: LabOptions): string[] {
   if (!options.timeZone.trim()) problems.push("Choose a time zone for the shutdown schedule.");
   if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push("Budget must be between US$10 and US$5,000 a month.");
   if (!options.personas.length) problems.push("Pick at least one persona.");
+  problems.push(...juiceProblems(options));
   return problems;
+}
+
+const DNS_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/** The Juice Shop fields, by the same rules as the engine (engine/juice.rs check_options). */
+export function juiceProblems(options: LabOptions): string[] {
+  const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
+  const host = (options.juiceHost ?? "").trim();
+  const token = (options.juiceToken ?? "").trim();
+  const problems: string[] = [];
+  if (domain && /:\/\/|[/:]/.test(domain)) problems.push("Enter the domain alone, such as contoso.com, without https:// or a path.");
+  else if (domain && (domain.length > 253 || domain.split(".").length < 2 || !domain.split(".").every(label => DNS_LABEL.test(label)))) problems.push("Enter a domain such as contoso.com: lowercase letters, digits and hyphens, with a dot.");
+  if (host && !DNS_LABEL.test(host)) problems.push("Enter one host name label, such as juice: lowercase letters, digits and hyphens, no dots.");
+  if (!domain !== !host) problems.push("Enter both the domain and the host name for Juice Shop, or leave both empty.");
+  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes.");
+  return problems;
+}
+
+/** The full host name Perception tests, such as juice.contoso.com, when both fields are set. */
+export function juiceHostName(options: LabOptions | null | undefined): string {
+  const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "");
+  const host = (options?.juiceHost ?? "").trim();
+  return domain && host ? `${host}.${domain}`.toLowerCase() : "";
 }
 
 /** Human label for a tenant in lists. */

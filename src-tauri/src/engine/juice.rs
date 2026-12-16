@@ -746,6 +746,13 @@ mod tests {
     }
 
     #[test]
+    fn the_window_states_the_same_cost() {
+        let app = include_str!("../../../src/App.tsx");
+        assert!(app.contains(&format!("const JUICE_MONTHLY_USD = {MONTHLY_USD};")));
+        assert!(app.contains(&format!("const JUICE_BUSY_MONTHLY_USD = {BUSY_MONTHLY_USD};")));
+    }
+
+    #[test]
     fn a_host_counts_as_connected_only_with_its_certificate() {
         let app = |binding: &str, cert: &str| json!({ "properties": { "configuration": { "ingress": { "customDomains": [{ "name": "juice.contoso.com", "bindingType": binding, "certificateId": cert }] } } } });
         assert!(host_bound(&app("SniEnabled", "/cert"), "Juice.Contoso.com"));

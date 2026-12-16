@@ -46,7 +46,7 @@ const CHANGING: StepEffect[] = ["create", "tenant_wide", "you", "blocked", "wait
 /** Before 1.0.19 the engine did not send scope: the same rule as engine/mod.rs AZURE_STEPS. */
 export function scopeOf(step: PlannedStep): "tenant" | "azure" {
   if (step.scope) return step.scope;
-  return step.info.stage === "Azure" || step.info.stage === "Microsoft Foundry" || step.info.estMonthlyUsd > 0 || step.info.id.startsWith("mcp-") && step.info.id !== "mcp-agent365" ? "azure" : "tenant";
+  return step.info.stage === "Azure" || step.info.stage === "Microsoft Foundry" || step.info.estMonthlyUsd > 0 || step.info.id.startsWith("mcp-") && step.info.id !== "mcp-agent365" || step.info.id.startsWith("juice-") ? "azure" : "tenant";
 }
 
 /** The engine's effect, moved on by what a run reported since the plan was read. */
@@ -144,6 +144,11 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
     facts.push({ icon: "device", text: "No VM" });
   }
   if (options.mcpGateway) facts.push({ icon: "globe", text: "Weather MCP server behind Azure AI Gateway" });
+  if (options.juiceShop) {
+    const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
+    const host = (options.juiceHost ?? "").trim();
+    facts.push({ icon: "globe", text: domain && host ? `OWASP Juice Shop at ${host}.${domain}`.replace(/[A-Z]/g, c => c.toLowerCase()) : "OWASP Juice Shop at its Azure address" });
+  }
   facts.push({ icon: "billing", text: `Budget alert at US$${options.budgetUsd} a month` });
   return facts;
 }

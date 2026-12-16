@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, juiceHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { ChangeSummary } from "./components/ChangeSummary";
+import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
 import { StepIcon } from "./components/StepIcon";
 import { Icon, openLink, type IconName } from "./ui";
@@ -32,10 +33,12 @@ interface Props {
   onError: (value: unknown) => void;
   /** Runs a long operation so the app can tell its outcome from the command result. */
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  /** The lab's options changed here (the Perception token box). */
+  onLabSaved: (lab: LabProfile) => void;
 }
 
 /** Hydrate: the journey, one mission deck that always says what is happening, a live log, and the steps by area. */
-export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onError, runOperation }: Props) {
+export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onError, runOperation, onLabSaved }: Props) {
   const [rawPlan, setPlan] = useState<PlannedStep[] | null>(cached?.plan ?? null);
   const [readAt, setReadAt] = useState<number>(cached?.at ?? 0);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
@@ -106,6 +109,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
     if (result.ok && typeof result.value === "string") setNote(result.value);
     setBusy(null);
+    await loadPlan();
+  }
+
+  /** The Perception token box: saved with the lab's options, then the records are read again. */
+  async function saveToken(token: string) {
+    if (!lab.options) return;
+    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, juiceToken: token } }));
     await loadPlan();
   }
 
@@ -196,7 +206,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} />}
+      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} />}
   </>;
 }
 
@@ -425,6 +435,8 @@ export function Timeline(props: {
   /** Starts a hydrate through the same cost gate as the deck. */
   onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
+  /** Saves Perception's token for Juice Shop's host name in Lab options. */
+  onSaveToken: (token: string) => Promise<void>;
 }) {
   const { plan, states, live, lab, run, rows, stepStarted, now, busy, locked, journey } = props;
   const [openAreas, setOpenAreas] = useState<Record<string, boolean>>({});
@@ -474,6 +486,7 @@ export function Timeline(props: {
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>Why it is blocked</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
+              {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{step.info.why}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{change}</li>)}</ul>}
