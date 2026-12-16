@@ -853,6 +853,10 @@ pub(crate) fn initial_options() -> LabOptions {
         mcp_gateway: false,
         // New labs give Defender AI agents to discover without a manual install.
         vm_agents: true,
+        juice_shop: false,
+        juice_domain: String::new(),
+        juice_host: String::new(),
+        juice_token: String::new(),
     }
 }
 
@@ -879,7 +883,7 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
     if !(10..=5000).contains(&options.budget_usd) {
         return Err("Budget must be between 10 and 5000 US dollars.".into());
     }
-    Ok(())
+    engine::juice::check_options(options)
 }
 
 #[tauri::command]

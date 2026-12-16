@@ -31,6 +31,7 @@ pub mod ledger;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
+pub mod juice;
 pub mod mcp;
 pub mod perception;
 pub mod gsa;
@@ -116,6 +117,18 @@ pub struct LabOptions {
     /// agent discovery (1.0.18). Labs saved before keep it off.
     #[serde(default)]
     pub vm_agents: bool,
+    /// Lab option: OWASP Juice Shop for Perception's Web App Pen Test Agent (1.0.20).
+    #[serde(default)]
+    pub juice_shop: bool,
+    /// Your own domain for Juice Shop, such as contoso.com; empty: Azure's address only.
+    #[serde(default)]
+    pub juice_domain: String,
+    /// The host name label under that domain, such as juice.
+    #[serde(default)]
+    pub juice_host: String,
+    /// The token Perception shows for the host name under Approved targets (public once in DNS).
+    #[serde(default)]
+    pub juice_token: String,
 }
 
 impl LabOptions {
@@ -309,6 +322,14 @@ pub trait Step: Send + Sync {
     fn self_attested(&self) -> bool {
         false
     }
+    /// DNS records the user adds for this step, with what public DNS shows now.
+    async fn records(&self, _ctx: &StepCtx<'_>) -> Vec<juice::DnsRecord> {
+        Vec::new()
+    }
+    /// What the step asks while it waits for the user, when not a portal task.
+    fn waiting_text(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -331,6 +352,8 @@ pub struct PlannedStep {
     pub tenant_wide: bool,
     /// What a run does here, for the before-and-after summary.
     pub effect: Effect,
+    /// DNS records to add at your own DNS provider, with their state now.
+    pub records: Vec<juice::DnsRecord>,
 }
 
 /// What hydrating does to one step's part of the tenant or subscription.
@@ -361,7 +384,7 @@ pub enum Effect {
 pub const AZURE_STEPS: &[&str] = &[
     "resource-group", "log-analytics", "entra-diagnostics", "budget", "azure-roles", "session-host", "sentinel",
     "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
-    "mcp-server", "mcp-gateway", "mcp-agent-tool",
+    "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain",
 ];
 
 /// Evidence of a step that Lab options turned off.
@@ -480,9 +503,10 @@ where
                 Ok(result) => result,
                 Err(_) => Err(format!("Microsoft did not answer within {} seconds. Choose Re-check.", INSPECT_TIMEOUT.as_secs())),
             };
+            let records = if result.is_ok() { step.records(&ctx).await } else { Vec::new() };
             let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             progress(n, total, info.title);
-            result
+            (result, records)
         }
     }))
     .await;
@@ -496,7 +520,7 @@ where
     // The lab's VMs (name start, build time), for the advanced hunting queries.
     let vms = if lab.options.include_vm { Some(hunting::LabVms::of(journal, &lab.lab_id)?) } else { None };
     let mut planned: Vec<PlannedStep> = Vec::new();
-    for (step, read) in catalog.iter().zip(reads) {
+    for (step, (read, records)) in catalog.iter().zip(reads) {
         let info = step.info();
         let mut state = journal.step_state(&lab.lab_id, info.id)?;
         let deps: Vec<&PlannedStep> = info.depends_on.iter().filter_map(|dep| planned.iter().find(|p| p.info.id == *dep)).collect();
@@ -547,7 +571,7 @@ where
         };
         let effect = effect_of(&info, &inspection, &state);
         let (scope, tenant_wide) = (if AZURE_STEPS.contains(&info.id) { "azure" } else { "tenant" }, TENANT_WIDE_STEPS.contains(&info.id));
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect });
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });
     }
     Ok(planned)
 }
@@ -779,7 +803,9 @@ where
                     continue;
                 }
             }
-            let ask = if step.self_attested() {
+            let ask = if let Some(ask) = step.waiting_text() {
+                ask
+            } else if step.self_attested() {
                 "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it."
             } else {
                 "Do this in the portal (the steps are below). The app checks every 20 seconds and carries on by itself; Check now checks at once."
@@ -946,7 +972,7 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
 /// Hydrate rebuilds them, instead of showing them as done.
 pub const BILLABLE_STEPS: &[&str] = &[
     "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
-    "mcp-agent-tool", "mcp-gateway", "mcp-server",
+    "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
 ];
 

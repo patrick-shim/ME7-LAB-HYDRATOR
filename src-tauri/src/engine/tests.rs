@@ -24,6 +24,10 @@ fn lab() -> LabContext {
             single_session: false,
             mcp_gateway: false,
             vm_agents: false,
+            juice_shop: false,
+            juice_domain: String::new(),
+            juice_host: String::new(),
+            juice_token: String::new(),
         },
         other_labs: vec![],
     }
@@ -3119,6 +3123,7 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         scope,
         tenant_wide: effect == Effect::TenantWide,
         effect,
+        records: vec![],
     };
     let needed = || Inspection::Needed { changes: vec!["x".into()] };
     let plan = vec![

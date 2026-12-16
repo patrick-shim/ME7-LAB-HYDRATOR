@@ -145,11 +145,11 @@ fn role_url(ctx: &StepCtx<'_>, principal: &str) -> String {
     )
 }
 
-fn text(value: &Value, pointer: &str) -> String {
+pub(super) fn text(value: &Value, pointer: &str) -> String {
     value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-fn state(value: &Value) -> String {
+pub(super) fn state(value: &Value) -> String {
     text(value, "/properties/provisioningState")
 }
 
@@ -289,7 +289,7 @@ pub fn mcp_endpoint(gateway: &Value, tool_server: &Value) -> Option<String> {
 }
 
 /// Polls an ARM resource until it is ready.
-async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> Result<Value, String> {
+pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> Result<Value, String> {
     let polls = minutes * 6;
     for attempt in 0..polls {
         let current = ctx.api.get(url).await?;
@@ -309,7 +309,7 @@ async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> R
 
 /// Whether an ARM resource must be written: it is missing, or its last
 /// create ended as Failed or Canceled (writing it again retries).
-fn needs_put(existing: Option<&Value>) -> bool {
+pub(super) fn needs_put(existing: Option<&Value>) -> bool {
     match existing {
         None => true,
         Some(v) => matches!(state(v).as_str(), "Failed" | "Canceled"),
@@ -322,7 +322,7 @@ fn same_url(a: &str, b: &str) -> bool {
 
 /// Inspection while the option is off: nothing to do, but say so when an
 /// earlier run built this part and it is still there.
-fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Inspection, String> {
+pub(super) fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Inspection, String> {
     Ok(Inspection::Done {
         evidence: if ctx.recorded(url)? {
             format!("{NOT_CHOSEN} {what} from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.")

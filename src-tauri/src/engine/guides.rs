@@ -128,6 +128,14 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "juice-dns" => vec![
+            GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents > Web App Pen Test Agent > Set up"), expect: Some("The agent's setup opens."), ..item("Sign in to the Defender portal as a Security Administrator and open") },
+            GuideItem { control: Some("Approved targets"), expect: Some("Perception shows a verification token for the host name."), ..item("Under the heading below, add your host name as a target, without https:// and without a path") },
+            item("Copy the token and paste it in the Perception token box below, so the app can check its TXT record"),
+            item("Sign in where your domain's DNS is kept (Cloudflare, GoDaddy, Azure DNS, or ask your company's DNS team) and add the three records below, with names and values exactly as shown. Most providers add the domain to the name themselves"),
+            GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
+            item("Wait here: the app reads public DNS every 20 seconds and carries on once the records are there. After the next step, choose Verify on the target in Perception"),
+        ],
         "purview-dspm" => vec![
             GuideItem { url: Some("https://purview.microsoft.com/dspm"), control: Some("Data Security Posture Management"), ..item("Open the Purview portal at") },
             item("If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear"),
