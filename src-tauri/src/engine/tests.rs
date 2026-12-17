@@ -1582,6 +1582,24 @@ async fn perception_still_enabled_keeps_its_reminder_open_after_dehydrate() {
 }
 
 #[tokio::test]
+async fn a_kept_perception_reminder_closes_once_pay_as_you_go_is_off() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "perception", &Change::Manual { label: "Perception billing".into(), undo_hint: "Turn it off.".into(), portal_url: "https://x".into() }).unwrap();
+    let keep = vec!["perception".to_string()];
+    // Still on: the reminder stays.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg-p"}]}));
+    let report = dehydrate(&lab(), &api, &journal, &keep, |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept:")), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    // Turned off in the portal since: the next Dehydrate closes it.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    let report = dehydrate(&lab(), &api, &journal, &keep, |_| {}).await.unwrap();
+    assert!(report.removed.iter().any(|r| r.starts_with("Perception pay-as-you-go is off")), "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licensed_user_is() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
@@ -1593,6 +1611,13 @@ async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licens
     let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
     let labels: Vec<String> = left.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
     assert_eq!(labels, ["Entra user (holds a license) lab-user2@contoso.onmicrosoft.com"]);
+    assert!(left.unchecked.is_empty(), "{:?}", left.unchecked);
+
+    // A place that costs nothing (Intune) unread: the bill is still answered.
+    api.expect(Method::Get, "deviceManagement/configurationPolicies", 429, json!({"error": {"code": "TooManyRequests"}}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
     assert!(left.unchecked.is_empty(), "{:?}", left.unchecked);
 }
 

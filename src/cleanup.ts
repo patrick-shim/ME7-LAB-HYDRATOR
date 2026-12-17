@@ -28,7 +28,8 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   // What could not be checked: the bill, the grants made on another computer, or both.
   const what = [
     report.residuals.some(r => r.label.startsWith("Billing check: could not check")) ? "whether anything still costs money" : "",
-    report.residuals.some(r => r.label.startsWith(UNCHECKED)) ? "every grant this lab made on another computer" : "",
+    report.residuals.some(r => r.label.startsWith(`${UNCHECKED}grants`)) ? "every grant this lab made on another computer" : "",
+    report.residuals.some(r => r.label.startsWith(UNCHECKED) && !r.label.startsWith(`${UNCHECKED}grants`)) ? "a place that may hold the lab's objects" : "",
   ].filter(Boolean).join(" and ");
   if (count("bad")) return { tone: "bad", headline: "Not clean, and still billing: something the lab made still costs money.", detail };
   if (failed) {
@@ -41,7 +42,11 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   if (unknown) {
     return { tone: "unknown", headline: `Not confirmed clean: ${what} could not be checked. Check the items below and run this again.`, detail };
   }
-  if (kind === "remove-billable") return { tone: "ok", headline: "Nothing billable left. The tenant setup stays for the next Hydrate.", detail };
+  if (kind === "remove-billable") {
+    // Kept by choice (the persona licenses): they still cost money, and the headline says so.
+    if (kept) return { tone: "ok", headline: "Billable resources removed, apart from what you chose to keep (listed below, with what it costs). The tenant setup stays for the next Hydrate.", detail };
+    return { tone: "ok", headline: "Nothing billable left. The tenant setup stays for the next Hydrate.", detail };
+  }
   const apart = [portal ? `${portal} change(s) only you can undo in a Microsoft portal` : "", kept ? `${kept} change(s) kept on purpose` : ""].filter(Boolean);
   if (apart.length) return { tone: "ok", headline: `Clean, apart from ${apart.join(" and ")} (listed below). Nothing billable is left.`, detail };
   return { tone: "ok", headline: "Clean: everything the lab made is removed, and nothing billable is left.", detail };

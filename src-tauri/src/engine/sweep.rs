@@ -356,7 +356,11 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
 pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Findings, String> {
     let all = search(lab, api, journal, false).await?;
     let mut leftovers: Vec<Leftover> = all.leftovers.into_iter().filter(|l| l.billable).collect();
-    let mut unchecked = all.unchecked;
+    // Only a place that can hold something billable leaves the bill
+    // unanswered: Azure resources and licensed persona users (Perception
+    // below). Groups, policies, devices and the recycle bin cost nothing;
+    // Dehydrate names those it could not search separately.
+    let mut unchecked: Vec<String> = all.unchecked.into_iter().filter(|u| u.starts_with("Azure resources") || u.starts_with("Entra user ")).collect();
     let mut notes = vec![];
     match super::secops::perception_billing_at(api).await {
         Ok(Some((subscription, group))) => {

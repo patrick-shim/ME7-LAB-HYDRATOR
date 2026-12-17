@@ -504,13 +504,21 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 println!("STILL BILLING {}", still.join("; "));
                 problems.push(format!("Still billing: {}", still.join("; ")));
             } else if unknown.is_empty() && command != "remove-lab" {
-                println!("NOTHING BILLABLE LEFT");
+                // Persona licenses kept on purpose still cost money: never "nothing billable".
+                if residuals.iter().any(|r| text(r, "reason").starts_with("Kept:") && text(r, "reason").contains("still cost money")) {
+                    println!("KEPT BILLING the persona licenses you chose to keep still cost money");
+                } else {
+                    println!("NOTHING BILLABLE LEFT");
+                }
             }
             if !unknown.is_empty() {
                 problems.push("Could not check whether anything still costs money.".into());
             }
-            if !unchecked.is_empty() {
+            if unchecked.iter().any(|u| u.starts_with(&format!("{}grants", engine::UNCHECKED))) {
                 problems.push("Could not check every grant this lab made on another computer.".into());
+            }
+            if unchecked.iter().any(|u| !u.starts_with(&format!("{}grants", engine::UNCHECKED))) {
+                problems.push("Could not search every place that may hold the lab's objects.".into());
             }
             if !failed.is_empty() {
                 problems.push(format!("{} change(s) could not be undone.", failed.len()));
@@ -1165,7 +1173,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             let api = crate::engine_api(&state, &id, true);
             // Refused while another computer runs the lab (see the window's sweep).
             let mark = if remove { Some(crate::mark_run(&state, &id, "Remove leftovers").await?) } else { None };
-            let findings = match crate::engine::sweep::find(&ctx, &api, &state.journal).await {
+            let mut findings = match crate::engine::sweep::find(&ctx, &api, &state.journal).await {
                 Ok(findings) => findings,
                 Err(e) => {
                     if let Some(mark) = mark {
@@ -1174,6 +1182,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                     return Err(e);
                 }
             };
+            crate::hold_live_lab(&state, &id, &mut findings)?;
             crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
             let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
             if remove && !findings.leftovers.is_empty() {
@@ -1388,7 +1397,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             if let Some(e) = &unchecked {
                 report.residuals.push(engine::unchecked_grants(e));
             }
-            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
+            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report, false).await;
             state.journal.set_output(&id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
@@ -1420,7 +1429,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
-            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report).await;
+            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report, args.flag("keep-licenses")).await;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             headlines("remove-billable", &value)?;

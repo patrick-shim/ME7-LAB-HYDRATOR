@@ -243,7 +243,7 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     // Removing is refused while another computer runs this lab: what it is
     // building is not on this computer's record and would look left over.
     let mark = if remove { Some(mark_run(&state, &lab_id, "Remove leftovers").await?) } else { None };
-    let findings = match engine::sweep::find(&lab, &api, &state.journal).await {
+    let mut findings = match engine::sweep::find(&lab, &api, &state.journal).await {
         Ok(findings) => findings,
         Err(e) => {
             if let Some(mark) = mark {
@@ -252,6 +252,7 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
             return Err(e);
         }
     };
+    hold_live_lab(&state, &lab_id, &mut findings)?;
     let found = &findings.leftovers;
     activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| format!("{} {}", l.kind, l.name)).collect::<Vec<_>>().join("; ")));
     for why in &findings.unchecked {
@@ -270,6 +271,25 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     }
     activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}", report.removed.len(), report.left.len()));
     Ok(json!({ "leftovers": found, "unchecked": findings.unchecked, "report": report }))
+}
+
+/// A lab another computer built that this one continues but has not built
+/// on yet: its live objects are not on this computer's record, so they look
+/// left over. They are listed but never deleted here: Hydrate takes them
+/// over, and Dehydrate removes the whole lab (tenant-wide changes first).
+pub(crate) fn hold_live_lab(state: &AppState, lab_id: &str, findings: &mut engine::sweep::Findings) -> Result<(), String> {
+    let recorded_group = state.journal.open_entries(lab_id)?.iter().any(|e| e.step_id == "lab-group");
+    let continued = state.profiles.get(lab_id)?.continued_from.is_some();
+    let live_group = findings.leftovers.iter().any(|l| l.kind == "Entra group");
+    if recorded_group || !(continued || live_group) {
+        return Ok(());
+    }
+    for item in findings.leftovers.iter_mut().filter(|l| l.delete_url.is_some()) {
+        item.delete_url = None;
+        item.purge_url = None;
+        item.kind = format!("{} (made for this lab on another computer: Hydrate here to take it over, or Dehydrate to remove the whole lab)", item.kind);
+    }
+    Ok(())
 }
 
 /// Other labs of this app in the tenant (left by another computer or an
@@ -301,29 +321,46 @@ async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Optio
 }
 
 /// `saved` lists the labs saved on this computer: those are never removed
-/// here, because Dehydrate also undoes their tenant-wide changes.
-pub(crate) async fn remove_other<F: FnMut(String) + Send>(lab: &LabContext, api: Arc<dyn Api>, journal: &Journal, saved: &[String], other: &str, mut notify: F) -> Result<DehydrateReport, String> {
-    let other = other.trim();
+/// here, because Dehydrate also undoes their tenant-wide changes. A lab
+/// forgotten here whose record this computer kept is removed from that
+/// record, as Dehydrate would, keeping its tenant-wide settings.
+pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: Arc<dyn Api>, journal: &Journal, saved: &[String], other: &str, mut notify: F) -> Result<DehydrateReport, String> {
+    let other = other.trim().to_ascii_lowercase();
+    let other = other.as_str();
     if other.eq_ignore_ascii_case(&lab.lab_id) {
         return Err("That is this lab: use Dehydrate.".into());
     }
-    if !journal.open_entries(other)?.is_empty() || saved.iter().any(|s| s.eq_ignore_ascii_case(other)) {
+    if saved.iter().any(|s| s.eq_ignore_ascii_case(other)) {
         return Err(format!("Lab {other} is saved on this computer. Open it under Labs and use Dehydrate: that also undoes its tenant-wide changes."));
     }
+    let recorded = !journal.open_entries(other)?.is_empty();
     let found = tenantlab::others(api.as_ref(), &lab.lab_id, &lab.default_domain).await;
-    let target = found
-        .labs
-        .iter()
-        .find(|l| l.lab_id.eq_ignore_ascii_case(other))
-        .ok_or_else(|| format!("No lab {other} was found in this tenant."))?;
-    if let Some(busy) = &target.running {
+    let target = found.labs.iter().find(|l| l.lab_id.eq_ignore_ascii_case(other));
+    if target.is_none() && !recorded {
+        return Err(format!("No lab {other} was found in this tenant."));
+    }
+    if let Some(busy) = target.and_then(|t| t.running.as_ref()) {
         return Err(format!("Lab {other} is in use, so nothing was removed. {busy}"));
     }
-    let subscription_id = if target.subscription_id.is_empty() { lab.subscription_id.clone() } else { target.subscription_id.clone() };
-    let ctx = LabContext { lab_id: target.lab_id.clone(), subscription_id, other_labs: vec![], ..lab.clone() };
+    let subscription_id = target.map(|t| t.subscription_id.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| lab.subscription_id.clone());
+    let ctx = LabContext { lab_id: other.to_owned(), subscription_id, other_labs: vec![], ..lab.clone() };
     // Marked as running for the whole removal, so that no computer starts
     // that lab while its objects are being deleted.
     let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
+    if recorded {
+        // Forgotten on this computer, its record kept: what the record lists
+        // goes as in Dehydrate (with what the record misses). Its tenant-wide
+        // settings stay, and the labs saved here keep what they share.
+        notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide settings stay as they are."));
+        let keep: Vec<String> = engine::tenant_wide_items(journal, other, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
+        let others: Vec<String> = std::iter::once(lab.lab_id.clone()).chain(lab.other_labs.iter().cloned()).collect();
+        let ctx = LabContext { other_labs: others, ..ctx };
+        let report = dehydrate_everything(&ctx, api.as_ref(), journal, &keep, notify).await;
+        mark.end().await;
+        let report = report?;
+        notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
+        return Ok(report);
+    }
     let findings = match engine::sweep::find(&ctx, api.as_ref(), journal).await {
         Ok(findings) => findings,
         Err(e) => {
@@ -422,8 +459,13 @@ async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<String
 /// and its Dehydrate then removes everything as before. So forgetting never
 /// loses track of anything that costs money; it says what stays.
 pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String, String> {
-    state.profiles.get(lab_id)?;
+    let profile = state.profiles.get(lab_id)?;
     let left = engine::dehydrate_preview(&state.journal, lab_id)?.len();
+    if left > 0 {
+        // Adding the tenant again brings this lab back, even when the tenant
+        // holds no lab group to continue it from (a run that stopped early).
+        state.profiles.keep_forgotten(&profile)?;
+    }
     let usd = engine::billable_preview(&state.journal, lab_id, &engine::steps::catalog(), 0)?.monthly_usd;
     let _ = cli::forget_refresh(lab_id);
     {
@@ -1362,13 +1404,25 @@ pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &L
 }
 
 pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, mut notify: F) {
+    // A place that could not be searched may hold lab objects: the result is
+    // then not Clean, and the lab's record is kept for the next Dehydrate.
+    let unsearched = |source: &str, why: &str| engine::Residual {
+        label: format!("{}{source}", engine::UNCHECKED),
+        reason: format!("Not searched ({why}), so objects of this lab made on another computer or by an interrupted run may still be there. Dehydrate lab again."),
+        portal_url: None,
+    };
     let findings = match engine::sweep::find(lab, api, journal).await {
         Ok(findings) => findings,
         Err(e) => {
             notify(format!("Could not look for lab objects made on another computer: {e}"));
+            report.residuals.push(unsearched("lab objects made on another computer", &engine::readable_message(&e)));
             return;
         }
     };
+    for unread in &findings.unchecked {
+        let (source, why) = unread.split_once(": ").unwrap_or((unread.as_str(), "no answer"));
+        report.residuals.push(unsearched(source, why));
+    }
     // Still on the record (its undo or its purge failed): Dehydrate has
     // reported it already, and the next Dehydrate retries it.
     let recorded: std::collections::HashSet<String> = match journal.open_entries(&lab.lab_id) {
@@ -1460,7 +1514,7 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
     if let Some(e) = &unchecked {
         report.residuals.push(engine::unchecked_grants(e));
     }
-    nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
+    nothing_billable_left(&lab, &api, &state.journal, &mut report, false).await;
     state.journal.set_output(&lab_id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
     Ok(report)
 }
@@ -1475,7 +1529,9 @@ pub(crate) fn refuse_if_not_clean(journal: &Journal, lab_id: &str) -> Result<(),
 }
 
 /// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
-pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
+/// `licenses_kept`: Save cost left the persona licenses by choice, so a
+/// licensed persona user is what you asked for, not a leftover.
+pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, licenses_kept: bool) {
     let mut lines = vec![];
     match engine::sweep::still_billing(lab, api, journal).await {
         Ok(found) => {
@@ -1483,6 +1539,14 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 let label = format!("{} {}", item.kind, item.name);
                 // Already listed by Dehydrate (Perception kept open while it bills).
                 if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
+                    continue;
+                }
+                if licenses_kept && item.kind.contains("holds a license") {
+                    report.residuals.push(engine::Residual {
+                        label,
+                        reason: "Kept: you chose to keep the persona licenses, and they still cost money. To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).".into(),
+                        portal_url: None,
+                    });
                     continue;
                 }
                 let reason = if item.delete_url.is_some() { "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again." } else { "Still costs money. Turn it off or delete it in the portal." };
@@ -1585,7 +1649,7 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     .await;
     mark.end().await;
     let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
-    nothing_billable_left(&lab, &api, &state.journal, &mut report).await;
+    nothing_billable_left(&lab, &api, &state.journal, &mut report, !remove_licenses).await;
     Ok(report)
 }
 
@@ -2101,6 +2165,15 @@ mod tests {
         assert_eq!(report.removed, vec!["Entra group LAB-E7-abc123".to_string()], "{report:?}");
         assert!(api.calls_matching(Method::Delete, "/users/u9").is_empty(), "never twice");
         assert!(report.residuals.is_empty());
+
+        // A place Microsoft did not answer for may hold the lab's objects: never Clean.
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "/groups?$filter", 503, json!({"error": {"code": "ServiceUnavailable"}}));
+        let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+        remove_unrecorded(&lab, &api, &journal, &mut report, |_| {}).await;
+        let unsearched = report.residuals.iter().find(|r| r.label.starts_with(engine::UNCHECKED)).expect("the unsearched place is reported");
+        assert!(unsearched.label.contains("Entra groups") && unsearched.reason.contains("Dehydrate lab again"), "{unsearched:?}");
+        assert_eq!(engine::not_removed(&report), 1, "{report:?}");
     }
 
     fn contoso_lab() -> LabContext {
@@ -2148,11 +2221,16 @@ mod tests {
         let dyn_api = || api.clone() as Arc<dyn Api>;
         let saved = vec!["empty7".to_string()];
         assert!(remove_other(&lab, dyn_api(), &journal, &saved, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
-        journal.record("saved1", "lab-group", &engine::journal::Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gs".into(), purge_url: None }).unwrap();
-        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "saved1", |_| {}).await.unwrap_err().contains("saved on this computer"));
         // Saved here with nothing recorded yet (continued here, not hydrated): refused too.
         assert!(remove_other(&lab, dyn_api(), &journal, &saved, "EMPTY7", |_| {}).await.unwrap_err().contains("saved on this computer"));
         assert!(remove_other(&lab, dyn_api(), &journal, &saved, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
+        // Forgotten here, its record kept: removed from that record, as Dehydrate does.
+        journal.record("gone77", "lab-group", &engine::journal::Change::Created { label: "Group LAB-E7-gone77".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gx".into(), purge_url: None }).unwrap();
+        let forgotten = FakeApi::lenient();
+        forgotten.expect(Method::Delete, "/groups/gx", 204, json!(null));
+        let report = remove_other(&lab, Arc::new(forgotten), &journal, &saved, "gone77", |_| {}).await.unwrap();
+        assert_eq!(report.removed, vec!["Group LAB-E7-gone77".to_string()], "{report:?}");
+        assert!(journal.open_entries("gone77").unwrap().is_empty());
         assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
 
         let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
@@ -2181,6 +2259,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn find_leftovers_never_deletes_a_continued_labs_live_objects() {
+        let (state, dir) = test_state();
+        let mut lab = state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap();
+        lab.continued_from = Some("DESKTOP-1".into());
+        let lab = state.profiles.upsert(lab).unwrap();
+        let leftover = |kind: &str| engine::sweep::Leftover { kind: kind.into(), name: "x".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g".into()), purge_url: None, billable: false };
+        let mut findings = engine::sweep::Findings { leftovers: vec![leftover("Entra group"), leftover("Intune policy")], ..Default::default() };
+        hold_live_lab(&state, &lab.lab_id, &mut findings).unwrap();
+        assert!(findings.leftovers.iter().all(|l| l.delete_url.is_none() && l.kind.contains("made for this lab on another computer")), "{:?}", findings.leftovers);
+        // Once this computer has built the lab group, what the record misses is a real leftover.
+        state.journal.record(&lab.lab_id, "lab-group", &engine::journal::Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None }).unwrap();
+        let mut findings = engine::sweep::Findings { leftovers: vec![leftover("Intune policy")], ..Default::default() };
+        hold_live_lab(&state, &lab.lab_id, &mut findings).unwrap();
+        assert!(findings.leftovers[0].delete_url.is_some());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[tokio::test]
     async fn forget_always_works_keeps_the_record_and_says_what_stays_in_the_tenant() {
         let (state, dir) = test_state();
@@ -2197,6 +2293,8 @@ mod tests {
         assert!(forget_here(&state, &empty.lab_id).await.unwrap().ends_with("Nothing in the tenant changed."));
         assert!(state.profiles.load().unwrap().is_empty());
         assert!(forget_here(&state, &lab.lab_id).await.is_err(), "already forgotten");
+        // Adding the tenant again continues the forgotten lab, as the message says.
+        assert_eq!(state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
         std::fs::remove_dir_all(dir).ok();
     }
 

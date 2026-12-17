@@ -73,8 +73,23 @@ describe("the cleanup result", () => {
     expect(both.headline).toMatch(/^Not confirmed clean: whether anything still costs money and every grant/);
   });
 
+  it("never calls it clean when a place the lab's objects could be was not searched", () => {
+    const unsearched = { label: "Could not check: Entra groups", reason: "Not searched (Microsoft answered 503), so objects of this lab made on another computer or by an interrupted run may still be there. Dehydrate lab again." };
+    expect(residualKind(unsearched)).toBe("unknown");
+    expect(cleanupVerdict(report([unsearched]), "dehydrate").headline).toBe(
+      "Not confirmed clean: a place that may hold the lab's objects could not be checked. Check the items below and run this again.",
+    );
+  });
+
   it("after removing billable resources only, does not claim the whole lab is gone", () => {
     const v = cleanupVerdict(report([]), "remove-billable");
     expect(v.headline).toMatch(/^Nothing billable left/);
+  });
+
+  it("does not call kept persona licenses nothing billable", () => {
+    const kept = { label: "Entra user (holds a license) lab-user1@contoso.onmicrosoft.com", reason: "Kept: you chose to keep the persona licenses, and they still cost money." };
+    const v = cleanupVerdict(report([kept]), "remove-billable");
+    expect(v.tone).toBe("ok");
+    expect(v.headline).toMatch(/^Billable resources removed, apart from what you chose to keep/);
   });
 });

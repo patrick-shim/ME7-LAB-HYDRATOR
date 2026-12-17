@@ -92,11 +92,15 @@ impl ProfileStore {
         self.save(&labs)
     }
 
-    /// A new lab for a tenant, or the existing one if this tenant is already saved.
+    /// A new lab for a tenant, or the existing one if this tenant is already
+    /// saved, or the lab forgotten for it whose changes are still in the tenant.
     pub fn for_tenant(&self, tenant: &str) -> Result<LabProfile, String> {
         let tenant = tenant.trim().to_ascii_lowercase();
         if let Some(existing) = self.load()?.into_iter().find(|l| l.tenant == tenant || l.tenant_id == tenant) {
             return Ok(existing);
+        }
+        if let Some(forgotten) = self.take_forgotten(&tenant)? {
+            return Ok(forgotten);
         }
         Ok(LabProfile {
             lab_id: new_lab_id(),
@@ -112,6 +116,36 @@ impl ProfileStore {
             created_at: chrono::Utc::now().to_rfc3339(),
             continued_from: None,
         })
+    }
+
+    fn forgotten_path(&self) -> PathBuf {
+        self.path.with_file_name("forgotten-labs.json")
+    }
+
+    fn forgotten(&self) -> Vec<LabProfile> {
+        std::fs::read_to_string(self.forgotten_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    /// A lab forgotten while the record of what it made in the tenant stays:
+    /// adding its tenant again brings the same lab back, so its Dehydrate
+    /// still removes everything (`for_tenant`).
+    pub fn keep_forgotten(&self, profile: &LabProfile) -> Result<(), String> {
+        let mut labs = self.forgotten();
+        labs.retain(|l| l.lab_id != profile.lab_id);
+        labs.push(profile.clone());
+        let tmp = self.forgotten_path().with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not save the forgotten lab's id.")?;
+        std::fs::rename(&tmp, self.forgotten_path()).map_err(|_| "Could not save the forgotten lab's id.".into())
+    }
+
+    fn take_forgotten(&self, tenant: &str) -> Result<Option<LabProfile>, String> {
+        let mut labs = self.forgotten();
+        let Some(position) = labs.iter().position(|l| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(tenant)) else {
+            return Ok(None);
+        };
+        let lab = labs.remove(position);
+        std::fs::write(self.forgotten_path(), serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not update the forgotten labs.")?;
+        Ok(Some(lab))
     }
 
     /// This computer continues the tenant's lab: the saved lab takes the
@@ -184,6 +218,24 @@ mod tests {
         // Nothing recorded by the tenant: this computer's own choices stay.
         let again = store.rekey("abc123", "abc123", None, (String::new(), String::new()), "").unwrap();
         assert_eq!((again.subscription_id.as_str(), again.continued_from.as_deref()), ("sub-1", Some("another computer")));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_forgotten_lab_with_changes_in_the_tenant_comes_back_with_its_tenant() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        let mut lab = store.for_tenant("contoso.onmicrosoft.com").unwrap();
+        lab.tenant_id = "11111111-2222-3333-4444-555555555555".into();
+        lab.client_id = "app".into();
+        store.upsert(lab.clone()).unwrap();
+        store.keep_forgotten(&lab).unwrap();
+        store.remove(&lab.lab_id).unwrap();
+        // Added again by its id: the same lab, ready to sign in.
+        let back = store.for_tenant("11111111-2222-3333-4444-555555555555").unwrap();
+        assert_eq!((back.lab_id.as_str(), back.client_id.as_str()), (lab.lab_id.as_str(), "app"));
+        // Only once: a lab added again after that is a new one.
+        assert_ne!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
         std::fs::remove_dir_all(dir).ok();
     }
 

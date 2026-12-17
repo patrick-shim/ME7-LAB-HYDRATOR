@@ -608,7 +608,8 @@ pub fn mark_interrupted(journal: &Journal, lab_id: &str) -> Result<(), String> {
 /// A cleanup failure as the user should read it: Microsoft's answer in one
 /// sentence, naming the button that runs the cleanup again.
 pub fn cleanup_reason(error: &str, again: &str) -> String {
-    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again)
+    // "Dehydrate again" too: Save cost and Remove leftovers name their own retry.
+    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace("Dehydrate again", again)
 }
 
 pub fn readable_message(message: &str) -> String {
@@ -1495,9 +1496,16 @@ impl Teardown {
             if let Err(e) = drop_lab_group_target(lab, api, journal, &entry).await {
                 crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not take the lab group out of {}: {e}", entry.change.label()));
             }
-            // Perception keeps billing: its reminder stays open while it is enabled.
-            if entry.step_id == "perception" && !matches!(secops::perception_billing(api).await, Ok(None)) {
-                report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None });
+            // Perception keeps billing: its reminder stays open while it is
+            // enabled, and closes once you have turned it off.
+            if entry.step_id == "perception" {
+                match secops::perception_billing(api).await {
+                    Ok(None) => {
+                        journal.mark_undone(entry.id)?;
+                        report.removed.push("Perception pay-as-you-go is off (you turned it off in the Defender portal)".into());
+                    }
+                    _ => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None }),
+                }
                 continue;
             }
             // Left open, so it can still be undone later from Dehydrate.
