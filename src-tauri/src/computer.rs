@@ -232,7 +232,17 @@ where
     }
     let _release = Release;
 
-    let mut items = match (only, last()) {
+    if let Some(only) = only {
+        let known = starting_items().into_iter().map(|item| item.id).chain(["webview2".to_owned()]).collect::<Vec<_>>();
+        if !known.iter().any(|id| id == only) {
+            return Err(format!("Unknown item {only}. Items: {}.", known.join(", ")));
+        }
+    }
+    // One row again needs the others from an earlier check; without one
+    // (a new command-line process), everything is checked.
+    let earlier = last();
+    let only = only.filter(|_| earlier.is_some());
+    let mut items = match (only, earlier) {
         (Some(_), Some(report)) => report.items,
         _ => starting_items(),
     };
@@ -414,7 +424,9 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
         }
         // On a Mac PowerShell 7 is settled above; on Windows the script may
         // install it, unless this is only a check.
-        let skip_powershell = mac || attempt > 1;
+        // A PowerShell 7 that is there is used as it is: never upgraded behind
+        // an administrator prompt.
+        let skip_powershell = mac || attempt > 1 || pwsh.is_some();
         let result = crate::prereqs::run(!repair, skip_powershell, |line| {
             if let Some(mut item) = parse_item(&line, !repair) {
                 if item.id == "powershell" && mac {
@@ -428,10 +440,26 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
         })
         .await;
         match result {
-            Ok(result) => settle(run, &result, !repair),
+            Ok(result) => {
+                if run.items.iter().any(|item| item.id == "scripts") {
+                    run.set("scripts", State::Ready, "Allowed");
+                }
+                settle(run, &result, !repair)
+            }
             Err(reason) => {
                 for module in MODULES {
                     run.set(&format!("module:{module}"), State::Failed, reason.clone());
+                }
+                if run.state("powershell") == Some(State::Checking) {
+                    run.set("powershell", State::Failed, reason.clone());
+                }
+                // Tenant setup runs the same kind of script: not ready here.
+                if reason.starts_with(crate::bootstrap::SCRIPT_POLICY) {
+                    if !run.items.iter().any(|item| item.id == "scripts") {
+                        run.items.push(Item::new("scripts", "PowerShell scripts allowed", true));
+                    }
+                    run.set("scripts", State::Failed, reason.clone());
+                    break;
                 }
             }
         }
@@ -549,6 +577,8 @@ pub(crate) const ADMIN_INSTALL: &str = r#"on run argv
 do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "E7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
 end run"#;
 
+pub(crate) const MAC_NOT_ADMIN: &str = "Your Mac account is not an administrator, so it cannot install PowerShell 7. Ask your IT team to install PowerShell 7 (for example from Self Service or Company Portal), then choose Check again.";
+
 async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<(), String> {
     // GitHub serves release files through a redirect to its download host,
     // which the app's own client (no redirects, for tokens) would not follow.
@@ -558,6 +588,15 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
         .https_only(true)
         .build()
         .map_err(|_| "Could not start a download.".to_owned())?;
+    // Only an administrator can install it: a standard account would get a
+    // password prompt it cannot answer.
+    if let Ok(user) = std::env::var("USER") {
+        if let Ok(member) = tokio::process::Command::new("/usr/sbin/dseditgroup").args(["-o", "checkmember", "-m", &user, "admin"]).output().await {
+            if String::from_utf8_lossy(&member.stdout).trim_start().starts_with("no ") {
+                return Err(MAC_NOT_ADMIN.to_owned());
+            }
+        }
+    }
     run.set("powershell", State::Installing, "Looking up the latest PowerShell 7 (LTS)...");
     let metadata: serde_json::Value = client.get(METADATA).timeout(Duration::from_secs(30)).send().await.map_err(|e| network_reason(&e))?.json().await.map_err(|_| "PowerShell's release information could not be read.".to_owned())?;
     let tag = lts_tag(&metadata).ok_or("PowerShell's release information has no LTS version.")?;

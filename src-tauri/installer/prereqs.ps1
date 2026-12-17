@@ -4,8 +4,8 @@
 #    it; when it is missing, Microsoft's installer adds it for this user.
 # 2. PowerShell 7: installs the latest long-term release (MSI from the
 #    official PowerShell repository, signature and hash checked) when it is
-#    missing or older. Windows asks for administrator approval for this one
-#    step.
+#    missing or older than 7.2; a newer one is left as it is. Windows asks
+#    for administrator approval for this one step.
 # 3. The PowerShell modules tenant setup and the Purview check use, for the
 #    current user only: Microsoft.Graph.Authentication and
 #    ExchangeOnlineManagement, from the PowerShell Gallery.
@@ -226,26 +226,35 @@ function Get-Arch {
     switch ($arch) { 'ARM64' { 'arm64' } 'x86' { 'x86' } default { 'x64' } }
 }
 
-# The newest stable release that ships a Windows MSI for this PC: the GitHub
-# API first (it gives the SHA256); when that is refused (it allows 60 calls
-# an hour per network address, easily used up behind a shared office
-# connection), the long-term release named in the PowerShell repository's
-# own metadata, which has no such limit (then the Microsoft signature check
-# alone guards the download).
+# The latest long-term (LTS) release with a Windows MSI for this PC, as the
+# PowerShell repository's own metadata names it. The GitHub API then gives
+# its SHA256; when the API is refused (it allows 60 calls an hour per network
+# address, easily used up behind a shared office connection), the Microsoft
+# signature check alone guards the download. Without the metadata, the
+# newest stable release from the API.
 function Get-LatestMsi {
-    try { $found = Get-LatestMsiFromApi } catch { $found = $null; Say "The GitHub release list did not answer ($($_.Exception.Message)); trying the PowerShell release metadata." }
-    if ($found) { return $found }
     $arch = Get-Arch
-    $meta = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/metadata.json' -TimeoutSec 30
+    try {
+        $meta = Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/metadata.json' -TimeoutSec 30
+    } catch {
+        Say "The PowerShell release metadata did not answer ($($_.Exception.Message)); trying the GitHub release list."
+        return Get-LatestMsiFromApi
+    }
     $tag = [string](@($meta.LTSReleaseTag)[0])
     if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "unexpected PowerShell release tag '$tag'" }
     $version = $Matches[1]
     $name = "PowerShell-$version-win-$arch.msi"
+    $sha = ''
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/$tag" -Headers @{ 'User-Agent' = 'E7LabHydrator-installer' } -TimeoutSec 30
+        $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+        if ($asset -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7).ToUpperInvariant() }
+    } catch { Say "The GitHub release API did not answer ($($_.Exception.Message)); the Microsoft signature check alone guards the download." }
     return [pscustomobject]@{
         Version = [version]$version
         Url     = "https://github.com/PowerShell/PowerShell/releases/download/$tag/$name"
         Name    = $name
-        Sha256  = ''
+        Sha256  = $sha
     }
 }
 
@@ -324,7 +333,13 @@ function Install-PowerShell7 {
     Set-Step 'powershell' 'working' 'Checking...'
     $pwsh = Find-Pwsh
     $have = if ($pwsh) { Get-PwshVersion $pwsh } else { $null }
-    if ($have) { Say "PowerShell $have found." } else { Say 'PowerShell 7 is not installed.' }
+    # A working PowerShell 7 is used as it is: Windows does not need a newer
+    # one, and upgrading it would ask for administrator approval each time.
+    if ($have -and $have -ge [version]'7.2') {
+        Say "PowerShell $have found; the app uses it as it is."
+        return
+    }
+    if ($have) { Say "PowerShell $have found; the app needs 7.2 or later." } else { Say 'PowerShell 7 is not installed.' }
     try {
         $latest = Invoke-Retry 'powershell' 'Looking up the latest version' {
             Set-Step 'powershell' 'working' 'Looking up the latest version...'
@@ -382,10 +397,10 @@ if (`$PSVersionTable.PSVersion.Major -lt 6 -and -not (Get-PackageProvider -ListA
     Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
 }
 # The organisation's own package feed first: a company that blocks the public
-# PowerShell Gallery usually registers an approved feed instead. The public
-# Gallery is added only on a PC with no repository at all.
+# PowerShell Gallery usually registers an approved feed instead. A feed the
+# company removed is never added back.
 `$repos = @(Get-PSRepository -ErrorAction SilentlyContinue)
-if (-not `$repos) { Register-PSRepository -Default; `$repos = @(Get-PSRepository) }
+if (-not `$repos) { 'E7MOD ERROR no package feed is registered on this PC (your organisation may have removed the PowerShell Gallery)'; return }
 `$ordered = @(`$repos | Where-Object { `$_.Name -ne 'PSGallery' } | Sort-Object { `$_.InstallationPolicy -ne 'Trusted' }) + @(`$repos | Where-Object { `$_.Name -eq 'PSGallery' })
 `$errors = @()
 foreach (`$repo in `$ordered) {
@@ -416,7 +431,7 @@ foreach (`$repo in `$ordered) {
 $GalleryBlockedText = 'Your organisation blocks the PowerShell Gallery. Optional: the app works without it.'
 # A proxy that asks for a sign-in (407) is not a block: the Windows sign-in is
 # offered to it above, and a retry may get through.
-$BlockedPattern = 'failed to download|unable to download|blocked|\(403\)|forbidden|forcibly closed'
+$BlockedPattern = 'failed to download|unable to download|blocked|\(403\)|forbidden|forcibly closed|no package feed is registered'
 $script:GalleryBlocked = $false
 # The Gallery did not answer at all (offline, or no route to it).
 $DownPattern = 'resolve package source|no match was found|could not be resolved|unable to connect|timed out|did not answer'

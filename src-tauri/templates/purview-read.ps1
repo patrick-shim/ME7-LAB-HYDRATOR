@@ -17,9 +17,8 @@ $out = [ordered]@{}
 if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
     # The installer normally put it here; if not, add it for this user once.
     # It comes from the package feeds this PC's own setup registered: a
-    # company feed first, the public Gallery after it. The public Gallery is
-    # added only on a PC with no feed at all: a company that removed it (and
-    # often blocks it) serves the modules from its own feed instead.
+    # company feed first, the public Gallery after it. A feed the company
+    # removed is never added back: the read then runs without the module.
     try {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
             if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
@@ -27,7 +26,6 @@ if (-not (Get-Module -ListAvailable ExchangeOnlineManagement)) {
             }
         }
         $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue)
-        if (-not $feeds) { Register-PSRepository -Default; $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue) }
         $feeds = @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -eq 'Trusted' }) + @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -ne 'Trusted' }) + @($feeds | Where-Object { $_.Name -eq 'PSGallery' })
         $refused = @()
         foreach ($feed in $feeds) {

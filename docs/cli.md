@@ -18,7 +18,7 @@ On a Mac (in Terminal; output appears directly):
 "/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command> --lab <lab> [options]
 ```
 
-In PowerShell the app returns at once (it is a window program); to wait for it and see its output, run `scripts\e7lab.ps1 <command> --lab <lab>` from this repository, or put `Start-Process -NoNewWindow -Wait` around it. In Command Prompt scripts, or when its output is piped or redirected, it waits by itself.
+In PowerShell the app returns at once (it is a window program); use the installed `e7lab.cmd` shown above to wait for it and see its output. In Command Prompt scripts, or when its output is piped or redirected, the app waits by itself.
 
 ## With the app open, or without it
 

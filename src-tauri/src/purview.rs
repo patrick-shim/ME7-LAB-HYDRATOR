@@ -47,7 +47,7 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             .env("E7LAB_COMPLIANCE_TOKEN", &compliance)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         // The plan read and the 20-second check of a portal step run this
         // while you work: it must never open a window.
@@ -60,6 +60,7 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             Ok(Err(_)) => Err(ApiError::Failed("The Purview check could not run.".into())),
             Ok(Ok(output)) => match parse(&String::from_utf8_lossy(&output.stdout)) {
                 Some(body) => Ok(ApiResponse { status: 200, body }),
+                None if crate::bootstrap::script_policy_block(&String::from_utf8_lossy(&output.stderr)) => Err(ApiError::Failed(crate::bootstrap::script_policy_message("the Purview check"))),
                 None => Err(ApiError::Failed("The Purview check gave no result.".into())),
             },
         };
@@ -139,7 +140,8 @@ mod tests {
             assert!(!read.contains("eyJhbGciOiJub25lIn0"), "{shell}: a token was printed: {read}");
 
             let bare = run(shell, "nofeed");
-            assert!(bare.contains("CALL: REGISTER\nCALL: INSTALL PSGallery"), "{shell}: a PC with no feed uses the public Gallery: {bare}");
+            assert!(!bare.contains("CALL: REGISTER") && !bare.contains("CALL: INSTALL"), "{shell}: a feed the company removed is never added back: {bare}");
+            assert_eq!(parse(&bare).map(|b| b["via"].clone()), Some(Value::from("direct")), "{shell}: read without the module: {bare}");
 
             let refused = parse(&run(shell, "refused")).unwrap();
             assert_eq!(refused["auditError"], "Get-AdminAuditLogConfig was refused: The user isn't assigned to any management roles.", "{shell}");

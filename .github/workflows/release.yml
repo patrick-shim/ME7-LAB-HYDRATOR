@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.3.9 (or run it by hand) to build the installers and
+# Push a tag like v0.3.9 (or run it by hand on a tag) to build the installers and
 # attach them to a draft GitHub Release. Run it by hand with build_only to get
 # the installers of any branch as run artifacts, with no release.
 # Every installer is signed with the project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
@@ -375,8 +375,9 @@ jobs:
     needs: [build, windows-universal]
     # A hand-started run with build_only leaves the installers as artifacts
     # (windows-universal, windows-x64, windows-arm64, macos-apple-silicon) and
-    # makes no release.
-    if: ${{ !inputs.build_only }}
+    # makes no release. Only a version tag makes a draft: a run of a branch
+    # could otherwise fill a tag's draft with another commit's installers.
+    if: ${{ !inputs.build_only && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     # Explicit, whatever the repository default for workflow tokens is.
     permissions:
@@ -445,6 +446,11 @@ jobs:
           # A re-run after a draft for this tag was made (by an earlier run or
           # by hand) refreshes that draft. A published release is never touched.
           draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)
+          target=$(gh release view "$tag" --json targetCommitish --jq .targetCommitish 2>/dev/null || true)
+          if [ "$draft" = "true" ] && [ -n "$target" ] && [ "$target" != "$GITHUB_SHA" ] && [ "$target" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The draft for $tag was made from $target, not $GITHUB_SHA. Nothing was changed; delete that draft first if this commit should replace it."
+            exit 1
+          fi
           if [ "$draft" = "true" ]; then
             echo "A draft release for $tag already exists: replacing its files and notes."
             gh release upload "$tag" out/* --clobber

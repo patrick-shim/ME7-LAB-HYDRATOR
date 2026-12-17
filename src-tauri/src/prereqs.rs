@@ -39,7 +39,7 @@ where
     let mut outcome = Err(if cfg!(windows) {
         "Windows PowerShell was not found.".to_owned()
     } else {
-        "PowerShell 7 is not installed. In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package), or in Terminal run: brew install --cask powershell. Then run this again.".to_owned()
+        "PowerShell 7 is not installed. In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package and needs an administrator account), or in Terminal run: brew install --cask powershell. Without administrator rights, ask your IT team to install PowerShell 7. Then run this again.".to_owned()
     });
     for shell in shells() {
         let mut command = Command::new(&shell);
@@ -50,13 +50,26 @@ where
         if skip_powershell {
             command.arg("-SkipPowerShell");
         }
-        command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // The window's computer check runs this on every start: no console
         // window may flash up.
         #[cfg(windows)]
         command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
         let Ok(mut child) = command.spawn() else { continue };
         let stdout = child.stdout.take().expect("piped stdout");
+        // Error output tells a policy refusal from a script that ran and failed.
+        let stderr = child.stderr.take().expect("piped stderr");
+        let errors = tokio::spawn(async move {
+            let mut text = String::new();
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if text.len() < 16_000 {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+            }
+            text
+        });
         let mut reader_in = BufReader::new(stdout);
         let mut result = None;
         let reader = async {
@@ -78,13 +91,15 @@ where
                 }
             }
         };
-        outcome = match tokio::time::timeout(TIMEOUT, async {
+        let finished = tokio::time::timeout(TIMEOUT, async {
             reader.await;
             child.wait().await
         })
-        .await
-        {
+        .await;
+        let errors = if finished.is_ok() { errors.await.unwrap_or_default() } else { String::new() };
+        outcome = match finished {
             Err(_) => Err("The computer check took longer than 20 minutes (a slow network can cause this). Choose Check again.".into()),
+            Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the app's PowerShell scripts (tenant setup and module installs)")),
             Ok(_) => result.ok_or_else(|| "The computer check did not finish: PowerShell gave no answer (security software sometimes blocks it). Choose Check again. If it keeps failing, ask your IT team to allow PowerShell to run.".to_owned()),
         };
         break;

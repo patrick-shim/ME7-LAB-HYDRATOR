@@ -43,6 +43,7 @@ Var E7Shell
 Var E7Start
 Var E7Frame
 Var E7Finished
+Var E7TimedOut
 Var E7Shown
 Var E7Seen
 Var E7Units
@@ -230,6 +231,7 @@ FunctionEnd
 ; Starts prereqs.ps1 in the background and the timer that follows it.
 Function E7Launch
   StrCpy $E7Finished 0
+  StrCpy $E7TimedOut 0
   StrCpy $E7Shown 0
   StrCpy $E7Seen 0
   StrCpy $E7P1 ""
@@ -312,11 +314,12 @@ Function E7Tick
     ; scripts): say so instead of waiting the full time.
     WriteINIStr $E7Ini "run" "state" "done"
     WriteINIStr $E7Ini "powershell" "state" "failed"
-    WriteINIStr $E7Ini "powershell" "detail" "The check could not run: PowerShell scripts may be blocked on this PC. The app checks again when it starts."
+    WriteINIStr $E7Ini "powershell" "detail" "The check could not run: your organisation's PowerShell policy may block scripts on this PC. The app checks again when it starts and says what to do."
     Call E7Finish
   ${ElseIf} $0 > ${E7_TIMEOUT}
+    ; Rows still working are not done: never "everything is in place".
+    StrCpy $E7TimedOut 1
     Call E7Finish
-    ${NSD_SetText} $E7Summary "Still working in the background. The app checks again when it starts."
   ${EndIf}
 FunctionEnd
 
@@ -332,7 +335,11 @@ Function E7Finish
   !insertmacro E7_COUNT_FAILED "Microsoft.Graph.Authentication"
   !insertmacro E7_COUNT_FAILED "ExchangeOnlineManagement"
   GetDlgItem $0 $HWNDPARENT 1038
-  ${If} $E7Failed = 0
+  ${If} $E7TimedOut = 1
+    SetCtlColors $E7Summary ${E7_NOTE} SYSCLR:15
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:Still setting up in the background."
+    ${NSD_SetText} $E7Summary "Still working in the background (an administrator prompt may be waiting). You can finish now: the app checks again when it starts."
+  ${ElseIf} $E7Failed = 0
     SetCtlColors $E7Summary ${E7_OK} SYSCLR:15
     SendMessage $0 ${WM_SETTEXT} 0 "STR:Everything the app needs is in place."
     ${If} $E7Blocked > 0

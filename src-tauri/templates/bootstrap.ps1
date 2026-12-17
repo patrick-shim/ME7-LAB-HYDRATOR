@@ -86,10 +86,9 @@ if ($env:E7LAB_GRAPH_TOKEN) {
             }
         }
         # From the package feeds this PC's own setup registered: a company feed
-        # first, the public Gallery after it. The public Gallery is added only
-        # on a PC with no feed at all, never where a company replaced it.
+        # first, the public Gallery after it. A feed the company removed is
+        # never added back.
         $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue)
-        if (-not $feeds) { Register-PSRepository -Default; $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue) }
         $feeds = @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -eq 'Trusted' }) + @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -ne 'Trusted' }) + @($feeds | Where-Object { $_.Name -eq 'PSGallery' })
         $refused = @()
         foreach ($feed in $feeds) {

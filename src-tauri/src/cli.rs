@@ -441,7 +441,20 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         print(&result?);
         return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
     }
-    let value = result?;
+    let value = match result {
+        // The portal did its part but the step is not done: as when it runs here.
+        Err(e) if command == "portal" && !e.starts_with("Not confirmed yet:") => return Err(format!("Not confirmed yet: {e}")),
+        other => other?,
+    };
+    if command == "check" && value == Value::Bool(false) {
+        let step = args.value("step").unwrap_or_default();
+        let message = lab
+            .as_deref()
+            .and_then(|l| AppState::new().ok().and_then(|state| state.journal.steps(l).ok()))
+            .and_then(|rows| rows.into_iter().find(|r| r.step_id == step).map(|r| r.message))
+            .unwrap_or_default();
+        return Err(format!("Not confirmed yet: {message}"));
+    }
     if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
         println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
         return Ok(());
@@ -604,7 +617,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
     args.flags.retain(|f| f != "until-ready");
     args.flags.push(SUMMARY_LATER.into());
     let lab = args.require("lab")?.to_owned();
-    let only: Vec<String> = args.value("only").or(args.value("step")).map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
+    let only: Vec<String> = args.value("only").or(args.value("step")).map(step_list).unwrap_or_default();
     let state = AppState::new()?;
     const PAUSES: [u64; 2] = [30, 90];
     let mut attempt = 0;
@@ -675,6 +688,10 @@ fn is_refusal(e: &str) -> bool {
         || e.ends_with(" is still running. Wait for it to finish, then try again.")
         || e.ends_with("It continues on its own; this page shows its progress.")
         || crate::engine::stop::is_stopped(e)
+        // Not set up on this computer: retrying cannot fix it.
+        || e.starts_with("No stored sign-in for this lab")
+        || e == "That lab is not saved on this machine."
+        || e == "Run setup first."
 }
 
 /// `update`: the window's "Check for updates" and its "Install updates by
@@ -1036,7 +1053,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             let ctx = crate::lab_context(&state, &id).await?;
             // Stop ends this run's waits too.
             let api = crate::engine_api(&state, &id, true).stoppable();
-            let only: Vec<String> = args.value("only").map(|o| o.split(',').map(str::to_owned).collect()).unwrap_or_default();
+            let only: Vec<String> = args.value("only").map(step_list).unwrap_or_default();
             // Same rule as the window: show what starts billing and ask first.
             let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
             let costed = engine::remaining_cost(&plan, &only);
@@ -1476,18 +1493,61 @@ async fn run(mut args: Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Every command name `run` answers, aliases included.
+pub(crate) const COMMANDS: &[&str] = &[
+    "access-pass", "add-lab", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
+    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "licenses", "log",
+    "open", "operation", "options", "other-labs", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
+    "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
+    "subscriptions", "sweep", "tenant-wide", "update", "vm", "vm-access",
+];
+
+fn usage() {
+    eprintln!("Every app action has a command (all but labs/add-lab/steps/personas take --lab <id>):");
+    for (action, command) in PARITY {
+        eprintln!("  {command:<70} {}", action.replace('_', " "));
+    }
+    eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
+    eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
+}
+
+/// Usage mistakes found before anything signs in or runs: an unknown
+/// command, or a step id that is not one of the app's steps.
+fn check_usage(args: &Args) -> Result<(), String> {
+    if !COMMANDS.contains(&args.command.as_str()) {
+        return Err(format!("Unknown command {}.", args.command));
+    }
+    for key in ["only", "step"] {
+        if let Some(list) = args.value(key) {
+            let ids = step_list(list);
+            if ids.is_empty() {
+                return Err(format!("Missing --{key} value: give a step id. See `steps`."));
+            }
+            let catalog: Vec<&str> = crate::step_catalog().into_iter().map(|s| s.id).collect();
+            if let Some(unknown) = ids.iter().find(|id| !catalog.contains(&id.as_str())) {
+                return Err(format!("Unknown step {unknown}. See `steps`."));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A comma-separated step list, trimmed, without empty items.
+fn step_list(list: &str) -> Vec<String> {
+    list.split(',').map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect()
+}
+
 /// Entry point for `e7-lab-hydrator cli ...`. Returns the process exit code.
 pub fn main(args: Vec<String>) -> i32 {
-    let parsed = match parse_args(&args) {
+    if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h" | "/?")) {
+        usage();
+        return 0;
+    }
+    let parsed = match parse_args(&args).and_then(|parsed| check_usage(&parsed).map(|()| parsed)) {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            eprintln!("Every app action has a command (all but labs/add-lab/steps/personas take --lab <id>):");
-            for (action, command) in PARITY {
-                eprintln!("  {command:<70} {}", action.replace('_', " "));
-            }
-            eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
-            eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
+            usage();
             return 2;
         }
     };
@@ -1553,7 +1613,7 @@ fn needs_session(command: &str) -> bool {
 /// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
 /// check not visible yet, built steps waiting on an earlier one).
 fn exit_code(error: &str) -> i32 {
-    if error.starts_with("Unknown command ") || error.starts_with("Missing --") {
+    if error.starts_with("Unknown command ") || error.starts_with("Missing --") || error.starts_with("Unknown step ") || error.starts_with("Unknown item ") {
         2
     } else if error.starts_with("Waiting for you on:") || error.starts_with("Not confirmed yet:") || error.contains("are not built yet (waiting on an earlier step") {
         3
@@ -1624,6 +1684,34 @@ mod tests {
         assert_eq!(super::exit_code("Failed after 3 attempts: foundry-account"), 1);
         assert_eq!(super::exit_code("Unknown command hydrat."), 2);
         assert_eq!(super::exit_code("Missing --lab."), 2);
+        assert_eq!(super::exit_code("Unknown step sentinal. See `steps`."), 2);
+    }
+
+    #[test]
+    fn mistakes_are_named_before_anything_signs_in() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let check = |a: &[&str]| super::check_usage(&super::parse_args(&v(a)).unwrap());
+        assert_eq!(check(&["dehydate", "--lab", "abc123"]).unwrap_err(), "Unknown command dehydate.");
+        assert_eq!(check(&["retry", "--lab", "abc123", "--step", "sentinal"]).unwrap_err(), "Unknown step sentinal. See `steps`.");
+        assert!(check(&["hydrate", "--lab", "abc123", "--only", "sentinel, gsa-client"]).is_ok(), "spaces after commas are fine");
+        assert!(check(&["hydrate", "--lab", "abc123", "--only", " , "]).unwrap_err().starts_with("Missing --only"));
+        assert_eq!(super::step_list("sentinel, gsa-client,"), ["sentinel", "gsa-client"]);
+        assert!(check(&["save-cost", "--lab", "abc123", "--yes"]).is_ok());
+        assert_eq!(super::main(v(&["--help"])), 0);
+        assert_eq!(super::main(v(&["helpp"])), 2);
+        // Every command the code answers is known, and every known one is answered.
+        let source = include_str!("cli.rs");
+        let start = source.find("async fn run(mut args: Args)").unwrap();
+        let body = &source[start..source[start..].find("\n/// Every command name").unwrap() + start];
+        for command in super::COMMANDS {
+            let quoted = format!("\"{command}\"");
+            assert!(body.contains(&quoted) || source.contains(&format!("{quoted} =>")), "{command} is not handled");
+        }
+        for line in body.lines().filter(|l| l.starts_with("        \"") && l.contains("=>")) {
+            for name in line.split("=>").next().unwrap().split('|').map(|n| n.trim().trim_matches('"')).filter(|n| !n.contains(' ') && !n.is_empty()) {
+                assert!(super::COMMANDS.contains(&name) || name == "other", "{name} is handled but not in COMMANDS");
+            }
+        }
     }
 
     #[test]

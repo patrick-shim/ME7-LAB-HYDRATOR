@@ -5,6 +5,7 @@
 // Every platform the app supports must be there, or this fails the release.
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { updateKey, checkSignature } from "./verify-sigs.mjs";
 
 const [dir, version] = process.argv.slice(2);
 if (!dir || !version) {
@@ -25,11 +26,17 @@ const files = {
   "darwin-aarch64": `E7-Lab-Hydrator-${version}-macos-apple-silicon.app.tar.gz`,
 };
 
+// Each signature must verify with the key installed apps trust: otherwise
+// every one of them would refuse the update.
+const trusted = updateKey(conf.plugins.updater.pubkey);
 const platforms = {};
 for (const [key, file] of Object.entries(files)) {
   const sig = join(dir, `${file}.sig`);
   if (!existsSync(join(dir, file)) || !existsSync(sig)) throw new Error(`Missing ${file} or its signature: no update for ${key}.`);
-  platforms[key] = { signature: readFileSync(sig, "utf8").trim(), url: `${repo}/releases/download/v${version}/${file}` };
+  const signature = readFileSync(sig, "utf8").trim();
+  const comment = checkSignature(join(dir, file), signature, trusted);
+  console.log(`${key}: signature OK (${comment})`);
+  platforms[key] = { signature, url: `${repo}/releases/download/v${version}/${file}` };
 }
 
 const notesFile = new URL(`../docs/releases/${version}.md`, import.meta.url);

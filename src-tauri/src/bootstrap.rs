@@ -209,7 +209,9 @@ where
             return parse_output(&stdout);
         }
         let detail = failure_detail(&errors);
-        last_error = if detail.trim().is_empty() {
+        last_error = if script_policy_block(&errors.join("\n")) {
+            script_policy_message("tenant setup")
+        } else if detail.trim().is_empty() {
             "Tenant setup stopped before it finished, without saying why. Choose Set up tenant again. If it stops again, open This computer in the sidebar and check that PowerShell shows Ready.".to_owned()
         } else {
             format!("Tenant setup failed: {detail}")
@@ -220,9 +222,36 @@ where
     Err(last_error)
 }
 
+/// Start of the message for a PC whose PowerShell policy refuses the app's
+/// scripts (AllSigned, or Constrained Language mode under WDAC or AppLocker).
+pub const SCRIPT_POLICY: &str = "Your organisation's PowerShell policy blocks the app's scripts on this PC";
+
+/// Whether PowerShell's error output says a policy refused the script.
+pub fn script_policy_block(stderr: &str) -> bool {
+    let text = stderr.to_ascii_lowercase();
+    ["is not digitally signed", "running scripts is disabled", "pssecurityexception", "language mode", "cannot invoke method. method invocation is supported only on core types"]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
+/// What to do where the policy blocks the scripts, for `what` (tenant setup, the computer check, ...).
+pub fn script_policy_message(what: &str) -> String {
+    format!(
+        "{SCRIPT_POLICY} (AllSigned, or Constrained Language mode from WDAC or AppLocker), so {what} cannot run here. Use a PC without this policy, or ask an admin for an app registration and enter its ID on Connect (Advanced: use an app registration an admin already made)."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_powershell_policy_refusal_is_named() {
+        assert!(script_policy_block("File C:\\x\\prereqs.ps1 cannot be loaded. The file is not digitally signed. ... PSSecurityException"));
+        assert!(script_policy_block("Cannot invoke method. Method invocation is supported only on core types in this language mode."));
+        assert!(!script_policy_block("Connect-MgGraph: AADSTS50076"));
+        assert!(script_policy_message("tenant setup").contains("Advanced: use an app registration an admin already made"));
+    }
 
     /// No console program the app starts may open a window over it (an empty
     /// terminal on Windows). Programs with windows of their own (Edge, the
