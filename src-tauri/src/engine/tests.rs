@@ -3215,3 +3215,59 @@ async fn a_running_vm_the_desktop_service_does_not_show_yet_is_built_not_rebuilt
     let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
     assert!(matches!(&inspection, Inspection::Needed { .. }), "{inspection:?}");
 }
+
+/// A step whose read fails with `error`, and counts how often it is built.
+struct FailsToRead {
+    id: &'static str,
+    error: &'static str,
+    applied: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Step for FailsToRead {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        if self.error.is_empty() {
+            Ok(Inspection::Needed { changes: vec!["Build it".into()] })
+        } else {
+            Err(self.error.into())
+        }
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        self.applied.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_built_step_stays_built_when_only_its_check_fails() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "built", StepState::Done, "ok").unwrap();
+    let applied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(FailsToRead { id: "built", error: "Microsoft answered 503 Service Unavailable.", applied: applied.clone() })];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "built").unwrap(), StepState::Done);
+    assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_lost_network_ends_the_run_at_once_with_one_message() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let applied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(FailsToRead { id: "first", error: "Microsoft could not be reached: Check the network connection (Wi-Fi, VPN or proxy), then run it again.", applied: applied.clone() }),
+        Box::new(FailsToRead { id: "second", error: "", applied: applied.clone() }),
+    ];
+    let error = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(error.contains("nothing after it was tried"), "{error}");
+    // The next step was not tried, so it is not marked failed either.
+    assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_ne!(journal.step_state("abc123", "second").unwrap(), StepState::Failed);
+}

@@ -880,6 +880,17 @@ async fn run(mut args: Args) -> Result<(), String> {
             })
             .await?;
             let mut summary = connect(&state, &id, auth, args.flag("remember")).await?;
+            // Azure (or write access) may ask for a verification the first
+            // sign-in did not: do it now, while you are at the browser, not as
+            // a failed step later.
+            for resource in [Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange] {
+                if let Err(error) = crate::ensure_access(&state, &id, resource, &|message: &str| eprintln!("{message}")).await {
+                    println!("NOTE {error}");
+                }
+            }
+            if args.flag("remember") {
+                save_rotated(&state, &id).await?;
+            }
             // As in the window: say so when the account is not an active Global Administrator.
             let warning = {
                 let mut guard = state.session.lock().await;

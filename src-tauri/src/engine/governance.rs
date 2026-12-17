@@ -11,6 +11,7 @@ use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, PURVIEW_READ, GRAPH};
 use async_trait::async_trait;
 use serde_json::Value;
+use std::time::Duration;
 
 /// The DSPM for AI one-click policies this lab turns on.
 pub const DSPM_POLICIES: &[&str] = &["DSPM for AI - Capture interactions for Copilot experiences", "DSPM for AI: Detect sensitive info added to AI sites"];
@@ -106,6 +107,10 @@ impl Step for Agent365 {
 
 pub struct PurviewDspm;
 
+/// The Purview read runs PowerShell (it may install its module first) and
+/// may take up to its own limit; the plan waits a little longer for it.
+const PURVIEW_INSPECT: Duration = Duration::from_secs(crate::purview::TIMEOUT_SECS + 20);
+
 #[async_trait]
 impl Step for PurviewDspm {
     fn info(&self) -> StepInfo {
@@ -117,6 +122,10 @@ impl Step for PurviewDspm {
             portal_url: Some(DSPM_URL),
             depends_on: &[], est_monthly_usd: 0,
         }
+    }
+
+    fn inspect_timeout(&self) -> Duration {
+        PURVIEW_INSPECT
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {

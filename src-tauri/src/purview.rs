@@ -10,7 +10,9 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub const SCRIPT: &str = include_str!("../templates/purview-read.ps1");
-const TIMEOUT: Duration = Duration::from_secs(240);
+/// How long one Purview PowerShell read may run (module install, two sign-ins, the reads).
+pub const TIMEOUT_SECS: u64 = 240;
+const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECS);
 
 /// A tenant domain: letters, digits, dots and hyphens only.
 pub(crate) fn valid_org(org: &str) -> bool {

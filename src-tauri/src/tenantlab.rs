@@ -174,6 +174,22 @@ pub fn busy_elsewhere(extension: &Value, me: &str, now: DateTime<Utc>) -> Option
     ))
 }
 
+/// Another computer ran this lab since this run began (it found this
+/// computer's mark stale while it slept, or ran and finished meanwhile).
+fn taken_over(extension: &Value, mark: &Mark, now: DateTime<Utc>) -> Option<String> {
+    let other_running = busy_elsewhere(extension, &mark.machine_id, now).is_some();
+    let since = DateTime::parse_from_rfc3339(&mark.since).ok()?.with_timezone(&Utc);
+    let last_run = DateTime::parse_from_rfc3339(&s(extension, "lastRun")).ok().map(|t| t.with_timezone(&Utc));
+    let other_ran = s(extension, "runMachineId").is_empty() && s(extension, "lastMachine") != mark.machine_name && last_run.is_some_and(|t| t > since);
+    (other_running || other_ran).then(|| {
+        let who = match s(extension, if other_running { "runMachine" } else { "lastMachine" }) {
+            name if name.is_empty() => "another computer".to_owned(),
+            name => format!("the computer {name}"),
+        };
+        format!("Lab {} was run on {who} while this computer was asleep or offline. This run stops after the change under way, so the two do not work on the lab at once; choose Continue hydrating here later to check what is there.", mark.lab_id)
+    })
+}
+
 /// This computer: a random id kept in the app's data folder, and its name.
 pub fn machine() -> (String, String) {
     let dir = crate::profiles::data_dir();
@@ -248,8 +264,13 @@ async fn write(api: &dyn Api, group_id: &str, body: Value) -> Result<(), ApiErro
 /// The lab group's id: from this computer's record, else found in the
 /// tenant by its name and this lab's marker.
 async fn group_of(api: &dyn Api, lab_id: &str, recorded: Option<String>) -> Option<String> {
-    if recorded.is_some() {
-        return recorded;
+    if let Some(id) = recorded {
+        // A lab rebuilt from another computer has a new group: an id this
+        // computer recorded earlier may be gone, and "gone" is not "free".
+        match api.get_opt(&format!("{GRAPH}/v1.0/groups/{id}?$select=id")).await {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(_) => return Some(id),
+        }
     }
     let name = format!("LAB-E7-{lab_id}");
     let groups = api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{name}'&$select=id,description")).await.ok()?;
@@ -320,8 +341,19 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
                     // A first run creates the group on the way: mark it once it exists.
                     *group = group_of(api.as_ref(), &mark.lab_id, None).await;
                 }
-                if let Some(id) = group.as_ref() {
-                    let _ = write(api.as_ref(), id, body(&mark, true, Utc::now())).await;
+                let Some(id) = group.clone() else { continue };
+                // Read before writing: after a sleep or a lost network, another
+                // computer may have taken the lab over. Then this run stops.
+                if let Ok(Some(extension)) = read(api.as_ref(), &id).await {
+                    if let Some(taken) = taken_over(&extension, &mark, Utc::now()) {
+                        crate::activitylog::note(&mark.lab_id, "", &taken);
+                        let _ = crate::engine::stop::request(&mark.lab_id);
+                        return;
+                    }
+                }
+                // The group was deleted (this run's own Dehydrate, or a rebuild): look it up again.
+                if let Err(ApiError::NotFound(_)) = write(api.as_ref(), &id, body(&mark, true, Utc::now())).await {
+                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
                 }
             }
         })
@@ -360,8 +392,10 @@ impl RunMark {
             *group = group_of(self.api.as_ref(), &self.mark.lab_id, None).await;
         }
         if let Some(id) = group.as_ref() {
-            if let Err(e) = write(self.api.as_ref(), id, body(&self.mark, false, Utc::now())).await {
-                crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not clear the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes."));
+            match write(self.api.as_ref(), id, body(&self.mark, false, Utc::now())).await {
+                // The lab group is gone (Dehydrate deleted it): nothing is left to clear.
+                Ok(()) | Err(ApiError::NotFound(_)) => {}
+                Err(e) => crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not clear the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes.")),
             }
         }
     }
@@ -600,5 +634,40 @@ mod tests {
         assert_eq!(options_of(&cleared), Some(options()));
         assert_eq!(cleared["subscriptionId"], "sub-1");
         assert_eq!(busy_elsewhere(&cleared, "someone", now), None);
+    }
+}
+
+#[cfg(test)]
+mod takeover_tests {
+    use super::*;
+
+    fn mark() -> Mark {
+        Mark {
+            lab_id: "abc123".into(),
+            machine_id: "me".into(),
+            machine_name: "LAPTOP".into(),
+            op: "Hydrate".into(),
+            since: "2026-12-17T09:00:00Z".into(),
+            options: None,
+            subscription_id: String::new(),
+            subscription_name: String::new(),
+            group: Mutex::new(None),
+        }
+    }
+
+    #[test]
+    fn a_run_notices_another_computer_took_the_lab_while_it_slept() {
+        let now = DateTime::parse_from_rfc3339("2026-12-17T09:40:00Z").unwrap().with_timezone(&Utc);
+        // Running elsewhere now.
+        let busy = json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": "2026-12-17T09:38:00Z", "runSince": "2026-12-17T09:30:00Z", "lastMachine": "DESKTOP", "lastRun": "2026-12-17T09:38:00Z"});
+        assert!(taken_over(&busy, &mark(), now).is_some_and(|m| m.contains("DESKTOP")));
+        // Ran and finished elsewhere after this run began (a Dehydrate, say).
+        let ran = json!({"runMachineId": "", "lastMachine": "DESKTOP", "lastRun": "2026-12-17T09:35:00Z"});
+        assert!(taken_over(&ran, &mark(), now).is_some());
+        // This computer's own mark, or another computer's run from before this one began.
+        let own = json!({"runMachineId": "me", "runMachine": "LAPTOP", "runBeat": "2026-12-17T09:35:00Z", "lastMachine": "LAPTOP", "lastRun": "2026-12-17T09:35:00Z"});
+        assert!(taken_over(&own, &mark(), now).is_none());
+        let earlier = json!({"runMachineId": "", "lastMachine": "DESKTOP", "lastRun": "2026-12-17T08:00:00Z"});
+        assert!(taken_over(&earlier, &mark(), now).is_none());
     }
 }

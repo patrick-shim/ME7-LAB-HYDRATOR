@@ -317,6 +317,10 @@ pub trait Step: Send + Sync {
     fn verify_timeout(&self) -> Duration {
         Duration::from_secs(90)
     }
+    /// How long reading this step may take while the plan is read.
+    fn inspect_timeout(&self) -> Duration {
+        INSPECT_TIMEOUT
+    }
     /// Guided steps that no API can observe: the operator's confirmation is
     /// the verification, and it is recorded with its date.
     fn self_attested(&self) -> bool {
@@ -499,9 +503,13 @@ where
         async move {
             let info = step.info();
             let ctx = StepCtx { lab, api, journal, step_id: info.id };
-            let result = match tokio::time::timeout(INSPECT_TIMEOUT, step.inspect(&ctx)).await {
+            let limit = step.inspect_timeout();
+            let result = match tokio::time::timeout(limit, step.inspect(&ctx)).await {
                 Ok(result) => result,
-                Err(_) => Err(format!("Microsoft did not answer within {} seconds. Choose Re-check.", INSPECT_TIMEOUT.as_secs())),
+                Err(_) => Err(format!(
+                    "Reading this step did not finish within {} seconds (Microsoft throttling a busy tenant, a slow network or a slow PowerShell module). Choose Re-check; Continue hydrating also reads it again.",
+                    limit.as_secs()
+                )),
             };
             let records = if result.is_ok() { step.records(&ctx).await } else { Vec::new() };
             let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -556,7 +564,8 @@ where
         // A portal task the user has finished since: the tenant shows it, so
         // the step is done (the user's word is needed only where Microsoft
         // offers no way to check).
-        if state == StepState::WaitingForUser && matches!(inspection, Inspection::Done { .. }) && !step.self_attested() {
+        // The same for a step that failed or was cut off but is in place now.
+        if matches!(state, StepState::WaitingForUser | StepState::Failed) && matches!(inspection, Inspection::Done { .. }) && !step.self_attested() {
             state = StepState::Done;
         }
         let guide = guides::for_step(info.id);
@@ -771,16 +780,27 @@ where
             }
             continue;
         }
+        let was = journal.step_state(&lab.lab_id, info.id)?;
         update(StepState::Running, "Checking current state…".into())?;
         let inspection = match step.inspect(&ctx).await {
             Ok(i) => i,
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             Err(e) => {
-                update(StepState::Failed, e.clone())?;
+                // A step built before stays built: only this check failed.
+                if was == StepState::Done && !stop::is_stopped(&e) {
+                    update(StepState::Done, format!("Built; could not check it again just now: {}", readable_message(&e)))?;
+                } else {
+                    update(StepState::Failed, e.clone())?;
+                }
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
-                failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                if let Some(lost) = run_wide(&e, info.title) {
+                    return Err(lost);
+                }
+                if was != StepState::Done {
+                    failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                }
                 continue;
             }
         };
@@ -831,6 +851,9 @@ where
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
+                if let Some(lost) = run_wide(&e, info.title) {
+                    return Err(lost);
+                }
                 failures.push(format!("{}: {}", info.title, readable_message(&e)));
                 continue;
             }
@@ -862,6 +885,20 @@ where
     }
 }
 
+/// A failure that every step after it would hit too: the network is gone or
+/// the sign-in ended. The run stops at once with one message instead of
+/// failing each remaining step in turn.
+fn run_wide(error: &str, title: &str) -> Option<String> {
+    let lost = error.contains("Microsoft could not be reached")
+        || error.starts_with(crate::auth::NETWORK_PREFIX)
+        || error.contains("You were signed out")
+        || error.contains("Microsoft refused the sign-in token");
+    lost.then(|| format!(
+        "The network or your sign-in was lost at '{title}', so nothing after it was tried. Choose Continue hydrating once it is back (sign in again on Connect if the app asks). {}",
+        readable_message(error)
+    ))
+}
+
 async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, String> {
     let deadline = tokio::time::Instant::now() + step.verify_timeout();
     let mut wait = Duration::from_secs(3);
@@ -869,10 +906,12 @@ async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, S
         if step.verify(ctx).await? {
             return Ok(true);
         }
-        if tokio::time::Instant::now() + wait > deadline {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
             return Ok(false);
         }
-        stop::pause(&ctx.lab.lab_id, wait).await?;
+        // The last check falls on the deadline itself, not a full wait before it.
+        stop::pause(&ctx.lab.lab_id, wait.min(deadline - now)).await?;
         wait = (wait * 2).min(Duration::from_secs(60));
     }
 }

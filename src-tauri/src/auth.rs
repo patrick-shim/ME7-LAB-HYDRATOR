@@ -245,54 +245,125 @@ impl AuthSession {
         value
     }
 
+    /// What a browser sign-in for `resource` needs, taken out of the session
+    /// so it runs without holding the session lock (see `BrowserSignIn`).
+    pub fn browser_sign_in(&self, resource: Resource) -> BrowserSignIn {
+        let current = self.graph.value.secret();
+        BrowserSignIn {
+            config: self.config.clone(),
+            resource,
+            hint: token_claim(current, "upn").or_else(|| token_claim(current, "preferred_username")),
+            oid: token_claim(current, "oid"),
+        }
+    }
+
     /// Tokens are for Rust provider use only; do not return this value from IPC.
-    /// Azure acquisition requires the registration's Azure Service Management
-    /// delegated permission to have already been consented to. Graph write
-    /// access may open one browser sign-in; runs use `Refresher`, which never does.
+    /// Silent only: a refused renewal says what to do. A browser sign-in is
+    /// opened by the window before a run (`ensure_access` in lib.rs) and by
+    /// the command line's sign-in, never here.
     pub async fn access_token(&mut self, resource: Resource) -> Result<String, String> {
         if let Some(value) = self.cached(resource) {
             return Ok(value);
         }
         match self.refresher()?.refresh(resource, "").await {
             Ok(refreshed) => Ok(self.store(resource, refreshed)),
-            Err(RefreshError::Refused(silent_reason)) if resource == Resource::GraphWrite => {
-                // The silent exchange can be refused (Conditional Access, a
-                // consent the refresh token predates, a policy change). One
-                // interactive browser sign-in for the write permissions fixes
-                // all of those, so try that before giving up.
-                let config = self.config.clone();
-                let scopes = resource_scopes(Resource::GraphWrite);
-                let current = self.graph.value.secret().to_owned();
-                let hint = token_claim(&current, "upn").or_else(|| token_claim(&current, "preferred_username"));
-                let interactive = tokio::time::timeout(
-                    SIGN_IN_TIMEOUT,
-                    sign_in_as(config, &scopes, hint.as_deref(), |url| {
-                        crate::browser::open(url)
-                    }),
-                )
-                .await
-                .map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())
-                .and_then(|r| r);
-                match interactive {
-                    // The same person must come back: never swap accounts mid-run.
-                    Ok(session) if token_claim(session.graph.value.secret(), "oid") != token_claim(&current, "oid") => Err(
-                        "The browser signed in with a different account. Sign in again with the account you started with.".into(),
-                    ),
-                    Ok(session) => {
-                        let value = session.graph.value.secret().to_owned();
-                        if session.refresh_token.is_some() {
-                            self.refresh_token = session.refresh_token;
-                        }
-                        self.graph_write = Some(session.graph);
-                        Ok(value)
-                    }
-                    Err(interactive_error) => Err(format!(
-                        "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.{silent_reason} Browser sign-in for write access also failed: {interactive_error}"
-                    )),
-                }
-            }
             Err(e) => Err(e.message(resource)),
         }
+    }
+}
+
+/// One browser sign-in for one resource, for the same account as the
+/// session. Run it without the session lock, then `AuthSession::store` it.
+pub struct BrowserSignIn {
+    config: AuthConfig,
+    resource: Resource,
+    hint: Option<String>,
+    oid: Option<String>,
+}
+
+impl BrowserSignIn {
+    /// Opens the browser and waits up to five minutes, or until `cancel`.
+    pub async fn run(self, cancel: CancellationToken) -> Result<Refreshed, String> {
+        let scopes = resource_scopes(self.resource);
+        let session = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("The browser sign-in was cancelled.".into()),
+            result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, self.hint.as_deref(), crate::browser::open)) => {
+                result.map_err(|_| "The browser sign-in timed out after five minutes.".to_string())??
+            }
+        };
+        // The same person must come back: never swap accounts mid-lab.
+        if token_claim(session.graph.value.secret(), "oid") != self.oid {
+            return Err("The browser signed in with a different account. Sign in with the account you started with.".into());
+        }
+        Ok(Refreshed { token: session.graph, refresh_token: session.refresh_token })
+    }
+}
+
+/// What a refused renewal needs, read from Microsoft's own reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remedy {
+    /// The sign-in ended or Microsoft asks for more (MFA, a new password,
+    /// a Conditional Access sign-in frequency): only a browser sign-in helps.
+    SignIn,
+    /// Something other than Microsoft answered (a proxy or firewall page).
+    Network,
+    /// The lab app lacks a permission or consent: Set up this tenant again.
+    Setup,
+}
+
+/// Codes after which only an interactive sign-in helps: extra verification
+/// (50076, 50079, 50158, 50072, 50074, 50078), a session ended by policy,
+/// inactivity or a password change (70043, 70044, 700082, 50173, 50132,
+/// 50133, 50089, 50055) and a claims challenge.
+const SIGN_IN_CODES: &[&str] = &[
+    "interaction_required",
+    "insufficient_claims",
+    "AADSTS50076",
+    "AADSTS50079",
+    "AADSTS50158",
+    "AADSTS50072",
+    "AADSTS50074",
+    "AADSTS50078",
+    "AADSTS70043",
+    "AADSTS70044",
+    "AADSTS700082",
+    "AADSTS50173",
+    "AADSTS50132",
+    "AADSTS50133",
+    "AADSTS50089",
+    "AADSTS50055",
+];
+
+pub fn remedy(reason: &str) -> Remedy {
+    if SIGN_IN_CODES.iter().any(|code| reason.contains(code)) {
+        Remedy::SignIn
+    } else if reason.contains("returned an HTML page") || reason.contains(" Token endpoint: ") || reason.contains("Could not reach login.microsoftonline.com") {
+        Remedy::Network
+    } else {
+        Remedy::Setup
+    }
+}
+
+/// Whether a browser sign-in can fix a refused renewal of `resource`. Graph
+/// write access always tries one (a consent the refresh token predates is
+/// fixed by it too); other resources only when Microsoft asks for it.
+pub fn browser_can_fix(resource: Resource, reason: &str) -> bool {
+    match remedy(reason) {
+        Remedy::Network => false,
+        Remedy::SignIn => true,
+        Remedy::Setup => resource == Resource::GraphWrite,
+    }
+}
+
+/// The name of what a token is for, as the person knows it.
+pub fn resource_name(resource: Resource) -> &'static str {
+    match resource {
+        Resource::Graph => "Microsoft Graph",
+        Resource::GraphWrite => "Microsoft Graph (write)",
+        Resource::Azure => "Azure",
+        Resource::Foundry => "Microsoft Foundry",
+        Resource::Exchange | Resource::Compliance => "Exchange Online",
     }
 }
 
@@ -317,15 +388,27 @@ pub enum RefreshError {
 
 impl RefreshError {
     pub fn message(&self, resource: Resource) -> String {
-        match self {
-            RefreshError::Network => format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection (Wi-Fi, VPN or proxy), then run it again."),
-            RefreshError::Refused(reason) => match resource {
-                Resource::Azure => "The app could not get Azure access for this sign-in. Choose Set up this tenant again on Connect, then sign in again. If your organization asks for extra verification for Azure, sign in again and finish it when asked.",
+        let reason = match self {
+            RefreshError::Network => {
+                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run it again.");
+            }
+            RefreshError::Refused(reason) => reason,
+        };
+        let name = resource_name(resource);
+        match remedy(reason) {
+            Remedy::Network => format!("{NETWORK_PREFIX} A proxy or firewall answered instead of Microsoft's sign-in service while renewing {name} access.{reason} Check the network connection (Wi-Fi, VPN or proxy), then run it again."),
+            Remedy::SignIn => format!(
+                "Microsoft asks you to sign in again for {name} (extra verification, or the sign-in ended).{reason} In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
+            ),
+            Remedy::Setup => match resource {
+                Resource::Azure => "The app could not get Azure access for this sign-in. Choose Set up this tenant again on Connect, then sign in again.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                 Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
                 Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
                 Resource::Exchange | Resource::Compliance => "Exchange Online access was refused. Run Set up this tenant again so the lab app can read the audit and Purview settings, then sign in again.",
-            }.to_string() + reason,
+            }
+            .to_string()
+                + reason,
         }
     }
 }
@@ -494,7 +577,14 @@ where
         .set_pkce_verifier(verifier)
         .request_async(&http)
         .await
-        .map_err(|e| format!("Microsoft did not finish the sign-in.{} Choose Set up this tenant again on Connect, then sign in again.", token_error_reason(&e)))?;
+        .map_err(|e| {
+            let reason = token_error_reason(&e);
+            match remedy(&reason) {
+                Remedy::Network => format!("Microsoft did not finish the sign-in.{reason} Check the network connection (Wi-Fi, VPN or proxy), then sign in again."),
+                Remedy::SignIn => format!("Microsoft did not finish the sign-in.{reason} Sign in again and finish the verification it asks for."),
+                Remedy::Setup => format!("Microsoft did not finish the sign-in.{reason} Choose Set up this tenant again on Connect, then sign in again."),
+            }
+        })?;
     Ok(AuthSession {
         config,
         graph: cached_token(&response)?,
@@ -759,6 +849,32 @@ mod tests {
 
     fn callback(target: &str) -> String {
         format!("GET {target} HTTP/1.1\r\nHost: localhost:4567\r\n\r\n")
+    }
+
+    #[test]
+    fn a_refusal_says_sign_in_again_when_only_a_sign_in_fixes_it() {
+        let mfa = " Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'.";
+        assert_eq!(remedy(mfa), Remedy::SignIn);
+        assert!(browser_can_fix(Resource::Azure, mfa));
+        let message = RefreshError::Refused(mfa.into()).message(Resource::Azure);
+        assert!(message.contains("sign in again for Azure"), "{message}");
+        assert!(!message.contains("Set up this tenant again"), "{message}");
+
+        let ended = " Microsoft said: AADSTS700082: The refresh token has expired due to inactivity.";
+        assert_eq!(remedy(ended), Remedy::SignIn);
+        assert!(browser_can_fix(Resource::Foundry, ended));
+
+        let consent = " Microsoft said: AADSTS65001: The user or administrator has not consented to use the application.";
+        assert_eq!(remedy(consent), Remedy::Setup);
+        assert!(!browser_can_fix(Resource::Azure, consent));
+        assert!(browser_can_fix(Resource::GraphWrite, consent));
+        assert!(RefreshError::Refused(consent.into()).message(Resource::Azure).contains("Set up this tenant again"));
+
+        let proxy = " Microsoft's token endpoint returned an HTML page (field 'access_token').";
+        assert_eq!(remedy(proxy), Remedy::Network);
+        assert!(!browser_can_fix(Resource::GraphWrite, proxy));
+        let message = RefreshError::Refused(proxy.into()).message(Resource::GraphWrite);
+        assert!(message.starts_with(NETWORK_PREFIX) && message.contains("proxy or firewall"), "{message}");
     }
 
     #[test]
