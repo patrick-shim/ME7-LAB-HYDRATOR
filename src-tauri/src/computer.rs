@@ -312,12 +312,47 @@ async fn probe(client: &reqwest::Client, url: &str) -> Result<u16, String> {
 }
 
 fn network_reason(e: &reqwest::Error) -> String {
-    if e.is_timeout() {
-        "No answer within 15 seconds. A firewall or proxy may be holding the connection.".into()
+    let reason = if e.is_timeout() {
+        "No answer within 15 seconds. A firewall or proxy may be holding the connection."
     } else if e.is_connect() {
-        "Could not connect. Check the network, VPN or proxy.".into()
+        "Could not connect. Check the network, VPN or proxy."
     } else {
-        "The connection failed. Check the network, VPN or proxy.".into()
+        "The connection failed. Check the network, VPN or proxy."
+    };
+    format!("{reason}{}", proxy_hint())
+}
+
+/// Whether this computer takes its proxy from an auto-configuration script
+/// (PAC), which the app's connections cannot use (they read only a proxy
+/// set by address), with no HTTPS_PROXY set to stand in for it. Read once.
+pub fn pac_unread() -> bool {
+    static PAC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PAC.get_or_init(|| {
+        std::env::var_os("HTTPS_PROXY").or_else(|| std::env::var_os("https_proxy")).is_none() && auto_config_set()
+    })
+}
+
+/// Windows keeps a PAC script's address in the user's Internet Settings.
+#[cfg(windows)]
+fn auto_config_set() -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new("reg");
+    command.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings", "/v", "AutoConfigURL"]);
+    command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
+    command.output().is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("AutoConfigURL"))
+}
+
+#[cfg(not(windows))]
+fn auto_config_set() -> bool {
+    false
+}
+
+/// Said after a failed connection when `pac_unread`: what to do about it.
+pub fn proxy_hint() -> &'static str {
+    if pac_unread() {
+        " This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app."
+    } else {
+        ""
     }
 }
 

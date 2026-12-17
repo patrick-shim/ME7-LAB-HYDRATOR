@@ -82,6 +82,9 @@ impl AppState {
             generation: AtomicU64::new(0),
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(60))
+                // A dead connection fails fast as "could not connect", which is
+                // safe to send again, instead of using the whole minute.
+                .connect_timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
                 .build()

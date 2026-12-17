@@ -346,6 +346,8 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         }
         Err(e) => {
             forget_pending();
+            // The app stays open: the command line finds it again.
+            crate::control::restore();
             release(app);
             let text = format!("Update {} could not be installed: {e}", update.version);
             log("failed", &text);

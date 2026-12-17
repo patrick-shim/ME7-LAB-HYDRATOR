@@ -557,6 +557,22 @@ fn api_errors_become_one_readable_sentence() {
 }
 
 #[test]
+fn a_proxy_page_and_intune_json_read_as_plain_sentences() {
+    use crate::api::{classify, ApiError, ApiResponse};
+    // A proxy's own 403 page: the network, not a missing permission.
+    let blocked = ApiResponse { status: 403, body: json!({"error": {"code": crate::api::NOT_FROM_MICROSOFT, "message": "The answer came from this network, not from Microsoft (a web page without Microsoft's request id): a proxy, firewall or TLS inspection may be blocking https://management.azure.com. Try another network, or ask IT to allow it, then run it again."}}) };
+    let error = classify(Method::Put, "https://management.azure.com/subscriptions/s/resourcegroups/rg", blocked).unwrap_err();
+    assert!(matches!(error, ApiError::Failed(_)), "{error:?}");
+    let text = crate::engine::readable_message(&error.to_string());
+    assert!(text.contains("proxy, firewall or TLS inspection") && !text.contains("Set up this tenant again") && !text.contains("refused"), "{text}");
+
+    // Intune's JSON inside the message: its words and Activity ID, no JSON, no internal URL.
+    let intune = ApiResponse { status: 400, body: json!({"error": {"code": "BadRequest", "message": "{\r\n  \"_version\": 3,\r\n  \"Message\": \"An error has occurred - Operation ID (for customer support): 00000000-0000-0000-0000-000000000000 - Activity ID: 1111 - Url: https://fef.msua06.manage.microsoft.com/x - CustomApiErrorPhrase: \"\r\n}"}}) };
+    let error = classify(Method::Post, "https://graph.microsoft.com/beta/deviceManagement/configurationPolicies", intune).unwrap_err().to_string();
+    assert!(error.contains("Activity ID: 1111") && !error.contains("fef.msua06") && !error.contains("_version"), "{error}");
+}
+
+#[test]
 fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     use crate::engine::{readable_message, summarize_error};
     let refused = "Permission required: DELETE /v1.0/devices/abc returned 403 (Authorization_RequestDenied): Insufficient privileges to complete the operation.";

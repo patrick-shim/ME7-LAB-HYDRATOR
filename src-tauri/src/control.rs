@@ -136,9 +136,11 @@ where
         let key = new_key();
         let endpoint = Endpoint { port: addr.port(), key: key.clone(), pid: std::process::id(), version: env!("CARGO_PKG_VERSION").into() };
         let _ = std::fs::create_dir_all(crate::profiles::data_dir());
-        if std::fs::write(endpoint_path(), serde_json::to_string(&endpoint).unwrap_or_default()).is_err() {
+        let text = serde_json::to_string(&endpoint).unwrap_or_default();
+        if std::fs::write(endpoint_path(), &text).is_err() {
             return;
         }
+        let _ = SERVING.set(text);
         loop {
             let Ok((stream, peer)) = listener.accept().await else {
                 // A failing accept (for example no handles left) must not spin a core.
@@ -177,6 +179,20 @@ where
             });
         }
     });
+}
+
+/// This process's endpoint file, while it serves: `restore` writes it again.
+static SERVING: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Writes the endpoint file again after `forget` when the app stays open
+/// after all (an update whose installer could not start), so the command
+/// line keeps going through this window.
+pub fn restore() {
+    if let Some(text) = SERVING.get() {
+        if !endpoint_path().exists() {
+            let _ = std::fs::write(endpoint_path(), text);
+        }
+    }
 }
 
 /// Removes the endpoint file if it is this process's.

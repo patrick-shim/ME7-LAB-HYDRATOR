@@ -390,7 +390,7 @@ impl RefreshError {
     pub fn message(&self, resource: Resource) -> String {
         let reason = match self {
             RefreshError::Network => {
-                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run it again.");
+                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", crate::computer::proxy_hint());
             }
             RefreshError::Refused(reason) => reason,
         };
@@ -580,7 +580,7 @@ where
         .map_err(|e| {
             let reason = token_error_reason(&e);
             match remedy(&reason) {
-                Remedy::Network => format!("Microsoft did not finish the sign-in.{reason} Check the network connection (Wi-Fi, VPN or proxy), then sign in again."),
+                Remedy::Network => format!("Microsoft did not finish the sign-in.{reason} Check the network connection (Wi-Fi, VPN or proxy), then sign in again.{}", crate::computer::proxy_hint()),
                 Remedy::SignIn => format!("Microsoft did not finish the sign-in.{reason} Sign in again and finish the verification it asks for."),
                 Remedy::Setup => format!("Microsoft did not finish the sign-in.{reason} Choose Set up this tenant again on Connect, then sign in again."),
             }

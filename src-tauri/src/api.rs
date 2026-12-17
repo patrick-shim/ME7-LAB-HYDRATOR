@@ -170,7 +170,9 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
         what.push_str(". ");
         what.push_str(BUSY_ADVICE);
     }
+    let code = response.body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or_default();
     Err(match response.status {
+        _ if code == NOT_FROM_MICROSOFT => ApiError::Failed(what),
         401 | 403 => ApiError::Permission(what),
         404 => ApiError::NotFound(what),
         _ => ApiError::Failed(what),
@@ -182,6 +184,18 @@ fn error_message(body: &Value) -> String {
     let error = body.get("error").unwrap_or(body);
     let code = error.get("code").and_then(Value::as_str).unwrap_or("");
     let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    // Intune puts its own JSON in the message: keep its words and the
+    // Activity ID support asks for, not the JSON or its internal URL.
+    let nested = message
+        .trim_start()
+        .starts_with('{')
+        .then(|| serde_json::from_str::<Value>(message).ok())
+        .flatten()
+        .and_then(|inner| ["Message", "message"].iter().find_map(|k| inner.get(*k).and_then(Value::as_str).map(str::to_owned)));
+    let message = match &nested {
+        Some(inner) => inner.split(" - Url: ").next().unwrap_or(inner).trim(),
+        None => message,
+    };
     let mut message: String = message.chars().take(300).collect();
     // ARM puts the real cause in nested details (e.g. preflight validation).
     let mut inner = Vec::new();
@@ -282,6 +296,13 @@ pub(crate) fn is_foundry_url(url: &str) -> bool {
         && rest.len() > host.len()
 }
 
+/// The error code of an answer that came from the network (a proxy's
+/// page), not from Microsoft.
+pub const NOT_FROM_MICROSOFT: &str = "NotFromMicrosoft";
+
+/// Waits before each new try after the network failed (about a minute).
+const NETWORK_WAITS: [u64; 5] = [2, 4, 8, 15, 30];
+
 /// Real implementation: one bearer token per audience, chosen by URL host.
 pub struct HttpApi {
     client: reqwest::Client,
@@ -338,15 +359,23 @@ impl Api for HttpApi {
                 Ok(response) => response,
                 Err(e) => {
                     let kind = if e.is_timeout() { "timed out" } else if e.is_connect() { "could not connect" } else { "network error" };
-                    // A request that may have reached Microsoft is sent again only
-                    // when sending it twice cannot create a second object.
-                    if safe_to_resend(method, url) && attempt < 4 {
-                        crate::activitylog::note(&self.lab_id, "", &format!("{} {}: {kind}; trying again (attempt {attempt}).", method.as_str(), origin_of(url)));
-                        tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
+                    // No connection means the request never left this computer,
+                    // so even a create is safe to send again. A request that may
+                    // have reached Microsoft is sent again only when sending it
+                    // twice cannot create a second object. The waits (about a
+                    // minute) outlast Wi-Fi or VPN coming back after a sleep.
+                    if (e.is_connect() || safe_to_resend(method, url)) && (attempt as usize) <= NETWORK_WAITS.len() {
+                        let wait = NETWORK_WAITS[attempt as usize - 1];
+                        crate::activitylog::note(&self.lab_id, "", &format!("{} {}: {kind}; trying again in {wait} s (attempt {attempt}).", method.as_str(), origin_of(url)));
+                        if self.stoppable {
+                            crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
+                        } else {
+                            tokio::time::sleep(Duration::from_secs(wait)).await;
+                        }
                         continue;
                     }
                     crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
-                    return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.", origin_of(url))));
+                    return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", origin_of(url), crate::computer::proxy_hint())));
                 }
             };
             let status = response.status().as_u16();
@@ -421,6 +450,13 @@ impl Api for HttpApi {
                         crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was not JSON");
                         return Err(ApiError::Failed(format!("{} {} returned {status} with an answer the app could not read. Run it again: the app checks what exists first.", method.as_str(), origin_of(url))));
                     }
+                    // A web page without Microsoft's request id, refusing the
+                    // call: a proxy, firewall or TLS inspection on this network
+                    // answered, not Microsoft. Say so, not "a missing permission".
+                    Err(_) if (400..500).contains(&status) && request_id.is_empty() && text.trim_start().starts_with('<') => serde_json::json!({ "error": {
+                        "code": NOT_FROM_MICROSOFT,
+                        "message": format!("The answer came from this network, not from Microsoft (a web page without Microsoft's request id): a proxy, firewall or TLS inspection may be blocking {}. Try another network, or ask IT to allow it, then run it again.", origin_of(url)),
+                    } }),
                     Err(_) => Value::Null,
                 }
             };

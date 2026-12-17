@@ -114,6 +114,19 @@ function Get-Sp([string]$AppId) {
     (Invoke-MgGraphRequest -Method GET -Uri "v1.0/servicePrincipals?`$filter=appId eq '$AppId'&`$select=id,appId,oauth2PermissionScopes").value | Select-Object -First 1
 }
 
+# Adds a Microsoft service principal to the tenant. A new one may not be
+# readable at once (the directory takes a moment), so the answer to the add
+# is kept, and read again for up to 30 seconds only if it lacks its permissions.
+function Add-Sp([string]$AppId) {
+    $sp = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $AppId } | ConvertTo-Json)
+    for ($i = 0; @($sp.oauth2PermissionScopes).Count -eq 0 -and $i -lt 10; $i++) {
+        Start-Sleep -Seconds 3
+        $read = Get-Sp $AppId
+        if ($read) { $sp = $read }
+    }
+    $sp
+}
+
 if ($RemoveAppId) {
     $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,appId,displayName,tags").value | Select-Object -First 1
     $kept = ''
@@ -160,8 +173,7 @@ $armAppId = '797f4846-ba00-4fd7-ba43-dac1f8f63013'
 $armSp = Get-Sp $armAppId
 if (-not $armSp) {
     Write-Step 'Adding the Azure Service Management service principal to the tenant...'
-    $armSp = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $armAppId } | ConvertTo-Json)
-    $armSp = Get-Sp $armAppId
+    $armSp = Add-Sp $armAppId
 }
 
 # Microsoft Foundry agents (data plane https://ai.azure.com). Optional: skipped if the tenant lacks it.
@@ -169,11 +181,13 @@ $foundryAppId = '18a66f5f-dbdf-4c17-9dd7-1634712a9cbe'
 $foundrySp = Get-Sp $foundryAppId
 if (-not $foundrySp) {
     try {
-        Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $foundryAppId } | ConvertTo-Json) | Out-Null
-        $foundrySp = Get-Sp $foundryAppId
+        $foundrySp = Add-Sp $foundryAppId
     } catch { Write-Step 'Microsoft Foundry is not available in this tenant; skipping its permission.' }
 }
 $foundryScope = if ($foundrySp) { @($foundrySp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user_impersonation' } | Select-Object -First 1 }
+if ($foundrySp -and -not $foundryScope) {
+    Write-Step 'Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.'
+}
 
 # Office 365 Exchange Online, Exchange.Manage: read-only checks of the audit
 # log and the Purview DSPM policies. Optional: skipped if the tenant lacks it.
@@ -195,7 +209,7 @@ foreach ($name in $wanted) {
     else { $skipped += $name }
 }
 if ($skipped.Count -gt 0) {
-    Write-Step ("Skipped permissions this tenant does not offer: " + ($skipped -join ', ') + ". The app asks for them at sign-in instead.")
+    Write-Step ("Skipped permissions this tenant does not offer yet: " + ($skipped -join ', ') + ". The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.")
 }
 if ($graphAccess.Count -eq 0) { throw "None of the requested Microsoft Graph permissions were found ($($known.Count) known in this tenant)." }
 $armScope = @($armSp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user_impersonation' } | Select-Object -First 1
@@ -287,8 +301,17 @@ if ($existing) {
 }
 
 $sp = Get-Sp $appId
+$posted = $false
 for ($i = 0; -not $sp -and $i -lt 10; $i++) {
-    if ($i -eq 0) { Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $appId; tags = @($tag) } | ConvertTo-Json) | Out-Null }
+    if (-not $posted) {
+        # Right after the app is created, the directory may not know it yet.
+        try {
+            Invoke-MgGraphRequest -Method POST -Uri 'v1.0/servicePrincipals' -Body (@{ appId = $appId; tags = @($tag) } | ConvertTo-Json) | Out-Null
+            $posted = $true
+        } catch {
+            if ("$_" -notmatch 'valid application object') { throw }
+        }
+    }
     Start-Sleep -Seconds 3
     $sp = Get-Sp $appId
 }

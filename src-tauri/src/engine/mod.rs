@@ -673,11 +673,13 @@ pub fn summarize_error(error: &str) -> String {
         // Only these 403s mean a missing permission: others (an Azure Policy
         // deny, a disabled subscription, Conditional Access) need what
         // Microsoft says, Details included.
-        let permission = status == 403 && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
+        let permission = status == 403 && code != crate::api::NOT_FROM_MICROSOFT && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
         // The API layer adds its advice once it has tried again; an older
         // record carries only Microsoft's words.
         let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));
         let mut text = match status {
+            // A proxy's page: the client words it with what to do.
+            _ if code == crate::api::NOT_FROM_MICROSOFT => core.to_owned(),
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
             401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Continue hydrating."),

@@ -31,8 +31,8 @@ fn http_error(status: u16) -> ProbeError {
         401 => "Authentication expired or the API requires another token audience. Sign in again.",
         403 => "The API denied this read. Check delegated consent, the operator's role, and product entitlement; absence cannot be inferred.",
         404 => "The read endpoint or resource is unavailable. This does not prove that the tenant feature is disabled.",
-        429 => "Microsoft throttled this read. Retry the scan later; no absence was inferred.",
-        _ => "The Microsoft API did not complete this read. Retry the scan; no absence was inferred.",
+        429 => "Microsoft throttled this read, also after the app tried again. Try again in a few minutes; no absence was inferred.",
+        _ => "The Microsoft API did not complete this read, also after the app tried again. Try again; no absence was inferred.",
     };
     ProbeError { permission: matches!(status, 401 | 403), message: format!("HTTP {status}: {message}") }
 }
@@ -49,13 +49,36 @@ fn checked_url(raw: &str, audience: &str) -> Result<Url, ProbeError> {
     Ok(url)
 }
 
+/// Waits before each new try of a read that failed for a passing reason
+/// (throttled, busy, or the network), unless Microsoft names its own wait.
+const READ_WAITS: [u64; 3] = [2, 4, 8];
+
 async fn get(client: &Client, token: &str, raw: &str, audience: &str) -> Result<Value, ProbeError> {
     let url = checked_url(raw, audience)?;
-    let response = client.get(url).bearer_auth(token).header("Accept", "application/json")
-        .timeout(std::time::Duration::from_secs(25)).send().await
-        .map_err(|_| ProbeError::unknown("Network request failed or timed out. Check connectivity and retry."))?;
-    if !response.status().is_success() { return Err(http_error(response.status().as_u16())); }
-    response.json().await.map_err(|_| ProbeError::unknown("The API returned an unexpected response format."))
+    let mut attempt = 0;
+    loop {
+        let sent = client.get(url.clone()).bearer_auth(token).header("Accept", "application/json")
+            .timeout(std::time::Duration::from_secs(25)).send().await;
+        let (wait, error) = match sent {
+            Err(_) => (READ_WAITS.get(attempt).copied(), ProbeError::unknown("Network request failed or timed out. Check the network connection (Wi-Fi, VPN or proxy), then try again.")),
+            Ok(response) if response.status().is_success() => {
+                return response.json().await.map_err(|_| ProbeError::unknown("The API returned an unexpected response format."));
+            }
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let passing = matches!(status, 429 | 500 | 502 | 503 | 504);
+                let named = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map(|s| s.min(30));
+                (READ_WAITS.get(attempt).copied().filter(|_| passing).map(|w| named.unwrap_or(w)), http_error(status))
+            }
+        };
+        match wait {
+            Some(wait) => {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+            }
+            None => return Err(error),
+        }
+    }
 }
 
 async fn collection(client: &Client, token: &str, raw: &str, audience: &str) -> Result<Vec<Value>, ProbeError> {
@@ -113,8 +136,10 @@ pub async fn get_profile(client: &Client, graph_token: &str, requested_tenant: &
         get(client, graph_token, &me_url, GRAPH),
         collection(client, graph_token, &org_url, GRAPH)
     );
-    let me = me.map_err(|e| e.message)?;
-    let organizations = organizations.map_err(|e| e.message)?;
+    // Read right after the browser sign-in: say what to do in sign-in terms.
+    let unread = |e: ProbeError| format!("You signed in, but Microsoft Graph did not answer the read of your profile and tenant ({}). Sign in again in a minute: the browser usually signs you in without asking.", e.message);
+    let me = me.map_err(unread)?;
+    let organizations = organizations.map_err(unread)?;
     let organization = organizations.iter().find(|org| tenant_matches(org, requested_tenant))
         .ok_or("The signed-in organization does not match the requested tenant. Sign out and choose the correct directory.")?;
     let tenant_id = field(organization, "id");
