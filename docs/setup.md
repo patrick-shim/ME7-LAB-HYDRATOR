@@ -22,7 +22,7 @@ Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-la
 
 No console window opens on Windows; the progress shows in the app. **Cancel** stops tenant setup; cancelled before the sign-in finishes, nothing in the tenant has changed. If Microsoft refuses the sign-in, the app shows Microsoft's reason (without trace IDs) and what to do, for example when the account has not approved the lab app.
 
-Already have a registration? Choose **I already have an app registration** and paste its client ID. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent. Tenant setup never changes or grants consent to a registration it did not create, so give that one its permissions and consent yourself.
+Already have a registration? Choose **Advanced: use an app registration an admin already made**, paste its client ID and choose **Use this app**. It needs the permissions below, a Mobile and desktop redirect URI of `http://localhost`, and consent. Tenant setup never changes or grants consent to a registration it did not create, so give that one its permissions and consent yourself.
 
 ### Permissions
 
@@ -36,7 +36,7 @@ Right after sign-in the app checks your admin roles. When the account holds neit
 
 ## 4. Options
 
-Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, the app picks the first available 4 vCPU / 16 GiB size, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 in your computer's time zone when the app recognises it (otherwise Korea Standard Time; the command line, which sets no time zone, uses Korea Standard Time until the window's Options page has saved the lab's options), US$300 monthly budget alert, VM included, single-session desktop, Claude Desktop and OpenClaw on the VM on, MCP server behind Azure AI Gateway off. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
+Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, or has too few free cores for it, the app picks the first 4 vCPU / 16 GiB size that fits, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 in your computer's time zone when the app recognises it (otherwise Korea Standard Time; the command line, which sets no time zone, uses Korea Standard Time until the window's Options page has saved the lab's options), US$300 monthly budget alert, VM included, single-session desktop, Claude Desktop and OpenClaw on the VM on, MCP server behind Azure AI Gateway off. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
 
 ## 5. Hydrate
 
@@ -139,7 +139,7 @@ Everything is designed for a brand-new Diamond tenant, and the first run in one 
 
 ## 6. Use the lab
 
-**Lab overview** issues an 8-hour Temporary Access Pass for any persona (shown once) and shows whether the desktop is ready. Connect to the VM through the Windows App (web client: https://windows.cloud.microsoft/) as **your own admin account** (it is a lab identity: VM administrator sign-in, desktop access and Sentinel Contributor on Azure, and the Billing, Security, AI and Agent ID Administrator roles, all assigned by Hydrate) or as `lab-user1`, `lab-user2` or `lab-endpoint`. With the default single-session desktop one person is signed in at a time: sign out (not just disconnect) so the next person can connect. A multi-session desktop lets up to four people in at once. A lab built before 0.3.9 had a personal desktop that only one lab user could use; run Hydrate once and the app rebuilds it as a shared desktop. Choose Stop the VM when you are done (shutting down from inside Windows does not stop the charges); it also switches itself off daily.
+**Lab overview** issues an 8-hour Temporary Access Pass for any persona (shorter or one-time if the tenant's pass policy requires it; shown once) and shows whether the desktop is ready. Connect to the VM through the Windows App (web client: https://windows.cloud.microsoft/) as **your own admin account** (it is a lab identity: VM administrator sign-in, desktop access and Sentinel Contributor on Azure, and the Billing, Security, AI and Agent ID Administrator roles, all assigned by Hydrate) or as `lab-user1`, `lab-user2` or `lab-endpoint`. With the default single-session desktop one person is signed in at a time: sign out (not just disconnect) so the next person can connect. A multi-session desktop lets up to four people in at once. A lab built before 0.3.9 had a personal desktop that only one lab user could use; run Hydrate once and the app rebuilds it as a shared desktop. Choose Stop the VM when you are done (shutting down from inside Windows does not stop the charges); it also switches itself off daily.
 
 ## 7. Dehydrate
 
@@ -161,6 +161,8 @@ When nothing is left, **Remove the tenant setup** (the last section of the Dehyd
 | --- | --- |
 | macOS: "E7 Lab Hydrator is damaged and can't be opened" | Choose **Cancel**, then in Terminal: `xattr -cr "/Applications/E7 Lab Hydrator.app"`. See [install guide](install-for-colleagues.md#on-a-mac) |
 | Tenant setup says PowerShell was not found | Open **This computer** in the sidebar and choose **Fix everything**, or run `cli prereqs` (both install PowerShell 7 when missing, and the two optional modules, on Windows and on a Mac). By hand: `winget install --id Microsoft.PowerShell --source winget`; on a Mac `brew install --cask powershell` |
+| The app says your organisation's PowerShell policy blocks its scripts | A policy (AllSigned, or Constrained Language mode from WDAC or AppLocker) stops the app's PowerShell scripts, so tenant setup cannot run on this computer. Use a computer without that policy, or ask an admin for an app registration and choose **Advanced: use an app registration an admin already made** on Connect |
+| The app names a proxy auto-configuration (PAC) script | The app cannot use a PAC script. Set the `HTTPS_PROXY` environment variable to the proxy's address (IT can tell you which), then start the app again |
 | Sign-in: redirect URI mismatch | The registration needs Mobile and desktop redirect `http://localhost` only. Rerun tenant setup. |
 | Step blocked: "Missing lab value" | An earlier step has not finished. Choose **Continue hydrating**. |
 | Step blocked: object exists but not created by this lab | Rename or remove the existing object, or forget this lab and start a new one (new lab ID). |

@@ -33,7 +33,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 ## Stop a run
 
-**Stop** on the Hydrate page or `cli stop --lab <lab>` from any terminal ends a Hydrate run after the change under way. Closing the window during a Hydrate run asks whether to stop it first and then closes. The step goes back to not built, and **Continue hydrating** picks up from there. Dehydrate and Save cost cannot be stopped part-way: they finish what they started, `cli stop` says so, and closing the window during one waits until it ends.
+**Stop** on the Hydrate page or `cli stop --lab <lab>` from any terminal ends a Hydrate run after the change under way. Closing the window during a Hydrate run asks whether to stop it first and then closes; on a Mac, **Quit** asks the same. The step goes back to not built, and **Continue hydrating** picks up from there. Dehydrate and Save cost cannot be stopped part-way: they finish what they started, `cli stop` says so, and closing the window during one waits until it ends.
 
 ## If Dehydrate says Not clean
 
@@ -41,9 +41,19 @@ Each item that is left says why and what to do. The common ones:
 
 - **"Microsoft refused to delete the device record"**: the lab app lacks `Directory.AccessAsUser.All`, which 1.0.8 added. On **Connect**, choose **Set up this tenant again** as a Global Administrator, sign in again, then **Dehydrate** again. `cli permissions --lab <lab>` lists what the lab app lacks. The device record costs nothing meanwhile.
 - **"Still costs money"**: run **Dehydrate** again, or **Find leftovers**; anything only a portal can remove names the portal.
-- **"Could not check"**: a source could not be read (a permission, or Microsoft did not answer). Fix the access and run it again; the result is never shown as clean while a source is unread.
+- **"Could not check"**: a source could not be read (a permission, or Microsoft did not answer). Dehydrate names each place it could not search. Fix the access and run it again; the result is never shown as clean while a source is unread.
 
 Objects from an earlier lab, or from a lab another computer started, are found under **Other labs in this tenant** on the Dehydrate page (`cli other-labs --lab <lab>`).
+
+## If the network drops or a proxy answers
+
+- **Wi-Fi or VPN reconnecting.** A request that could not leave the computer is sent again for about a minute. If the network is still gone, the run stops once with one message; **Continue hydrating** picks up from there, and steps already built stay built.
+- **"The answer came from this network, not from Microsoft"**: a proxy, firewall or TLS inspection answered with its own page. Try another network, or ask IT to allow the Microsoft address the message names.
+- **A proxy auto-configuration (PAC) script.** The app cannot use one, and **Get this computer ready** says so. Set the `HTTPS_PROXY` environment variable to the proxy's address (IT can tell you which), then start the app again.
+
+## If your organisation's PowerShell policy blocks the app's scripts
+
+A policy that allows only signed scripts (AllSigned), or Constrained Language mode from WDAC or AppLocker, stops the app's PowerShell scripts. The app says so on **Get this computer ready**, in tenant setup and in the Purview step, instead of reporting a missing module. Tenant setup cannot run on such a computer: use one without the policy, or ask an admin for an app registration and enter it on Connect (**Advanced: use an app registration an admin already made**).
 
 ## If Juice Shop's DNS records are not found
 
