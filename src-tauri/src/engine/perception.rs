@@ -549,7 +549,7 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
             Check { ok: false, line: format!("Disabled in Entra, so they cannot work: {}. Turn them back on in Entra ID > Agent identities.", disabled.join(", ")) }
         });
         for name in not_set_up(&agents) {
-            checks.push(Check { ok: false, line: format!("{name} is not set up: Perception > Agents > {name} > Set up. Then choose Check again and the app gives it its access.") });
+            checks.push(Check { ok: false, line: format!("{name} is not set up: Perception > Agents > {name} > Set up. Then choose Continue hydrating and the app gives it its access.") });
         }
         let missing = missing_grants(ctx, &agents, &mut None).await?;
         checks.push(if missing.is_empty() {

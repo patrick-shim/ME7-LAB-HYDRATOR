@@ -82,6 +82,16 @@ describe("run status", () => {
     expect(runStatus(blocked, { c: "done" }, null).step?.info.id).toBe("b");
   });
 
+  it("offers to build other steps while a portal step waits for you", () => {
+    const portal = [step("a", "s", "done"), step("portal", "s", "needed"), step("after", "s", "needed"), step("free", "s", "needed")];
+    portal[1].info.mode = "guided";
+    portal[2].info.dependsOn = ["portal"];
+    portal[3].info.dependsOn = ["a"];
+    expect(runStatus(portal, { portal: "waiting_for_user" }, null)).toMatchObject({ kind: "turn", canContinue: true });
+    // Only steps that need the portal step are left: nothing to build meanwhile.
+    expect(runStatus(portal, { portal: "waiting_for_user", free: "done" }, null)).toMatchObject({ kind: "turn", canContinue: false });
+  });
+
   it("offers to continue past a step that only waits for another", () => {
     const waits = [step("a", "s", "done"), step("b", "s", "blocked"), step("c", "s", "needed")];
     waits[1].inspection = { status: "blocked", reason: "Waits for c." };
@@ -153,6 +163,11 @@ describe("operation outcome", () => {
     const notice = operationOutcome("Hydrating", [{ stepId: "a", state: "done", message: "ok" }], { ok: false, error: "Token expired." });
     expect(notice).toMatchObject({ tone: "error", text: "Hydrating stopped: Token expired." });
     expect(notificationTitle(notice.tone)).toBe("Stopped");
+  });
+
+  it("does not claim a run started elsewhere finished well", () => {
+    expect(operationOutcome("Dehydrating lab x", [], null, id => id, false).text).toContain("started outside this window");
+    expect(operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "Quota" }], null, id => id, false).tone).toBe("error");
   });
 
   it("is not an error when the user stopped the run", () => {

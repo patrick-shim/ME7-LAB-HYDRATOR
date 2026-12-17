@@ -202,7 +202,11 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   // A run goes on past steps that need you and stops at the first failure, so the first
   // failed step in order is where it stopped; otherwise the first step that needs you.
   const stop = statuses.find(item => item.status === "failed") ?? statuses.find(item => item.status === "waiting");
-  if (stop) return { ...base, kind: stop.status === "failed" ? "failed" : "turn", step: stop.step };
+  // A step the run can build now (all it needs is done), while another waits for you.
+  const doneIds = new Set(statuses.filter(item => item.status === "done").map(item => item.step.info.id));
+  const inPlan = new Set(plan.map(step => step.info.id));
+  const buildable = statuses.some(item => item.status === "todo" && item.step.info.dependsOn.every(dep => doneIds.has(dep) || !inPlan.has(dep)));
+  if (stop) return { ...base, kind: stop.status === "failed" ? "failed" : "turn", step: stop.step, canContinue: buildable };
   if (left.length === 0) return { ...base, kind: "done", step: null };
   // A step blocked for its own reason (a role, a license, a read error) needs the user first;
   // one that only waits for an earlier step is cleared by the run itself.
@@ -270,7 +274,7 @@ function isReport(value: unknown): value is DehydrateReport {
 }
 
 /** How an operation ended: from a failed step, then from the command's own result, then from the steps. */
-export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id): EndNotice {
+export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id, own = true): EndNotice {
   const failed = steps.find(item => item.state === "failed");
   if (failed) return { tone: "error", text: `${label} stopped at ${name(failed.stepId)}: ${failed.message}`, items: [] };
   // The user's own Stop is not a failure.
@@ -289,6 +293,8 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
   // A missing role or license is your turn, not a failure: the rest was built.
   const blocked = steps.find(item => blockedReason(item) !== null);
   if (blocked) return { tone: "turn", text: `${label} built what it could. ${name(blocked.stepId)} needs you first: ${blockedReason(blocked)}`, items: [] };
+  // Started from the command line or another window: this window never saw its result.
+  if (!own) return { tone: "done", text: `${label} ended. It was started outside this window, so open its page to see where the lab stands.`, items: [] };
   return { tone: "done", text: `${label} finished.`, items: [] };
 }
 

@@ -585,7 +585,7 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let bare = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy)";
     assert_eq!(summarize_error(bare), "Microsoft refused this (403, RequestDisallowedByPolicy).");
     // The app's own words, with their next step, stay whole.
-    let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection and choose Try again.";
+    let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.";
     assert_eq!(summarize_error(own), own);
     // The license message reads in order, without stray brackets.
     let license = format!("No free license left for a@contoso.com (0 persona(s) licensed so far). {} Free up licenses, then choose Continue hydrating.", summarize_error("POST /v1.0/users/u/assignLicense returned 400 (Request_BadRequest): License assignment failed because service plans are not available. Details: x"));
@@ -3141,4 +3141,77 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
     assert_eq!(lines[1], "CHANGES Azure subscription: 2 new for the lab, 0 already there, used as is, about US$70 a month until you dehydrate");
     assert_eq!(lines[2], "CHANGES blocked: 1 step(s) cannot start yet, 1 more wait for them");
     assert!(lines.last().unwrap().contains("nothing that was there before the lab"));
+}
+
+/// A step Microsoft did not answer for while planning.
+struct Unreadable;
+
+#[async_trait::async_trait]
+impl Step for Unreadable {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "flaky", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Err("Microsoft did not answer within 45 seconds.".into())
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// A billable step that needs the unreadable one.
+struct CostlyAfterFlaky;
+
+#[async_trait::async_trait]
+impl Step for CostlyAfterFlaky {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "costly", depends_on: &["flaky"], mode: StepMode::Auto, est_monthly_usd: 60, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec!["Build it".into()] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_step_after_one_that_could_not_be_read_still_counts_in_the_cost() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Unreadable), Box::new(CostlyAfterFlaky)];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Blocked { .. }), "{:?}", planned[0].inspection);
+    // The run may well build it (the read can succeed then), so the user sees its cost first.
+    assert!(matches!(&planned[1].inspection, Inspection::Needed { changes } if changes[0].starts_with("Runs after")), "{:?}", planned[1].inspection);
+    assert_eq!(remaining_cost(&planned, &[]).iter().map(|(_, usd)| usd).sum::<u32>(), 60);
+}
+
+#[tokio::test]
+async fn a_running_vm_the_desktop_service_does_not_show_yet_is_built_not_rebuilt() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"value": "e7lab-abc123"}}}}))
+        .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}))
+        .expect(Method::Get, "sessionHosts", 200, json!({"value": [{"name": "hp-e7lab-abc123/e7lab-abc123.contoso.com", "properties": {"status": "Upgrading"}}]}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}]}))
+        .expect(Method::Get, "schedules/shutdown-computevm-e7lab-abc123", 200, json!({"properties": {"dailyRecurrence": {"time": "1900"}, "timeZoneId": "Korea Standard Time"}}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("reports it as Upgrading")), "{inspection:?}");
+    // Another computer's VM in the pool does not count as this one's.
+    api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"value": "e7lab-abc123"}}}}))
+        .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}))
+        .expect(Method::Get, "sessionHosts", 200, json!({"value": [{"name": "hp-e7lab-abc123/e7lab-abc123-2.contoso.com", "properties": {"status": "Unavailable"}}]}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}]}));
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { .. }), "{inspection:?}");
 }

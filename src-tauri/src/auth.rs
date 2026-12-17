@@ -318,7 +318,7 @@ pub enum RefreshError {
 impl RefreshError {
     pub fn message(&self, resource: Resource) -> String {
         match self {
-            RefreshError::Network => format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection and choose Try again."),
+            RefreshError::Network => format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the connection (Wi-Fi, VPN or proxy), then run it again."),
             RefreshError::Refused(reason) => match resource {
                 Resource::Azure => "The app could not get Azure access for this sign-in. Choose Set up this tenant again on Connect, then sign in again. If your organization asks for extra verification for Azure, sign in again and finish it when asked.",
                 Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",

@@ -119,6 +119,10 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
 /// `known_app_id`: the app this lab set up before (its profile's client ID).
 /// It is checked like any other; when it carries the lab tag and you own it
 /// but it fails a check, setup stops and names what to undo.
+/// Said once the browser sign-in is done: from here the setup changes the
+/// tenant, and Cancel no longer applies.
+pub const SIGNED_IN: &str = "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.";
+
 pub async fn run<F>(
     tenant: &str,
     graph_scopes: &[&str],
@@ -137,6 +141,7 @@ where
         _ = cancel.cancelled() => return Err("Tenant setup was cancelled before anything changed.".into()),
         token = crate::auth::admin_setup_token(tenant, crate::browser::open) => token?,
     };
+    progress(SIGNED_IN.into());
     let dir = std::env::temp_dir().join(format!("e7lab-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder for tenant setup.")?;
     let script = dir.join("bootstrap.ps1");

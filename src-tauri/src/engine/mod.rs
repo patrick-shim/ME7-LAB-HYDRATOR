@@ -520,11 +520,14 @@ where
     // The lab's VMs (name start, build time), for the advanced hunting queries.
     let vms = if lab.options.include_vm { Some(hunting::LabVms::of(journal, &lab.lab_id)?) } else { None };
     let mut planned: Vec<PlannedStep> = Vec::new();
+    // Steps whose read failed this time: not a real block, so the steps after
+    // them stay "next in line" and keep counting in the cost the user accepts.
+    let mut unread: Vec<&str> = Vec::new();
     for (step, (read, records)) in catalog.iter().zip(reads) {
         let info = step.info();
         let mut state = journal.step_state(&lab.lab_id, info.id)?;
         let deps: Vec<&PlannedStep> = info.depends_on.iter().filter_map(|dep| planned.iter().find(|p| p.info.id == *dep)).collect();
-        let blocked_dep = deps.iter().find(|p| matches!(p.inspection, Inspection::Blocked { .. }));
+        let blocked_dep = deps.iter().find(|p| matches!(p.inspection, Inspection::Blocked { .. }) && !unread.contains(&p.info.id));
         let pending_dep = deps.iter().find(|p| !matches!(p.inspection, Inspection::Done { .. }));
         let read = match read {
             Ok(inspection) => inspection,
@@ -532,7 +535,10 @@ where
             // inspected until that step has run; show it as needed.
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![info.title.to_owned()] },
             // Read while planning: the button beside a blocked step is Re-check.
-            Err(e) => Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") },
+            Err(e) => {
+                unread.push(info.id);
+                Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }
+            }
         };
         let inspection = match (blocked_dep, pending_dep, read) {
             (_, _, done @ Inspection::Done { .. }) => done,
@@ -761,7 +767,7 @@ where
             // A step already built stays Done: it is not undone because something before it now waits.
             if journal.step_state(&lab.lab_id, info.id)? != StepState::Done {
                 let title = catalog.iter().map(|s| s.info()).find(|i| i.id == dep).map_or(dep, |i| i.title);
-                update(StepState::Pending, format!("Runs after '{title}'. It starts once that step is done."))?;
+                update(StepState::Pending, format!("Runs after '{title}'. Once that step is done, choose Continue hydrating to build it."))?;
             }
             continue;
         }

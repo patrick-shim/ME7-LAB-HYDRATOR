@@ -226,7 +226,7 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
             *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tenant.to_owned();
             let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(tenant));
             WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
-                .title("Microsoft Defender — sign in once; E7 Lab Hydrator does the rest")
+                .title("Microsoft Defender — sign in once; E7 Lab Hydrator makes this one change")
                 .inner_size(1100.0, 780.0)
                 // No cookies kept on disk: the sign-in ends with the window.
                 .incognito(true)
@@ -251,8 +251,11 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
                 break;
             }
         }
+        if app.get_webview_window(WINDOW).is_none() {
+            return Err("You closed the Defender window, so the app changed nothing. Choose Do it for me to try again, or do the step by hand with the steps below.".into());
+        }
         if tokio::time::Instant::now() > deadline {
-            return Err("Sign in to Microsoft Defender in the window the app opened, then try again.".into());
+            return Err("Sign in to Microsoft Defender in the window the app opened within 5 minutes, then choose Do it for me again.".into());
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
@@ -276,8 +279,12 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
             let _ = window.hide();
             return Ok(outcome);
         }
+        if app.get_webview_window(WINDOW).is_none() {
+            return Err("The Defender window was closed before it reported back. Choose Check now to see whether the change was made, or Do it for me to try again.".into());
+        }
         if tokio::time::Instant::now() > deadline {
-            return Err("The Defender portal did not answer in five minutes.".into());
+            let _ = window.hide();
+            return Err("The Defender portal did not answer in five minutes. Choose Check now to see whether the change was made, or Do it for me to try again.".into());
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

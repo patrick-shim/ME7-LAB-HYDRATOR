@@ -235,7 +235,8 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     if remove && confirmed != Some(true) {
         return Err("Removing leftovers deletes them. Confirm first.".into());
     }
-    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Looking for leftovers of lab {lab_id}"))?;
+    let label = if remove { format!("Removing leftovers of lab {lab_id}") } else { format!("Looking for leftovers of lab {lab_id}") };
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", label)?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     // Removing is refused while another computer runs this lab: what it is
@@ -452,6 +453,12 @@ async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, Ap
         previous.cancel();
     }
     let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &cancel, |step| {
+        // Past the sign-in nothing listens for Cancel: say so instead of ignoring it.
+        if step == bootstrap::SIGNED_IN {
+            if let Ok(mut slot) = state.setup_cancel.try_lock() {
+                slot.take();
+            }
+        }
         let _ = app.emit("setup-progress", step);
     })
     .await;
@@ -618,10 +625,13 @@ async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppStat
 /// Cancel on Connect while tenant setup waits for the browser sign-in.
 #[tauri::command]
 async fn cancel_setup(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(cancel) = state.setup_cancel.lock().await.take() {
-        cancel.cancel();
+    match state.setup_cancel.lock().await.take() {
+        Some(cancel) => {
+            cancel.cancel();
+            Ok(())
+        }
+        None => Err("The sign-in has finished: the setup is changing the tenant now and finishes by itself.".into()),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -1177,7 +1187,7 @@ fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<LabStatus, S
         steps: state.journal.steps(id)?,
         personas,
         resource_group: format!("rg-e7lab-{id}"),
-        vm_name: format!("e7lab-{id}").chars().take(15).collect(),
+        vm_name: state.journal.output(id, "vmName")?.unwrap_or_else(|| format!("e7lab-{id}").chars().take(15).collect()),
         open_changes: state.journal.open_entries(id)?.len(),
     })
 }
@@ -1191,16 +1201,7 @@ async fn issue_access_pass(lab_id: String, alias: String, state: State<'_, AppSt
         .output(&lab_id, &format!("user:{alias}"))?
         .ok_or("That persona has not been created yet.")?;
     let api = engine_api(&state, &lab_id, true);
-    let tap = api
-        .call(Method::Post, &format!("{GRAPH}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods"), Some(json!({
-            "lifetimeInMinutes": 480,
-            "isUsableOnce": false
-        })))
-        .await?;
-    tap.get("temporaryAccessPass")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "Microsoft did not return an access pass. Check the Temporary Access Pass policy step.".into())
+    engine::steps::issue_access_pass(&api, &user_id).await
 }
 
 #[tauri::command]
@@ -1214,22 +1215,31 @@ async fn vm_power(lab_id: String, action: String, state: State<'_, AppState>) ->
         _ => return Err("Unknown VM action.".into()),
     };
     let api = engine_api(&state, &lab_id, false);
-    let vm_name = state.journal.output(&lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name());
+    let vm_name = engine::steps::lab_vm_name(&api, &lab, &state.journal).await?;
     api.call(
         Method::Post,
         &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", lab.rg_url()),
         None,
     )
-    .await?;
+    .await
+    .map_err(|e| vm_power_error(e, &vm_name))?;
     Ok(if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." }.into())
 }
 
 #[tauri::command]
-async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<Option<engine::steps::DesktopAccess>, String> {
+async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<engine::steps::DesktopAccess, String> {
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, false);
-    let vm_name = state.journal.output(&lab_id, "vmName")?.unwrap_or_else(|| lab.vm_name());
-    engine::steps::desktop_access(&api, &lab, &vm_name).await
+    let vm_name = engine::steps::lab_vm_name(&api, &lab, &state.journal).await?;
+    engine::steps::desktop_access(&api, &lab, &vm_name).await.map_err(|e| engine::readable_message(&e))
+}
+
+/// Start or Stop the VM refused: a VM that is not there says what to do.
+pub(crate) fn vm_power_error(e: api::ApiError, vm_name: &str) -> String {
+    match e {
+        api::ApiError::NotFound(_) => format!("The lab VM {vm_name} is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating."),
+        other => engine::readable_message(&other.to_string()),
+    }
 }
 
 /// The lab runs on this computer from now until `end`: marked in the tenant
@@ -1518,7 +1528,15 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
         kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| {
             let _ = app.emit("setup-progress", step);
         })
-        .await?
+        .await
+        // The setup's own words name setup buttons; this is the removal.
+        .map_err(|e| {
+            e.replace("Tenant setup stopped", "Removing the tenant setup stopped")
+                .replace("Tenant setup finished", "Removing the tenant setup finished")
+                .replace("the Setup log", "the Cleanup log")
+                .replace("Choose Set up tenant again", "Choose Remove tenant setup and forget this lab again")
+                .replace("choose Set up tenant again", "choose Remove tenant setup and forget this lab again")
+        })?
         .kept;
     }
     cancel_sign_in(state.clone()).await?;
@@ -1830,6 +1848,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
+            // Only the main window guards a run: the Defender window simply closes
+            // (the portal action sees that and stops).
+            if window.label() != "main" {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle().clone();
                 let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());

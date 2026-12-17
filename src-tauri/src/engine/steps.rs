@@ -1524,7 +1524,8 @@ impl SessionHost {
             }
         }
         let vm = ctx.vm_name()?;
-        if Self::session_host_available(ctx).await? {
+        let (available, registered) = Self::session_hosts(ctx, &vm).await?;
+        if available {
             return Ok(Built::Ready(format!("{vm} is available in the host pool.")));
         }
         Ok(match Self::power_state(ctx, &vm).await?.as_deref() {
@@ -1534,6 +1535,12 @@ impl SessionHost {
                 ctx.lab.options.time_zone
             )),
             Some("starting") => Built::Ready(format!("{vm} is built and starting.")),
+            // Running and registered, but not "Available" yet: the minutes after a
+            // start, an agent update or a pending restart. Built, never deployed again.
+            Some(_) if registered.is_some() => Built::Ready(format!(
+                "{vm} is built; Azure Virtual Desktop reports it as {} for now. This clears by itself a few minutes after a start or an update; if it stays, stop and start the VM from Lab overview.",
+                registered.unwrap_or_default()
+            )),
             _ => Built::No,
         })
     }
@@ -1578,14 +1585,22 @@ impl SessionHost {
         Ok(off)
     }
 
-    async fn session_host_available(ctx: &StepCtx<'_>) -> Result<bool, String> {
+    /// From one read of the host pool: whether any session host is available,
+    /// and the status of the lab VM's own host if it is registered.
+    async fn session_hosts(ctx: &StepCtx<'_>, vm: &str) -> Result<(bool, Option<String>), String> {
         let url = format!("{}/sessionHosts?api-version=2024-04-03", Self::host_pool_url(ctx));
         let hosts = match ctx.api.list(&url).await {
             Ok(h) => h,
-            Err(ApiError::NotFound(_)) => return Ok(false),
+            Err(ApiError::NotFound(_)) => return Ok((false, None)),
             Err(e) => return Err(e.to_string()),
         };
-        Ok(hosts.iter().any(|h| h.pointer("/properties/status").and_then(Value::as_str) == Some("Available")))
+        let status = |h: &Value| h.pointer("/properties/status").and_then(Value::as_str).unwrap_or("Unknown").to_owned();
+        let available = hosts.iter().any(|h| status(h) == "Available");
+        // Host names read "<pool>/<computer name>[.<domain>]".
+        let own = hosts.iter().find(|h| {
+            h.get("name").and_then(Value::as_str).and_then(|n| n.rsplit('/').next()).and_then(|n| n.split('.').next()).is_some_and(|n| n.eq_ignore_ascii_case(vm))
+        });
+        Ok((available, own.map(status)))
     }
 
     /// The chosen size if this subscription may use it in the region, else the
@@ -2250,20 +2265,75 @@ mod tests {
 #[serde(rename_all = "camelCase")]
 pub struct DesktopAccess {
     pub host: String,
+    /// Azure Virtual Desktop's status of the host, or "NotRegistered".
     pub status: String,
     pub assigned_user: Option<String>,
+    /// The VM's power state ("running", "deallocated", ...), or "missing" when
+    /// the VM is not built (Save cost or Dehydrate removed it, or not built yet).
+    pub power: String,
 }
 
 fn session_host_url(lab: &crate::engine::LabContext, vm_name: &str) -> String {
     format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}/sessionHosts/{vm_name}?api-version=2024-04-03", lab.rg_url(), lab.lab_id)
 }
 
-pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<Option<DesktopAccess>, String> {
-    let Some(host) = api.get_opt(&session_host_url(lab, vm_name)).await? else { return Ok(None) };
-    Ok(Some(DesktopAccess {
+pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<DesktopAccess, String> {
+    let view = format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/instanceView?api-version=2024-03-01", lab.rg_url());
+    let power = match api.get_opt(&view).await? {
+        None => "missing".to_owned(),
+        Some(iv) => iv
+            .get("statuses")
+            .and_then(Value::as_array)
+            .and_then(|a| a.iter().find_map(|x| x.get("code").and_then(Value::as_str).and_then(|c| c.strip_prefix("PowerState/")).map(str::to_owned)))
+            .unwrap_or_else(|| "unknown".to_owned()),
+    };
+    let host = if power == "missing" { None } else { api.get_opt(&session_host_url(lab, vm_name)).await? };
+    Ok(DesktopAccess {
         host: vm_name.to_owned(),
-        status: host.pointer("/properties/status").and_then(Value::as_str).unwrap_or("Unknown").to_owned(),
-        assigned_user: host.pointer("/properties/assignedUser").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_owned),
-    }))
+        status: host.as_ref().and_then(|h| h.pointer("/properties/status")).and_then(Value::as_str).unwrap_or("NotRegistered").to_owned(),
+        assigned_user: host.as_ref().and_then(|h| h.pointer("/properties/assignedUser")).and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_owned),
+        power,
+    })
+}
+
+/// Issues a Temporary Access Pass for a lab user, within the tenant's own
+/// pass policy (a policy set by hand may allow only one-time or shorter
+/// passes). The pass is returned once and never stored or logged.
+pub async fn issue_access_pass(api: &dyn Api, user_id: &str) -> Result<String, String> {
+    let policy = api.get_opt(&format!("{GRAPH}{TAP_URL}")).await.ok().flatten().unwrap_or_default();
+    let number = |key: &str, default: i64| policy.get(key).and_then(Value::as_i64).unwrap_or(default);
+    let (min, max) = (number("minimumLifetimeInMinutes", 60), number("maximumLifetimeInMinutes", 480));
+    let lifetime = 480.clamp(min.min(max), max.max(min));
+    let once = policy.get("isUsableOnce").and_then(Value::as_bool).unwrap_or(false);
+    let tap = api
+        .call(Method::Post, &format!("{GRAPH}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods"), Some(json!({ "lifetimeInMinutes": lifetime, "isUsableOnce": once })))
+        .await
+        .map_err(|e| match e {
+            ApiError::Failed(m) if m.contains(" returned 400") => format!(
+                "The tenant's Temporary Access Pass policy refused this pass. Check Entra > Protection > Authentication methods > Temporary Access Pass (enabled for the lab group, lifetime, one-time use). Microsoft said: {}",
+                crate::engine::readable_message(&m)
+            ),
+            other => crate::engine::readable_message(&other.to_string()),
+        })?;
+    tap.get("temporaryAccessPass")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "Microsoft did not return an access pass. Check the Temporary Access Pass policy step.".into())
+}
+
+/// The lab VM's real name: this computer's record, else the name the VM
+/// deployment was given (a rebuild may pick "-2", and a lab continued on
+/// another computer has no record yet), else the default.
+pub async fn lab_vm_name(api: &dyn Api, lab: &crate::engine::LabContext, journal: &crate::engine::journal::Journal) -> Result<String, String> {
+    if let Some(name) = journal.output(&lab.lab_id, "vmName")? {
+        return Ok(name);
+    }
+    let url = format!("{}/providers/Microsoft.Resources/deployments/e7lab-session-host?api-version=2021-04-01", lab.rg_url());
+    if let Ok(Some(deployment)) = api.get_opt(&url).await {
+        if let Some(name) = deployment.pointer("/properties/parameters/vmName/value").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            return Ok(name.to_owned());
+        }
+    }
+    Ok(lab.vm_name())
 }
 

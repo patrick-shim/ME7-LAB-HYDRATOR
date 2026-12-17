@@ -105,7 +105,7 @@ export default function App() {
   const addLog = useCallback((level: LogLine["level"], text: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text }]), []);
   const outcomes = useRef<Record<string, StepUpdate>>({});
   const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
-  const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"] } | null>(null);
+  const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"]; outside?: boolean } | null>(null);
   const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
   const pendingEnd = useRef<Operation | null>(null);
   const [settled, setSettled] = useState(0);
@@ -177,9 +177,10 @@ export default function App() {
       // An update restarts the app; if it fails, the Updates line says why.
       if (was.kind === "sweep") { if (mine?.result && !mine.result.ok) fail(mine.result.error); return; }
       if (was.kind === "update") return;
-      const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id);
-      setEnded({ ...next, labId: was.labId, kind: was.kind });
-      if (desktop) isPermissionGranted().then(granted => {
+      const next = operationOutcome(was.label, Object.values(outcomes.current), mine?.result ?? null, id => titles[id] ?? id, !!mine);
+      setEnded({ ...next, labId: was.labId, kind: was.kind, outside: !mine });
+      // A run started elsewhere reports there; only failures and turns are worth a notification here.
+      if (desktop && (mine || next.tone !== "done")) isPermissionGranted().then(granted => {
         const body = next.items.length ? `${next.text} ${next.items.join("; ")}` : next.text;
         if (granted) sendNotification({ title: `${PRODUCT_NAME}: ${notificationTitle(next.tone)}`, body });
       }).catch(() => {});
@@ -289,7 +290,7 @@ export default function App() {
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
             {ended.items.length > 0 && <ul>{ended.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
-            {ended.tone !== "done" && (() => {
+            {(ended.tone !== "done" || ended.outside) && (() => {
               const target: Page = ended.kind === "dehydrate" || ended.kind === "remove-billable" ? "dehydrate" : "hydrate";
               return page !== target && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go(target); }}>{target === "dehydrate" ? "Open Dehydrate" : "Open Hydrate"}</button></>;
             })()}</div>
@@ -315,7 +316,7 @@ export default function App() {
           ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
           : <><Heading kicker="Hydrate" title="Build the lab." text="Sign in to see the plan." /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
-        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { setSession(null); setLabId(null); await refreshLabs(); go("labs"); if (kept) setError(kept); }} onError={fail} onGo={() => go("connect")} />}
+        {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ tone: "done", text: `Removed the tenant setup and forgot lab ${removed}.${kept ? ` ${kept}` : ""}`, items: [], labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
 
         <footer className="scope-footer"><span>{CLOSING_LINE}</span><span>Created by {AUTHOR}</span></footer>
       </main>
@@ -327,7 +328,7 @@ export default function App() {
 function StatusPill({ operation, step, titles, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; onOpen: () => void }) {
   if (!operation) return <div className="status-pill idle" role="status"><i />Idle</div>;
   const now = step && titles[step.id] ? titles[step.id] : null;
-  return <button className="status-pill working" role="status" onClick={onOpen} title="Open the running operation">
+  return <button className="status-pill working" onClick={onOpen} title="Open the running operation" aria-label={`${operation.label}${now ? `, now ${now}` : ""}. Open it`}>
     <i />{operation.label}{now && <span>{now}</span>}
   </button>;
 }
@@ -531,7 +532,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
         <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title="Run setup again when a new version needs more permissions or the app registration was removed.">Set up this tenant again</button></div> : <>
         {again && <p className="field-hint">Setting up again adds any permission a newer version needs and keeps everything the lab built.</p>}
         <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? "Setting up…" : again ? "Run setup again" : "Set up tenant"}</button>
-          {busy === "setup" ? <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title="Stops waiting for the browser sign-in. Nothing in the tenant has changed yet.">Cancel</button>
+          {busy === "setup" ? <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title="Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.">Cancel</button>
           : again ? <button className="button ghost" onClick={() => setAgain(false)}>Cancel</button> : <button className="button ghost" onClick={() => setManual(value => !value)} title="Most people skip this">Advanced: use an app registration an admin already made</button>}</div>
         {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">Application (client) ID<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">Use this app</button></form>}
         <PowerShellNote />
@@ -782,8 +783,8 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
   const installing = percent !== null && percent < 100;
   return <div className="updates" aria-label="Updates">
     <label className="updates-auto" title="On (the default): when the app starts and no lab run is going on, it installs the newest published version and restarts. While it stays open it looks every 6 hours and says here when a newer version is ready.">
-      <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} />Install updates automatically</label>
-    <button className="theme-toggle" onClick={check} disabled={checking || busy} title={busy ? "Wait for the running operation to end." : undefined}>
+      <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} aria-label="Install updates automatically" /><span>Install updates automatically</span></label>
+    <button className={`theme-toggle${failed ? " bad" : ""}`} onClick={check} disabled={checking || busy} title={busy ? "Wait for the running operation to end." : failed && status.message ? status.message : "Check for updates"} aria-label={failed && status.message ? `Check for updates. Last try failed: ${status.message}` : "Check for updates"}>
       <Icon name="refresh" size={14} spin={checking} /><span>{installing ? `Downloading update, ${percent}%` : checking ? "Checking…" : "Check for updates"}</span></button>
     {status.message && <p className={`updates-note ${status.last === "failed" ? "bad" : ""}`} role="status">{status.message}</p>}
     {failed && <button className="link-button" onClick={() => openLink(LATEST_RELEASE_PAGE).catch(error => onStatus({ ...status, message: errorText(error) }))}>Download the newest version<Icon name="external" size={13} /></button>}
@@ -797,10 +798,12 @@ function OperationBanner({ operation, step, titles }: { operation: Operation; st
   const clock = (value: number) => `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
   const hint = operation.kind === "update" ? "The app closes and opens again by itself in a moment. Lab runs wait until it is back."
     : operation.kind === "hydrate" ? "Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running."
-    : operation.kind === "portal" ? "Sign in to the Defender window if it asks; the app does the rest." : "You can switch pages; it keeps running.";
+    : operation.kind === "portal" ? "Sign in to the Defender window if it asks; the app then makes this change." : "You can switch pages; it keeps running.";
   const stepSeconds = step ? Math.max(0, Math.floor((now - step.since) / 1000)) : 0;
-  return <div className="notice running" role="status"><span className="orb-mini" aria-hidden="true" /><div>
-    <strong>{operation.label}</strong>, {clock(seconds)} so far.{step && titles[step.id] && <> Now: <strong>{titles[step.id]}</strong> ({clock(stepSeconds)}).</>} {hint}
+  // The clocks tick every second: only the operation and its step are spoken.
+  return <div className="notice running"><span className="orb-mini" aria-hidden="true" /><div>
+    <span className="sr-only" role="status">{operation.label}{step && titles[step.id] ? `. Now: ${titles[step.id]}` : ""}</span>
+    <span aria-hidden="true"><strong>{operation.label}</strong>, {clock(seconds)} so far.{step && titles[step.id] && <> Now: <strong>{titles[step.id]}</strong> ({clock(stepSeconds)}).</>}</span> {hint}
   </div></div>;
 }
 
@@ -817,10 +820,13 @@ const PORTALS: { name: string; brand: BrandName | null; icon: IconName; url: (la
 ];
 
 function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; onError: (value: unknown) => void }) {
-  const [desktopState, setDesktop] = useState<DesktopAccess | null | undefined>(undefined);
+  const [desktopState, setDesktop] = useState<DesktopAccess | undefined>(undefined);
+  const [desktopError, setDesktopError] = useState<string | null>(null);
   const refreshDesktop = useCallback(() => {
     if (!signedIn || lab.options?.includeVm === false) return;
-    invoke<DesktopAccess | null>("vm_access", { labId: lab.labId }).then(setDesktop).catch(() => setDesktop(null));
+    invoke<DesktopAccess>("vm_access", { labId: lab.labId })
+      .then(value => { setDesktop(value); setDesktopError(null); })
+      .catch(value => setDesktopError(String(value)));
   }, [signedIn, lab.labId, lab.options?.includeVm]);
   useEffect(() => { refreshDesktop(); const t = setInterval(refreshDesktop, 30_000); return () => clearInterval(t); }, [refreshDesktop]);
   const [status, setStatus] = useState<LabStatus | null>(null);
@@ -847,8 +853,10 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
     try { setNote(await invoke<string>("vm_power", { labId: lab.labId, action })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
-  const available = desktopState?.status === "Available";
-  const stopped = desktopState?.status === "Shutdown" || desktopState?.status === "Unavailable";
+  // Billing follows the VM's power state; the desktop's own status lags behind it.
+  const missing = desktopState?.power === "missing";
+  const stopped = ["deallocated", "deallocating", "stopped", "stopping"].includes(desktopState?.power ?? "");
+  const available = !stopped && !missing && desktopState?.status === "Available";
   const lab1 = status?.personas.find(p => p.alias === "lab-user1");
   return <>
     <Heading kicker={`Lab ${lab.labId}`} title="Your lab at a glance." text="Sign in as a persona with a Temporary Access Pass, connect to the desktop, and jump straight into each Microsoft portal the lab configured." />
@@ -873,10 +881,13 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the lab VM</h2></div>
         <div className="desktop-status" role="status">
           <i className="status-dot" />
-          {desktopState === undefined ? "Checking the desktop…"
-            : desktopState === null ? "The desktop is not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built."
+          {desktopError && desktopState === undefined ? `Could not check the desktop: ${desktopError}`
+            : desktopState === undefined ? "Checking the desktop…"
+            : missing ? "The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating."
             : available ? <><strong>{desktopState.host}</strong> is ready to connect.</>
-            : <><strong>{desktopState.host}</strong>: {stopped ? "the VM is stopped. Choose Start the VM, then wait 2 to 3 minutes." : `${desktopState.status}. Azure Virtual Desktop can take a few minutes after a build or start.`}</>}
+            : stopped ? <><strong>{desktopState.host}</strong>: the VM is stopped. Choose Start the VM, then wait 2 to 3 minutes.</>
+            : desktopState.status === "NotRegistered" ? <><strong>{desktopState.host}</strong> is {desktopState.power === "running" ? "running" : desktopState.power} but not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built.</>
+            : <><strong>{desktopState.host}</strong> is {desktopState.power === "running" ? "running" : desktopState.power}; Azure Virtual Desktop reports it as {desktopState.status}. That clears a few minutes after a start or an update; if it stays, stop and start the VM.</>}
         </div>
         <ol className="connect-steps">
           <li>Choose the account. <strong>Your admin account{operator ? <> (<code>{operator}</code>)</> : null}</strong> signs in as a VM administrator. {lab1 && <>Lab users sign in as <code>{lab1.upn}</code>, <code>lab-user2</code> or <code>lab-endpoint</code>; get them an access pass below.</>}</li>
@@ -885,8 +896,8 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || available}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || (desktopState !== undefined && !stopped)}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
+          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
         </div>
         <p className="field-hint">Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>
         {note && <div className="field-hint" role="status">{note}</div>}
@@ -1139,7 +1150,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       <div className="panel-title"><Icon name="trash" size={19} /><h2>Remove the tenant setup</h2></div>
       <p className="panel-copy">{keptOnly
         ? "Nothing of this lab is left apart from the tenant-wide changes you kept. Those stay in the tenant, and stay on this computer's record: they come back to this list if you set the tenant up again for this lab."
-        : "This computer has no recorded changes of this lab left."} Once Dehydrate ends Clean, finish a full teardown by removing the small sign-in app (the app registration) this tool created in the tenant. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again.</p>
+        : "This computer has no recorded changes of this lab left."} Once Dehydrate ends Clean, finish a full teardown by removing the small sign-in app (the app registration) this tool created in the tenant. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant.</p>
       {perceptionOnly && <div className="notice turn"><Icon name="warning" size={17} /><div>{removalBlocker}</div></div>}
       {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.</div></div>}
       <label className="field">Type <code>remove</code> to confirm<input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>

@@ -63,7 +63,7 @@ const TONE_ICON: Record<ComputerItem["state"], IconName> = {
 export function ComputerStatusButton({ items, running, onOpen }: { items: ComputerItem[]; running: boolean; onOpen: () => void }) {
   if (!desktop) return null;
   const status = sidebarStatus(items, running);
-  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title="PowerShell 7, the modules and the network this app needs">
+  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title={`This computer: ${status.text}. PowerShell 7, the modules and the network this app needs`} aria-label={`This computer: ${status.text}`}>
     <i className={`computer-dot ${status.tone}`} aria-hidden="true" /><span>This computer: {status.text}</span>
   </button>;
 }

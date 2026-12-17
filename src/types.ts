@@ -325,8 +325,11 @@ export interface PlanProgress {
 
 export interface DesktopAccess {
   host: string;
+  /** Azure Virtual Desktop's status of the host, or "NotRegistered". */
   status: string;
   assignedUser: string | null;
+  /** The VM's power state ("running", "deallocated", ...), or "missing" when the VM is not built. */
+  power: string;
 }
 
 /** Automatic updates: the version, the switch, and "Updated to ..." after an update. */

@@ -264,6 +264,7 @@ export function RunDeck(props: {
 
   let headline = runHeadline(run, operation?.label ?? null, stepMessage);
   let detail = "";
+  let countdown = "";
   let action: ReactNode = null;
   let kind: string = run.kind;
   switch (run.kind) {
@@ -303,14 +304,23 @@ export function RunDeck(props: {
       const inApp = !!step && IN_APP_PORTAL_STEPS.includes(step.info.id);
       const why = step?.message || live[step?.info.id ?? ""]?.message || "";
       detail = inApp ? `${why ? `${why} ` : ""}The app can do this in its own Defender window. Sign in there once.`
-        : `${why || "One change in the Microsoft portal; the steps are below."}${nextCheck && !step?.selfAttested ? ` The app checks again in ${Math.max(0, Math.ceil((nextCheck - now) / 1000))} s.` : ""}`;
+        : why || "One change in the Microsoft portal; the steps are below.";
+      // Ticks every second, so it stays out of the spoken status.
+      if (!inApp && nextCheck && !step?.selfAttested) countdown = `The app checks again in ${Math.max(0, Math.ceil((nextCheck - now) / 1000))} s.`;
       // A step the app builds that handed you a task: once it is done, Continue hydrating carries on.
       const appBuilt = !!step && step.info.mode !== "guided";
+      // Other steps can be built while this one waits for you.
+      const others = !appBuilt && !!run.canContinue;
+      if (others) detail += " Other steps can be built meanwhile: choose Continue hydrating. This one stays your turn.";
+      const continueButton = (appBuilt || others) && <button className={inApp || others ? "button" : "button primary"} onClick={props.onHydrate} disabled={locked} title={others ? "Builds the steps that do not wait for this one" : "Checks this step and carries on with the rest"}><Icon name="play" size={15} />Continue hydrating</button>;
       action = inApp && step
-        ? <button className="button primary" onClick={() => props.onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={15} spin={busy === step.info.id} />{busy === step.info.id ? "Working in Defender…" : "Do it for me"}</button>
+        ? <>
+          <button className="button primary" onClick={() => props.onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={15} spin={busy === step.info.id} />{busy === step.info.id ? "Working in Defender…" : "Do it for me"}</button>
+          {continueButton}
+        </>
         : <>
           <button className={appBuilt ? "button" : "button primary"} onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />Show me what to do</button>
-          {appBuilt && <button className="button primary" onClick={props.onHydrate} disabled={locked} title="Checks this step and carries on with the rest"><Icon name="play" size={15} />Continue hydrating</button>}
+          {continueButton}
         </>;
       break;
     }
@@ -342,10 +352,13 @@ export function RunDeck(props: {
   return <section ref={props.deckRef} className={`deck deck-${kind}`} style={tone}>
     <div className="deck-head">
       <span className="deck-orb" aria-hidden="true"><span className="orb-ring" /><span className="orb-core"><Icon name={kind === "other" ? "hourglass" : ORB[run.kind]} size={24} spin={run.kind === "reading"} /></span></span>
-      <div className="deck-text" aria-live="polite" aria-atomic="true">
-        {area && run.kind !== "done" && run.kind !== "ready" && kind !== "other" && <span className="deck-area">{journeyArea(area).name}</span>}
-        <h2>{headline}</h2>
-        <p>{detail}</p>
+      <div className="deck-text">
+        <div aria-live="polite" aria-atomic="true">
+          {area && run.kind !== "done" && run.kind !== "ready" && kind !== "other" && <span className="deck-area">{journeyArea(area).name}</span>}
+          <h2>{headline}</h2>
+          <p>{detail}</p>
+        </div>
+        {countdown && <p aria-hidden="true">{countdown}</p>}
       </div>
       {action && <div className="deck-action">{action}</div>}
     </div>
@@ -485,7 +498,7 @@ export function Timeline(props: {
                 <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />Save diagnostics</button></div></div>}
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>Why it is blocked</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
-              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
+              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{step.info.why}</p>
@@ -510,8 +523,10 @@ export function Timeline(props: {
   </div>;
 }
 
-function TurnBox({ step, lab, message, checkedAt, busy, locked, onPortal, onVerify, onHydrate, onError }: {
+function TurnBox({ step, lab, message, checkedAt, busy, locked, others, onPortal, onVerify, onHydrate, onError }: {
   step: PlannedStep; lab: LabProfile; message: string; checkedAt: number; busy: string | null; locked: boolean;
+  /** Other steps can be built while this one waits for you. */
+  others: boolean;
   onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onHydrate: () => void; onError: (value: unknown) => void;
 }) {
   const appBuilt = step.info.mode !== "guided";
@@ -521,7 +536,7 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, onPortal, onVeri
   return <div className="turn-box">
     {message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
     {inApp && <div className="turn-primary">
-      <div><strong>The app can do this for you.</strong> It opens Microsoft Defender in its own window; sign in there once and it makes the change, checks it and carries on.</div>
+      <div><strong>The app can do this for you.</strong> It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.</div>
       <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? "Working in Defender…" : "Do it for me"}</button>
     </div>}
     {step.guide.length > 0 && <details className="turn-manual" open={!inApp}>
@@ -535,7 +550,7 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, onPortal, onVeri
       <p className="guide-note">{step.selfAttested ? "Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish." : appBuilt ? "The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest." : "The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it."} Labels are shown in English; the portal follows your display language.</p>
       <div className="turn-actions">
         <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{step.selfAttested ? "I've done it" : "Check now"}</button>
-        {appBuilt && <button className="button primary small" onClick={onHydrate} disabled={locked} title="Checks this step and carries on with the rest"><Icon name="play" size={13} />Continue hydrating</button>}
+        {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? "Checks this step and carries on with the rest" : "Builds the steps that do not wait for this one"}><Icon name="play" size={13} />Continue hydrating</button>}
         {checkedAt > 0 && <span className="check-result" role="status">Not visible yet (checked {new Date(checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}). Microsoft can take a minute or two to show the change.</span>}
       </div>
     </details>}

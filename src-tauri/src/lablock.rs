@@ -98,7 +98,7 @@ fn kind_of(label: &str) -> &'static str {
         "dehydrate"
     } else if label.starts_with("Removing billable") {
         "remove-billable"
-    } else if label.starts_with("Looking for leftovers") {
+    } else if label.starts_with("Looking for leftovers") || label.starts_with("Removing leftovers") {
         "sweep"
     } else {
         "other"

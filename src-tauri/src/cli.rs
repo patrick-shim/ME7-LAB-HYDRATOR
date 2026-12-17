@@ -1149,7 +1149,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             if remove && !args.flag("yes") {
                 return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
             }
-            let _lock = crate::lablock::acquire(&id, &format!("Looking for leftovers of lab {id}"))?;
+            let _lock = crate::lablock::acquire(&id, &if remove { format!("Removing leftovers of lab {id}") } else { format!("Looking for leftovers of lab {id}") })?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
             // Refused while another computer runs the lab (see the window's sweep).
@@ -1193,10 +1193,8 @@ async fn run(mut args: Args) -> Result<(), String> {
             let alias = args.require("alias")?;
             let user_id = state.journal.output(&id, &format!("user:{alias}"))?.ok_or("That persona has not been created yet.")?;
             let api = crate::engine_api(&state, &id, true);
-            let tap = crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods", crate::api::GRAPH), Some(json!({ "lifetimeInMinutes": 480, "isUsableOnce": false })))
-                .await
-                .map_err(|e| e.to_string())?;
-            let pass = tap.get("temporaryAccessPass").and_then(Value::as_str).ok_or("Microsoft did not return an access pass. Check the Temporary Access Pass policy step.")?;
+            let tap = engine::steps::issue_access_pass(&api, &user_id).await?;
+            let pass = tap.as_str();
             if args.flag("copy") {
                 // Copied, never printed or logged, and cleared after a minute.
                 crate::secretclip::copy(pass)?;
@@ -1225,17 +1223,17 @@ async fn run(mut args: Args) -> Result<(), String> {
             let _lock = crate::lablock::acquire(&id, &format!("Changing the power of lab {id}'s VM"))?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, false);
-            let vm_name = state.journal.output(&id, "vmName")?.unwrap_or_else(|| ctx.vm_name());
+            let vm_name = engine::steps::lab_vm_name(&api, &ctx, &state.journal).await?;
             crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", ctx.rg_url()), None)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| crate::vm_power_error(e, &vm_name))?;
             println!("{}", if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." });
         }
         "vm-access" => {
             let id = lab_id()?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, false);
-            let vm_name = state.journal.output(&id, "vmName")?.unwrap_or_else(|| ctx.vm_name());
+            let vm_name = engine::steps::lab_vm_name(&api, &ctx, &state.journal).await?;
             print(&serde_json::to_value(engine::steps::desktop_access(&api, &ctx, &vm_name).await?).unwrap_or_default());
         }
         "tenant-wide" => {
