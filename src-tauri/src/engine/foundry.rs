@@ -64,7 +64,9 @@ pub fn account_body(lab_id: &str, region: &str) -> Value {
         "properties": {
             "customSubDomainName": account_name(lab_id),
             "allowProjectManagement": true,
-            "publicNetworkAccess": "Enabled"
+            "publicNetworkAccess": "Enabled",
+            // The app and the agent sign in with Entra only; no API keys.
+            "disableLocalAuth": true
         }
     })
 }
@@ -76,7 +78,12 @@ async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), 
         let current = ctx.api.get(url).await?;
         match state(&current).as_str() {
             "Succeeded" => return Ok(()),
-            "Failed" | "Canceled" => return Err(format!("{what} provisioning ended as {}.", state(&current))),
+            "Failed" | "Canceled" => {
+                return Err(format!(
+                    "{what} ended as {} in Azure. Choose Continue hydrating to create it again; if it fails again, open the lab resource group in the Azure portal (Activity log) to read why.",
+                    state(&current)
+                ))
+            }
             other => {
                 if attempt % 6 == 5 {
                     ctx.note(format!("{what} is still provisioning ({other}); this can take up to 15 minutes."));
@@ -89,11 +96,40 @@ async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), 
 }
 
 async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: String) -> Result<Inspection, String> {
-    Ok(match ctx.api.get_opt(&format!("{url}?{API}")).await? {
+    let found = match ctx.api.get_opt(&format!("{url}?{API}")).await {
+        Ok(found) => found,
+        // A subscription that never used Foundry: the step registers it first.
+        Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(match found {
         Some(r) if state(&r) == "Succeeded" => Inspection::Done { evidence: done.into() },
-        Some(r) => Inspection::Needed { changes: vec![format!("Wait for provisioning ({})", state(&r))] },
+        Some(r) if matches!(state(&r).as_str(), "Failed" | "Canceled") => Inspection::Needed { changes: vec![format!("{create} again (the last try ended as {})", state(&r))] },
+        Some(r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish creating it ({})", state(&r))] },
         None => Inspection::Needed { changes: vec![create] },
     })
+}
+
+/// Creates an ARM resource and waits until Azure has built it. One that an
+/// earlier, cut-off run is still building is waited for, not sent again
+/// (Azure refuses a second write while the first is running).
+async fn create_and_wait(ctx: &StepCtx<'_>, url: &str, body: Value, label: String, purge_url: Option<String>, what: &str) -> Result<(), String> {
+    let existing = ctx.api.get_opt(url).await?;
+    if super::mcp::needs_put(existing.as_ref()) {
+        let entry = if ctx.recorded(url)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: url.to_owned(), purge_url })?) };
+        if let Err(e) = ctx.api.call(Method::Put, url, Some(body)).await {
+            if let Some(entry) = entry {
+                ctx.abandon(entry, &e)?;
+            }
+            return Err(e.to_string());
+        }
+    } else {
+        ctx.adopt(&label, url, purge_url.as_deref())?;
+        if state(existing.as_ref().expect("needs_put is false only when it exists")) != "Succeeded" {
+            ctx.note(format!("{what} is still being built by an earlier run; waiting for it instead of starting again."));
+        }
+    }
+    wait_succeeded(ctx, url, what).await
 }
 
 // ------------------------------------------------------------ resource
@@ -122,10 +158,12 @@ impl Step for FoundryAccount {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{}?{API}", account_url(ctx));
+        // Off on a subscription that never used Foundry (409 MissingSubscriptionRegistration).
+        super::secops::register_provider(ctx, "Microsoft.CognitiveServices").await?;
         // A Foundry resource deleted earlier stays soft-deleted for 48 hours
         // and blocks the name (409 FlagMustBeSetForRestore): purge it first.
         let deleted = deleted_account_url(ctx);
-        if ctx.api.get_opt(&deleted).await?.is_some() {
+        if ctx.api.get_opt(&url).await?.is_none() && ctx.api.get_opt(&deleted).await?.is_some() {
             ctx.note(format!("Purging the earlier, soft-deleted {} first…", account_name(&ctx.lab.lab_id)));
             ctx.api.delete(&deleted).await?;
             let mut purged = false;
@@ -143,17 +181,9 @@ impl Step for FoundryAccount {
                 ));
             }
         }
-        let entry = ctx.record_first(&Change::Created {
-            label: format!("Foundry resource {}", account_name(&ctx.lab.lab_id)),
-            delete_url: url.clone(),
-            // Deleted Foundry resources stay soft-deleted for 48 hours; purge frees the name.
-            purge_url: Some(deleted),
-        })?;
-        if let Err(e) = ctx.api.call(Method::Put, &url, Some(account_body(&ctx.lab.lab_id, &ctx.lab.options.region))).await {
-            ctx.abandon(entry, &e)?;
-            return Err(e.to_string());
-        }
-        wait_succeeded(ctx, &url, "The Foundry resource").await?;
+        // Deleted Foundry resources stay soft-deleted for 48 hours; purge frees the name.
+        let label = format!("Foundry resource {}", account_name(&ctx.lab.lab_id));
+        create_and_wait(ctx, &url, account_body(&ctx.lab.lab_id, &ctx.lab.options.region), label, Some(deleted), "The Foundry resource").await?;
         Ok(format!("Created Foundry resource {}.", account_name(&ctx.lab.lab_id)))
     }
 }
@@ -181,19 +211,16 @@ impl Step for FoundryProject {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{}?{API}", project_url(ctx));
-        ctx.api
-            .call(Method::Put, &url, Some(json!({
-                "location": ctx.lab.options.region,
-                "identity": { "type": "SystemAssigned" },
-                "tags": { "e7lab": ctx.lab.lab_id },
-                "properties": {
-                    "displayName": format!("E7 Lab {}", ctx.lab.lab_id),
-                    "description": "Hands-on lab project. Managed by E7 Lab Hydrator."
-                }
-            })))
-            .await?;
-        ctx.record(Change::Created { label: format!("Foundry project {}", project_name(&ctx.lab.lab_id)), delete_url: url.clone(), purge_url: None })?;
-        wait_succeeded(ctx, &url, "The Foundry project").await?;
+        let body = json!({
+            "location": ctx.lab.options.region,
+            "identity": { "type": "SystemAssigned" },
+            "tags": { "e7lab": ctx.lab.lab_id },
+            "properties": {
+                "displayName": format!("E7 Lab {}", ctx.lab.lab_id),
+                "description": "Hands-on lab project. Managed by E7 Lab Hydrator."
+            }
+        });
+        create_and_wait(ctx, &url, body, format!("Foundry project {}", project_name(&ctx.lab.lab_id)), None, "The Foundry project").await?;
         Ok(format!("Created project {}.", project_name(&ctx.lab.lab_id)))
     }
 }
@@ -224,14 +251,11 @@ impl Step for FoundryModel {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{}?{API}", deployment_url(ctx));
-        ctx.api
-            .call(Method::Put, &url, Some(json!({
-                "sku": { "name": "GlobalStandard", "capacity": 10 },
-                "properties": { "model": { "format": "OpenAI", "name": MODEL, "version": MODEL_VERSION } }
-            })))
-            .await?;
-        ctx.record(Change::Created { label: format!("Model deployment {MODEL}"), delete_url: url.clone(), purge_url: None })?;
-        wait_succeeded(ctx, &url, "The model deployment").await?;
+        let body = json!({
+            "sku": { "name": "GlobalStandard", "capacity": 10 },
+            "properties": { "model": { "format": "OpenAI", "name": MODEL, "version": MODEL_VERSION } }
+        });
+        create_and_wait(ctx, &url, body, format!("Model deployment {MODEL}"), None, "The model deployment").await?;
         Ok(format!("Deployed {MODEL} (billed per token)."))
     }
 }
@@ -322,6 +346,27 @@ pub fn agent_name(lab_id: &str) -> String {
     format!("e7lab-{lab_id}-helpdesk")
 }
 
+fn host(ctx: &StepCtx<'_>) -> String {
+    format!("{}.services.ai.azure.com", account_name(&ctx.lab.lab_id))
+}
+
+/// Polls for the lab Foundry resource's new address; each poll already
+/// rides out a minute of connection retries.
+const HOST_WAITS: u32 = 5;
+
+/// The lab's own Foundry address does not answer: a new resource's name
+/// takes a few minutes to reach every DNS server. Not a lost network.
+fn host_not_ready(e: &ApiError) -> bool {
+    matches!(e, ApiError::Failed(m) if m.contains("could not be reached") && m.contains(".services.ai.azure.com"))
+}
+
+fn host_not_ready_message(ctx: &StepCtx<'_>) -> String {
+    format!(
+        "The new Foundry resource's address {} does not answer yet: a new address can take a few minutes to reach your network's name servers (DNS). Choose Continue hydrating in a few minutes. If it still fails while other sites work, your network may block *.services.ai.azure.com.",
+        host(ctx)
+    )
+}
+
 fn agent_url(ctx: &StepCtx<'_>) -> String {
     format!(
         "https://{}.services.ai.azure.com/api/projects/{}/agents/{}?api-version=v1",
@@ -367,10 +412,19 @@ impl FoundryAgent {
     /// GET the agent, retrying while the data-plane role propagates.
     async fn read(ctx: &StepCtx<'_>, wait: bool) -> Result<Option<Value>, String> {
         let polls = if wait { ROLE_POLLS } else { 1 };
+        let mut host_waits = 0;
         for poll in 0..polls {
             match ctx.api.get_opt(&agent_url(ctx)).await {
                 Ok(agent) => return Ok(agent),
                 Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                Err(e) if host_not_ready(&e) => {
+                    host_waits += 1;
+                    if !wait || host_waits > HOST_WAITS {
+                        return Err(host_not_ready_message(ctx));
+                    }
+                    ctx.note(format!("Waiting for the new Foundry resource's address {} to answer…", host(ctx)));
+                    super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
+                }
                 Err(ApiError::Permission(_)) if poll + 1 < polls => {
                     ctx.note(ROLE_PROPAGATING);
                     super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
@@ -401,7 +455,14 @@ impl Step for FoundryAgent {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        // The agent lives on the Foundry resource's own address, which exists
+        // only once the resource does: never ask it before then.
+        let project = ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten();
+        if project.as_ref().is_none_or(|p| state(p) != "Succeeded") {
+            return Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity, once the Foundry project is ready", agent_name(&ctx.lab.lab_id))] });
+        }
         match ctx.api.get_opt(&agent_url(ctx)).await {
+            Err(e) if host_not_ready(&e) => Ok(Inspection::Needed { changes: vec![host_not_ready_message(ctx)] }),
             // Made by a run that was cut off, or on another computer: take it
             // over, so Dehydrate here removes it and checks its identity went.
             Ok(Some(_)) if !ctx.recorded(&agent_url(ctx))? => Ok(Inspection::Needed {
@@ -434,6 +495,7 @@ impl Step for FoundryAgent {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,
                     Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                    Err(e) if host_not_ready(&e) => return Err(host_not_ready_message(ctx)),
                     Err(ApiError::Permission(_)) if poll + 1 < polls => {
                         ctx.note(ROLE_PROPAGATING);
                         super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
@@ -473,6 +535,7 @@ mod tests {
         assert_eq!(body["properties"]["allowProjectManagement"], true);
         assert_eq!(body["properties"]["customSubDomainName"], "aif-e7lab-abc123");
         assert_eq!(body["location"], "eastus2");
+        assert_eq!(body["properties"]["disableLocalAuth"], true, "Entra sign-in only");
     }
 
     #[test]

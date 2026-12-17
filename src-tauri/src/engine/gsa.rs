@@ -16,7 +16,7 @@ fn s(value: &Value, key: &str) -> String {
 }
 
 /// The Global Secure Access client supports one interactive session per machine.
-pub const MULTI_SESSION_REASON: &str = "Skipped: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Install the client on a single-session Windows device; see the follow-up guide.";
+pub const MULTI_SESSION_REASON: &str = "Not chosen: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Install the client on a single-session Windows device; see the follow-up guide.";
 
 // ------------------------------------------------------------ tenant
 
@@ -101,6 +101,10 @@ impl Step for GsaProfiles {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
         let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| s(p, "name")).collect();
+        let absent = absent_lab_profiles(&profiles);
+        if !absent.is_empty() {
+            return Ok(Inspection::Needed { changes: absent.iter().map(|kind| not_listed_yet(kind)).chain(off.into_iter().map(|n| format!("Enable {n}"))).collect() });
+        }
         Ok(if off.is_empty() {
             Inspection::Done { evidence: "Microsoft and Internet traffic forwarding profiles are enabled.".into() }
         } else {
@@ -128,8 +132,25 @@ impl Step for GsaProfiles {
             }
             enabled.push(s(profile, "name"));
         }
-        Ok(format!("Enabled {}.", enabled.join(" and ")))
+        let absent = absent_lab_profiles(&profiles);
+        if !absent.is_empty() {
+            let done = if enabled.is_empty() { String::new() } else { format!("Enabled {}. ", enabled.join(" and ")) };
+            return Err(format!("{done}{}", absent.iter().map(|kind| not_listed_yet(kind)).collect::<Vec<_>>().join(" ")));
+        }
+        Ok(if enabled.is_empty() { "Microsoft and Internet traffic forwarding profiles are enabled.".into() } else { format!("Enabled {}.", enabled.join(" and ")) })
     }
+}
+
+/// The lab's profile types Global Secure Access does not list (yet).
+pub fn absent_lab_profiles(profiles: &[Value]) -> Vec<&'static str> {
+    LAB_PROFILES.iter().copied().filter(|kind| !profiles.iter().any(|p| s(p, "trafficForwardingType") == *kind)).collect()
+}
+
+fn not_listed_yet(kind: &str) -> String {
+    let name = if kind == "m365" { "Microsoft traffic" } else { "Internet access" };
+    format!(
+        "Global Secure Access does not list the {name} profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access). Choose Continue hydrating in a few minutes."
+    )
 }
 
 pub fn disabled_lab_profiles(profiles: &[Value]) -> Vec<&Value> {
@@ -305,6 +326,11 @@ mod tests {
         let off = disabled_lab_profiles(&profiles);
         assert_eq!(off.len(), 1);
         assert_eq!(s(off[0], "id"), "2");
+        assert!(absent_lab_profiles(&profiles).is_empty());
+        // Just after activation the list can still be short: never 'enabled'.
+        assert_eq!(absent_lab_profiles(&profiles[..1]), ["internet"]);
+        assert_eq!(absent_lab_profiles(&[]), ["m365", "internet"]);
+        assert!(not_listed_yet("internet").contains("Internet access profile yet"));
     }
 
     #[test]

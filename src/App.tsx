@@ -823,11 +823,12 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
   const [desktopState, setDesktop] = useState<DesktopAccess | undefined>(undefined);
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const refreshDesktop = useCallback(() => {
-    if (!signedIn || lab.options?.includeVm === false) return;
+    // Read even with the VM option off: a VM from an earlier run still costs money.
+    if (!signedIn) return;
     invoke<DesktopAccess>("vm_access", { labId: lab.labId })
       .then(value => { setDesktop(value); setDesktopError(null); })
       .catch(value => setDesktopError(String(value)));
-  }, [signedIn, lab.labId, lab.options?.includeVm]);
+  }, [signedIn, lab.labId]);
   useEffect(() => { refreshDesktop(); const t = setInterval(refreshDesktop, 30_000); return () => clearInterval(t); }, [refreshDesktop]);
   const [status, setStatus] = useState<LabStatus | null>(null);
   const [pass, setPass] = useState<{ alias: string; value: string } | null>(null);
@@ -857,6 +858,8 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
   const missing = desktopState?.power === "missing";
   const stopped = ["deallocated", "deallocating", "stopped", "stopping"].includes(desktopState?.power ?? "");
   const available = !stopped && !missing && desktopState?.status === "Available";
+  const vmOff = lab.options?.includeVm === false;
+  const leftOver = vmOff && desktopState !== undefined && !missing;
   const lab1 = status?.personas.find(p => p.alias === "lab-user1");
   return <>
     <Heading kicker={`Lab ${lab.labId}`} title="Your lab at a glance." text="Sign in as a persona with a Temporary Access Pass, connect to the desktop, and jump straight into each Microsoft portal the lab configured." />
@@ -877,8 +880,9 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         <div className="summary-stat"><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>Recorded changes</span></div>
       </div>
 
-      {lab.options?.includeVm !== false && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : "wait"}`}>
+      {(!vmOff || leftOver) && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : "wait"}`}>
         <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the lab VM</h2></div>
+        {leftOver && <p className="guide-note" role="note">The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute while it runs: stop it below, or remove it with Save cost or Dehydrate.</p>}
         <div className="desktop-status" role="status">
           <i className="status-dot" />
           {desktopError && desktopState === undefined ? `Could not check the desktop: ${desktopError}`

@@ -328,10 +328,15 @@ async fn mde_onboarding_copies_a_connector_policy_and_assigns_it() {
     journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
     let edr = |id: &str, name: &str, group: &str| json!({"id": id, "name": name, "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"},
         "assignments": [{"target": {"@odata.type": "#microsoft.graph.groupAssignmentTarget", "groupId": group}}]});
+    let package = |kind: &str| json!({"value": [{"settingInstance": {
+        "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
+        "choiceSettingValue": {"value": format!("device_vendor_msft_windowsadvancedthreatprotection_configurationtype_{kind}")}}}]});
     api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
         .expect(Method::Post, "deviceManagement/configurationPolicies", 400, json!({"error": {"message": "rejected"}}))
-        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("off", "Offboard all", "gone"), edr("old", "E7 Lab old EDR onboarding", "gone")]}))
+        .expect(Method::Get, "configurationPolicies/off/settings", 200, package("offboard"))
+        .expect(Method::Get, "configurationPolicies/old/settings", 200, package("autofromconnector"))
         .expect(Method::Post, "configurationPolicies/old/createCopy", 200, json!({"id": "p1"}))
         .expect(Method::Post, "configurationPolicies/p1/assign", 200, json!({}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [edr("p1", "E7 Lab abc123 EDR onboarding", "g1")]}));
@@ -410,6 +415,9 @@ async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
     }
     api.expect(Method::Get, "mobileThreatDefenseConnectors", 200, json!({"partnerState": "enabled", "windowsEnabled": true}))
         .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "theirs", "name": "Company EDR", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"}}]}]}))
+        .expect(Method::Get, "configurationPolicies/theirs/settings", 200, json!({"value": [{"settingInstance": {
+            "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
+            "choiceSettingValue": {"value": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype_onboard"}}}]}))
         .expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg"}]}));
     let steps: Vec<Box<dyn Step>> = vec![
@@ -898,7 +906,7 @@ async fn gsa_client_is_skipped_not_fatal_on_a_multi_session_desktop() {
     let mut with_vm = lab();
     with_vm.options.include_vm = true;
     let planned = plan(&with_vm, &api, &journal, &steps).await.unwrap();
-    assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Skipped") && evidence.contains("multi-session")), "{:?}", planned[0].inspection);
+    assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Not chosen") && evidence.contains("multi-session")), "{:?}", planned[0].inspection);
     // A full run passes over it and reaches the steps after it.
     let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient), Box::new(super::ai_agents::DefenderAiProtection)];
     journal.set_output("abc123", "groupId", "g1").unwrap();
@@ -1182,7 +1190,10 @@ async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
     use super::foundry::FoundryAgent;
     let journal = Journal::in_memory().unwrap();
     let api = FakeApi::new();
-    api.expect(Method::Get, "agents/", 403, json!({"error": {"code": "PermissionDenied"}}))
+    let built = json!({"properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, built.clone())
+        .expect(Method::Get, "agents/", 403, json!({"error": {"code": "PermissionDenied"}}))
+        .expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, built)
         .expect(Method::Get, "agents/", 401, json!({"error": {"code": "Unauthorized"}}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
     assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("take effect")));
@@ -1190,18 +1201,69 @@ async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
 }
 
 #[tokio::test]
+async fn the_agent_step_waits_for_its_foundry_resource_and_its_new_address() {
+    use super::foundry::FoundryAgent;
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    // No Foundry project yet: the resource's own address is never asked.
+    api.expect(Method::Get, "projects/lab-abc123?api-version=2025", 404, json!(null))
+        .expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("once the Foundry project is ready")));
+    assert!(api.calls_matching(Method::Get, "services.ai.azure.com").is_empty());
+    // Built, but its new name has not reached DNS: a wait, not a lost network.
+    struct NoDns<'a>(&'a FakeApi);
+    #[async_trait::async_trait]
+    impl crate::api::Api for NoDns<'_> {
+        async fn send(&self, method: Method, url: &str, body: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+            if url.contains("services.ai.azure.com") {
+                return Err(crate::api::ApiError::Failed(format!("Microsoft could not be reached (could not connect) at {}.", "https://aif-e7lab-abc123.services.ai.azure.com")));
+            }
+            self.0.send(method, url, body).await
+        }
+    }
+    let no_dns = NoDns(&api);
+    let ctx = StepCtx { lab: &lab(), api: &no_dns, journal: &journal, step_id: "foundry-agent" };
+    let Inspection::Needed { changes } = FoundryAgent.inspect(&ctx).await.unwrap() else { panic!("a wait") };
+    assert!(changes[0].contains("does not answer yet") && !changes[0].contains("Microsoft could not be reached"), "{changes:?}");
+}
+
+#[tokio::test]
 async fn a_soft_deleted_foundry_resource_is_purged_before_it_is_created_again() {
     use super::foundry::FoundryAccount;
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
-    api.expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 200, json!({"id": "x"}))
+    api.expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "NotRegistered"}))
+        .expect(Method::Post, "providers/Microsoft.CognitiveServices/register", 200, json!({}))
+        .expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 200, json!({"id": "x"}))
         .expect(Method::Delete, "deletedAccounts/aif-e7lab-abc123", 202, json!(null))
         .expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 404, json!(null))
         .expect(Method::Put, "accounts/aif-e7lab-abc123", 201, json!({}))
         .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
     FoundryAccount.apply(&ctx).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, "deletedAccounts").len(), 1);
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_foundry_resource_an_interrupted_run_is_still_building_is_waited_for_not_sent_again() {
+    use super::foundry::FoundryAccount;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Creating"}}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Creating"}}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
+    FoundryAccount.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Put, "accounts").is_empty(), "no second create while Azure builds the first");
+    // On the record once, so Dehydrate removes it.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
 }
 
 #[test]
@@ -2866,7 +2928,7 @@ fn run_result(output: &str) -> serde_json::Value {
     json!({"properties": {"instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": output}}})
 }
 
-const ALL_THERE: &str = r#"{"claude":"1.0.3.0","node":"v24.17.0","openclaw":"2026.12.1","task":true,"gateway":"ok"}"#;
+const ALL_THERE: &str = r#"{"claude":"1.0.3.0","node":"v24.17.0","openclaw":"OpenClaw 2026.12.12 (a1b2c3d)","task":true,"gateway":"ok"}"#;
 const NOTHING: &str = r#"{"claude":"","node":"","openclaw":"","task":false,"gateway":""}"#;
 
 fn expect_agents_script(api: &FakeApi) {
@@ -2897,7 +2959,7 @@ async fn agents_installed_by_intune_are_checked_on_the_vm() {
     let lab = agents_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "vm-agents" };
     let message = super::vm_agents::VmAgents.apply(&ctx).await.unwrap();
-    assert!(message.contains("installed by Intune") && message.contains("OpenClaw 2026.12.1"), "{message}");
+    assert!(message.contains("installed by Intune") && message.contains("OpenClaw 2026.12.12") && !message.contains("OpenClaw OpenClaw"), "{message}");
     assert_eq!(api.remaining(), 0);
     let run = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap();
     assert_eq!(run["location"], "eastus2");
@@ -3092,7 +3154,7 @@ async fn a_region_without_free_cores_is_named_before_the_first_build() {
         ]}));
     let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
     let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
-    assert!(matches!(&inspection, Inspection::Blocked { reason } if reason.contains("fewer than 4 free cores") && reason.contains("Lab options")), "{inspection:?}");
+    assert!(matches!(&inspection, Inspection::Blocked { reason } if reason.contains("too few free cores") && reason.contains("Lab options > VM size")), "{inspection:?}");
     // Room for it: the build is planned as usual.
     let api = FakeApi::new();
     api.expect(Method::Get, "deployments/e7lab-session-host", 404, json!(null))

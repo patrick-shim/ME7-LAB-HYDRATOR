@@ -892,7 +892,10 @@ where
 /// the sign-in ended. The run stops at once with one message instead of
 /// failing each remaining step in turn.
 fn run_wide(error: &str, title: &str) -> Option<String> {
-    let lost = error.contains("Microsoft could not be reached")
+    // A lab resource's own address that does not answer (a new name still
+    // reaching DNS) stops just its step, not the run.
+    let lab_host = [".services.ai.azure.com", ".cognitiveservices.azure.com", ".azurecontainerapps.io", ".azure-api.net"].iter().any(|h| error.contains(h));
+    let lost = (error.contains("Microsoft could not be reached") && !lab_host)
         || error.starts_with(crate::auth::NETWORK_PREFIX)
         || error.contains("You were signed out")
         || error.contains("Microsoft refused the sign-in token");

@@ -37,7 +37,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Scroll to the switch below and turn it On")
             },
             GuideItem { control: Some("Save preferences"), expect: Some("A confirmation banner appears."), ..item("Click the button at the bottom of the page") },
-            item("Come back here. The app finishes the Intune side and checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
+            item("Come back here and choose Continue hydrating: the app then turns on the Intune side (Windows devices), the step shows done, and the run builds the rest."),
         ],
         "mde-onboarding" => vec![
             GuideItem {

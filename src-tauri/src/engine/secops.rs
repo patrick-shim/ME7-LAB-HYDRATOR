@@ -170,7 +170,7 @@ impl Step for DefenderPortalConnect {
         } else {
             Inspection::Needed {
                 changes: vec![
-                    format!("Sign in as a Security Administrator with Owner on the subscription (you, or lab-secadmin@{})", ctx.lab.default_domain),
+                    "Sign in with your admin account (Security Administrator, and Owner on the lab subscription)".into(),
                     "Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace".into(),
                     format!("On law-e7lab-{}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.lab_id),
                     "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Check now alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
@@ -421,17 +421,14 @@ pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequis
         let url = format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01");
         list.push(match ctx.api.list(&url).await {
             Ok(perms) => {
-                let can = perms.iter().any(|p| {
-                    let has = |key: &str, action: &str| p.get(key).and_then(Value::as_array).is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| x == "*" || x.eq_ignore_ascii_case(action) || x.eq_ignore_ascii_case("Microsoft.Authorization/*")));
-                    has("actions", "Microsoft.Authorization/roleAssignments/write") && !has("notActions", "Microsoft.Authorization/roleAssignments/write")
-                });
+                let can = may_do(&perms, "Microsoft.Authorization/roleAssignments/write");
                 Prerequisite {
                     name: "Right to grant the agents Azure roles on the lab subscription",
                     ok: Some(can),
                     detail: if can {
                         "You can assign roles (Owner, User Access Administrator or Role Based Access Control Administrator).".into()
                     } else {
-                        "Ask for Role Based Access Control Administrator on the subscription: the Recon agent needs Reader, Key Vault Reader, Log Analytics Reader and Security Reader there.".into()
+                        "You cannot assign roles there (Contributor and Reader cannot). Ask a subscription Owner for Owner or Role Based Access Control Administrator: the Recon agent needs Reader, Key Vault Reader, Log Analytics Reader and Security Reader there.".into()
                     },
                 }
             }
@@ -482,7 +479,7 @@ pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequis
         Ok(None) => Prerequisite {
             name: "Perception pay-as-you-go",
             ok: Some(false),
-            detail: "Not enabled. You enable it in the Perception setup wizard after reviewing Estimate costs; it bills per agent outcome. The app never turns it on.".into(),
+            detail: "Not found in a subscription you can read. If Perception is not set up yet, you enable it in the Perception setup wizard after reviewing Estimate costs; it bills per agent outcome. If a colleague set it up with billing in their own subscription, it is on and the final Perception check confirms it. The app never turns it on.".into(),
         },
         Err(e) => Prerequisite { name: "Perception pay-as-you-go", ok: None, detail: format!("Could not check: {e}") },
     });
@@ -577,4 +574,48 @@ impl Step for Perception {
 pub fn attest(ctx: &StepCtx<'_>) -> Result<(), String> {
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     ctx.set_output(&attested_key(ctx.step_id), &today)
+}
+
+/// Whether an Azure action pattern covers an action: case-insensitive, and
+/// `*` stands for any run of characters (`Microsoft.Authorization/*/Write`
+/// covers `roleAssignments/write`).
+pub fn action_matches(pattern: &str, action: &str) -> bool {
+    fn go(p: &[u8], a: &[u8]) -> bool {
+        match p.split_first() {
+            None => a.is_empty(),
+            Some((b'*', rest)) => (0..=a.len()).any(|i| go(rest, &a[i..])),
+            Some((c, rest)) => a.split_first().is_some_and(|(x, tail)| x.eq_ignore_ascii_case(c) && go(rest, tail)),
+        }
+    }
+    go(pattern.as_bytes(), action.as_bytes())
+}
+
+/// Whether the permissions Azure lists for the caller allow an action: some
+/// entry's actions cover it and that entry's notActions do not.
+pub fn may_do(permissions: &[Value], action: &str) -> bool {
+    let covers = |p: &Value, key: &str| p.get(key).and_then(Value::as_array).is_some_and(|a| a.iter().filter_map(Value::as_str).any(|x| action_matches(x, action)));
+    permissions.iter().any(|p| covers(p, "actions") && !covers(p, "notActions"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn azure_action_wildcards_match_like_azure_does() {
+        let write = "Microsoft.Authorization/roleAssignments/write";
+        assert!(action_matches("*", write));
+        assert!(action_matches("Microsoft.Authorization/*", write));
+        assert!(action_matches("microsoft.authorization/*/WRITE", write));
+        assert!(!action_matches("Microsoft.Authorization/*/read", write));
+        assert!(!action_matches("Microsoft.Compute/*", write));
+        let owner = [json!({"actions": ["*"], "notActions": []})];
+        let contributor = [json!({"actions": ["*"], "notActions": ["Microsoft.Authorization/*/Delete", "Microsoft.Authorization/*/Write", "Microsoft.Authorization/elevateAccess/Action"]})];
+        let rbac_admin = [json!({"actions": ["Microsoft.Authorization/roleAssignments/write", "*/read"], "notActions": []})];
+        assert!(may_do(&owner, write));
+        assert!(!may_do(&contributor, write));
+        assert!(may_do(&rbac_admin, write));
+        // Contributor beside a separate role administrator assignment.
+        assert!(may_do(&[contributor[0].clone(), rbac_admin[0].clone()], write));
+    }
 }

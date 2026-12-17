@@ -405,7 +405,7 @@ impl Step for JuiceShop {
             Some(app) if state(&app) == "Succeeded" && !text(&app, "/properties/configuration/ingress/fqdn").is_empty() => Inspection::Done {
                 evidence: format!("Juice Shop {VERSION} runs at https://{}.", text(&app, "/properties/configuration/ingress/fqdn")),
             },
-            Some(app) => Inspection::Needed { changes: vec![format!("Finish Juice Shop {name} (now {})", state(&app))] },
+            Some(app) => Inspection::Needed { changes: vec![super::mcp::finish_or_again(&format!("Juice Shop {name}"), &app)] },
             None => Inspection::Needed {
                 changes: vec![
                     format!("Create Container Apps environment {} in {}", environment_name(&ctx.lab.lab_id), ctx.lab.options.region),
@@ -462,7 +462,12 @@ impl Step for JuiceShop {
                 return Err(e.to_string());
             }
             wait_ready(ctx, &url, "Juice Shop", 15).await.map_err(|e| {
-                format!("{e} If Azure could not pull the image from Docker Hub (it limits anonymous downloads), wait an hour before you continue.")
+                let lower = e.to_ascii_lowercase();
+                if ["toomanyrequests", "pull", "manifest", "image"].iter().any(|w| lower.contains(w)) {
+                    format!("{e} Azure could not pull the image from Docker Hub, which limits anonymous downloads: wait an hour, then choose Continue hydrating.")
+                } else {
+                    e
+                }
             })?
         };
         let fqdn = text(&app, "/properties/configuration/ingress/fqdn");

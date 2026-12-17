@@ -166,8 +166,31 @@ pub fn match_agents(identities: &[Value], users: &[Value]) -> Vec<Agent> {
             Some(Agent { agent, identity, user })
         })
         .collect();
+    // A switched-off leftover next to an enabled identity of the same name
+    // is not Perception's live agent.
+    let enabled: Vec<&'static str> = found.iter().filter(|a| a.identity.enabled).map(|a| a.agent).collect();
+    found.retain(|a| a.identity.enabled || !enabled.contains(&a.agent));
     found.sort_by_key(|a| PERCEPTION_AGENTS.iter().position(|n| *n == a.agent));
     found
+}
+
+/// Agent names that more than one identity carries. The app finds
+/// Perception's agents by name, so it grants nothing while two identities
+/// could be the one Perception uses.
+pub fn duplicates(agents: &[Agent]) -> Option<String> {
+    let mut lines = Vec::new();
+    for name in PERCEPTION_AGENTS {
+        let ids: Vec<&str> = agents.iter().filter(|a| a.agent == *name).map(|a| a.identity.id.as_str()).collect();
+        if ids.len() > 1 {
+            lines.push(format!("{name} ({})", ids.join(", ")));
+        }
+    }
+    (!lines.is_empty()).then(|| {
+        format!(
+            "More than one agent identity carries the name of a Perception agent: {}. The app finds Perception's agents by name, so it grants nothing until only one is left. In Entra ID > Agent identities, delete or rename the one that is not Perception's (Perception's own appear in the Defender portal under Perception > Agents), then choose Continue hydrating.",
+            lines.join("; ")
+        )
+    })
 }
 
 /// Perception's agents in the tenant.
@@ -368,7 +391,7 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
                 Ok(made) => ctx.created(entry, &label, made.get("id").and_then(Value::as_str).unwrap_or_default(), &delete_tpl, None),
                 Err(e) => {
                     ctx.abandon(entry, &e)?;
-                    Err(grant_error(&label, e))
+                    Err(grant_error(&label, false, e))
                 }
             }
         }
@@ -381,7 +404,7 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
                 Ok(made) => ctx.created(entry, &label, made.get("id").and_then(Value::as_str).unwrap_or_default(), &delete_tpl, None),
                 Err(e) => {
                     ctx.abandon(entry, &e)?;
-                    Err(grant_error(&label, e))
+                    Err(grant_error(&label, false, e))
                 }
             }
         }
@@ -402,21 +425,24 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
                     Err(e) if e.to_string().to_ascii_lowercase().contains("principaltype") => last = Some(e),
                     Err(e) => {
                         ctx.abandon(entry, &e)?;
-                        return Err(grant_error(&label, e));
+                        return Err(grant_error(&label, true, e));
                     }
                 }
             }
             let e = last.expect("both principal types tried");
             ctx.abandon(entry, &e)?;
-            Err(grant_error(&label, e))
+            Err(grant_error(&label, true, e))
         }
     }
 }
 
-fn grant_error(label: &str, e: ApiError) -> String {
+fn grant_error(label: &str, azure: bool, e: ApiError) -> String {
     match e {
+        ApiError::Permission(m) if azure => format!(
+            "Could not grant {label} ({m}). You need Owner or Role Based Access Control Administrator on the lab subscription: ask a subscription Owner for it, then choose Continue hydrating."
+        ),
         ApiError::Permission(m) => format!(
-            "Could not grant {label} ({m}). It needs Privileged Role Administrator (or Global Administrator) for Entra and Graph, and Owner on the subscription for Azure roles. {NEEDS_CONSENT}"
+            "Could not grant {label} ({m}). It needs Privileged Role Administrator or Global Administrator. {NEEDS_CONSENT}"
         ),
         other => format!("Could not grant {label}: {other}"),
     }
@@ -442,6 +468,9 @@ impl Step for PerceptionAgents {
         if agents.is_empty() {
             return Ok(Inspection::Needed { changes: vec!["Perception has no agents yet: finish Set up Perception (step 3, Set up agents), then the app gives them their access.".into()] });
         }
+        if let Some(reason) = duplicates(&agents) {
+            return Ok(Inspection::Blocked { reason });
+        }
         let missing = missing_grants(ctx, &agents, &mut None).await?;
         let waiting = not_set_up(&agents);
         let names: Vec<&str> = agents.iter().map(|a| a.agent).collect();
@@ -459,6 +488,9 @@ impl Step for PerceptionAgents {
             return Err(format!(
                 "{NEEDS_PORTAL} Perception has no agents yet. In the Defender portal open Perception > Set up Perception and finish step 3 (Set up agents > Start Perception). Then choose Continue hydrating: the app gives the agents the access setup leaves out."
             ));
+        }
+        if let Some(reason) = duplicates(&agents) {
+            return Err(reason);
         }
         let mut graph = None;
         let missing = missing_grants(ctx, &agents, &mut graph).await?;
@@ -515,13 +547,23 @@ pub struct Check {
 pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
     let mut checks = Vec::new();
 
-    checks.push(match super::secops::perception_billing(ctx.api).await {
+    let billing = super::secops::perception_billing(ctx.api).await;
+    let playbooks = ctx.api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await;
+    let answers = matches!(&playbooks, Ok(v) if v.get("value").and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
+    // Resource Graph lists only subscriptions you can read, so billing set up
+    // in another team's subscription looks like no billing at all.
+    checks.push(match billing {
         Ok(Some(where_)) => Check { ok: true, line: format!("Pay-as-you-go is on ({where_}).") },
-        Ok(None) => Check { ok: false, line: "Pay-as-you-go is off: Perception is blocked everywhere until it is on (Perception > Set up Perception, step 1).".into() },
+        Ok(None) if answers => Check {
+            ok: true,
+            line: "Pay-as-you-go is not in a subscription you can read (it may bill to another team's subscription); Perception answers with its playbooks, so it is on.".into(),
+        },
+        Ok(None) => Check { ok: false, line: "Pay-as-you-go is off, or bills to a subscription you cannot read: Perception is blocked everywhere until it is on (Perception > Set up Perception, step 1).".into() },
+        Err(e) if answers => Check { ok: true, line: format!("Could not check pay-as-you-go ({e}); Perception answers with its playbooks, so it is on.") },
         Err(e) => Check { ok: false, line: format!("Could not check pay-as-you-go: {e}") },
     });
 
-    checks.push(match ctx.api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+    checks.push(match playbooks {
         Ok(v) => {
             let n = v.get("value").and_then(Value::as_array).map_or(0, Vec::len);
             if n > 0 {
@@ -548,14 +590,20 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
         } else {
             Check { ok: false, line: format!("Disabled in Entra, so they cannot work: {}. Turn them back on in Entra ID > Agent identities.", disabled.join(", ")) }
         });
+        // Each agent bills per outcome, so a lab may run only a few.
         for name in not_set_up(&agents) {
-            checks.push(Check { ok: false, line: format!("{name} is not set up: Perception > Agents > {name} > Set up. Then choose Continue hydrating and the app gives it its access.") });
+            checks.push(Check { ok: true, line: format!("Not set up (optional): {name}. To use it, set it up in Perception > Agents > {name}, then choose Continue hydrating and the app gives it its access.") });
         }
-        let missing = missing_grants(ctx, &agents, &mut None).await?;
-        checks.push(if missing.is_empty() {
-            Check { ok: true, line: "Every agent has the access setup leaves out.".into() }
-        } else {
-            Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
+        checks.push(match duplicates(&agents) {
+            Some(reason) => Check { ok: false, line: reason },
+            None => {
+                let missing = missing_grants(ctx, &agents, &mut None).await?;
+                if missing.is_empty() {
+                    Check { ok: true, line: "Every agent has the access setup leaves out.".into() }
+                } else {
+                    Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
+                }
+            }
         });
         let ids: Vec<String> = agents.iter().flat_map(|a| std::iter::once(a.identity.id.clone()).chain(a.user.as_ref().map(|u| u.id.clone()))).collect();
         checks.push(match ctx.api.list(&format!("{GRAPH}/beta/identity/conditionalAccess/policies")).await {
@@ -641,6 +689,28 @@ mod tests {
         assert!(!found[0].identity.enabled);
         assert_eq!(found[1].user.as_ref().map(|u| u.id.as_str()), Some("u-ai"));
         assert!(found[2].user.is_none());
+        assert_eq!(duplicates(&found), None);
+    }
+
+    #[test]
+    fn two_live_identities_with_one_agent_name_grant_nothing() {
+        // A switched-off leftover beside the live agent is ignored.
+        let identities = vec![
+            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}),
+            json!({"id": "sp-recon-old", "displayName": "Recon Agent", "accountEnabled": false}),
+        ];
+        let found = match_agents(&identities, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].identity.id, "sp-recon");
+        assert_eq!(duplicates(&found), None);
+        // Two enabled ones: someone else's agent may carry the name.
+        let identities = vec![
+            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}),
+            json!({"id": "sp-team", "displayName": "recon-agent", "accountEnabled": true}),
+        ];
+        let reason = duplicates(&match_agents(&identities, &[])).expect("duplicates named");
+        assert!(reason.contains("Recon Agent (sp-recon, sp-team)"), "{reason}");
+        assert!(reason.contains("grants nothing"));
     }
 
     #[test]

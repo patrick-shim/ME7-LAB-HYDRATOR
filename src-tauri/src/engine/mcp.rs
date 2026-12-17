@@ -295,7 +295,16 @@ pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes
         let current = ctx.api.get(url).await?;
         match state(&current).as_str() {
             "Succeeded" | "Active" => return Ok(current),
-            "Failed" | "Canceled" => return Err(format!("{what} ended as {}. Choose Continue hydrating to retry.", state(&current))),
+            "Failed" | "Canceled" => {
+                let why = match failure_reason(ctx, url, &current).await {
+                    Some(reason) => format!(": {reason}"),
+                    None => String::new(),
+                };
+                return Err(format!(
+                    "{what} ended as {}{why}. Choose Continue hydrating to create it again; if the same reason comes back, it will not clear by itself.",
+                    state(&current)
+                ));
+            }
             other => {
                 if attempt % 6 == 5 {
                     ctx.note(format!("{what} is still being created ({other})."));
@@ -305,6 +314,38 @@ pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes
         }
     }
     Err(format!("{what} is still being created. Choose Continue hydrating in a few minutes."))
+}
+
+/// Why Azure could not build a resource, where it says: a container app's
+/// latest revision (image pull, crash on start), or the resource's own error.
+async fn failure_reason(ctx: &StepCtx<'_>, url: &str, current: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    for key in ["/properties/provisioningError", "/properties/error/message", "/properties/statusMessage"] {
+        if let Some(text) = current.pointer(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+            parts.push(text.trim().to_owned());
+        }
+    }
+    let revision = text(current, "/properties/latestRevisionName");
+    if url.contains("/containerApps/") && !revision.is_empty() {
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        if let Ok(Some(rev)) = ctx.api.get_opt(&format!("{path}/revisions/{revision}?{query}")).await {
+            for key in ["/properties/provisioningError", "/properties/runningStateDetails"] {
+                if let Some(text) = rev.pointer(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+                    parts.push(text.trim().to_owned());
+                }
+            }
+        }
+    }
+    parts.dedup();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// The plan line for a resource that exists but is not built.
+pub(super) fn finish_or_again(what: &str, resource: &Value) -> String {
+    match state(resource).as_str() {
+        failed @ ("Failed" | "Canceled") => format!("Create {what} again (the last try ended as {failed})"),
+        other => format!("Wait for Azure to finish {what} (now {other})"),
+    }
 }
 
 /// Whether an ARM resource must be written: it is missing, or its last
@@ -459,7 +500,7 @@ impl Step for McpServer {
             Some(app) if state(&app) == "Succeeded" && !text(&app, "/properties/configuration/ingress/fqdn").is_empty() => Inspection::Done {
                 evidence: format!("Weather MCP server {name} runs at https://{}/mcp.", text(&app, "/properties/configuration/ingress/fqdn")),
             },
-            Some(app) => Inspection::Needed { changes: vec![format!("Finish weather MCP server {name} (now {})", state(&app))] },
+            Some(app) => Inspection::Needed { changes: vec![finish_or_again(&format!("weather MCP server {name}"), &app)] },
             None => Inspection::Needed {
                 changes: vec![
                     format!("Create Container Apps environment {} in {}", environment_name(&ctx.lab.lab_id), ctx.lab.options.region),
@@ -579,7 +620,7 @@ impl Step for McpGateway {
         let region = gateway_region(&ctx.lab.options.region);
         let gateway = match ctx.api.get_opt(&gateway_url(ctx)).await? {
             Some(g) if matches!(state(&g).as_str(), "Succeeded" | "Active") => g,
-            Some(g) => return Ok(Inspection::Needed { changes: vec![format!("Finish gateway {} (now {})", gateway_name(&ctx.lab.lab_id), state(&g))] }),
+            Some(g) => return Ok(Inspection::Needed { changes: vec![finish_or_again(&format!("gateway {}", gateway_name(&ctx.lab.lab_id)), &g)] }),
             None => {
                 let mut changes = vec![
                     format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month per subscription)", gateway_name(&ctx.lab.lab_id)),

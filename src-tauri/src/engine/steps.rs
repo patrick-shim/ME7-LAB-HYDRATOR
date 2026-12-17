@@ -571,7 +571,7 @@ impl Step for DirectoryRoles {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "directory-roles", stage: "Identity", title: "Grant time-bound admin roles (PIM)",
-            why: "Each persona gets only the Entra roles its job needs, as 30-day assignments in Privileged Identity Management (PIM), so the roles switch off by themselves and a forgotten lab loses its privileges.",
+            why: "Each persona gets only the Entra roles its job needs, as 30-day assignments in Privileged Identity Management (PIM), or shorter where the tenant's PIM policy caps them, so the roles switch off by themselves and a forgotten lab loses its privileges.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/entra/id-governance/privileged-identity-management/pim-configure",
             portal_url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_PIMCommon/CommonMenuBlade/~/quickStart"),
@@ -604,6 +604,8 @@ impl Step for DirectoryRoles {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut granted = 0;
         let mut skipped = Vec::new();
+        // The shortest assignment the tenant's PIM policy allowed.
+        let mut shortest = 0;
         for persona in selected_personas(ctx) {
             let principal = ctx.require_output(&format!("user:{}", persona.alias))?;
             for role in persona.directory_roles {
@@ -656,9 +658,16 @@ impl Step for DirectoryRoles {
                     }
                 }
                 granted += 1;
+                shortest = shortest.max(duration);
             }
         }
-        let mut message = format!("Granted {granted} role assignment(s) for 30 days.");
+        let mut message = match ["30 days", "15 days", "7 days", "1 day"][shortest] {
+            _ if granted == 0 => "Every persona role was already active.".to_owned(),
+            "30 days" => format!("Granted {granted} role assignment(s) for 30 days."),
+            days => format!(
+                "Granted {granted} role assignment(s). This tenant's PIM policy allows active assignments of at most {days}, so some roles end after {days}: choose Continue hydrating then to renew them."
+            ),
+        };
         if !skipped.is_empty() {
             message.push_str(&format!(" Not available in this tenant: {}.", skipped.join(", ")));
         }
@@ -1072,14 +1081,19 @@ impl Step for LogAnalytics {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let ws = ctx
-            .api
-            .call(Method::Put, &Self::url(ctx), Some(json!({
-                "location": ctx.lab.options.region,
-                "tags": { "e7lab": ctx.lab.lab_id },
-                "properties": { "sku": { "name": "PerGB2018" }, "retentionInDays": 30 }
-            })))
-            .await?;
+        let body = json!({
+            "location": ctx.lab.options.region,
+            "tags": { "e7lab": ctx.lab.lab_id },
+            "properties": { "sku": { "name": "PerGB2018" }, "retentionInDays": 30 }
+        });
+        let ws = match ctx.api.call(Method::Put, &Self::url(ctx), Some(body.clone())).await {
+            // A subscription that never had a workspace: register, then again.
+            Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => {
+                super::secops::register_provider(ctx, "Microsoft.OperationalInsights").await?;
+                ctx.api.call(Method::Put, &Self::url(ctx), Some(body)).await?
+            }
+            other => other?,
+        };
         ctx.set_output("workspaceId", &s(&ws, "id"))?;
         ctx.record(Change::Created {
             label: format!("Log Analytics workspace law-e7lab-{}", ctx.lab.lab_id),
@@ -1354,18 +1368,37 @@ const VM_SIZE_FALLBACKS: &[&str] = &[
 ];
 
 pub fn pick_vm_size(preferred: &str, skus: &[Value]) -> Option<VmSize> {
+    pick_vm_size_within(preferred, skus, &[])
+}
+
+/// The first size open to the subscription whose cores also fit the free
+/// quota, for the region and for the size's family. Empty usages: quota unknown.
+pub fn pick_vm_size_within(preferred: &str, skus: &[Value], usages: &[Value]) -> Option<VmSize> {
+    let free = |name: &str| {
+        usages.iter().find(|u| u.pointer("/name/value").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|u| {
+            let number = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+            number("limit") - number("currentValue")
+        })
+    };
     let usable = |name: &str| -> Option<VmSize> {
         let sku = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(name))?;
         let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| s(x, "type") == "Location"));
         if blocked {
             return None;
         }
-        let controllers = sku
-            .get("capabilities")
-            .and_then(Value::as_array)
-            .and_then(|caps| caps.iter().find(|c| s(c, "name") == "DiskControllerTypes"))
-            .map(|c| s(c, "value"))
-            .unwrap_or_default();
+        let capability = |key: &str| {
+            sku.get("capabilities")
+                .and_then(Value::as_array)
+                .and_then(|caps| caps.iter().find(|c| s(c, "name") == key))
+                .map(|c| s(c, "value"))
+                .unwrap_or_default()
+        };
+        let cores = capability("vCPUs").parse::<f64>().unwrap_or(4.0);
+        let family = s(sku, "family");
+        if ["cores", family.as_str()].into_iter().filter(|n| !n.is_empty()).any(|n| free(n).is_some_and(|left| left < cores)) {
+            return None;
+        }
+        let controllers = capability("DiskControllerTypes");
         let nvme_only = controllers.contains("NVMe") && !controllers.contains("SCSI");
         Some(VmSize { name: s(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
     };
@@ -1622,20 +1655,20 @@ impl SessionHost {
     async fn capacity_problem(ctx: &StepCtx<'_>) -> Option<String> {
         let region = &ctx.lab.options.region;
         let skus = ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'", ctx.lab.subscription_id)).await.ok()?;
-        let Some(size) = pick_vm_size(&ctx.lab.options.vm_size, &skus) else { return Some(Self::no_size(ctx)) };
-        let family = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(&size.name)).map(|k| s(k, "family")).unwrap_or_default();
-        let usages = ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01", ctx.lab.subscription_id)).await.ok()?;
-        let free = |name: &str| {
-            usages.iter().find(|u| u.pointer("/name/value").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|u| {
-                let number = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
-                number("limit") - number("currentValue")
-            })
-        };
-        let short = ["cores", family.as_str()].into_iter().filter(|n| !n.is_empty()).any(|n| free(n).is_some_and(|left| left < 4.0));
-        short.then(|| format!(
-            "The subscription has fewer than 4 free cores for {} in {region}, so Azure would refuse the VM. Choose another region in Lab options (eastus2 or westeurope often work), or ask Azure for more: Azure portal > Quotas > Compute.",
-            size.name
+        if pick_vm_size(&ctx.lab.options.vm_size, &skus).is_none() {
+            return Some(Self::no_size(ctx));
+        }
+        let usages = Self::usages(ctx).await?;
+        pick_vm_size_within(&ctx.lab.options.vm_size, &skus, &usages).is_none().then(|| format!(
+            "The subscription has too few free cores in {region} for {} or any similar 4-core size the app tries, so Azure would refuse the VM. Choose a smaller size in Lab options > VM size, another region in Lab options, or ask Azure for more cores: Azure portal > Quotas > Compute.",
+            ctx.lab.options.vm_size
         ))
+    }
+
+    /// The subscription's core quota in the lab region; None when it cannot be read.
+    async fn usages(ctx: &StepCtx<'_>) -> Option<Vec<Value>> {
+        let region = &ctx.lab.options.region;
+        ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01", ctx.lab.subscription_id)).await.ok()
     }
 
     fn no_size(ctx: &StepCtx<'_>) -> String {
@@ -1651,7 +1684,11 @@ impl SessionHost {
             ctx.lab.subscription_id, ctx.lab.options.region
         );
         let skus = ctx.api.list(&url).await?;
-        pick_vm_size(&ctx.lab.options.vm_size, &skus).ok_or_else(|| Self::no_size(ctx))
+        let usages = Self::usages(ctx).await.unwrap_or_default();
+        // A size that fits the free cores first; else the open one, and Azure says why.
+        pick_vm_size_within(&ctx.lab.options.vm_size, &skus, &usages)
+            .or_else(|| pick_vm_size(&ctx.lab.options.vm_size, &skus))
+            .ok_or_else(|| Self::no_size(ctx))
     }
 
     pub fn parameters(ctx: &StepCtx<'_>, vm_name: &str, size: &VmSize) -> Value {
@@ -1688,7 +1725,16 @@ impl Step for SessionHost {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !ctx.lab.options.include_vm {
-            return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
+            // Turned off after a build: the VM is still there and still bills.
+            let vm = ctx.vm_name()?;
+            let left = ctx.api.get_opt(&Self::vm_url(ctx, &vm)).await.ok().flatten().is_some();
+            return Ok(Inspection::Done {
+                evidence: if left {
+                    format!("Not chosen in Lab options. VM {vm} from an earlier run is still in the lab and costs money for its disk, and for compute while it runs: Save cost or Dehydrate removes it, or turn the option on again to use it.")
+                } else {
+                    "VM skipped by choice.".into()
+                },
+            });
         }
         Ok(match Self::built(ctx).await? {
             Built::WrongKind => Inspection::Needed {
@@ -1754,15 +1800,14 @@ impl Step for SessionHost {
             match deployment.pointer("/properties/provisioningState").and_then(Value::as_str) {
                 Some("Succeeded") => break,
                 Some("Failed") | Some("Canceled") => {
-                    let error = deployment
-                        .pointer("/properties/error/details/0/message")
-                        .or_else(|| deployment.pointer("/properties/error/message"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("see the deployment in the Azure portal");
-                    if error.contains("hostname is already used") {
+                    let all = deployment.pointer("/properties/error").map(Value::to_string).unwrap_or_default();
+                    if all.contains("hostname is already used") {
                         return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into());
                     }
-                    return Err(format!("VM deployment failed: {error}"));
+                    return Err(match deployment.pointer("/properties/error").and_then(deployment_error) {
+                        Some((code, message)) => format!("VM deployment failed ({code}): {message} {}", deployment_next_step(&code, &message, ctx)),
+                        None => "VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > e7lab-session-host in the Azure portal to read it, then choose Continue hydrating.".into(),
+                    }.trim_end().to_owned());
                 }
                 _ if tokio::time::Instant::now() > deadline => {
                     return Err("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again.".into())
@@ -2029,18 +2074,20 @@ impl Step for MdeOnboardingPolicy {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let policies = ctx
             .api
-            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference&$expand=assignments"))
+            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,platforms,templateReference&$expand=assignments"))
             .await?;
         // A policy only onboards the lab VM if it targets the lab group or all
-        // devices; an EDR policy left from another lab does not count.
+        // devices; an EDR policy left from another lab does not count, nor
+        // one that offboards devices.
         let group_id = ctx.output("groupId")?.unwrap_or_default();
-        let edr = policies.iter().find(|p| {
-            let is_edr = p
-                .pointer("/templateReference/templateFamily")
-                .and_then(Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"));
-            is_edr && edr_targets_lab(p, &group_id)
-        });
+        let ours = format!("E7 Lab {} EDR onboarding", ctx.lab.lab_id);
+        let mut edr = None;
+        for p in policies.iter().filter(|p| windows_edr(p) && edr_targets_lab(p, &group_id)) {
+            if s(p, "name") == ours || matches!(edr_package(ctx.api, &s(p, "id")).await.as_deref(), Some("autofromconnector" | "onboard")) {
+                edr = Some(p);
+                break;
+            }
+        }
         Ok(match edr {
             Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' is assigned to the lab VM.", s(policy, "name")) },
             None => Inspection::Needed {
@@ -2097,15 +2144,19 @@ impl Step for MdeOnboardingPolicy {
             }
         };
         // 2. Duplicate an existing connector-based EDR policy, which carries the package over.
+        //    Only a Windows policy that onboards from the connector: never
+        //    an offboarding policy or one with a hand-made package.
         let policies = ctx
             .api
-            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,templateReference"))
+            .list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name,platforms,templateReference"))
             .await?;
-        let source = policies.iter().find(|p| {
-            p.pointer("/templateReference/templateFamily")
-                .and_then(Value::as_str)
-                .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
-        });
+        let mut source = None;
+        for p in policies.iter().filter(|p| windows_edr(p)) {
+            if edr_package(ctx.api, &s(p, "id")).await.as_deref() == Some("autofromconnector") {
+                source = Some(p);
+                break;
+            }
+        }
         if let Some(source) = source {
             let entry = ctx.pending(label, &find, Some(("name", &name)), &delete_tpl, None)?;
             let copy = ctx
@@ -2138,6 +2189,83 @@ impl Step for MdeOnboardingPolicy {
             ctx.lab.group_name(),
             super::summarize_error(&first_error)
         ))
+    }
+}
+
+/// An Intune Endpoint detection and response policy for Windows.
+fn windows_edr(policy: &Value) -> bool {
+    policy
+        .pointer("/templateReference/templateFamily")
+        .and_then(Value::as_str)
+        .is_some_and(|f| f.eq_ignore_ascii_case("endpointSecurityEndpointDetectionAndResponse"))
+        && policy.get("platforms").and_then(Value::as_str).is_none_or(|p| p.eq_ignore_ascii_case("windows10"))
+}
+
+/// How an EDR policy sets up the Defender sensor (its client configuration
+/// package type): autofromconnector, onboard or offboard. None when the
+/// policy cannot be read.
+async fn edr_package(api: &dyn Api, id: &str) -> Option<String> {
+    let settings = api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/settings")).await.ok()?;
+    edr_package_of(&settings)
+}
+
+pub fn edr_package_of(settings: &[Value]) -> Option<String> {
+    const SETTING: &str = "device_vendor_msft_windowsadvancedthreatprotection_configurationtype";
+    settings.iter().find_map(|setting| {
+        let instance = setting.get("settingInstance")?;
+        if instance.get("settingDefinitionId").and_then(Value::as_str) != Some(SETTING) {
+            return None;
+        }
+        let value = instance.pointer("/choiceSettingValue/value").and_then(Value::as_str)?;
+        Some(value.strip_prefix(SETTING).unwrap_or(value).trim_start_matches('_').to_ascii_lowercase())
+    })
+}
+
+/// The innermost code and message of an ARM deployment error: Azure wraps
+/// the cause in layers of details, sometimes as JSON inside a message.
+pub fn deployment_error(error: &Value) -> Option<(String, String)> {
+    let parsed;
+    let error = match error.get("message").and_then(Value::as_str).map(str::trim) {
+        Some(m) if m.starts_with('{') && error.get("details").is_none() => match serde_json::from_str::<Value>(m) {
+            Ok(inner) => {
+                parsed = inner;
+                parsed.get("error").unwrap_or(&parsed)
+            }
+            Err(_) => error,
+        },
+        _ => error,
+    };
+    let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
+    // A detail that explains more beats this layer's summary.
+    for detail in &details {
+        if let Some(found) = deployment_error(detail) {
+            return Some(found);
+        }
+    }
+    let message = error.get("message").and_then(Value::as_str).unwrap_or_default().trim();
+    if message.is_empty() {
+        return None;
+    }
+    let code = error.get("code").and_then(Value::as_str).unwrap_or("Failed");
+    Some((code.to_owned(), message.to_owned()))
+}
+
+/// What to do about a failed VM deployment, by Azure's error code.
+fn deployment_next_step(code: &str, message: &str, ctx: &StepCtx<'_>) -> String {
+    let size = &ctx.lab.options.vm_size;
+    let region = &ctx.lab.options.region;
+    match code {
+        "AllocationFailed" | "ZonalAllocationFailed" | "OverconstrainedAllocationRequest" | "SkuNotAvailable" => format!(
+            "Azure has no capacity for {size} in {region} right now. Choose another size in Lab options > VM size, or try again later with Continue hydrating."
+        ),
+        "QuotaExceeded" | "OperationNotAllowed" if message.to_ascii_lowercase().contains("quota") => format!(
+            "The subscription's core quota in {region} is used up. Choose a smaller size in Lab options > VM size, free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
+        ),
+        "RequestDisallowedByPolicy" => "An Azure Policy on the subscription refuses it: ask the subscription owner for an exemption for the lab resource group, then choose Continue hydrating.".into(),
+        "VMExtensionProvisioningError" | "VMAgentStatusCommunicationError" => {
+            "A setup extension inside the VM failed (desktop agent or Entra sign-in). Choose Continue hydrating to try again; if it fails twice, choose Save cost (it removes the VM) and then Continue hydrating to build it again.".into()
+        }
+        _ => "Choose Continue hydrating to try again; if the same error comes back, it will not clear by itself.".into(),
     }
 }
 
@@ -2236,6 +2364,40 @@ mod tests {
                 assert!(at < i, "{} depends on later step {dep}", ids[i]);
             }
         }
+    }
+
+    #[test]
+    fn a_failed_deployment_names_azures_innermost_cause() {
+        let wrapped = json!({"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [
+            {"code": "ResourceDeploymentFailure", "message": "The resource write operation failed to complete successfully, because it reached terminal provisioning state 'Failed'.", "details": [
+                {"code": "AllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."}
+            ]}
+        ]});
+        let (code, message) = deployment_error(&wrapped).unwrap();
+        assert_eq!(code, "AllocationFailed");
+        assert!(message.starts_with("Allocation failed."));
+        let json_inside = json!({"code": "DeploymentFailed", "message": "failed", "details": [
+            {"code": "Conflict", "message": "{\"status\":\"Failed\",\"error\":{\"code\":\"VMExtensionProvisioningError\",\"message\":\"VM has reported a failure when processing extension 'AADLoginForWindows'.\"}}"}
+        ]});
+        assert_eq!(deployment_error(&json_inside).unwrap().0, "VMExtensionProvisioningError");
+        assert_eq!(deployment_error(&json!({"code": "X", "message": ""})), None);
+    }
+
+    #[test]
+    fn a_vm_size_whose_family_has_no_free_cores_falls_back_to_one_that_fits() {
+        let sku = |name: &str, family: &str, cores: &str| json!({"resourceType": "virtualMachines", "name": name, "family": family,
+            "capabilities": [{"name": "vCPUs", "value": cores}, {"name": "DiskControllerTypes", "value": "SCSI"}]});
+        let skus = [sku("Standard_D4s_v5", "standardDSv5Family", "4"), sku("Standard_D4as_v5", "standardDASv5Family", "4"), sku("Standard_D8s_v5", "standardDSv5Family", "8")];
+        let usage = |name: &str, used: f64, limit: f64| json!({"name": {"value": name}, "currentValue": used, "limit": limit});
+        let usages = [usage("cores", 0.0, 20.0), usage("standardDSv5Family", 0.0, 0.0), usage("standardDASv5Family", 0.0, 10.0)];
+        assert_eq!(pick_vm_size_within("Standard_D4s_v5", &skus, &usages).unwrap().name, "Standard_D4as_v5");
+        // A size typed with 8 cores is measured against 8, not 4.
+        let usages = [usage("cores", 0.0, 6.0), usage("standardDSv5Family", 0.0, 100.0), usage("standardDASv5Family", 0.0, 100.0)];
+        assert_eq!(pick_vm_size_within("Standard_D8s_v5", &skus, &usages).unwrap().name, "Standard_D4s_v5");
+        // Nothing fits the region's cores: none.
+        assert!(pick_vm_size_within("Standard_D4s_v5", &skus, &[usage("cores", 18.0, 20.0)]).is_none());
+        // Quota unknown: the first open size.
+        assert_eq!(pick_vm_size_within("Standard_D4s_v5", &skus, &[]).unwrap().name, "Standard_D4s_v5");
     }
 
     #[test]

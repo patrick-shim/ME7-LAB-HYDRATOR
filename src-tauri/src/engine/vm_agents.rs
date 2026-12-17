@@ -19,6 +19,11 @@ fn s(value: &Value, key: &str) -> String {
 /// Installs both agents for every user of the VM and starts them when
 /// someone signs in. Safe to run again: it only adds what is missing.
 /// Runs as SYSTEM (Intune or Run Command).
+/// The OpenClaw release the lab installs and checks for. Pinned, so a new
+/// or broken release on npm never runs its install scripts on a lab VM
+/// unannounced; raise it after testing a newer one.
+pub const OPENCLAW_VERSION: &str = "2026.12.12";
+
 pub const INSTALL_SCRIPT: &str = r#"# E7 Lab Hydrator: installs Claude Desktop and OpenClaw on this lab VM for every
 # user and starts both when someone signs in. Running it again adds only what is missing.
 $ErrorActionPreference = 'Stop'
@@ -87,10 +92,14 @@ try {
     $env:Path = "$nodeDir;$env:Path"
     $npm = Join-Path $nodeDir 'npm.cmd'
     $claw = Join-Path $nodeDir 'openclaw.cmd'
-    if (Test-Path $claw) {
-        Say "OpenClaw $(Invoke-Program { & $claw --version 2>$null } | Select-Object -Last 1): already installed."
+    # The release the lab is tested with: another version is replaced by it.
+    $want = '2026.12.12'
+    $have = if (Test-Path $claw) { "$(Invoke-Program { & $claw --version 2>$null } | Select-Object -Last 1)".Trim() } else { '' }
+    if ($have -like "*$want*") {
+        Say "$($have): already installed."
     } else {
-        $npmArgs = @('install', '--global', '--prefix', $nodeDir, 'openclaw@latest', '--no-fund', '--no-audit')
+        if ($have) { Say "Replacing $have with the tested release $want." }
+        $npmArgs = @('install', '--global', '--prefix', $nodeDir, "openclaw@$want", '--no-fund', '--no-audit')
         # npm 11.16 and later runs a package's install scripts only when allowed.
         if ([version]("$(Invoke-Program { & $npm --version 2>$null } | Select-Object -Last 1)".Trim()) -ge [version]'11.16.0') { $npmArgs += '--allow-scripts=openclaw' }
         Invoke-Program { & $npm @npmArgs 2>&1 | ForEach-Object { Add-Content -Path $log -Value "$_" } }
@@ -224,6 +233,8 @@ impl VmCheck {
         }
         if self.openclaw.is_empty() {
             gaps.push(if self.node.is_empty() { "Node.js and OpenClaw are not installed".to_owned() } else { "OpenClaw is not installed".to_owned() });
+        } else if !self.openclaw.contains(OPENCLAW_VERSION) {
+            gaps.push(format!("OpenClaw {} is installed, not the tested release {OPENCLAW_VERSION}", self.openclaw.trim_start_matches("OpenClaw ").trim()));
         } else if self.gateway != "ok" {
             gaps.push(format!("OpenClaw is installed but its gateway {}", if self.gateway.is_empty() { "was not tested".to_owned() } else { self.gateway.clone() }));
         }
@@ -434,7 +445,7 @@ impl Step for VmAgents {
         ctx.set_output(VERIFIED, &format!("{vm}|{}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))?;
         Ok(format!(
             "Claude Desktop {} and OpenClaw {} (on Node.js {}) are on {vm} for every user, {how}; OpenClaw's gateway started in a test. Both start when someone signs in: sign in to the VM once so Defender sees them running.",
-            found.claude, found.openclaw, found.node
+            found.claude, found.openclaw.trim_start_matches("OpenClaw ").trim(), found.node
         ))
     }
 }
@@ -445,10 +456,12 @@ mod tests {
 
     #[test]
     fn the_check_line_is_read_and_gaps_are_plain() {
-        let all = VmCheck::parse("noise\n{\"claude\":\"1.2.3.0\",\"node\":\"v24.17.0\",\"openclaw\":\"2026.12.1\",\"task\":true,\"gateway\":\"ok\"}\n").unwrap();
+        let all = VmCheck::parse("noise\n{\"claude\":\"1.2.3.0\",\"node\":\"v24.17.0\",\"openclaw\":\"OpenClaw 2026.12.12 (a1b2c3d)\",\"task\":true,\"gateway\":\"ok\"}\n").unwrap();
         assert!(all.gaps().is_empty(), "{:?}", all.gaps());
         let none = VmCheck::parse("{\"claude\":\"\",\"node\":\"\",\"openclaw\":\"\",\"task\":false,\"gateway\":\"\"}").unwrap();
         assert_eq!(none.gaps(), vec!["Claude Desktop is not installed for every user", "Node.js and OpenClaw are not installed", "the sign-in task that starts both agents is missing"]);
+        let old = VmCheck { openclaw: "OpenClaw 2026.12.14 (f00)".into(), ..VmCheck::parse("{\"claude\":\"1\",\"node\":\"v24\",\"openclaw\":\"x\",\"task\":true,\"gateway\":\"ok\"}").unwrap() };
+        assert_eq!(old.gaps(), vec!["OpenClaw 2026.12.14 (f00) is installed, not the tested release 2026.12.12"]);
         let broken = VmCheck { gateway: "did not start within 40 seconds: Error x".into(), ..all };
         assert_eq!(broken.gaps(), vec!["OpenClaw is installed but its gateway did not start within 40 seconds: Error x"]);
         assert!(VmCheck::parse("no json here").is_none());
@@ -459,7 +472,8 @@ mod tests {
         assert!(INSTALL_SCRIPT.contains("https://claude.ai/api/desktop/win32/$arch/msix/latest/redirect"));
         assert!(INSTALL_SCRIPT.contains("Add-AppxProvisionedPackage -Online -PackagePath $msix -SkipLicense -Regions 'all'"));
         assert!(INSTALL_SCRIPT.contains("https://nodejs.org/dist/index.json") && INSTALL_SCRIPT.contains("SHASUMS256.txt"));
-        assert!(INSTALL_SCRIPT.contains("openclaw@latest") && INSTALL_SCRIPT.contains("--allow-scripts=openclaw"));
+        assert!(INSTALL_SCRIPT.contains("\"openclaw@$want\"") && INSTALL_SCRIPT.contains(&format!("$want = '{OPENCLAW_VERSION}'")), "a pinned release, never latest");
+        assert!(!INSTALL_SCRIPT.contains("@latest") && INSTALL_SCRIPT.contains("--allow-scripts=openclaw"));
         assert!(INSTALL_SCRIPT.contains("Global\\E7LabAgentsInstall"), "Intune and Run Command never install at the same time");
         assert!(INSTALL_SCRIPT.contains("already installed"), "a second run adds only what is missing");
         // The gateway runs as the signed-in person, never as SYSTEM.
