@@ -81,6 +81,12 @@ describe("the cleanup result", () => {
     );
   });
 
+  it("does not call Perception billing it could not find fine, even with its portal link", () => {
+    const perception = { label: "Perception pay-as-you-go", reason: "Could not find where Perception pay-as-you-go bills (it may be a subscription you cannot read), and Perception still answers, so it may still cost money.", portalUrl: "https://security.microsoft.com" };
+    expect(residualKind(perception)).toBe("unknown");
+    expect(cleanupVerdict(report([perception]), "dehydrate").headline).toMatch(/^Not confirmed clean: whether anything still costs money could not be checked/);
+  });
+
   it("after removing billable resources only, does not claim the whole lab is gone", () => {
     const v = cleanupVerdict(report([]), "remove-billable");
     expect(v.headline).toMatch(/^Nothing billable left/);

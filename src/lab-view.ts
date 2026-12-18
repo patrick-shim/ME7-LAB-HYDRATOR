@@ -280,14 +280,6 @@ function isReport(value: unknown): value is DehydrateReport {
 
 /** How an operation ended: from a failed step, then from the command's own result, then from the steps. */
 export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id, own = true): EndNotice {
-  // The run went on past failed steps, unless the network or the sign-in was lost.
-  const failures = steps.filter(item => item.state === "failed");
-  if (failures.length > 0) {
-    const lost = !!result && !result.ok && /^The network or your sign-in was lost/.test(result.error);
-    if (lost && result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
-    if (failures.length === 1) return { tone: "error", text: `${label} finished, but ${name(failures[0].stepId)} failed: ${failures[0].message}`, items: [] };
-    return { tone: "error", text: `${label} finished, but ${failures.length} steps failed. The steps that do not need them were built:`, items: failures.map(item => `${name(item.stepId)}: ${item.message}`) };
-  }
   // The user's own Stop is not a failure.
   if (result && !result.ok && /^Stopped at your request/.test(result.error)) {
     const next = /Continue hydrating/.test(result.error) ? "Continue hydrating picks up from there." : "Nothing in the tenant was changed.";
@@ -297,6 +289,14 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
   if (result && !result.ok && /^Stopped because another computer ran this lab/.test(result.error)) {
     const why = result.error.replace(/^Stopped because another computer ran this lab[^:]*: /, "");
     return { tone: "turn", text: `${label} stopped. ${why}`, items: [] };
+  }
+  // The run went on past failed steps, unless the network or the sign-in was lost.
+  const failures = steps.filter(item => item.state === "failed");
+  if (failures.length > 0) {
+    const lost = !!result && !result.ok && /^The network or your sign-in was lost/.test(result.error);
+    if (lost && result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
+    if (failures.length === 1) return { tone: "error", text: `${label} finished, but ${name(failures[0].stepId)} failed: ${failures[0].message}`, items: [] };
+    return { tone: "error", text: `${label} finished, but ${failures.length} steps failed. The steps that do not need them were built:`, items: failures.map(item => `${name(item.stepId)}: ${item.message}`) };
   }
   // A portal action ran, but the step still waits for you: your turn, not a failure.
   if (result && !result.ok && result.error.startsWith("Not confirmed yet: ")) return { tone: "turn", text: `${label}: not confirmed yet. ${result.error.slice("Not confirmed yet: ".length)}`, items: [] };

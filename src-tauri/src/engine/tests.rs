@@ -1819,7 +1819,7 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
         super::sweep::Leftover { kind: "Entra group".into(), name: "LAB-E7-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g1".into()), purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/g1".into()), billable: false, held: false },
         super::sweep::Leftover { kind: "Entra device".into(), name: "e7lab-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/devices/e1".into()), purge_url: None, billable: false, held: false },
     ];
-    let report = super::sweep::remove(&api, &items, "Remove leftovers again", |_| {}).await;
+    let report = super::sweep::remove(&api, "abc123", &items, "Remove leftovers again", |_| {}).await;
     assert_eq!(report.removed.len(), 2, "{report:?}");
     assert_eq!(report.left.len(), 1, "{report:?}");
     assert!(report.left[0].0.contains("e7lab-abc123"));
@@ -3398,6 +3398,19 @@ impl crate::api::Api for Offline {
     }
 }
 
+/// Only Microsoft Graph's sign-in ends a run: a sign-in that ended for
+/// Foundry fails just what needs it, so a Dehydrate still removes the rest.
+#[test]
+fn only_a_lost_graph_sign_in_stops_everything() {
+    assert!(super::access_lost("Microsoft asks you to sign in again for Microsoft Graph (extra verification, or the sign-in ended)."));
+    assert!(super::access_lost("Microsoft asks you to sign in again for Microsoft Graph (write) (extra verification, or the sign-in ended)."));
+    assert!(!super::access_lost("Microsoft asks you to sign in again for Microsoft Foundry (extra verification, or the sign-in ended)."));
+    assert!(super::access_lost("DELETE /v1.0/groups/g returned 401: Microsoft refused the sign-in token for https://graph.microsoft.com, also a fresh one."));
+    assert!(!super::access_lost("GET /api/projects/p/assistants returned 401: Microsoft refused the sign-in token for https://lab.services.ai.azure.com, also a fresh one."));
+    assert!(super::access_lost("Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network."));
+    assert!(!super::access_lost("Microsoft could not be reached (could not connect) at https://management.azure.com. Check the network."));
+}
+
 #[tokio::test]
 async fn a_lost_network_stops_dehydrate_and_save_cost_after_one_failed_delete() {
     let journal = Journal::in_memory().unwrap();
@@ -3430,7 +3443,7 @@ async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
         .map(|n| super::sweep::Leftover { kind: "Group".into(), name: format!("LAB-E7-{n}"), delete_url: Some(format!("https://graph.microsoft.com/v1.0/groups/{n}")), purge_url: None, billable: false, held: false })
         .collect();
     let api = Offline { calls: Default::default() };
-    let report = super::sweep::remove(&api, &leftovers, "Remove leftovers again", |_| {}).await;
+    let report = super::sweep::remove(&api, "abc123", &leftovers, "Remove leftovers again", |_| {}).await;
     assert_eq!(api.calls.lock().unwrap().iter().filter(|(m, _)| *m == Method::Delete).count(), 1);
     assert_eq!(report.left.len(), 3);
     assert!(report.left[2].1.starts_with("Not tried: the network or your sign-in was lost"), "{:?}", report.left);

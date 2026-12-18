@@ -268,7 +268,7 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     if !remove {
         return Ok(json!({ "leftovers": found, "unchecked": findings.unchecked }));
     }
-    let report = engine::sweep::remove(&api, found, "Remove leftovers again", |message| {
+    let report = engine::sweep::remove(&api, &lab_id, found, "Remove leftovers again", |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
@@ -401,7 +401,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
         }
     };
     notify(format!("Removing {} object(s) of lab {}…", findings.leftovers.len(), ctx.lab_id));
-    let swept = engine::sweep::remove(api.as_ref(), &findings.leftovers, &format!("Remove lab {}'s objects again", ctx.lab_id), &mut notify).await;
+    let swept = engine::sweep::remove(api.as_ref(), &ctx.lab_id, &findings.leftovers, &format!("Remove lab {}'s objects again", ctx.lab_id), &mut notify).await;
     mark.end().await;
     let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
     for (label, reason) in swept.left {
@@ -817,9 +817,10 @@ async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle, lab_id: &
         // their verification happens now, not as a failed step later.
         Purpose::Hydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange], "Continue hydrating picks up from here: choose it and sign in when the browser opens."),
         Purpose::Dehydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Dehydrate lab again and sign in when the browser opens."),
-        Purpose::SaveCost => (&[Resource::GraphWrite, Resource::Azure], "Choose Save cost again and sign in when the browser opens."),
+        // Save cost and Other labs also remove the lab's Foundry agent.
+        Purpose::SaveCost => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Save cost again and sign in when the browser opens."),
         Purpose::Leftovers => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove leftovers again and sign in when the browser opens."),
-        Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure], "Choose to remove that lab's objects again and sign in when the browser opens."),
+        Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose to remove that lab's objects again and sign in when the browser opens."),
     };
     let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in at the top of the window to stop waiting.", shown: &shown };
     for &resource in resources {
@@ -1023,6 +1024,10 @@ async fn select_subscription(lab_id: String, subscription_id: String, app: tauri
     let info = signed_in(&state, &lab_id).await?;
     uuid::Uuid::parse_str(&subscription_id).map_err(|_| "Select a valid Azure subscription.")?;
     let list = list_subscriptions(Some(false), app, state.clone()).await?;
+    // Azure could not be read (a sign-in it asks for): say that, not "not enabled".
+    if let (true, Some(warning)) = (list.subscriptions.is_empty(), list.warning.as_ref()) {
+        return Err(warning.clone());
+    }
     let subscription = list
         .subscriptions
         .into_iter()
@@ -1560,7 +1565,7 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
     let profile = state.profiles.get(lab_id)?;
     let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));
     if op == "Hydrate" {
-        refuse_second_lab(api.as_ref(), lab_id, &profile.default_domain).await?;
+        refuse_second_lab(state, api.as_ref(), lab_id, &profile.default_domain).await?;
     }
     let group = state.journal.output(lab_id, "groupId")?;
     let mark = tenantlab::begin(api.clone(), &profile, group, op).await?;
@@ -1575,17 +1580,23 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
 
 /// One tenant holds one lab. When the tenant's lab (the one its personas
 /// belong to, else the oldest lab group) is another one, a Hydrate here
-/// would build a second lab that bills alongside it: refused, with the way
-/// to continue that lab instead. A tenant that cannot be read does not stop
-/// the run (the Personas step checks again).
-pub(crate) async fn refuse_second_lab(api: &dyn Api, lab_id: &str, default_domain: &str) -> Result<(), String> {
-    match tenantlab::owner(api, default_domain).await {
-        Ok(Some(owner)) if !owner.lab_id.eq_ignore_ascii_case(lab_id) => Err(format!(
-            "This tenant already has lab {other}, made on another computer, so hydrating lab {lab_id} would build a second lab that bills at the same time. To continue lab {other} here, choose Sign in again on Connect (command line: sign-in). If lab {other} is no longer used, remove it under Other labs in this tenant on the Dehydrate page (command line: other-labs --remove-lab {other} --yes), then hydrate.",
-            other = owner.lab_id
-        )),
-        _ => Ok(()),
+/// would build a second lab next to it (two labs cannot share the personas):
+/// refused, with the way on, as at sign-in (`continue_tenant_lab`). A tenant
+/// that cannot be read does not stop the run (the Personas step checks again).
+pub(crate) async fn refuse_second_lab(state: &AppState, api: &dyn Api, lab_id: &str, default_domain: &str) -> Result<(), String> {
+    let Ok(Some(owner)) = tenantlab::owner(api, default_domain).await else { return Ok(()) };
+    if owner.lab_id.eq_ignore_ascii_case(lab_id) {
+        return Ok(());
     }
+    let other = owner.lab_id;
+    let machine = if owner.last_machine.is_empty() { String::new() } else { format!(", last run on {}", owner.last_machine) };
+    let remove = format!("If lab {other} is no longer used, remove it under Other labs in this tenant on the Dehydrate page (command line: other-labs --remove-lab {other} --yes), then hydrate again.");
+    let billing = state.journal.open_entries(lab_id)?.iter().any(|e| engine::BILLABLE_STEPS.contains(&e.step_id.as_str()));
+    Err(if billing {
+        format!("This tenant also has lab {other}{machine}, and lab {lab_id} here already has Azure resources. Two labs cannot share the tenant's personas, so lab {lab_id} cannot be finished. To use lab {other}: Dehydrate lab {lab_id} here, then choose Sign in again on Connect (command line: sign-in), which continues lab {other}. {remove}")
+    } else {
+        format!("This tenant already has lab {other}{machine}, so hydrating lab {lab_id} would build a second lab that bills alongside it. Choose Sign in again on Connect (command line: sign-in): this computer then continues lab {other}. {remove}")
+    })
 }
 
 /// After Dehydrate: what still carries this lab's name and marker but is
@@ -1656,7 +1667,7 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
         return;
     }
     notify(format!("Removing {} object(s) of this lab that are not on this computer's record (made on another computer or by an interrupted run)…", removable.len()));
-    let swept = engine::sweep::remove(api, &removable, "Dehydrate lab again", &mut notify).await;
+    let swept = engine::sweep::remove(api, &lab.lab_id, &removable, "Dehydrate lab again", &mut notify).await;
     report.removed.extend(swept.removed);
     for (label, reason) in swept.left {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
@@ -1757,7 +1768,7 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                         engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
                     });
                 let reason = if persona {
-                    "Still costs money: it still holds the lab's license. Choose Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
+                    "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
                 } else if item.delete_url.is_some() {
                     "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again."
                 } else {

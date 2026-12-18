@@ -394,7 +394,13 @@ impl Api for HttpApi {
                         }
                         continue;
                     }
-                    self.set_unreachable(&origin, true);
+                    // Only after the waits ran out: a request that is not sent
+                    // twice failed once and says nothing about the address. A
+                    // new lab resource's own address (Foundry) is still
+                    // reaching DNS: its steps wait for it on purpose.
+                    if (attempt as usize) > NETWORK_WAITS.len() && !is_foundry_url(url) {
+                        self.set_unreachable(&origin, true);
+                    }
                     crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
                     return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", origin_of(url), crate::computer::proxy_hint())));
                 }
@@ -434,7 +440,8 @@ impl Api for HttpApi {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
                 let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
                 let message = format!(
-                    "Microsoft refused the sign-in token, also a fresh one{}. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again.",
+                    "Microsoft refused the sign-in token for {}, also a fresh one{}. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again.",
+                    origin_of(url),
                     if detail.is_empty() { String::new() } else { format!(" ({detail})") }
                 );
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }) });

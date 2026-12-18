@@ -914,7 +914,10 @@ pub(crate) fn run_wide(error: &str, title: &str) -> Option<String> {
 /// Microsoft Graph not answering means the network is gone. Any other
 /// address (Azure behind a proxy the app cannot use, Exchange, a lab
 /// resource's new name still reaching DNS) stops just its step; a real loss
-/// shows at the next Graph call.
+/// shows at the next Graph call. The same for the sign-in: only Microsoft
+/// Graph's ends everything. A sign-in that ended for Foundry, Azure or
+/// Exchange fails just what needs it, so a Dehydrate still removes the rest
+/// (the billable resource group among it).
 pub(crate) fn access_lost(error: &str) -> bool {
     let unreachable = error.find("Microsoft could not be reached").is_some_and(|at| match error[at..].split_once(" at https://") {
         None => true,
@@ -923,8 +926,8 @@ pub(crate) fn access_lost(error: &str) -> bool {
     unreachable
         || error.starts_with(crate::auth::NETWORK_PREFIX)
         || error.contains("You were signed out")
-        || error.contains("Microsoft refused the sign-in token")
-        || error.contains(crate::auth::SIGN_IN_AGAIN)
+        || error.contains("Microsoft refused the sign-in token for https://graph.microsoft.com")
+        || error.contains(&format!("{} for Microsoft Graph", crate::auth::SIGN_IN_AGAIN))
 }
 
 /// Why a removal pass stops before its next item: another computer took the

@@ -713,6 +713,9 @@ fn is_refusal(e: &str) -> bool {
         || e.starts_with("No stored sign-in for this lab")
         || e == "That lab is not saved on this machine."
         || e == "Run setup first."
+        // Another lab holds the tenant: a sign-in or a Dehydrate decides.
+        || e.starts_with("This tenant already has lab ")
+        || e.starts_with("This tenant also has lab ")
         // Only a sign-in fixes these: the window's, or a new cli sign-in.
         || e.starts_with("Sign in to this lab's tenant first.")
         || e.starts_with(WINDOW_NOT_SIGNED_IN)
@@ -1298,7 +1301,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
             let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
             if remove && !findings.leftovers.is_empty() {
-                let report = crate::engine::sweep::remove(&api, &findings.leftovers, "the same command again", |m| {
+                let report = crate::engine::sweep::remove(&api, &id, &findings.leftovers, "the same command again", |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("UNDO {m}");
                 })

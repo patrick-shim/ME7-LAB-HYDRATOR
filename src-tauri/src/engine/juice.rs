@@ -464,7 +464,9 @@ impl Step for JuiceShop {
                 }
                 let e = e.to_string();
                 let lower = e.to_ascii_lowercase();
-                return Err(if ["toomanyrequests", "image"].iter().any(|w| lower.contains(w)) { format!("{e} {DOCKER_HUB}") } else { e });
+                // Only an image that could not be pulled: other errors name the image too.
+                let pull = lower.contains("toomanyrequests") || ["pull", "manifest", "unauthorized", "not found"].iter().any(|w| lower.contains("image") && lower.contains(w));
+                return Err(if pull { format!("{e} {DOCKER_HUB}") } else { e });
             }
             wait_ready(ctx, &url, "Juice Shop", 15).await.map_err(|e| {
                 // A pull Docker Hub limited often leaves no reason at all, or

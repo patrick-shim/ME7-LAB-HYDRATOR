@@ -358,6 +358,11 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
             crate::activitylog::note(lab_id, "", &format!("Could not mark the lab as running in the tenant ({e}); going on without it."));
         }
     }
+    // No other computer holds the lab now: a stop left by an earlier
+    // takeover (or a deleted group) must not stop this run.
+    if crate::engine::stop::taken(lab_id).is_some() {
+        crate::engine::stop::clear(lab_id);
+    }
     let beat = {
         let (mark, api) = (mark.clone(), api.clone());
         tokio::spawn(async move {

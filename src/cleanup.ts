@@ -12,6 +12,8 @@ export function residualKind(residual: { label: string; reason: string; portalUr
   if (reason.startsWith("Still costs money")) return "bad";
   if (reason.startsWith(STILL_DELETING)) return "pending";
   if (label.startsWith("Billing check: could not check") || label.startsWith(UNCHECKED)) return "unknown";
+  // Perception may still bill where you cannot read: not known to be fine.
+  if (reason.startsWith("Could not find where Perception pay-as-you-go bills")) return "unknown";
   if (reason.startsWith("Kept:")) return "kept";
   if (reason.startsWith("Left as is")) return "note";
   // A reminder for a change only a Microsoft portal can undo.
@@ -27,7 +29,7 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   const detail = `${report.removed.length} item(s) removed.${kept ? ` ${kept} kept: you chose to leave them, or another lab still uses them.` : ""}`;
   // What could not be checked: the bill, the grants made on another computer, or both.
   const what = [
-    report.residuals.some(r => r.label.startsWith("Billing check: could not check")) ? "whether anything still costs money" : "",
+    report.residuals.some(r => r.label.startsWith("Billing check: could not check") || r.reason.startsWith("Could not find where Perception pay-as-you-go bills")) ? "whether anything still costs money" : "",
     report.residuals.some(r => r.label.startsWith(`${UNCHECKED}grants`)) ? "every grant this lab made on another computer" : "",
     report.residuals.some(r => r.label.startsWith(UNCHECKED) && !r.label.startsWith(`${UNCHECKED}grants`)) ? "a place that may hold the lab's objects" : "",
   ].filter(Boolean).join(" and ");

@@ -202,7 +202,7 @@ pub fn duplicates(agents: &[Agent]) -> Option<String> {
         .collect();
     (!lines.is_empty()).then(|| {
         format!(
-            "More than one agent identity carries the name of a Perception agent the app grants access to: {}. The app finds Perception's agents by name, so it grants these nothing until it is clear which one is Perception's (the other may belong to a colleague). In the Defender portal, Perception > Agents shows Perception's own; in Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating. The other agents get their access as usual.",
+            "More than one agent identity carries the name of a Perception agent the app grants access to: {}. The app finds Perception's agents by name, so it grants these nothing until it is clear which one is Perception's (the other may belong to a colleague). In the Defender portal, Perception > Agents shows Perception's own; in Entra ID > Agent identities, rename the other one or ask its owner to (a disabled one is often left from an earlier Perception setup), then choose Continue hydrating. The other agents get their access as usual.",
             lines.join("; ")
         )
     })
@@ -602,9 +602,12 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
     if agents.is_empty() {
         checks.push(Check { ok: false, line: "No Perception agents yet: finish Set up Perception (Set up agents > Start Perception).".into() });
     } else {
+        // An agent with two identities is the duplicates line's: one of them
+        // may be a switched-off leftover, which is not to be turned back on.
+        let unclear = ambiguous(&agents);
         let disabled: Vec<&str> = agents
             .iter()
-            .filter(|a| !a.identity.enabled || a.user.as_ref().is_some_and(|u| !u.enabled))
+            .filter(|a| !unclear.contains(&a.agent) && (!a.identity.enabled || a.user.as_ref().is_some_and(|u| !u.enabled)))
             .map(|a| a.agent)
             .collect();
         checks.push(if disabled.is_empty() {

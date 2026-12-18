@@ -238,7 +238,9 @@ pub async fn scripts_allowed() -> Option<bool> {
     let dir = std::env::temp_dir().join(format!("e7lab-probe-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.ok()?;
     let script = dir.join("probe.ps1");
-    tokio::fs::write(&script, "Write-Output 'E7LAB-PROBE-OK'\n").await.ok()?;
+    // A script also runs under Constrained Language mode (WDAC, AppLocker),
+    // where tenant setup's .NET calls fail: only Full Language counts.
+    tokio::fs::write(&script, "Write-Output \"E7LAB-PROBE-$($ExecutionContext.SessionState.LanguageMode)\"\n").await.ok()?;
     let mut answer = None;
     for shell in shells() {
         let mut command = Command::new(&shell);
@@ -247,9 +249,9 @@ pub async fn scripts_allowed() -> Option<bool> {
         command.creation_flags(CREATE_NO_WINDOW);
         let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), command.output()).await else { continue };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        answer = if stdout.contains("E7LAB-PROBE-OK") {
+        answer = if stdout.contains("E7LAB-PROBE-FullLanguage") {
             Some(true)
-        } else if script_policy_block(&String::from_utf8_lossy(&output.stderr)) {
+        } else if stdout.contains("E7LAB-PROBE-") || script_policy_block(&String::from_utf8_lossy(&output.stderr)) {
             Some(false)
         } else {
             None
@@ -272,7 +274,7 @@ pub fn script_policy_block(stderr: &str) -> bool {
     ["is not digitally signed", "running scripts is disabled", "pssecurityexception", "language mode", "cannot invoke method. method invocation is supported only on core types"]
         .iter()
         .any(|p| text.contains(p))
-        || text.lines().any(|l| l.contains("fullyqualifiederrorid") && l.contains("unauthorizedaccess"))
+        || text.lines().any(|l| l.contains("fullyqualifiederrorid") && l.trim_end().ends_with(": unauthorizedaccess"))
         || ["methodinvocationnotsupportedinconstrainedlanguage", "propertysetternotsupportedinconstrainedlanguage"].iter().any(|id| text.contains(id))
 }
 
@@ -299,6 +301,8 @@ mod tests {
         assert!(script_policy_block(&localized));
         assert!(script_policy_block("+ FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage"));
         assert!(!script_policy_block("+ FullyQualifiedErrorId : CommandNotFoundException"));
+        // An ordinary access-denied error on a file is not a policy.
+        assert!(!script_policy_block("+ FullyQualifiedErrorId : GetContentWriterUnauthorizedAccessError,Microsoft.PowerShell.Commands.SetContentCommand"));
         assert!(script_policy_message("tenant setup", USE_AN_APP_REGISTRATION).contains("Advanced: use an app registration an admin already made"));
         let purview = script_policy_message("the Purview check", crate::purview::POLICY_INSTEAD);
         assert!(purview.contains("I've done it") && !purview.contains("app registration"));

@@ -509,6 +509,12 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
         let version = result["powershell"].as_str().unwrap_or("");
         match version {
             "" | "missing" => run.set("powershell", if check_only { State::Missing } else { State::Failed }, details["powershell"].as_str().unwrap_or("Not installed. The app uses Windows PowerShell meanwhile.")),
+            // The script could not update an old one (no approval, no winget).
+            version if !version_at_least(version, 7, 2) => run.set(
+                "powershell",
+                if check_only { State::Missing } else { State::Failed },
+                details["powershell"].as_str().map(str::to_owned).unwrap_or_else(|| format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it (Windows asks for approval).")),
+            ),
             version => run.set("powershell", State::Ready, format!("Version {version}")),
         }
     }

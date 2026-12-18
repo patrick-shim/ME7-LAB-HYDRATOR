@@ -417,17 +417,24 @@ pub struct SweepReport {
 /// counts only once Azure answers 404, and a recycle-bin purge is retried
 /// until it takes. The rest is listed with why.
 /// `again`: the button (or command) that runs this again, named in a failure.
-pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
+/// `lab_id`: the lab whose objects these are; another computer taking it
+/// over stops the removal, as it stops Dehydrate.
+pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
     let mut report = SweepReport::default();
     let mut halted: Option<String> = None;
     for item in leftovers {
         let label = format!("{} {}", item.kind, item.name);
+        if halted.is_none() {
+            halted = super::halt_reason(lab_id, None);
+        }
         if let Some(why) = &halted {
             report.left.push((label, format!("Not tried: {why}. {again} once that is fixed.")));
             continue;
         }
         let Some(url) = &item.delete_url else {
-            let why = if item.kind.contains("being deleted") {
+            let why = if item.held {
+                "Kept: part of the lab made on another computer. Hydrate here takes it over; Dehydrate removes the whole lab. Do not delete it in a portal."
+            } else if item.kind.contains("being deleted") {
                 "Azure is deleting it already."
             } else {
                 "Not removed by the app: it is not marked as this lab's, or only the portal can remove it. Check it and delete it there if it is the lab's."
