@@ -38,6 +38,7 @@ pub mod preflight;
 pub mod mcp;
 pub mod perception;
 pub mod perception_cost;
+pub mod scenarios;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
@@ -142,6 +143,10 @@ pub struct LabOptions {
     /// of only for you (1.0.24).
     #[serde(default)]
     pub agent_org_share: bool,
+    /// Lab option: signals and Azure resources set up wrong on purpose for
+    /// Perception's playbooks, and the Perception scenarios page (1.0.26).
+    #[serde(default)]
+    pub perception_scenarios: bool,
 }
 
 impl LabOptions {
@@ -337,6 +342,11 @@ pub trait Step: Send + Sync {
     async fn verify(&self, ctx: &StepCtx<'_>) -> Result<bool, String> {
         Ok(matches!(self.inspect(ctx).await?, Inspection::Done { .. }))
     }
+    /// A run (not a plan, which only reads) found the step done: keep what
+    /// the finding proves, for checks later in the run that may not see it.
+    async fn found_done(&self, _ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        Ok(())
+    }
     /// How long `verify` may keep retrying (propagation, enrollment).
     fn verify_timeout(&self) -> Duration {
         Duration::from_secs(90)
@@ -413,6 +423,7 @@ pub const AZURE_STEPS: &[&str] = &[
     "resource-group", "log-analytics", "entra-diagnostics", "budget", "azure-roles", "session-host", "sentinel",
     "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
     "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain",
+    "scenario-cloud", "scenario-defender", "scenario-signals",
 ];
 
 /// Evidence of a step that Lab options turned off.
@@ -837,6 +848,9 @@ where
         };
         match inspection {
             Inspection::Done { evidence } => {
+                if let Err(e) = step.found_done(&ctx, &evidence).await {
+                    ctx.note(format!("Could not note this step as seen done ({e}); it is checked again next time."));
+                }
                 update(StepState::Done, evidence)?;
                 continue;
             }
@@ -1090,6 +1104,7 @@ pub const BILLABLE_STEPS: &[&str] = &[
     "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
     "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
+    "scenario-cloud", "scenario-defender",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -1379,6 +1394,7 @@ fn affects(step_id: &str) -> (&'static str, bool) {
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
         "purview-dspm" => ("Purview DSPM for AI policies: capture of every user's AI interactions.", false),
         "juice-home" => ("The Container Apps environment Juice Shop runs in, outside the lab. Kept, Juice Shop comes back at the same address on your next Hydrate, so your DNS records keep working. It costs nothing while empty; Azure removes it by itself after 90 days empty. Remove it if you are done with Juice Shop: the next one gets a new address.", false),
+        "scenario-defender" => ("Defender CSPM and Defender for Key Vault on your Azure subscription: they cover and bill every server, storage account, database and key vault in it, not only the lab's.", true),
         "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
         _ => ("A tenant setting other work may rely on.", false),
     }
@@ -1428,7 +1444,7 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
-const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm"];
+const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm", "scenario-defender"];
 
 /// A policy that stays on (kept, or handed to another lab) no longer targets
 /// this lab's group, which Dehydrate deletes. Left as is when the lab group is
@@ -2224,10 +2240,12 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at_end: bool)
             let Some(current) = api.get_opt(url).await? else {
                 return Ok(UndoOutcome::Drifted("Left as is: this setting no longer exists in the tenant, so there is nothing to put back.".into()));
             };
-            let drifted = compare_keys.iter().any(|k| current.get(k) != applied.get(k));
+            // A key that starts with / is a JSON pointer into the setting.
+            let at = |value: &'_ serde_json::Value, key: &str| if key.starts_with('/') { value.pointer(key).cloned() } else { value.get(key).cloned() };
+            let drifted = compare_keys.iter().any(|k| at(&current, k) != at(applied, k));
             // Already back at the value from before the lab: an earlier run
             // restored it, or the change was recorded but never made.
-            if drifted && compare_keys.iter().all(|k| current.get(k) == prior.get(k)) {
+            if drifted && compare_keys.iter().all(|k| at(&current, k) == at(prior, k)) {
                 return Ok(UndoOutcome::Removed);
             }
             if drifted {

@@ -76,6 +76,9 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::juice::JuiceShop),
         Box::new(super::juice::JuiceDns),
         Box::new(super::juice::JuiceDomain),
+        Box::new(super::scenarios::ScenarioCloud),
+        Box::new(super::scenarios::ScenarioDefender),
+        Box::new(super::scenarios::ScenarioSignals),
         Box::new(super::gsa::GsaTenant),
         Box::new(super::gsa::GsaProfiles),
         Box::new(super::gsa::GsaClient),
@@ -470,15 +473,13 @@ impl Step for Licenses {
         }
         // Personas' licenses return to the pool when the users are deleted;
         // borrowed ones are on the record, and Dehydrate gives them back.
-        let mut message = format!("Assigned licenses to {count} persona(s)");
-        if borrowed > 0 {
-            message.push_str(&format!(", borrowing {borrowed} from sample users (Dehydrate gives them back)"));
-        }
-        if held > 0 {
-            message.push_str(&format!("; {held} already held it"));
-        }
-        message.push('.');
-        Ok(message)
+        // Whole sentences, so the window can translate them.
+        Ok(match (borrowed > 0, held > 0) {
+            (false, false) => format!("Assigned licenses to {count} persona(s)."),
+            (true, false) => format!("Assigned licenses to {count} persona(s), borrowing {borrowed} from sample users (Dehydrate gives them back)."),
+            (false, true) => format!("Assigned licenses to {count} persona(s); {held} already held it."),
+            (true, true) => format!("Assigned licenses to {count} persona(s), borrowing {borrowed} from sample users (Dehydrate gives them back); {held} already held it."),
+        })
     }
 }
 

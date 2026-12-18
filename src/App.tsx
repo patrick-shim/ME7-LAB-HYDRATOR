@@ -11,6 +11,7 @@ import { blockedReason, juiceHostName, labLabel, notificationTitle, operationOut
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { PerceptionCostPanel, TryAgentPanel } from "./components/TryAgent";
+import { ScenariosPage } from "./components/Scenarios";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
 import { JourneyRail } from "./components/JourneyRail";
@@ -34,6 +35,7 @@ const pages: { id: Page; name: string; icon: IconName; caption: string; needs: s
   { id: "options", name: mark("Lab options"), icon: "license", caption: mark("Region, VM, personas, budget"), needs: mark("Sign in and choose a subscription first.") },
   { id: "hydrate", name: mark("Hydrate"), icon: "rocket", caption: mark("Build it, Identity to iSOC"), needs: mark("Save lab options first.") },
   { id: "overview", name: mark("Lab overview"), icon: "device", caption: mark("Personas, desktop, portals"), needs: mark("Save lab options first.") },
+  { id: "scenarios", name: mark("Perception scenarios"), icon: "pulse", caption: mark("Signals and playbooks to demo"), needs: mark("Save lab options first.") },
   { id: "dehydrate", name: mark("Dehydrate"), icon: "broom", caption: mark("Undo it, leave nothing behind"), needs: mark("Save lab options first.") },
 ];
 
@@ -331,6 +333,7 @@ export default function App() {
           ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
+        {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
         {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [], labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
 
         <footer className="scope-footer"><span>{t(CLOSING_LINE)}</span><span>{t("Created by {author}", { author: AUTHOR })}</span></footer>
@@ -636,6 +639,9 @@ const MCP_CALL_LIMIT = 60;
 /** Juice Shop's cost (engine/juice.rs MONTHLY_USD, BUSY_MONTHLY_USD). */
 const JUICE_MONTHLY_USD = 12;
 const JUICE_BUSY_MONTHLY_USD = 40;
+/** The Perception scenario's own resources and the CSPM price per resource (engine/scenarios.rs MONTHLY_USD, CSPM_USD). */
+const SCENARIO_MONTHLY_USD = 23;
+const CSPM_USD = "5.11";
 
 /** The IANA zone this computer reports, which the app maps to a Windows ID for a new lab. */
 function browserZone(): string | null {
@@ -763,6 +769,14 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <label className="field">{t("Perception token (optional)")}<input value={options.juiceToken ?? ""} onChange={event => set("juiceToken", event.target.value.trim())} placeholder={t("Paste it now or later on the Hydrate page")} spellCheck={false} autoComplete="off" disabled={!options.juiceShop} />
         <span className="field-hint">{t("Perception shows it when you add the host name under Approved targets. The app then checks that your _msft-verify TXT record holds it.")}</span></label>
       <span className="field-hint">{t("In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. You add the records once: Dehydrate removes Juice Shop and keeps its home and certificate, so they keep working next time. If you choose Remove for the home in Dehydrate, it lists the records for you to remove.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="security" icon="pulse" /><h2>{t("Perception scenarios")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.perceptionScenarios} onChange={event => set("perceptionScenarios", event.target.checked)} />{t("Give Perception's playbooks something to find: test alerts, and a few Azure resources set up wrong on purpose")}</label>
+      <p className="panel-copy">{t("Optional, for studying and demonstrating Perception. Hydrate builds a small Linux web server, a storage account and a key vault in their own resource group, {group}, each set up wrong the way real ones often are: SSH open to the internet, a public storage container, a key vault open to every network, and a managed identity with more rights than it needs. It turns on Defender CSPM and Defender for Key Vault on the subscription, then sends test alerts: Defender for Endpoint's detection test on the lab VM and Defender for Cloud's sample alerts. The Perception scenarios page lists Perception's playbooks with what to give each one.", { group: `rg-e7lab-${lab.labId}-scenario` })}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${scenario} a month for the scenario's resources. Defender CSPM adds about US${cspm} a month for each server, storage account and database in the whole subscription, and Defender for Key Vault about US$0.25 a month for each key vault; the plan shows the total for your subscription. Dehydrate and Save cost remove the resources and put both plans back the way they were.", { scenario: SCENARIO_MONTHLY_USD, cspm: CSPM_USD })}</strong></p>
+      <span className="field-hint">{t("The web server allows no password and has a key nobody holds, so nobody can sign in to it. The storage container is empty and the key vault holds one made-up secret. Attack paths appear after Defender's first agentless scan, which runs once a day.")}</span>
     </section>
 
     <section className="panel form-panel">

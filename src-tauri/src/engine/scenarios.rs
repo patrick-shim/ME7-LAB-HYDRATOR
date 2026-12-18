@@ -1,0 +1,713 @@
+//! Perception scenarios (1.0.26): real signals and a few Azure resources set
+//! up wrong on purpose, so Perception's playbooks have something to work on
+//! in a lab, and a list of the playbooks with what to give each one.
+//!
+//! Three steps, all behind the Lab options choice "Perception scenarios":
+//! - `scenario-cloud`: its own resource group with a small Linux web server
+//!   (SSH open to the internet, nobody holds a key), an over-privileged
+//!   managed identity, a storage account with a public container (Defender
+//!   for Storage on that account only) and a key vault open to the internet
+//!   with a made-up secret. Dehydrate deletes the group.
+//! - `scenario-defender`: Defender CSPM (with agentless machine scanning) and
+//!   Defender for Key Vault on the subscription, recorded with what was there
+//!   before, so Save cost and Dehydrate can put that back.
+//! - `scenario-signals`: Defender for Endpoint's detection test on the lab VM
+//!   and Defender for Cloud's sample alerts. Sent once by Hydrate; Send the
+//!   signals again sends a new set.
+
+use super::journal::{Change, Journal, StepState};
+use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
+use crate::api::{ApiError, Method, ARM};
+use async_trait::async_trait;
+use base64::Engine as _;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const TEMPLATE: &str = include_str!("../../templates/perception-scenario.json");
+pub const CLOUD_STEP: &str = "scenario-cloud";
+pub const PLANS_STEP: &str = "scenario-defender";
+pub const SIGNALS_STEP: &str = "scenario-signals";
+/// When the signals were last sent; Send the signals again clears it.
+pub const SIGNALS_AT: &str = "scenarioSignalsAt";
+/// What was sent then, in whole sentences.
+pub const SIGNALS_SENT: &str = "scenarioSignals";
+/// Set by Reset the scenario: the next run deploys the resources again.
+pub const RESET: &str = "scenarioReset";
+const STORAGE_KEY: &str = "scenarioStorage";
+const VAULT_KEY: &str = "scenarioVault";
+const IP_KEY: &str = "scenarioPublicIp";
+const DEPLOY_API: &str = "api-version=2021-04-01";
+const PRICING_API: &str = "api-version=2024-01-01";
+const DEPLOYMENT: &str = "e7lab-scenario";
+/// Small sizes, cheapest first: one is open to almost every subscription.
+const SIZES: &[&str] = &["Standard_B2ats_v2", "Standard_B1s", "Standard_B2s"];
+/// The web server (US$6.86), its public address (US$3.65) and disk (US$2.66),
+/// and Defender for Storage on its one account (US$9.78): Azure retail, eastus2, 2026-12-18.
+pub const MONTHLY_USD: u32 = 23;
+/// Defender CSPM, a month, for each server, storage account and database of the subscription.
+pub const CSPM_USD: f64 = 5.11;
+const ATTACK_PATHS: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
+const DETECTION_TEST: &str = "https://learn.microsoft.com/en-us/defender-endpoint/run-detection-test";
+
+fn chosen(ctx: &StepCtx<'_>) -> bool {
+    ctx.lab.options.perception_scenarios
+}
+
+pub fn rg_name(lab_id: &str) -> String {
+    format!("rg-e7lab-{lab_id}-scenario")
+}
+
+fn rg_url(ctx: &StepCtx<'_>) -> String {
+    format!("{ARM}/subscriptions/{}/resourceGroups/{}?{DEPLOY_API}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
+}
+
+/// A path under the scenario's resource group, without the api-version.
+fn in_rg(ctx: &StepCtx<'_>, path: &str) -> String {
+    format!("{ARM}/subscriptions/{}/resourceGroups/{}/providers/{path}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
+}
+
+fn deployment_url(ctx: &StepCtx<'_>) -> String {
+    in_rg(ctx, &format!("Microsoft.Resources/deployments/{DEPLOYMENT}?{DEPLOY_API}"))
+}
+
+pub fn vm_name(lab_id: &str) -> String {
+    format!("vm-e7lab-{lab_id}-web")
+}
+
+pub fn identity_name(lab_id: &str) -> String {
+    format!("id-e7lab-{lab_id}-web")
+}
+
+/// Storage account and key vault names are global: new random ones for
+/// each build, so a deleted vault Azure still keeps for 7 days never blocks
+/// the next one.
+fn new_names(lab_id: &str) -> (String, String) {
+    let tag = uuid::Uuid::new_v4().simple().to_string();
+    (format!("ste7{lab_id}{}", &tag[..8]), format!("kv-e7lab-{lab_id}-{}", &tag[8..12]))
+}
+
+/// A public SSH key nobody holds the private key of: 32 random bytes as an
+/// Ed25519 key. Azure needs a key to make a Linux VM; this one opens nothing.
+pub fn unusable_ssh_key() -> String {
+    let mut blob = Vec::with_capacity(51);
+    for part in [b"ssh-ed25519".as_slice(), uuid::Uuid::new_v4().as_bytes().iter().chain(uuid::Uuid::new_v4().as_bytes()).copied().collect::<Vec<u8>>().as_slice()] {
+        blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
+        blob.extend_from_slice(part);
+    }
+    format!("ssh-ed25519 {} e7lab-no-private-key", base64::engine::general_purpose::STANDARD.encode(blob))
+}
+
+fn text(value: &Value, pointer: &str) -> String {
+    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+// ---------------------------------------------------------------- cloud resources
+
+/// The template's parameters for one build.
+pub fn parameters(lab_id: &str, region: &str, size: &str, storage: &str, vault: &str) -> Value {
+    let secret = format!("NotARealPassword-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    json!({
+        "location": { "value": region },
+        "labId": { "value": lab_id },
+        "vmName": { "value": vm_name(lab_id) },
+        "vmSize": { "value": size },
+        "sshPublicKey": { "value": unusable_ssh_key() },
+        "identityName": { "value": identity_name(lab_id) },
+        "storageName": { "value": storage },
+        "vaultName": { "value": vault },
+        "fakeSecret": { "value": secret },
+    })
+}
+
+pub struct ScenarioCloud;
+
+impl ScenarioCloud {
+    /// What a person fixed since the build (Perception's remediation, or by hand).
+    async fn fixed(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<(Vec<String>, Vec<String>), String> {
+        let id = &ctx.lab.lab_id;
+        let mut fixed = Vec::new();
+        let mut missing = Vec::new();
+        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{storage}?api-version=2023-05-01"))).await? {
+            None => missing.push(format!("Build storage account {storage} again: it is missing")),
+            Some(account) => {
+                if account.pointer("/properties/allowBlobPublicAccess").and_then(Value::as_bool) != Some(true) {
+                    fixed.push(format!("Public blob access on {storage} is off."));
+                }
+                if account.pointer("/properties/supportsHttpsTrafficOnly").and_then(Value::as_bool) == Some(true) {
+                    fixed.push(format!("Storage account {storage} now takes HTTPS only."));
+                }
+            }
+        }
+        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await? {
+            None => missing.push(format!("Build key vault {vault} again: it is missing")),
+            Some(kv) => {
+                if text(&kv, "/properties/publicNetworkAccess").eq_ignore_ascii_case("Disabled") || text(&kv, "/properties/networkAcls/defaultAction").eq_ignore_ascii_case("Deny") {
+                    fixed.push(format!("Key vault {vault} is closed to the internet."));
+                }
+            }
+        }
+        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Network/networkSecurityGroups/nsg-e7lab-{id}-web?api-version=2023-09-01"))).await? {
+            None => missing.push(format!("Build network security group nsg-e7lab-{id}-web again: it is missing")),
+            Some(nsg) => {
+                let open = nsg.pointer("/properties/securityRules").and_then(Value::as_array).is_some_and(|rules| {
+                    rules.iter().any(|r| text(r, "/name") == "allow-ssh-from-internet" && text(r, "/properties/access").eq_ignore_ascii_case("Allow"))
+                });
+                if !open {
+                    fixed.push(format!("The SSH port of {} is closed to the internet.", vm_name(id)));
+                }
+            }
+        }
+        if ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?.is_none() {
+            missing.push(format!("Build web server {} again: it is missing", vm_name(id)));
+        }
+        Ok((fixed, missing))
+    }
+
+    fn build_lines(ctx: &StepCtx<'_>) -> Vec<String> {
+        let id = &ctx.lab.lab_id;
+        vec![
+            format!("Make resource group {} in {} for the scenario; Dehydrate deletes it with everything in it", rg_name(id), ctx.lab.options.region),
+            format!("Run a small Linux web server {} with SSH open to the internet: nobody can sign in, because its only key has no private key", vm_name(id)),
+            format!("Give it managed identity {}, Contributor on the scenario's resource group and able to read the key vault's secret: over-privileged on purpose", identity_name(id)),
+            "Add a storage account with a public container and Defender for Storage on it, and a key vault open to the internet with a made-up secret".into(),
+            format!("Cost: about US${MONTHLY_USD} a month while the lab runs; Save cost and Dehydrate remove it"),
+        ]
+    }
+
+    async fn deploy(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<Value, String> {
+        let id = &ctx.lab.lab_id;
+        let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let url = deployment_url(ctx);
+        for (n, size) in SIZES.iter().enumerate() {
+            let running = ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating"));
+            if !running {
+                let parameters = parameters(&ctx.lab.lab_id, &ctx.lab.options.region, size, storage, vault);
+                ctx.note(format!("Starting the Azure deployment of the Perception scenario ({size})."));
+                ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters } }))).await?;
+            }
+            let started = tokio::time::Instant::now();
+            loop {
+                super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
+                let deployment = ctx.api.get(&url).await?;
+                match text(&deployment, "/properties/provisioningState").as_str() {
+                    "Succeeded" => return Ok(deployment),
+                    "Failed" | "Canceled" => {
+                        let (code, message) = deployment.pointer("/properties/error").and_then(super::steps::deployment_error).unwrap_or_default();
+                        let full = format!("{code} {message}");
+                        if ["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OperationNotAllowed"].iter().any(|c| full.contains(c)) && n + 1 < SIZES.len() {
+                            ctx.note(format!("Azure has no {size} for this subscription in {} right now; trying {}.", ctx.lab.options.region, SIZES[n + 1]));
+                            break;
+                        }
+                        if full.contains("RequestDisallowedByPolicy") {
+                            return Err(format!("An Azure Policy on this subscription refuses a setting the scenario needs ({message}). The scenario's resources are set up wrong on purpose: ask whoever manages the subscription's policies to exempt resource group {}, or turn Perception scenarios off in Lab options.", rg_name(id)));
+                        }
+                        return Err(if code.is_empty() {
+                            format!("The scenario's deployment failed and Azure gave no reason. Open resource group {} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.", rg_name(id))
+                        } else {
+                            format!("The scenario's deployment failed ({code}): {message} Choose Continue hydrating to try again.")
+                        });
+                    }
+                    _ if started.elapsed() > Duration::from_secs(30 * 60) => {
+                        return Err("The scenario's deployment is still running after 30 minutes. Choose Continue hydrating later to check again.".into());
+                    }
+                    _ => ctx.note(format!("Azure is building the scenario ({} min so far)…", started.elapsed().as_secs() / 60)),
+                }
+            }
+        }
+        Err("No small VM size is open to this subscription in this region. Choose another region in Lab options, or turn Perception scenarios off.".into())
+    }
+}
+
+#[async_trait]
+impl Step for ScenarioCloud {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: CLOUD_STEP, stage: "Perception scenarios", title: "Build the cloud scenario for Perception",
+            why: "Perception's posture and attack path playbooks need findings to work on. This builds a few Azure resources set up wrong on purpose, as a careless team might: a web server with SSH open to the internet, a managed identity with more access than it needs, a storage account with a public container and a key vault open to the internet. Defender for Cloud finds them within hours, and the playbooks then recommend and fix. Nobody can sign in to the server, and the vault's secret is made up.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: ATTACK_PATHS,
+            portal_url: None,
+            depends_on: &["resource-group"], est_monthly_usd: MONTHLY_USD,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(ctx) {
+            return super::mcp::not_chosen(ctx, &rg_url(ctx), "The Perception scenario");
+        }
+        let id = &ctx.lab.lab_id;
+        if ctx.api.get_opt(&rg_url(ctx)).await?.is_none() {
+            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+        }
+        let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
+        let state = deployment.as_ref().map(|d| text(d, "/properties/provisioningState")).unwrap_or_default();
+        if matches!(state.as_str(), "Running" | "Accepted" | "Creating") {
+            return Ok(Inspection::Needed { changes: vec!["Wait for Azure to finish building the scenario".into()] });
+        }
+        let (Some(storage), Some(vault)) = (ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) else {
+            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+        };
+        if state != "Succeeded" {
+            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+        }
+        let (fixed, missing) = Self::fixed(ctx, &storage, &vault).await?;
+        if !missing.is_empty() {
+            return Ok(Inspection::Needed { changes: missing });
+        }
+        if ctx.output(RESET)?.is_some() {
+            let mut changes = vec!["Set the scenario's resources up wrong again, as they were at first (Reset the scenario)".into()];
+            changes.extend(fixed);
+            return Ok(Inspection::Needed { changes });
+        }
+        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
+        let mut evidence = vec![format!(
+            "The scenario is in {}: web server {} with SSH open to the internet at {ip}, managed identity {}, storage account {storage} with a public container, and key vault {vault} open to the internet.",
+            rg_name(id),
+            vm_name(id),
+            identity_name(id)
+        )];
+        if !fixed.is_empty() {
+            evidence.push("Fixed since it was built:".into());
+            evidence.extend(fixed);
+            evidence.push("To show it again from the start, choose Reset the scenario on Perception scenarios.".into());
+        }
+        Ok(Inspection::Done { evidence: evidence.join(" ") })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let id = ctx.lab.lab_id.clone();
+        for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+            super::secops::register_provider(ctx, namespace).await?;
+        }
+        let rg = rg_url(ctx);
+        let existing = ctx.api.get_opt(&rg).await?;
+        if !ctx.recorded(&rg)? {
+            // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
+            match &existing {
+                Some(group) if text(group, "/tags/e7lab") == id => ctx.adopt(&format!("Perception scenario resource group {}", rg_name(&id)), &rg, None)?,
+                Some(_) => return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id))),
+                None => {
+                    let entry = ctx.record_first(&Change::Created { label: format!("Perception scenario resource group {}", rg_name(&id)), delete_url: rg.clone(), purge_url: None })?;
+                    if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
+                        ctx.abandon(entry, &e)?;
+                        return Err(e.to_string());
+                    }
+                }
+            }
+        }
+        // The names stay while the group stays; a new group gets new ones.
+        let names = match (existing.is_some(), ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
+            (true, Some(storage), Some(vault)) => (storage, vault),
+            _ => {
+                let (storage, vault) = new_names(&id);
+                ctx.set_output(STORAGE_KEY, &storage)?;
+                ctx.set_output(VAULT_KEY, &vault)?;
+                (storage, vault)
+            }
+        };
+        let deployment = Self::deploy(ctx, &names.0, &names.1).await?;
+        let ip = text(&deployment, "/properties/outputs/publicIp/value");
+        ctx.set_output(IP_KEY, &ip)?;
+        ctx.set_output("scenarioIdentityClientId", &text(&deployment, "/properties/outputs/identityClientId/value"))?;
+        let reset = ctx.output(RESET)?.is_some();
+        ctx.journal.delete_output(&ctx.lab.lab_id, RESET)?;
+        Ok(if reset {
+            format!("The scenario in {} is set up wrong again, as at first. Defender for Cloud shows the findings again after its next scan, within a few hours.", rg_name(&id))
+        } else {
+            format!("Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {} and key vault {}. Defender for Cloud lists the findings within a few hours.", rg_name(&id), vm_name(&id), identity_name(&id), names.0, names.1)
+        })
+    }
+}
+
+// ---------------------------------------------------------------- Defender plans
+
+/// The plans this step turns on: Azure's name, ours, and the body.
+fn plans() -> [(&'static str, &'static str, Value); 2] {
+    [
+        ("CloudPosture", "Defender CSPM", json!({ "properties": { "pricingTier": "Standard", "extensions": [{ "name": "AgentlessVmScanning", "isEnabled": "True" }] } })),
+        ("KeyVaults", "Defender for Key Vault", json!({ "properties": { "pricingTier": "Standard" } })),
+    ]
+}
+
+fn pricing_url(ctx: &StepCtx<'_>, plan: &str) -> String {
+    format!("{ARM}/subscriptions/{}/providers/Microsoft.Security/pricings/{plan}?{PRICING_API}", ctx.lab.subscription_id)
+}
+
+fn tier(pricing: &Option<Value>) -> String {
+    pricing.as_ref().map(|p| text(p, "/properties/pricingTier")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Free".into())
+}
+
+/// How many resources Defender CSPM bills in the subscription, as Resource Graph sees them.
+async fn billable_count(ctx: &StepCtx<'_>) -> Option<u64> {
+    let query = json!({
+        "subscriptions": [ctx.lab.subscription_id],
+        "query": "resources | where type in~ ('microsoft.compute/virtualmachines', 'microsoft.storage/storageaccounts', 'microsoft.sql/servers/databases', 'microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers', 'microsoft.documentdb/databaseaccounts') | count"
+    });
+    let result = ctx.api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await.ok()?;
+    result.pointer("/data/0/Count").or_else(|| result.pointer("/data/0/count")).and_then(Value::as_u64)
+}
+
+/// What Defender CSPM would cost a month for `count` resources, whole dollars.
+pub fn cspm_monthly(count: u64) -> u64 {
+    (count as f64 * CSPM_USD).round() as u64
+}
+
+pub struct ScenarioDefender;
+
+#[async_trait]
+impl Step for ScenarioDefender {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: PLANS_STEP, stage: "Perception scenarios", title: "Turn on Defender for Cloud plans for the scenario",
+            why: "Free Defender for Cloud lists misconfigurations, but attack paths need Defender CSPM, which also scans machines without an agent for vulnerabilities, once a day. Defender for Key Vault raises alerts on the vault. Both are set for the whole subscription, so they cover and bill every server, storage account and database in it: the app records what was there before, and Save cost and Dehydrate put it back.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: ATTACK_PATHS,
+            portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings"),
+            depends_on: &[], est_monthly_usd: 15,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(ctx) {
+            return super::mcp::not_chosen(ctx, &pricing_url(ctx, "CloudPosture"), "Defender CSPM turned on by the lab");
+        }
+        let sub = &ctx.lab.subscription_id;
+        let cspm = ctx.get_opt_registered(&pricing_url(ctx, "CloudPosture")).await?;
+        let vaults = ctx.get_opt_registered(&pricing_url(ctx, "KeyVaults")).await?;
+        let mut changes = Vec::new();
+        if tier(&cspm) != "Standard" {
+            changes.push(match billable_count(ctx).await {
+                // The scenario adds a server and a storage account.
+                Some(n) => format!("Turn on Defender CSPM for subscription {sub}, with agentless scanning for machines: about US$5 a month for each server, storage account and database in it ({} with the scenario, so about US${} a month). Save cost and Dehydrate turn it off again", n + 2, cspm_monthly(n + 2)),
+                None => format!("Turn on Defender CSPM for subscription {sub}, with agentless scanning for machines: about US$5 a month for each server, storage account and database in it. Save cost and Dehydrate turn it off again"),
+            });
+        }
+        if tier(&vaults) != "Standard" {
+            changes.push(format!("Turn on Defender for Key Vault for subscription {sub}: about US$0.25 a month for each key vault in it. Save cost and Dehydrate turn it off again"));
+        }
+        if !changes.is_empty() {
+            return Ok(Inspection::Needed { changes });
+        }
+        let agentless = cspm.as_ref().and_then(|p| p.pointer("/properties/extensions")).and_then(Value::as_array).is_some_and(|list| {
+            list.iter().any(|e| text(e, "/name") == "AgentlessVmScanning" && text(e, "/isEnabled").eq_ignore_ascii_case("True"))
+        });
+        Ok(Inspection::Done {
+            evidence: if agentless {
+                "Defender CSPM, with agentless scanning for machines, and Defender for Key Vault are on for the subscription.".into()
+            } else {
+                "Defender CSPM and Defender for Key Vault are on for the subscription. Agentless scanning for machines is off, so attack paths that start at a vulnerable server do not show: turn it on in Defender for Cloud > Environment settings > the subscription > Defender CSPM > Settings.".into()
+            },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        super::secops::register_provider(ctx, "Microsoft.Security").await?;
+        let sub = ctx.lab.subscription_id.clone();
+        let mut turned = Vec::new();
+        for (plan, name, body) in plans() {
+            let url = pricing_url(ctx, plan);
+            let current = ctx.api.get_opt(&url).await?;
+            let was = tier(&current);
+            if was == "Standard" {
+                continue;
+            }
+            let entry = ctx.record_first(&Change::Patched {
+                label: format!("{name} on subscription {sub}"),
+                url: url.clone(),
+                restore_method: "PUT".into(),
+                prior: json!({ "properties": { "pricingTier": was } }),
+                applied: body.clone(),
+                compare_keys: vec!["/properties/pricingTier".into()],
+            })?;
+            if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
+                ctx.abandon(entry, &e)?;
+                return Err(match e {
+                    ApiError::Permission(_) => format!("Could not turn on {name}: you need Owner, Contributor or Security Admin on subscription {sub}. Choose Continue hydrating once you have it."),
+                    other => format!("Could not turn on {name} ({other}). Choose Continue hydrating to try again."),
+                });
+            }
+            turned.push(name);
+        }
+        Ok(match turned.as_slice() {
+            [] => "Defender CSPM and Defender for Key Vault were already on for the subscription.".into(),
+            [one] => format!("Turned on {one} for subscription {sub}. Attack paths show after the first agentless scan, within 24 hours."),
+            _ => format!("Turned on Defender CSPM and Defender for Key Vault for subscription {sub}. Attack paths show after the first agentless scan, within 24 hours."),
+        })
+    }
+}
+
+// ---------------------------------------------------------------- signals
+
+/// Defender for Endpoint's detection test, as Microsoft gives it, started
+/// detached (it keeps a hidden PowerShell open) and stopped after 30 seconds.
+const DETECTION_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$sense = (Get-Service -Name Sense -ErrorAction SilentlyContinue).Status
+New-Item -ItemType Directory -Force -Path 'C:\test-MDATP-test' | Out-Null
+$test = "-NoExit -ExecutionPolicy Bypass -WindowStyle Hidden `$ErrorActionPreference = 'silentlycontinue';(New-Object System.Net.WebClient).DownloadFile('http://127.0.0.1/1.exe', 'C:\\test-MDATP-test\\invoice.exe');Start-Process 'C:\\test-MDATP-test\\invoice.exe'"
+$p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $test -WindowStyle Hidden -PassThru
+Start-Sleep -Seconds 30
+if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+"SENSE=$sense"
+"#;
+
+/// Defender for Cloud's sample alert bundle for each plan that is on.
+fn bundle(plan: &str) -> Option<&'static str> {
+    Some(match plan.to_ascii_lowercase().as_str() {
+        "virtualmachines" => "VirtualMachines",
+        "keyvaults" => "KeyVaults",
+        "storageaccounts" => "StorageAccounts",
+        "arm" => "ResourceManager",
+        "dns" => "DNS",
+        "sqlservers" => "SqlServers",
+        "appservices" => "AppServices",
+        "containers" => "KubernetesService",
+        "cosmosdbs" => "CosmosDbs",
+        _ => return None,
+    })
+}
+
+pub struct ScenarioSignals;
+
+impl ScenarioSignals {
+    /// Asks Defender for Cloud for sample alerts of the plans that are on,
+    /// and Storage (the scenario's account has it on by itself).
+    async fn sample_alerts(ctx: &StepCtx<'_>) -> Result<Vec<String>, String> {
+        let sub = &ctx.lab.subscription_id;
+        let pricings = ctx.api.list(&format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/pricings?{PRICING_API}")).await?;
+        let mut bundles: Vec<String> = pricings
+            .iter()
+            .filter(|p| text(p, "/properties/pricingTier") == "Standard")
+            .filter_map(|p| bundle(&text(p, "/name")))
+            .map(str::to_owned)
+            .collect();
+        if !bundles.iter().any(|b| b == "StorageAccounts") {
+            bundles.push("StorageAccounts".into());
+        }
+        bundles.sort();
+        let locations = ctx.api.list(&format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations?api-version=2015-06-01-preview")).await?;
+        let home = locations.first().map(|l| text(l, "/name")).filter(|n| !n.is_empty()).ok_or("Defender for Cloud gave no home location for this subscription.")?;
+        ctx.api
+            .call(
+                Method::Post,
+                &format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations/{home}/alerts/default/simulate?api-version=2022-01-01"),
+                Some(json!({ "properties": { "kind": "Bundles", "bundles": bundles } })),
+            )
+            .await?;
+        Ok(bundles)
+    }
+
+    /// Runs the detection test on the lab VM; true when its Defender sensor runs.
+    async fn endpoint_test(ctx: &StepCtx<'_>, vm: &str) -> Result<bool, String> {
+        super::vm_agents::VmAgents::ensure_running(ctx, vm, format!("The lab VM {vm} is stopped. Starting it for the detection test; it shuts down again at the lab's daily shutdown time.")).await?;
+        let output = super::vm_agents::VmAgents::run_on_vm(ctx, vm, "The detection test", DETECTION_SCRIPT, Duration::from_secs(120), "Choose Send the signals again on Perception scenarios to try again.").await?;
+        Ok(output.lines().any(|l| l.trim().eq_ignore_ascii_case("SENSE=Running")))
+    }
+}
+
+#[async_trait]
+impl Step for ScenarioSignals {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: SIGNALS_STEP, stage: "Perception scenarios", title: "Send signals for Perception to work on",
+            why: "Perception's triage and investigation playbooks start from an alert. This runs Microsoft's own Defender for Endpoint detection test on the lab VM, which raises a real alert and incident in about 10 minutes, and asks Defender for Cloud for its sample alerts. Nothing harmful runs: the test only starts PowerShell the way an attacker would. Hydrate sends them once; Send the signals again on Perception scenarios sends a new set for each demo.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: DETECTION_TEST,
+            portal_url: Some("https://security.microsoft.com/alerts"),
+            depends_on: &[CLOUD_STEP, PLANS_STEP], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(ctx) {
+            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+        }
+        if let Some(at) = ctx.output(SIGNALS_AT)? {
+            let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();
+            return Ok(Inspection::Done {
+                evidence: format!("Signals last sent on {at}. {sent} To send a new set for a demo, choose Send the signals again on Perception scenarios.").replace("  ", " "),
+            });
+        }
+        let mut changes = Vec::new();
+        if ctx.lab.options.include_vm {
+            changes.push(format!("Run Defender for Endpoint's detection test on the lab VM {}: an alert and an incident appear in the Defender portal in about 10 minutes (the VM is started if it is stopped)", ctx.vm_name()?));
+        }
+        changes.push("Ask Defender for Cloud for its sample alerts, for Storage and the other plans that are on".into());
+        Ok(Inspection::Needed { changes })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let mut sent: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let vm_built = ctx.lab.options.include_vm && ctx.journal.step_state(&ctx.lab.lab_id, "session-host")? == StepState::Done;
+        if vm_built {
+            let vm = ctx.vm_name()?;
+            match Self::endpoint_test(ctx, &vm).await {
+                Ok(true) => sent.push(format!("Ran Defender for Endpoint's detection test on {vm}.")),
+                Ok(false) => {
+                    sent.push(format!("Ran Defender for Endpoint's detection test on {vm}."));
+                    notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
+                }
+                Err(e) if super::stop::is_stopped(&e) => return Err(e),
+                Err(e) => notes.push(format!("The detection test did not run on {vm}: {e}")),
+            }
+        } else if ctx.lab.options.include_vm {
+            notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());
+        }
+        match Self::sample_alerts(ctx).await {
+            Ok(bundles) => sent.push(format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", "))),
+            Err(e) if super::stop::is_stopped(&e) => return Err(e),
+            Err(e) => notes.push(format!("Defender for Cloud did not take the request for sample alerts: {e}")),
+        }
+        if sent.is_empty() {
+            notes.push("Choose Continue hydrating to try again.".into());
+            return Err(notes.join(" "));
+        }
+        // Whole sentences, so the window can translate each one.
+        let all = sent.iter().chain(notes.iter()).cloned().collect::<Vec<_>>().join(" ");
+        ctx.set_output(SIGNALS_SENT, &all)?;
+        ctx.set_output(SIGNALS_AT, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        Ok([all.as_str(), "Alerts appear in the Defender portal in about 10 minutes."].join(" "))
+    }
+}
+
+// ---------------------------------------------------------------- the playbook list
+
+/// One of Perception's playbooks, with what this lab gives it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Playbook {
+    /// The playbook's name in the Defender portal.
+    pub name: &'static str,
+    /// What the playbook asks for when you run it.
+    pub input: &'static str,
+    /// ready, waiting, partly or unavailable.
+    pub state: &'static str,
+    /// What to choose or paste, when the lab has it.
+    pub value: String,
+    /// What to pick, or what is still missing, in whole sentences.
+    pub how: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScenarioView {
+    pub chosen: bool,
+    pub resource_group: String,
+    pub signals_at: Option<String>,
+    pub signals: Option<String>,
+    pub playbooks: Vec<Playbook>,
+    /// Queries to paste into Defender advanced hunting to see the signals arrive.
+    pub queries: Vec<super::hunting::HuntingQuery>,
+}
+
+/// The tenant's 13 playbooks, as read in the Defender portal on 2026-12-18,
+/// with what this lab gives each one. Reads only what the app recorded, so
+/// it needs no sign-in.
+pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &LabOptions) -> Result<ScenarioView, String> {
+    let done = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? == StepState::Done) };
+    let output = |key: &str| journal.output(lab_id, key);
+    let chosen = options.perception_scenarios;
+    let perception = done("perception-ready")?;
+    let cloud = chosen && done(CLOUD_STEP)?;
+    let plans = chosen && done(PLANS_STEP)?;
+    let signals_at = if chosen { output(SIGNALS_AT)? } else { None };
+    let signals = chosen && signals_at.is_some();
+    let host = super::juice::host_name(options).unwrap_or_default();
+    let web = done("juice-domain")? && !host.is_empty();
+    let identity = identity_name(lab_id);
+    let rg = rg_name(lab_id);
+    let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));
+
+    let need_option = "Turn on Perception scenarios in Lab options, then choose Continue hydrating.";
+    let need_signals = "Hydrate sends the signals once the scenario is built; then choose Send the signals again for each demo.";
+    let pick = |ok: bool, ready: String, waiting: &str| -> (&'static str, String) {
+        if ok { ("ready", ready) } else { ("waiting", if chosen { waiting.to_owned() } else { need_option.to_owned() }) }
+    };
+    let mut list = Vec::new();
+    let mut add = |name: &'static str, input: &'static str, (state, how): (&'static str, String), value: String| {
+        list.push(Playbook { name, input, state, value, how });
+    };
+    add(
+        "Triage alert",
+        "An alert",
+        pick(signals, format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud. The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself."), need_signals),
+        String::new(),
+    );
+    add("Investigate attack", "An incident or alert", pick(signals, format!("Choose the incident Defender made from the test alert on {vm}."), need_signals), String::new());
+    let article = || ("ready", "Choose any recent article under Threat intelligence > Threat analytics; the lab needs nothing more.".to_owned());
+    add("Protect against a threat", "A threat intelligence article", article(), String::new());
+    add("Detect emerging threats", "A threat intelligence article", article(), String::new());
+    add("Extract threat intelligence", "A threat intelligence article", article(), String::new());
+    add(
+        "Identify attack paths",
+        "An Azure subscription",
+        pick(cloud && plans, format!("Defender CSPM finds paths from the web server in {rg} after its first agentless scan, which runs once a day: allow up to 24 hours after Hydrate."), "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
+        subscription_id.to_owned(),
+    );
+    add("Plan for posture remediation", "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add("Reduce exposures risk", "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the public storage container."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add(
+        "Reduce credential phishing risk",
+        "Nothing to choose",
+        if done("personas")? { ("ready", "The lab's admin personas hold admin roles and sign in with an access pass, not with phishing-resistant sign-in, so the playbook has findings.".to_owned()) } else { ("waiting", "Waits for the lab personas on Hydrate.".to_owned()) },
+        String::new(),
+    );
+    add(
+        "Close identity attack paths used in your environment",
+        "Nothing to choose",
+        ("unavailable", "Needs identity attack paths from an on-premises Active Directory watched by Defender for Identity, which this lab does not have.".to_owned()),
+        String::new(),
+    );
+    add(
+        "Assess identity risks",
+        "A subscription and a managed identity",
+        pick(cloud, format!("Choose managed identity {identity}: Contributor on {rg} and able to read the key vault's secret, more than a web server needs."), "Waits for the cloud scenario on Hydrate."),
+        if cloud { format!("{subscription_id} / {identity}") } else { String::new() },
+    );
+    let juice = if options.juice_shop { "Waits for Juice Shop's domain on Hydrate (Add Juice Shop's DNS records at your DNS provider)." } else { "Turn on Juice Shop with your own domain in Lab options." };
+    add(
+        "Run web pen test",
+        "A target domain",
+        if web { ("ready", "Juice Shop runs at this address; Perception tests it once you verify it under Approved targets.".to_owned()) } else { ("waiting", juice.to_owned()) },
+        if web { host.clone() } else { String::new() },
+    );
+    add(
+        "Protect web app",
+        "A target domain",
+        if web { ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF, which a later version adds.".to_owned()) } else { ("waiting", juice.to_owned()) },
+        if web { host } else { String::new() },
+    );
+    if !perception {
+        for item in list.iter_mut().filter(|p| p.state != "unavailable") {
+            item.state = "waiting";
+            item.how = "Perception is not set up in this tenant yet: finish the Perception steps on Hydrate first.".into();
+        }
+    }
+    let vms = if options.include_vm { Some(super::hunting::LabVms::of(journal, lab_id)?) } else { None };
+    let queries = if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { Vec::new() };
+    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals: if chosen { output(SIGNALS_SENT)? } else { None }, playbooks: list, queries })
+}
+
+/// The scenario's lines for the command line.
+pub fn view_lines(view: &ScenarioView) -> Vec<String> {
+    let mut lines = vec![if view.chosen {
+        format!("SCENARIO resource group {}; signals last sent {}", view.resource_group, view.signals_at.as_deref().unwrap_or("never"))
+    } else {
+        "SCENARIO off: turn on Perception scenarios in Lab options (options --scenarios on), then hydrate.".into()
+    }];
+    for p in &view.playbooks {
+        let value = if p.value.is_empty() { String::new() } else { format!(" | {}", p.value) };
+        lines.push(format!("PLAYBOOK {:<11} {} ({}){value} | {}", p.state.to_uppercase(), p.name, p.input, p.how));
+    }
+    lines
+}
+
+/// Waits, shorter under test.
+pub mod timing {
+    use std::time::Duration;
+    #[cfg(not(test))]
+    pub const POLL: Duration = Duration::from_secs(20);
+    #[cfg(test)]
+    pub const POLL: Duration = Duration::from_millis(1);
+}

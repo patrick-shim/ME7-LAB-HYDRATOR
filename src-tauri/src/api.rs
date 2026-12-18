@@ -155,6 +155,9 @@ fn origin_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Said after a 429 that Microsoft's own waits did not get past.
+const THROTTLED_ADVICE: &str = "Microsoft is throttling requests to this tenant: wait a few minutes, then run it again.";
+
 pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Result<Value, ApiError> {
     if response.ok() {
         return Ok(response.body);
@@ -164,7 +167,8 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     let mut what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
     if response.status == 429 {
         // Already retried with Microsoft's own waits.
-        what.push_str(". Microsoft is throttling requests to this tenant: wait a few minutes, then run it again.");
+        what.push_str(". ");
+        what.push_str(THROTTLED_ADVICE);
     } else if busy_conflict(response.status, &response.body.to_string()) {
         // Already retried for about two minutes.
         what.push_str(". ");

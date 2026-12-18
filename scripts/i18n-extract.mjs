@@ -27,7 +27,7 @@ const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 /** Rust files whose text never reaches the window. */
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
 /** Short words the engine puts into its sentences, too short to look like text. */
-const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks"]);
+const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune"]);
 
 function walk(dir, ext) {
   return readdirSync(dir).flatMap(name => {
@@ -143,7 +143,8 @@ export function engineTemplates() {
     const name = file.split(sep).pop();
     if (SKIP_RUST.has(name)) continue;
     let source = readFileSync(file, "utf8");
-    const tests = source.search(/#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))? )?mod /);
+    // The first test module ends the text; a test-only timing module does not.
+    const tests = source.search(/#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))? )?mod (?!timing\b)/);
     if (tests >= 0) source = source.slice(0, tests);
     for (const { text } of rustStrings(source)) {
       const t = template(text.trim());

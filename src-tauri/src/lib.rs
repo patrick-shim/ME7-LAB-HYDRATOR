@@ -1206,6 +1206,7 @@ pub(crate) fn initial_options() -> LabOptions {
         juice_token: String::new(),
         license_lenders: vec![],
         agent_org_share: false,
+        perception_scenarios: false,
     }
 }
 
@@ -1285,25 +1286,27 @@ async fn scan_readiness(subscription_id: Option<String>, state: State<'_, AppSta
 /// Before the app forgets a lab: read the tenant once more, and refuse while
 /// anything of the lab still bills or a place could not be read. Once the
 /// lab is forgotten, nothing on this PC would remind you of it.
-pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str, action: &str) -> Result<(), String> {
-    let lab = lab_context(state, lab_id).await.map_err(|e| format!("Sign in to the lab first: before {action} the app checks that nothing of it still costs money ({e})."))?;
+/// Before removing the tenant setup: refuses while anything of the lab still costs money.
+pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str) -> Result<(), String> {
+    let lab = lab_context(state, lab_id).await.map_err(|e| format!("Sign in to the lab first: before removing the tenant setup, the app checks that nothing of it still costs money ({e})."))?;
     let api = engine_api(state, lab_id, false);
     let findings = engine::sweep::still_billing(&lab, &api, &state.journal).await?;
-    activitylog::write(lab_id, "check", "", &format!("Billing check before {action}: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
+    activitylog::write(lab_id, "check", "", &format!("Billing check before removing the tenant setup: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
     if !findings.leftovers.is_empty() {
         let names: Vec<String> = findings.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
         let (perception, rest): (Vec<_>, Vec<_>) = findings.leftovers.iter().partition(|l| l.kind.contains("Perception"));
+        // Whole sentences, so the window can translate them.
         let mut how = vec![];
         if !rest.is_empty() {
-            how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {})", "dehydrate, or sweep --remove --yes"));
+            how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {}) before removing the tenant setup.", "dehydrate, or sweep --remove --yes"));
         }
         if !perception.is_empty() {
-            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings)".to_owned());
+            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings) before removing the tenant setup.".to_owned());
         }
-        return Err(format!("Not done: still costs money: {}. {} before {action}.", names.join("; "), how.join(". ")));
+        return Err(format!("Not done: still costs money: {}. {}", names.join("; "), how.join(" ")));
     }
     if !findings.unchecked.is_empty() {
-        return Err(format!("Not done: could not check {}. Try again when it can be read, before {action}.", findings.unchecked.join("; ")));
+        return Err(format!("Not done: could not check {}. Try again when it can be read, before removing the tenant setup.", findings.unchecked.join("; ")));
     }
     Ok(())
 }
@@ -1361,17 +1364,69 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
         Some(usd) => activitylog::write(&lab_id, "decision", "", &format!("Hydrate started; monthly cost accepted in the window: about US${usd:.0}.")),
         None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
     }
-    let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state, &app, &lab_id, Purpose::Hydrate).await?;
-    let mark = mark_run(&state, &lab_id, "Hydrate").await?;
+    run_steps(&lab_id, &[], &app, &state).await
+}
+
+/// Perception scenarios: the playbooks and what the lab gives each one.
+/// Reads only what the app recorded, so it needs no sign-in.
+#[tauri::command]
+fn scenario_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::scenarios::ScenarioView, String> {
+    scenario_view_for(&state, &lab_id)
+}
+
+pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine::scenarios::ScenarioView, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let options = profile.options.clone().unwrap_or_else(initial_options);
+    engine::scenarios::view(&state.journal, lab_id, &profile.subscription_id, &options)
+}
+
+/// Perception scenarios > Send the signals again ("signals") or Reset the
+/// scenario ("reset"): runs that one step again, as Hydrate would.
+#[tauri::command]
+async fn scenario_run(lab_id: String, action: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let step = scenario_step(&action)?;
+    if !state.profiles.get(&lab_id)?.options.is_some_and(|o| o.perception_scenarios) {
+        return Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into());
+    }
+    let label = if action == "reset" { format!("Resetting the Perception scenario of lab {lab_id}") } else { format!("Sending Perception signals for lab {lab_id}") };
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
+    scenario_prepare(&state.journal, &lab_id, &action)?;
+    activitylog::write(&lab_id, "decision", "", &format!("{label}."));
+    run_steps(&lab_id, &[step.to_owned()], &app, &state).await
+}
+
+/// The step a scenario action runs again.
+pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
+    match action {
+        "signals" => Ok(engine::scenarios::SIGNALS_STEP),
+        "reset" => Ok(engine::scenarios::CLOUD_STEP),
+        _ => Err("The action must be signals or reset.".into()),
+    }
+}
+
+/// Makes the step run again: new signals, or the resources set up wrong again.
+pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
+    match action {
+        "signals" => journal.delete_output(lab_id, engine::scenarios::SIGNALS_AT),
+        _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
+    }
+}
+
+/// A Hydrate run of `selected` steps (all when empty), with the window's progress.
+async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::AppHandle, state: &State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let lab_id = lab_id.to_owned();
+    let app = app.clone();
+    let lab = lab_context(state, &lab_id).await?;
+    ensure_write_access(state, &app, &lab_id, Purpose::Hydrate).await?;
+    let mark = mark_run(state, &lab_id, "Hydrate").await?;
     if let Err(stopped) = engine::stop::check(&lab_id, "the first step") {
         engine::stop::clear(&lab_id);
         mark.end().await;
         return Err(stopped);
     }
     // Stop ends this run's waits too.
-    let api = engine_api(&state, &lab_id, true).stoppable();
-    let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), &[], |update: StepUpdate| {
+    let api = engine_api(state, &lab_id, true).stoppable();
+    let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), selected, |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         let _ = app.emit("lab-progress", shown(update));
     })
@@ -1983,7 +2038,7 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
         return Err(why);
     }
     refuse_if_not_clean(&state.journal, &lab_id)?;
-    refuse_if_billing(&state, &lab_id, "removing the tenant setup").await?;
+    refuse_if_billing(&state, &lab_id).await?;
     let profile = state.profiles.get(&lab_id)?;
     let mut kept = String::new();
     if !profile.client_id.is_empty() {
@@ -2216,6 +2271,8 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
             Err("This deletes lab resources. Pass --yes.".into())
         }
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
+        "scenario-signals" => value(scenario_run(lab()?, "signals".into(), app.clone(), state()).await),
+        "scenario-reset" => value(scenario_run(lab()?, "reset".into(), app.clone(), state()).await),
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
         "tenant-wide" => value(tenant_wide_preview(lab()?, state()).await),
         "dehydrate" => {
@@ -2467,6 +2524,8 @@ pub fn run() {
             vm_access,
             agent_chat,
             perception_cost,
+            scenario_view,
+            scenario_run,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, cancel_access_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
             list_license_skus, license_plan, persona_catalog, default_options, time_zones, save_options, scan_readiness,

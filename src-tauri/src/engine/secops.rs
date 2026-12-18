@@ -191,13 +191,21 @@ impl Step for DefenderPortalConnect {
     async fn verify(&self, ctx: &StepCtx<'_>) -> Result<bool, String> {
         let inspection = self.inspect(ctx).await?;
         if let Inspection::Done { evidence } = &inspection {
-            if evidence == XDR_EVIDENCE {
-                if let Some(cid) = workspace_customer_id(ctx).await? {
-                    ctx.set_output(VERIFIED_KEY, &format!("{cid} {}", chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
-                }
-            }
+            self.found_done(ctx, evidence).await?;
         }
         Ok(matches!(inspection, Inspection::Done { .. }))
+    }
+
+    /// The listing drops the XDR connector now and then (on a live lab: seen at 17:17,
+    /// 17:26 gone): a run that sees it keeps it, so the run's next check and
+    /// the Perception steps after it still count the workspace as connected.
+    async fn found_done(&self, ctx: &StepCtx<'_>, evidence: &str) -> Result<(), String> {
+        if evidence == XDR_EVIDENCE {
+            if let Some(cid) = workspace_customer_id(ctx).await? {
+                ctx.set_output(VERIFIED_KEY, &format!("{cid} {}", chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
+            }
+        }
+        Ok(())
     }
 
     fn verify_timeout(&self) -> Duration {

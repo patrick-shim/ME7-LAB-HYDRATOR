@@ -7,7 +7,11 @@ import readme from "../README.md?raw";
 
 const engine = import.meta.glob("../src-tauri/src/engine/*.rs", { eager: true, query: "?raw", import: "default" }) as Record<string, string>;
 // tests.rs holds sample steps for the engine tests, not real ones.
-const stepIds = Object.entries(engine).filter(([path]) => !path.endsWith("/tests.rs")).map(([, source]) => source).flatMap(source => [...source.matchAll(/StepInfo\s*\{[^}]*?id:\s*"([^"]+)"/gs)].map(match => match[1]));
+// An id is a literal ("juice-shop") or a constant of the same file (CLOUD_STEP).
+const stepIds = Object.entries(engine).filter(([path]) => !path.endsWith("/tests.rs")).map(([, source]) => source).flatMap(source => {
+  const constants = Object.fromEntries([...source.matchAll(/const ([A-Z_]+): &str = "([^"]+)";/g)].map(match => [match[1], match[2]]));
+  return [...source.matchAll(/StepInfo\s*\{[^}]*?id:\s*(?:"([^"]+)"|([A-Z_]+))/gs)].map(match => match[1] ?? constants[match[2]]);
+});
 
 describe("journey", () => {
   it("finds the engine's steps", () => {

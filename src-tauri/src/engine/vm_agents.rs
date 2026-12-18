@@ -247,6 +247,9 @@ impl VmCheck {
 
 pub struct VmAgents;
 
+/// What to do when a Run Command for the AI agents fails.
+const AGAIN: &str = "The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the script only adds what is missing.";
+
 impl VmAgents {
     fn vm_url(ctx: &StepCtx<'_>, vm: &str) -> String {
         format!("{}/providers/Microsoft.Compute/virtualMachines/{vm}", ctx.lab.rg_url())
@@ -254,7 +257,7 @@ impl VmAgents {
 
     /// Starts the VM if it is stopped, and waits until its Azure agent can
     /// take a Run Command.
-    async fn ensure_running(ctx: &StepCtx<'_>, vm: &str) -> Result<(), String> {
+    pub(super) async fn ensure_running(ctx: &StepCtx<'_>, vm: &str, starting: String) -> Result<(), String> {
         let view = format!("{}/instanceView?api-version=2024-03-01", Self::vm_url(ctx, vm));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
         let mut started = false;
@@ -268,7 +271,7 @@ impl VmAgents {
             }
             let stopped = codes.iter().any(|c| c == "PowerState/deallocated" || c == "PowerState/stopped");
             if stopped && !started {
-                ctx.note(format!("{vm} is stopped. Starting it to install the AI agents; it shuts down again at the lab's daily shutdown time."));
+                ctx.note(&starting);
                 ctx.api.call(Method::Post, &format!("{}/start?api-version=2024-03-01", Self::vm_url(ctx, vm)), None).await?;
                 started = true;
             }
@@ -282,7 +285,7 @@ impl VmAgents {
 
     /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
     /// its output. The command is removed afterwards.
-    async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration) -> Result<String, String> {
+    pub(super) async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
         let name = format!("e7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S"));
         let url = format!("{}/runCommands/{name}?api-version=2024-07-01", Self::vm_url(ctx, vm));
         ctx.api
@@ -307,9 +310,9 @@ impl VmAgents {
                 break rc;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("{what} on {vm} had not finished after {} minutes. Choose Continue hydrating; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
+                return Err(format!("Not finished on {vm} after {} minutes: {what}. Choose Continue hydrating; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
             }
-            ctx.note(format!("{what} on {vm}: {} min so far…", started.elapsed().as_secs() / 60));
+            ctx.note(format!("Still running on {vm} ({} min so far): {what}…", started.elapsed().as_secs() / 60));
         };
         let iv = result.pointer("/properties/instanceView").cloned().unwrap_or(Value::Null);
         let state = s(&iv, "executionState");
@@ -323,7 +326,7 @@ impl VmAgents {
         }
         let detail: Vec<&str> = error.lines().chain(output.lines()).map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
         Err(format!(
-            "{what} on {vm} ended with {state} (exit code {exit}): {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the script only adds what is missing.",
+            "Ended on {vm} with {state} (exit code {exit}): {what}. It said: {}. {again}",
             if detail.is_empty() { "no output".to_owned() } else { detail.join(" | ") }
         ))
     }
@@ -409,9 +412,9 @@ impl Step for VmAgents {
             }
         }
 
-        Self::ensure_running(ctx, &vm).await?;
+        Self::ensure_running(ctx, &vm, format!("The lab VM {vm} is stopped. Starting it to install the AI agents; it shuts down again at the lab's daily shutdown time.")).await?;
         let check = |output: String| VmCheck::parse(&output).ok_or_else(|| format!("The check on {vm} gave no result: {}", output.chars().take(300).collect::<String>()));
-        let first = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+        let first = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
         let mut how = "already in place";
         let mut found = first;
         if !found.gaps().is_empty() {
@@ -424,7 +427,7 @@ impl Step for VmAgents {
                 intune = Self::intune_state(ctx, &script_id, &vm).await?;
             }
             if intune.as_deref() == Some("success") {
-                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
                 how = "installed by Intune";
             }
             if !found.gaps().is_empty() {
@@ -433,8 +436,8 @@ impl Step for VmAgents {
                     Some(state) => format!("Intune reports '{state}' for the install on {vm}; installing directly with Azure Run Command."),
                     None => format!("Intune has not run the install on {vm} yet; installing directly with Azure Run Command so the lab is ready now."),
                 });
-                Self::run_on_vm(ctx, &vm, "Installing the AI agents", INSTALL_SCRIPT, Duration::from_secs(40 * 60)).await?;
-                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60)).await?)?;
+                Self::run_on_vm(ctx, &vm, "Installing the AI agents", INSTALL_SCRIPT, Duration::from_secs(40 * 60), AGAIN).await?;
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
                 how = "installed by the app with Azure Run Command";
             }
         }

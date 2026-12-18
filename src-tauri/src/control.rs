@@ -45,6 +45,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("vm-access", "Whether the desktop is ready to connect"),
     ("billable", "What Save cost would remove"),
     ("remove-billable", "Save cost (--keep-licenses keeps the licenses)"),
+    ("scenario-signals", "Perception scenarios > Send the signals again"),
+    ("scenario-reset", "Perception scenarios > Reset the scenario"),
     ("dehydrate-preview", "What Dehydrate would remove"),
     ("dehydrate", "Dehydrate"),
     ("diagnostics", "Save diagnostics"),

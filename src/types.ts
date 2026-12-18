@@ -80,6 +80,33 @@ export interface LabOptions {
   licenseLenders?: string[];
   /** Lab option: publish the sample agent to everyone in the organization (after your approval), not only for you. */
   agentOrgShare?: boolean;
+  /** Lab option: signals and Azure resources set up wrong on purpose, for Perception's playbooks (1.0.26). */
+  perceptionScenarios?: boolean;
+}
+
+/** One of Perception's playbooks, with what this lab gives it (engine/scenarios.rs Playbook). */
+export interface Playbook {
+  /** The playbook's name in the Defender portal. */
+  name: string;
+  /** What the playbook asks for when you run it. */
+  input: string;
+  state: "ready" | "waiting" | "partly" | "unavailable";
+  /** What to choose or paste, when the lab has it. */
+  value: string;
+  /** What to pick, or what is still missing. */
+  how: string;
+}
+
+/** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
+export interface ScenarioView {
+  chosen: boolean;
+  resourceGroup: string;
+  /** When Hydrate or Send the signals again last sent them. */
+  signalsAt: string | null;
+  /** What was sent, in whole sentences. */
+  signals: string | null;
+  playbooks: Playbook[];
+  queries: HuntingQuery[];
 }
 
 /** One tool call the lab's agent made while answering. */

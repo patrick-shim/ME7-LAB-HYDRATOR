@@ -43,4 +43,9 @@ describe("translation", () => {
     expect(txIn("ko", "abc123")).toBe("abc123");
     expect(txIn("en", "Type a message for the agent first.")).toBe("Type a message for the agent first.");
   });
+
+  it("leaves no space after a Japanese full stop where the engine's value began with one", () => {
+    setCatalogForTests("ja", { window: {}, engine: { "Could not delete {0}.{1}": "{0} を削除できませんでした。{1}" } });
+    expect(txIn("ja", "Could not delete vm-1. Microsoft said: busy")).toBe("vm-1 を削除できませんでした。Microsoft said: busy");
+  });
 });

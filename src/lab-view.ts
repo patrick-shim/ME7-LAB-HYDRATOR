@@ -2,7 +2,7 @@ import { residualKind } from "./cleanup";
 import { mark, t, tx } from "./i18n";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
-export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "dehydrate";
+export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "scenarios" | "dehydrate";
 
 /** Groups planned steps by stage, keeping catalog order. */
 export function groupByStage(steps: PlannedStep[]): { stage: string; steps: PlannedStep[] }[] {
@@ -51,6 +51,7 @@ export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<P
   if (!lab.options) return pages;
   pages.add("hydrate");
   pages.add("overview");
+  pages.add("scenarios");
   pages.add("dehydrate");
   return pages;
 }

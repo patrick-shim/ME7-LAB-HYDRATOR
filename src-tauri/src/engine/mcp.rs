@@ -60,7 +60,7 @@ pub const GATEWAY_REGIONS: &[&str] = &[
     "northeurope", "uksouth", "francecentral", "swedencentral", "australiaeast", "japaneast", "southeastasia",
 ];
 
-const NOT_CHOSEN: &str = "Not chosen in Lab options.";
+pub(super) const NOT_CHOSEN: &str = "Not chosen in Lab options.";
 
 /// A short fingerprint of the server (its source and image): a new server
 /// is written to a lab built earlier, and checked again.

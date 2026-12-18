@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation", "set"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation", "set", "scenarios"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait", "lenders"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -346,6 +346,8 @@ fn app_command(args: &Args) -> Option<&'static str> {
         "vm-access" => "vm-access",
         "billable" => "billable",
         "remove-billable" | "save-cost" => "remove-billable",
+        "scenario-signals" => "scenario-signals",
+        "scenario-reset" => "scenario-reset",
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
         "tenant-wide" => "tenant-wide",
@@ -374,6 +376,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("vm_access", "vm-access"),
     ("agent_chat", "agent-chat --message <text> [--conversation <id>]"),
     ("perception_cost", "perception-cost"),
+    ("scenario_view", "scenarios"),
+    ("scenario_run", "scenario-signals (or scenario-reset)"),
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),
@@ -950,12 +954,20 @@ async fn run(mut args: Args) -> Result<(), String> {
         }
     }
     // Same names as the window's buttons, run here without the window.
+    let mut scenario: Option<&str> = None;
     match args.command.as_str() {
         "retry" => {
             args.command = "hydrate".into();
             if let Some(step) = args.value("step").map(str::to_owned) {
                 args.values.insert("only".into(), step);
             }
+        }
+        // Perception scenarios: that one step again, as the window's buttons do.
+        "scenario-signals" | "scenario-reset" => {
+            let action = if args.command == "scenario-reset" { "reset" } else { "signals" };
+            scenario = Some(action);
+            args.command = "hydrate".into();
+            args.values.insert("only".into(), crate::scenario_step(action)?.to_owned());
         }
         "save-cost" => args.command = "remove-billable".into(),
         // What the lab costs now, a month: the same list as Save cost shows.
@@ -972,6 +984,13 @@ async fn run(mut args: Args) -> Result<(), String> {
     crate::engine::activity::set_sink(Box::new(|_lab, step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
     let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
+    if let Some(action) = scenario {
+        let id = lab_id()?;
+        if !state.profiles.get(&id)?.options.is_some_and(|o| o.perception_scenarios) {
+            return Err("Turn on Perception scenarios first: options --scenarios on, then hydrate.".into());
+        }
+        crate::scenario_prepare(&state.journal, &id, action)?;
+    }
     if needs_session(&args.command) {
         resume(&state, &lab_id()?).await?;
     }
@@ -1196,6 +1215,12 @@ async fn run(mut args: Args) -> Result<(), String> {
                 Some("me") => options.agent_org_share = false,
                 Some("org") => options.agent_org_share = true,
                 Some(_) => return Err("--agent-share must be me or org.".into()),
+                None => {}
+            }
+            match args.value("scenarios") {
+                Some("on") => options.perception_scenarios = true,
+                Some("off") => options.perception_scenarios = false,
+                Some(_) => return Err("--scenarios must be on or off.".into()),
                 None => {}
             }
             match args.value("juice") {
@@ -1599,6 +1624,14 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("{line}");
             }
         }
+        "scenarios" => {
+            let id = lab_id()?;
+            let view = crate::scenario_view_for(&state, &id)?;
+            print(&serde_json::to_value(&view).unwrap_or_default());
+            for line in engine::scenarios::view_lines(&view) {
+                println!("{line}");
+            }
+        }
         "perception-cost" => {
             let id = lab_id()?;
             let cost = crate::perception_cost_for(&state, &id).await;
@@ -1755,7 +1788,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             resume(&state, &id).await?;
-            let billing = crate::refuse_if_billing(&state, &id, "removing the tenant setup").await;
+            let billing = crate::refuse_if_billing(&state, &id).await;
             save_rotated(&state, &id).await?;
             match billing {
                 Err(why) => println!("NOT YET: {why}"),
@@ -1770,7 +1803,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             }
             resume(&state, &id).await?;
             crate::refuse_if_not_clean(&state.journal, &id)?;
-            crate::refuse_if_billing(&state, &id, "removing the tenant setup").await?;
+            crate::refuse_if_billing(&state, &id).await?;
             let profile = state.profiles.get(&id)?;
             let mut kept = String::new();
             if !profile.client_id.is_empty() {
@@ -1796,6 +1829,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
+    "scenario-reset", "scenario-signals", "scenarios",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];

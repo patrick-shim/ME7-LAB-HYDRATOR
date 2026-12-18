@@ -222,7 +222,7 @@ export function tx(text: string | null | undefined): string {
   if (current === "en") return text;
   const cached = engineCache.get(text);
   if (cached !== undefined) return cached;
-  const translated = translateEngine(text, current, 0);
+  const translated = tidy(translateEngine(text, current, 0), current);
   if (engineCache.size > 5000) engineCache.clear();
   engineCache.set(text, translated);
   return translated;
@@ -230,7 +230,12 @@ export function tx(text: string | null | undefined): string {
 
 /** For tests: translate with a given language without changing the window's. */
 export function txIn(lang: Lang, text: string): string {
-  return translateEngine(text, lang, 0);
+  return tidy(translateEngine(text, lang, 0), lang);
+}
+
+/** Japanese puts no space after its full stop, also where the engine's value began with one. */
+function tidy(text: string, lang: Lang): string {
+  return lang === "ja" ? text.replace(/([。」）]) +(?=\S)/g, "$1") : text;
 }
 
 /** For tests: put a catalog in place of a language's own. */

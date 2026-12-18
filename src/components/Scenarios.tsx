@@ -1,0 +1,143 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { mark, sentences, t, tx } from "../i18n";
+import { HuntingQueries } from "../HydratePage";
+import { Icon, desktop, openLink, type IconName } from "../ui";
+import type { CommandResult } from "../lab-view";
+import type { LabProfile, Operation, Playbook, ScenarioView } from "../types";
+
+/** Defender portal > Investigation & response > Alerts. */
+export const ALERTS_URL = "https://security.microsoft.com/alerts";
+/** The Defender portal: its Perception > Playbooks page has no address of its own. */
+export const DEFENDER_URL = "https://security.microsoft.com/";
+
+/** The playbook states, in English: translated with t() where they are shown. */
+const STATES: Record<Playbook["state"], { label: string; tone: string; icon: IconName }> = {
+  ready: { label: mark("Ready"), tone: "ok", icon: "check" },
+  partly: { label: mark("Partly"), tone: "turn", icon: "hand" },
+  waiting: { label: mark("Waiting"), tone: "", icon: "hourglass" },
+  unavailable: { label: mark("Not in this lab"), tone: "", icon: "cross" },
+};
+
+/** The order the playbooks are listed in: what you can run now comes first. */
+const ORDER: Playbook["state"][] = ["ready", "partly", "waiting", "unavailable"];
+
+export function sortedPlaybooks(list: Playbook[]): Playbook[] {
+  return [...list].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+}
+
+/** The scenario's resource group in the Azure portal. */
+export function groupUrl(lab: LabProfile, group: string): string {
+  return lab.subscriptionId ? `https://portal.azure.com/#@${lab.tenantId || lab.tenant}/resource/subscriptions/${lab.subscriptionId}/resourceGroups/${group}/overview` : "https://portal.azure.com/";
+}
+
+export function ScenariosPage({ lab, signedIn, operation, runOperation, onOptions, onSignIn, onError }: {
+  lab: LabProfile;
+  signedIn: boolean;
+  operation: Operation | null;
+  runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  onOptions: () => void;
+  onSignIn: () => void;
+  onError: (value: unknown) => void;
+}) {
+  const [view, setView] = useState<ScenarioView | null>(null);
+  const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
+  const read = useCallback(() => {
+    if (!desktop) return;
+    invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(setView).catch(onError);
+  }, [lab.labId, onError]);
+  // Read again when a run ends: it may have built the scenario or sent signals.
+  const running = !!operation;
+  useEffect(() => { if (!running) read(); }, [read, running, lab.options]);
+
+  const chosen = !!lab.options?.perceptionScenarios;
+  const locked = running || !signedIn;
+  const why = running ? t("Wait for the running operation to end.") : !signedIn ? t("Sign in on Connect first.") : undefined;
+
+  async function run(action: "signals" | "reset") {
+    setAsking(null);
+    await runOperation(lab.labId, "hydrate", () => invoke("scenario_run", { labId: lab.labId, action }));
+    read();
+  }
+
+  const heading = <div className="page-heading"><div>
+    <div className="kicker">{t("Perception scenarios")}</div>
+    <h1>{t("Give Perception something to find.")}</h1>
+    <p>{t("The lab sends test alerts and keeps a few Azure resources set up wrong on purpose, so Perception's playbooks have real input. Pick a ready playbook below, run it in the Defender portal, and give it the value shown.")}</p>
+  </div></div>;
+
+  if (!chosen) return <>
+    {heading}
+    <div className="notice turn"><Icon name="hand" size={17} /><div>
+      {t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")}
+      {" "}<button className="button small" onClick={onOptions}>{t("Open Lab options")}</button>
+    </div></div>
+    {view && <PlaybookList view={view} onError={onError} />}
+  </>;
+
+  return <>
+    {heading}
+    {!signedIn && <div className="notice turn"><Icon name="key" size={17} /><div>{t("Sign in on Connect to send signals or reset the scenario. The list below needs no sign-in.")}
+      {" "}<button className="button small" onClick={onSignIn}>{t("Open Connect")}</button></div></div>}
+
+    <section className="panel form-panel scenario-signals">
+      <div className="panel-title"><span className="brand-chip"><Icon name="pulse" size={20} /></span><h2>{t("Signals for Perception")}</h2></div>
+      <p className="panel-copy">{sentences(view?.signalsAt
+        ? t("Last sent {time}.", { time: view.signalsAt })
+        : t("Not sent yet. Hydrate sends them once the scenario is built."), view?.signals && tx(view.signals))}</p>
+      <p className="panel-copy">{t("Each set raises a test alert on the lab VM and sample alerts from Defender for Cloud. They reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
+      {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
+        {asking === "reset"
+          ? t("Reset sets the scenario's resources wrong again (open SSH port, public storage, open key vault), undoing any fix you or Perception made. It takes 3 to 10 minutes and costs nothing extra.")
+          : t("This runs the detection test on the lab VM again (starting it if it is stopped) and asks Defender for Cloud for new sample alerts. It takes 2 to 5 minutes.")}
+        <div className="form-actions">
+          <button className="button primary small" onClick={() => run(asking)} disabled={locked}><Icon name={asking === "reset" ? "undo" : "play"} size={13} />{asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}</button>
+          <button className="button ghost small" onClick={() => setAsking(null)}>{t("Cancel")}</button>
+        </div>
+      </div></div>}
+      <div className="form-actions">
+        <button className="button primary" onClick={() => setAsking("signals")} disabled={locked || !!asking} title={why}><Icon name="play" size={15} />{t("Send the signals again")}</button>
+        <button className="button" onClick={() => setAsking("reset")} disabled={locked || !!asking} title={why ?? t("Sets the scenario's resources wrong again after someone fixed them")}><Icon name="undo" size={15} />{t("Reset the scenario")}</button>
+        <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
+        {view && <button className="button ghost" onClick={() => openLink(groupUrl(lab, view.resourceGroup)).catch(onError)}>{t("Open the scenario's resources")}<Icon name="external" size={13} /></button>}
+      </div>
+      {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
+    </section>
+
+    {view ? <PlaybookList view={view} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
+  </>;
+}
+
+export function PlaybookList({ view, onError }: { view: ScenarioView; onError: (value: unknown) => void }) {
+  const ready = view.playbooks.filter(item => item.state === "ready").length;
+  return <section className="panel form-panel">
+    <div className="panel-title"><span className="brand-chip"><Icon name="agents" size={20} /></span><h2>{t("Perception's playbooks")}</h2></div>
+    <p className="panel-copy">{sentences(t("{ready} of {total} playbooks have what they need in this lab.", { ready, total: view.playbooks.length }),
+      t("In the Defender portal, choose Perception > Playbooks, then the playbook, then New session. Give it what it asks for and choose Start session; the run shows under Sessions."))}
+      {" "}<button className="link-button" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open the Defender portal")}<Icon name="external" size={13} /></button></p>
+    <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} />)}</ul>
+  </section>;
+}
+
+function PlaybookRow({ item }: { item: Playbook }) {
+  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  const state = STATES[item.state];
+  function copy() {
+    if (!navigator.clipboard) { setCopied("no"); return; }
+    navigator.clipboard.writeText(item.value).then(() => { setCopied("yes"); window.setTimeout(() => setCopied(null), 1500); }, () => setCopied("no"));
+  }
+  return <li className={`playbook ${item.state}`}>
+    <div className="playbook-head">
+      {/* The Defender portal names its playbooks in English. */}
+      <strong lang="en">{item.name}</strong>
+      <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
+    </div>
+    <span className="playbook-input">{t("Asks for: {input}", { input: tx(item.input) })}</span>
+    <p>{tx(item.how)}</p>
+    {item.value && <div className="playbook-value">
+      <code>{item.value}</code>
+      <button className="button ghost small" onClick={copy}><Icon name="copy" size={13} />{copied === "yes" ? t("Copied") : t("Copy")}</button>
+      {copied === "no" && <span role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</span>}
+    </div>}
+  </li>;
+}
