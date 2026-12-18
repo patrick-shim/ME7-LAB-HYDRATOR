@@ -31,7 +31,8 @@
     "longDescription": "A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC. Built by the app, taken down by the app, with nothing left on the bill.",
     "category": "DeveloperTool",
     "resources": {
-      "installer/prereqs.ps1": "prereqs.ps1"
+      "installer/prereqs.ps1": "prereqs.ps1",
+      "installer/prereqs-text.json": "prereqs-text.json"
     },
     "icon": [
       "icons/32x32.png",
@@ -49,7 +50,8 @@
       },
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false,
+        "languages": ["English", "Korean", "Japanese"],
+        "displayLanguageSelector": true,
         "installerIcon": "icons/icon.ico",
         "sidebarImage": "installer/sidebar.bmp",
         "headerImage": "installer/header.bmp",

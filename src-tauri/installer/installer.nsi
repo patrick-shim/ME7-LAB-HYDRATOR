@@ -219,11 +219,15 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
+; E7 Lab Hydrator: the language screen shows every time someone watches the
+; install (the last choice preselected), so it can also change the window's
+; language (lang.nsh, Install section).
+!define MUI_LANGDLL_ALWAYSSHOW
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
-!define MUI_WELCOMEPAGE_TITLE "Welcome to ${PRODUCTNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it gets your PC ready: the WebView2 runtime the app's window uses (Windows 11 already has it), and the optional extras PowerShell 7 and two Microsoft modules. Nothing optional can stop the install.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
+!define MUI_WELCOMEPAGE_TITLE "$(e7WelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(e7WelcomeText)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -282,8 +286,8 @@ Page custom E7PrereqsPageCreate E7PrereqsPageLeave
 ;
 ; E7 Lab Hydrator: the installation page goes straight on to "Getting your PC
 ; ready", which shows what happens next.
-!define MUI_FINISHPAGE_TITLE "${PRODUCTNAME} is ready"
-!define MUI_FINISHPAGE_TEXT "${PRODUCTNAME} ${VERSION} is installed.$\r$\n$\r$\nIt keeps itself up to date: when a new version is published, the app installs it the next time it starts, never during a lab run."
+!define MUI_FINISHPAGE_TITLE "$(e7FinishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(e7FinishText)"
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
@@ -335,6 +339,8 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+; E7 Lab Hydrator: our own pages' text in each language.
+!include "${TAURIDIR}\installer\lang.nsh"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -363,14 +369,19 @@ Function .onInit
     ${OrIf} $PassiveMode = 1
       System::Call 'kernel32::WaitForSingleObject(p r0, i 300000) i .r2'
     ${Else}
-      MessageBox MB_OK|MB_ICONINFORMATION "${PRODUCTNAME} setup is already running. Look for its window on the taskbar and finish it there."
+      MessageBox MB_OK|MB_ICONINFORMATION "$(e7SetupRunning)"
       SetErrorLevel 7
       Abort
     ${EndIf}
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
-    !insertmacro MUI_LANGDLL_DISPLAY
+    ; Not in an unattended install or the app's own update: no one to ask.
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode <> 1
+    ${AndIf} $UpdateMode <> 1
+      !insertmacro MUI_LANGDLL_DISPLAY
+    ${EndIf}
   !endif
 
   !insertmacro SetContext
@@ -480,11 +491,11 @@ Var InstalledDirCount
   ${If} $R7 == 1
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1
-      DetailPrint "A lab run is working now; nothing was changed. Run this again when it has finished."
+      DetailPrint "$(e7LabRunUnattended)"
       SetErrorLevel 5
       Abort
     ${EndIf}
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "A lab run is working now (Hydrate, Dehydrate or a cleanup). Going on closes the app and stops it in the middle of a change.$\r$\n$\r$\nYes: ${WHAT} anyway.$\r$\nNo: cancel, let the run finish, then run this again." IDYES +2
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(${WHAT})" IDYES +2
     Abort
   ${EndIf}
 !macroend
@@ -504,10 +515,32 @@ Section Install
   ; command line) would be cut off in the middle of a change when the app is
   ; closed below. Asked when someone watches the install; a silent or
   ; passive install (the updater's) stops instead, and leaves the app as it is.
-  !insertmacro E7_LAB_RUN_CHECK "install"
+  !insertmacro E7_LAB_RUN_CHECK e7LabRunInstall
 
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+
+  ; E7 Lab Hydrator: the language chosen on the first screen is the window's
+  ; language too (the app reads ui-language; it can be changed in the app).
+  ; An update or an unattended install keeps the one there.
+  ${If} $UpdateMode <> 1
+  ${AndIf} $PassiveMode <> 1
+  ${AndIfNot} ${Silent}
+    StrCpy $R9 "en"
+    ${If} $LANGUAGE = ${LANG_KOREAN}
+      StrCpy $R9 "ko"
+    ${ElseIf} $LANGUAGE = ${LANG_JAPANESE}
+      StrCpy $R9 "ja"
+    ${EndIf}
+    CreateDirectory "$LOCALAPPDATA\E7LabHydrator"
+    ClearErrors
+    FileOpen $R8 "$LOCALAPPDATA\E7LabHydrator\ui-language" w
+    ${IfNot} ${Errors}
+      FileWrite $R8 $R9
+      FileClose $R8
+    ${EndIf}
+    ${E7Log} "Window language chosen in setup: $R9."
+  ${EndIf}
 
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
@@ -596,7 +629,7 @@ Section Install
     Call E7DesktopOnOneDrive
     ${If} $R9 = 1
     ${AndIf} $UpdateMode <> 1
-      DetailPrint "No desktop shortcut: the Desktop is in OneDrive. The app is in the Start menu."
+      DetailPrint "$(e7NoShortcutOneDrive)"
     ${Else}
       Call CreateOrUpdateDesktopShortcut
     ${EndIf}
@@ -613,7 +646,7 @@ Section Install
   ${If} ${Errors}
   ${AndIf} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\prereqs.ps1"
-    DetailPrint "Checking PowerShell 7 and the optional PowerShell modules..."
+    DetailPrint "$(e7CheckingExtras)"
     ; 64-bit Windows PowerShell where there is one (this installer is 32-bit).
     StrCpy $R8 "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
     ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -624,13 +657,13 @@ Section Install
     ; administrator approval).
     ${If} $PassiveMode = 1
     ${OrIf} ${Silent}
-      DetailPrint "Unattended install: PowerShell 7 itself is not installed here (it needs an administrator prompt)."
+      DetailPrint "$(e7UnattendedNoPwsh)"
       nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -SkipPowerShell'
       Pop $R7
       ${E7Log} "Prerequisites check (unattended) ended: $R7. Details: prerequisites.log"
     ${Else}
       ; An install someone watches runs it on the next page, live, with Retry.
-      DetailPrint "PowerShell 7 and the modules are checked on the next page."
+      DetailPrint "$(e7ExtrasNextPage)"
     ${EndIf}
   ${EndIf}
 
@@ -715,7 +748,7 @@ Section Uninstall
   !endif
 
   ${If} $UpdateMode <> 1
-    !insertmacro E7_LAB_RUN_CHECK "uninstall"
+    !insertmacro E7_LAB_RUN_CHECK e7LabRunUninstall
   ${EndIf}
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
@@ -740,7 +773,7 @@ Section Uninstall
           StrCpy $E7KeepLabs 1
         ${EndIf}
       ${Else}
-        MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Labs are still saved on this computer. Their record of changes is what Dehydrate uses to undo the tenant settings a lab changed; dehydrate them first if they are still built.$\r$\n$\r$\nYes: delete the labs and their record too.$\r$\nNo: keep them (in %LOCALAPPDATA%\E7LabHydrator), so a new install continues them." IDYES +2
+        MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(e7KeepLabs)" IDYES +2
         StrCpy $E7KeepLabs 1
       ${EndIf}
     ${EndIf}
@@ -970,13 +1003,13 @@ Function E7CheckDir
     ${EndIf}
   ${EndIf}
   ${If} $R5 == "admin"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "This folder needs an administrator, and this setup runs as you.$\r$\n$\r$\nChoose a folder in your own user profile. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best: the app updates itself there without administrator rights."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirAdmin)"
     Abort
   ${ElseIf} $R5 == "onedrive"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "This folder is in OneDrive, which syncs it and can take the app's files off this PC.$\r$\n$\r$\nChoose a folder outside OneDrive. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirOneDrive)"
     Abort
   ${ElseIf} $R5 == "write"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "Windows does not let your account save files in this folder.$\r$\n$\r$\nChoose another folder. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirWrite)"
     Abort
   ${EndIf}
 FunctionEnd
@@ -987,6 +1020,6 @@ Function E7FinishShow
   ${If} $0 == ""
     SendMessage $mui.FinishPage.Run ${BM_SETCHECK} 0 0
     EnableWindow $mui.FinishPage.Run 0
-    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:${PRODUCTNAME} ${VERSION} is installed, but its window cannot open yet: this PC has no Microsoft Edge WebView2 Runtime.$\r$\n$\r$\nInstall $\"Microsoft Edge WebView2 Runtime$\" from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. Then start ${PRODUCTNAME} from the Start menu."
+    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:$(e7FinishNoWebView2)"
   ${EndIf}
 FunctionEnd

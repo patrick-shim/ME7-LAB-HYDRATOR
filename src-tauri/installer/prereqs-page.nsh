@@ -48,6 +48,7 @@
 !define E7_CAN_LEAVE 60 ; seconds before Next works while the check still runs
 
 Var E7Dlg
+Var E7Lang
 Var E7Bar
 Var E7Summary
 Var E7Hint
@@ -156,7 +157,7 @@ Var E7P4
       ${Else}
         !insertmacro E7_GLYPH ${GLYPH} 25CB ${E7_IDLE}
         SetCtlColors ${DETAIL} ${E7_IDLE} SYSCLR:15
-        StrCpy $2 "Waiting"
+        StrCpy $2 "$(e7Waiting)"
       ${EndIf}
       ${NSD_SetText} ${DETAIL} $2
     ${EndIf}
@@ -201,7 +202,7 @@ Var E7P4
   ${OrIf} $1 == "waiting"
   ${OrIf} $1 == "working"
     WriteINIStr $E7Ini "${SECTION}" "state" "failed"
-    WriteINIStr $E7Ini "${SECTION}" "detail" "Not finished"
+    WriteINIStr $E7Ini "${SECTION}" "detail" "$(e7NotFinished)"
     WriteINIStr $E7Ini "${SECTION}" "hint" ""
   ${EndIf}
 !macroend
@@ -221,7 +222,7 @@ Function E7PrereqsPageCreate
   ${EndIf}
   InitPluginsDir
 
-  !insertmacro MUI_HEADER_TEXT "Getting your PC ready" "Checking what the app needs, and the optional extras."
+  !insertmacro MUI_HEADER_TEXT "$(e7PrereqsTitle)" "$(e7PrereqsChecking)"
   nsDialogs::Create 1018
   Pop $E7Dlg
   ${If} $E7Dlg == error
@@ -232,16 +233,16 @@ Function E7PrereqsPageCreate
   CreateFont $E7FontGlyph "Segoe UI Symbol" 11 400
   CreateFont $E7FontStrong "Segoe UI" 9 700
 
-  ${NSD_CreateLabel} 0 0 100% 22u "The app's window needs WebView2. PowerShell 7 and two Microsoft modules are optional extras for the Purview check; PowerShell 7 asks Windows for approval once."
+  ${NSD_CreateLabel} 0 0 100% 22u "$(e7PrereqsIntro)"
   Pop $0
 
-  !insertmacro E7_ROW 25u "App files" $E7G0 $E7D0
-  !insertmacro E7_ROW 38u "WebView2 runtime" $E7G1 $E7D1
-  !insertmacro E7_ROW 51u "PowerShell 7 (optional)" $E7G2 $E7D2
-  !insertmacro E7_ROW 64u "Microsoft Graph module" $E7G3 $E7D3
-  !insertmacro E7_ROW 77u "Exchange Online module" $E7G4 $E7D4
+  !insertmacro E7_ROW 25u "$(e7RowAppFiles)" $E7G0 $E7D0
+  !insertmacro E7_ROW 38u "$(e7RowWebView2)" $E7G1 $E7D1
+  !insertmacro E7_ROW 51u "$(e7RowPwsh)" $E7G2 $E7D2
+  !insertmacro E7_ROW 64u "$(e7RowGraph)" $E7G3 $E7D3
+  !insertmacro E7_ROW 77u "$(e7RowExo)" $E7G4 $E7D4
   !insertmacro E7_GLYPH $E7G0 2713 ${E7_OK}
-  ${NSD_SetText} $E7D0 "Installed - ${VERSION}"
+  ${NSD_SetText} $E7D0 "$(e7Installed)"
 
   ${NSD_CreateProgressBar} 0 92u 100% 8u ""
   Pop $E7Bar
@@ -260,11 +261,11 @@ Function E7PrereqsPageCreate
   ${NSD_AddStyle} $E7Clock ${SS_RIGHT}
   SetCtlColors $E7Clock ${E7_MUTED} SYSCLR:15
 
-  ${NSD_CreateButton} 78% 115u 22% 14u "Retry"
+  ${NSD_CreateButton} 78% 115u 22% 14u "$(e7Retry)"
   Pop $E7RetryBtn
   ${NSD_OnClick} $E7RetryBtn E7Retry
   ShowWindow $E7RetryBtn ${SW_HIDE}
-  ${NSD_CreateLink} 78% 131u 22% 9u "Open the log"
+  ${NSD_CreateLink} 78% 131u 22% 9u "$(e7OpenLog)"
   Pop $0
   ${NSD_AddStyle} $0 ${SS_RIGHT}
   ${NSD_OnClick} $0 E7OpenLog
@@ -316,7 +317,7 @@ Function E7Launch
   EnableWindow $0 0
   ShowWindow $E7Bar ${SW_SHOW}
   SetCtlColors $E7Summary SYSCLR:18 SYSCLR:15
-  ${NSD_SetText} $E7Summary "Working..."
+  ${NSD_SetText} $E7Summary "$(e7Working)"
   ${NSD_SetText} $E7Hint ""
   SendMessage $E7Bar ${PBM_SETPOS} 0 0
 
@@ -332,11 +333,18 @@ Function E7Launch
   ; Lets the administrator prompt for PowerShell 7 come to the front.
   System::Call 'user32::AllowSetForegroundWindow(i -1)'
 
+  ; The rows' details and hints in the installer's language (prereqs-text.json).
+  StrCpy $E7Lang "en"
+  ${If} $LANGUAGE = ${LANG_KOREAN}
+    StrCpy $E7Lang "ko"
+  ${ElseIf} $LANGUAGE = ${LANG_JAPANESE}
+    StrCpy $E7Lang "ja"
+  ${EndIf}
   ; CreateProcess with CREATE_NO_WINDOW (0x08000000): a console with no
   ; window, so no terminal window ever appears (Windows Terminal ignores a
   ; hidden window style), and a process handle the page can watch.
   Call E7CloseProc
-  StrCpy $5 '"$E7Shell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -StatusFile "$E7Ini" ${E7_PREREQS_EXTRA}'
+  StrCpy $5 '"$E7Shell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -StatusFile "$E7Ini" -Lang $E7Lang ${E7_PREREQS_EXTRA}'
   System::Call '*(&l4, p, p, p, i, i, i, i, i, i, i, i, &i2, &i2, p, p, p, p) p .r1'
   System::Call '*(p, p, i, i) p .r2'
   System::Call 'kernel32::CreateProcessW(p 0, w r5, p 0, p 0, i 0, i 0x08000000, p 0, p 0, p r1, p r2) i .r0 ?e'
@@ -351,8 +359,8 @@ Function E7Launch
     ; AppLocker or WDAC). WebView2 is read from the registry instead.
     ${E7Log} "Getting your PC ready: Windows PowerShell did not start (error $6)."
     Call E7NoScript
-    WriteINIStr $E7Ini "powershell" "detail" "Windows PowerShell did not start"
-    WriteINIStr $E7Ini "powershell" "hint" "Windows PowerShell did not start on this PC (error $6), so the optional extras were not checked. You can finish: the app works without them and checks again when it starts."
+    WriteINIStr $E7Ini "powershell" "detail" "$(e7PwshNoStart)"
+    WriteINIStr $E7Ini "powershell" "hint" "$(e7HintNoPwsh)"
   ${EndIf}
   System::Free $1
   System::Free $2
@@ -366,20 +374,20 @@ Function E7NoScript
   !insertmacro E7_WEBVIEW2_VERSION
   ${If} $0 != ""
     WriteINIStr $E7Ini "webview2" "state" "present"
-    WriteINIStr $E7Ini "webview2" "detail" "Already there - $0"
+    WriteINIStr $E7Ini "webview2" "detail" "$(e7AlreadyThere)$0"
   ${Else}
     WriteINIStr $E7Ini "webview2" "state" "failed"
-    WriteINIStr $E7Ini "webview2" "detail" "Not installed"
+    WriteINIStr $E7Ini "webview2" "detail" "$(e7WebView2Missing)"
     WriteINIStr $E7Ini "webview2" "retry" "0"
-    WriteINIStr $E7Ini "webview2" "hint" "The app's window needs WebView2. Install $\"Microsoft Edge WebView2 Runtime$\" from Company Portal or https://go.microsoft.com/fwlink/p/?LinkId=2124703, or ask IT. Then start the app."
+    WriteINIStr $E7Ini "webview2" "hint" "$(e7HintWebView2)"
   ${EndIf}
   WriteINIStr $E7Ini "powershell" "state" "optional"
-  WriteINIStr $E7Ini "powershell" "detail" "Not checked (optional)"
+  WriteINIStr $E7Ini "powershell" "detail" "$(e7NotChecked)"
   WriteINIStr $E7Ini "powershell" "retry" "0"
   WriteINIStr $E7Ini "Microsoft.Graph.Authentication" "state" "optional"
-  WriteINIStr $E7Ini "Microsoft.Graph.Authentication" "detail" "Not checked (optional)"
+  WriteINIStr $E7Ini "Microsoft.Graph.Authentication" "detail" "$(e7NotChecked)"
   WriteINIStr $E7Ini "ExchangeOnlineManagement" "state" "optional"
-  WriteINIStr $E7Ini "ExchangeOnlineManagement" "detail" "Not checked (optional)"
+  WriteINIStr $E7Ini "ExchangeOnlineManagement" "detail" "$(e7NotChecked)"
 FunctionEnd
 
 Function E7Tick
@@ -442,7 +450,7 @@ Function E7Tick
     ${AndIf} $6 <> 0
       ${E7Log} "Getting your PC ready: the check ended at once (code $6); a policy may block PowerShell scripts."
       Call E7NoScript
-      WriteINIStr $E7Ini "powershell" "hint" "Your organisation's policy blocks PowerShell scripts on this PC, so the optional extras were not checked. You can finish: the app works without them and tells you what to do when it starts."
+      WriteINIStr $E7Ini "powershell" "hint" "$(e7HintPolicy)"
     ${Else}
       ${E7Log} "Getting your PC ready: the check stopped before it finished (code $6)."
       StrCpy $E7Stopped 1
@@ -460,7 +468,7 @@ Function E7Tick
     ; waiting the full time.
     ${E7Log} "Getting your PC ready: no status after 90 seconds."
     Call E7NoScript
-    WriteINIStr $E7Ini "powershell" "hint" "The check did not start working; your organisation's policy may block PowerShell scripts. You can finish: the app works without the optional extras and checks again when it starts."
+    WriteINIStr $E7Ini "powershell" "hint" "$(e7HintNoStatus)"
     Call E7Finish
   ${ElseIf} $0 > ${E7_TIMEOUT}
     ; Rows still working are not done: never "everything is in place".
@@ -469,7 +477,7 @@ Function E7Tick
   ${ElseIf} $0 > ${E7_CAN_LEAVE}
   ${AndIf} $E7CanLeave != 1
     StrCpy $E7CanLeave 1
-    ${NSD_SetText} $E7Hint "You can go on: setup keeps working in the background, and the app checks again when it starts."
+    ${NSD_SetText} $E7Hint "$(e7HintCanGo)"
     GetDlgItem $1 $HWNDPARENT 1
     EnableWindow $1 1
   ${EndIf}
@@ -497,43 +505,43 @@ Function E7Finish
   GetDlgItem $0 $HWNDPARENT 1038
   ${If} $E7TimedOut = 1
     SetCtlColors $E7Summary ${E7_NOTE} SYSCLR:15
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:Still setting up in the background."
-    ${NSD_SetText} $E7Summary "Still working in the background."
-    ${NSD_SetText} $E7Hint "You can finish now: the check carries on, and the app checks again when it starts."
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(e7StillBackground)"
+    ${NSD_SetText} $E7Summary "$(e7StillWorking)"
+    ${NSD_SetText} $E7Hint "$(e7HintFinishNow)"
   ${ElseIf} $E7Stopped = 1
     SetCtlColors $E7Summary ${E7_NOTE} SYSCLR:15
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:The app is installed."
-    ${NSD_SetText} $E7Summary "The check stopped before it finished."
-    ${NSD_SetText} $E7Hint "Something ended it early, for example antivirus. Choose Retry, or finish now: the app checks again when it starts. Open the log for details."
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(e7AppInstalled)"
+    ${NSD_SetText} $E7Summary "$(e7CheckStopped)"
+    ${NSD_SetText} $E7Hint "$(e7HintStopped)"
     ShowWindow $E7RetryBtn ${SW_SHOW}
   ${ElseIf} $E7Failed = 0
     SetCtlColors $E7Summary ${E7_OK} SYSCLR:15
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:Everything the app needs is in place."
-    ${NSD_SetText} $E7Summary "Your PC is ready."
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(e7AllInPlace)"
+    ${NSD_SetText} $E7Summary "$(e7PcReady)"
     ${If} $E7Blocked > 0
     ${AndIf} $E7Optional = 0
-      ${NSD_SetText} $E7Hint "Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."
+      ${NSD_SetText} $E7Hint "$(e7HintGalleryBlocked)"
     ${ElseIf} $E7NoteHint != ""
       ${NSD_SetText} $E7Hint $E7NoteHint
     ${ElseIf} $E7Optional > 0
-      ${NSD_SetText} $E7Hint "Some optional extras were not installed. The app works without them."
+      ${NSD_SetText} $E7Hint "$(e7HintSomeOptional)"
     ${EndIf}
     ${If} $E7Retryable = 1
       ShowWindow $E7RetryBtn ${SW_SHOW}
     ${EndIf}
   ${Else}
     SetCtlColors $E7Summary ${E7_BAD} SYSCLR:15
-    SendMessage $0 ${WM_SETTEXT} 0 "STR:The app is installed. One thing still needs attention."
-    ${NSD_SetText} $E7Summary "The app's window needs WebView2."
+    SendMessage $0 ${WM_SETTEXT} 0 "STR:$(e7NeedsAttention)"
+    ${NSD_SetText} $E7Summary "$(e7NeedsWebView2)"
     ReadINIStr $1 $E7Ini "webview2" "state"
     ${If} $1 != "failed"
     ${AndIf} $1 != "missing"
-      ${NSD_SetText} $E7Summary "Something still needs attention."
+      ${NSD_SetText} $E7Summary "$(e7SomethingNeeds)"
     ${EndIf}
     ${If} $E7FirstHint != ""
       ${NSD_SetText} $E7Hint $E7FirstHint
     ${Else}
-      ${NSD_SetText} $E7Hint "Choose Retry, or open the log to see why."
+      ${NSD_SetText} $E7Hint "$(e7HintRetryOrLog)"
     ${EndIf}
     ${If} $E7Retryable = 1
       ShowWindow $E7RetryBtn ${SW_SHOW}
@@ -554,7 +562,7 @@ Function E7Retry
   Pop $0
   ShowWindow $E7RetryBtn ${SW_HIDE}
   GetDlgItem $0 $HWNDPARENT 1038
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:Checking what the app needs, and the optional extras."
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(e7PrereqsChecking)"
   Call E7Launch
 FunctionEnd
 

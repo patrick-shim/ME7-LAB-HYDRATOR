@@ -96,7 +96,7 @@ Section WebView2
         Delete "$Webview2InstallerPath"
       !endif
       ${If} $E7WebView2Failed = 1
-        DetailPrint "WebView2 is not installed yet. The app's files are installed anyway; the next page tries again and says what to do."
+        DetailPrint "$(e7WebView2Later)"
       ${EndIf}
     ${EndIf}
   ${Else}

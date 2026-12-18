@@ -339,7 +339,8 @@ mod tests {
             assert!(page.contains(&format!("E7_UPDATE \"{section}\"")), "{section}");
             assert!(prereqs.contains(&format!("'{section}'")) || prereqs.contains(&format!("{section} =")), "{section}");
         }
-        assert!(page.contains("E7Retry") && page.contains("Open the log"));
+        let lang = include_str!("../installer/lang.nsh");
+        assert!(page.contains("E7Retry") && page.contains("$(e7OpenLog)") && lang.contains("${LANG_ENGLISH} \"Open the log\""));
         assert!(prereqs.contains("Write-Status 'done'"), "the page knows when the script ends");
         assert!(prereqs.contains("Invoke-Retry") && prereqs.contains("$Tries = 3"));
         assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
@@ -353,12 +354,65 @@ mod tests {
         for state in ["optional", "blocked"] {
             assert!(page.contains(&format!("${{OrIf}} $1 == \"{state}\"")) || page.contains(&format!("${{ElseIf}} $1 == \"{state}\"")), "{state}");
         }
-        assert!(page.contains("\"Your PC is ready.\"") && page.contains("Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."));
+        assert!(page.contains("$(e7PcReady)") && lang.contains("${LANG_ENGLISH} \"Your PC is ready.\""));
+        assert!(page.contains("$(e7HintGalleryBlocked)") && lang.contains("Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         for image in ["sidebarImage", "headerImage"] {
             let path = conf["bundle"]["windows"]["nsis"][image].as_str().unwrap();
             assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path).exists(), "{path}");
         }
+    }
+
+    /// The Windows installer asks for its language first (English, Korean or
+    /// Japanese), shows its own pages in it, passes it to the computer check
+    /// (prereqs-text.json) and makes it the window's language (ui-language).
+    /// An update or an unattended install asks nothing and keeps the window's.
+    #[test]
+    fn the_windows_installer_speaks_english_korean_and_japanese() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let nsis = &conf["bundle"]["windows"]["nsis"];
+        assert_eq!(nsis["languages"], serde_json::json!(["English", "Korean", "Japanese"]));
+        assert_eq!(nsis["displayLanguageSelector"], true);
+        assert_eq!(conf["bundle"]["resources"]["installer/prereqs-text.json"], "prereqs-text.json");
+        let nsi = include_str!("../installer/installer.nsi");
+        let page = include_str!("../installer/prereqs-page.nsh");
+        let webview = include_str!("../installer/webview2-e7.nsh");
+        let universal = include_str!("../installer/universal.nsi");
+        for (file, lang, languages) in [
+            ("lang.nsh", include_str!("../installer/lang.nsh"), ["${LANG_ENGLISH}", "${LANG_KOREAN}", "${LANG_JAPANESE}"]),
+            ("universal-lang.nsh", include_str!("../installer/universal-lang.nsh"), ["${LANG_ENGLISH}", "${LANG_KOREAN}", "${LANG_JAPANESE}"]),
+        ] {
+            assert!(lang.starts_with('\u{feff}'), "{file} is UTF-8 with a byte order mark, so makensis reads it as Unicode");
+            // Every string in all three languages, and every one used is defined.
+            let names: std::collections::BTreeSet<&str> = lang.lines().filter_map(|l| l.strip_prefix("LangString ")).filter_map(|l| l.split_whitespace().next()).collect();
+            for name in &names {
+                for language in languages {
+                    assert!(lang.contains(&format!("LangString {name} {language} \"")), "{file}: {name} in {language}");
+                }
+            }
+            let users = if file == "lang.nsh" { [nsi, page, webview].join("\n") } else { universal.to_string() };
+            for used in users.split("$(").skip(1).filter_map(|rest| rest.split(')').next()) {
+                if used.starts_with("e7") {
+                    assert!(names.contains(used), "{file}: $({used}) is not defined");
+                }
+            }
+        }
+        assert!(nsi.contains("!include \"${TAURIDIR}\\installer\\lang.nsh\""));
+        assert!(nsi.contains("!define MUI_LANGDLL_ALWAYSSHOW"));
+        let ask = nsi.find("!insertmacro MUI_LANGDLL_DISPLAY").unwrap();
+        let guard = &nsi[..ask];
+        assert!(guard.ends_with("${AndIf} $UpdateMode <> 1\n      ") || guard.contains("${AndIf} $UpdateMode <> 1"), "no language question in an update");
+        assert!(nsi.contains("FileOpen $R8 \"$LOCALAPPDATA\\E7LabHydrator\\ui-language\" w"), "the window's language");
+        for (id, code) in [("${LANG_KOREAN}", "ko"), ("${LANG_JAPANESE}", "ja")] {
+            assert!(nsi.contains(&format!("$LANGUAGE = {id}\n      StrCpy $R9 \"{code}\"")), "{code}");
+            assert!(page.contains(&format!("$LANGUAGE = {id}\n    StrCpy $E7Lang \"{code}\"")), "{code}");
+            assert!(crate::UI_LANGUAGES.contains(&code));
+        }
+        assert!(page.contains("-StatusFile \"$E7Ini\" -Lang $E7Lang"));
+        let prereqs = include_str!("../installer/prereqs.ps1");
+        assert!(prereqs.contains("[string]$Lang = ''") && prereqs.contains("'prereqs-text.json'"));
+        assert!(prereqs.contains("'detail=' + ((Tr $Steps[$key].detail)") && prereqs.contains("'hint=' + ((Tr $Steps[$key].hint)"), "only the installer page's status file is translated");
+        assert!(prereqs.is_ascii(), "Windows PowerShell reads a script without a byte order mark in the PC's code page");
     }
 
     /// One Windows download for Intel/AMD and ARM: universal.nsi carries both
@@ -373,7 +427,9 @@ mod tests {
         assert!(nsi.contains("${GetParameters} $R0") && nsi.contains("ExecWait '\"$PLUGINSDIR\\E7-Lab-Hydrator-setup.exe\" $R0' $R1"), "the command line passes through");
         assert!(nsi.contains("StrCpy $R0 \"$R0 /D=$INSTDIR\""), "a folder given with /D= reaches the app's installer");
         assert!(nsi.contains("SetErrorLevel $R1"), "the app installer's exit code is the result");
-        assert!(nsi.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
+        let lang = include_str!("../installer/universal-lang.nsh");
+        assert!(nsi.contains("!include \"universal-lang.nsh\"") && nsi.contains("$(e7uNot64)") && lang.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
+        assert!(!lang.contains("http"), "nothing is downloaded");
         assert!(!nsi.contains("http") && !nsi.contains("NSISdl") && !nsi.contains("inetc"), "nothing is downloaded");
         assert!(nsi.contains("VIAddVersionKey \"CompanyName\" \"Patrick Shim\""));
     }

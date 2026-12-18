@@ -41,6 +41,7 @@ ManifestDPIAware true
 ; install.log, which the setup it starts writes to as well (after
 ; SetCompressor: the file holds functions).
 !include "install-log.nsh"
+!include "universal-lang.nsh"
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "E7 Lab Hydrator"
@@ -61,7 +62,7 @@ Function .onInit
     ClearErrors
     ${GetOptions} $2 "/S" $3
     ${If} ${Errors}
-      MessageBox MB_OK|MB_ICONINFORMATION "E7 Lab Hydrator setup is already starting. Wait for its window: it can take up to a minute while Windows Security checks it."
+      MessageBox MB_OK|MB_ICONINFORMATION "$(e7uAlready)"
       SetErrorLevel 7
       Abort
     ${EndIf}
@@ -80,7 +81,7 @@ Section
     StrCpy $R3 1 ; silent: no banner, no message boxes
   ${EndIf}
   ${If} $R3 = 0
-    Banner::show /NOUNLOAD "Starting E7 Lab Hydrator setup..."
+    Banner::show /NOUNLOAD "$(e7uStarting)"
   ${EndIf}
   ${If} ${IsNativeARM64}
     StrCpy $R4 "arm64"
@@ -96,7 +97,7 @@ Section
     ; 32-bit Windows, or a processor this app is not built for. Said unless
     ; the install was asked to be silent.
     ${If} $R3 = 0
-      MessageBox MB_OK|MB_ICONSTOP "E7 Lab Hydrator needs 64-bit Windows on an Intel, AMD or ARM processor."
+      MessageBox MB_OK|MB_ICONSTOP "$(e7uNot64)"
     ${EndIf}
     SetErrorLevel 1
     Quit
@@ -117,7 +118,7 @@ Section
     ; For example antivirus removed the setup it had just unpacked.
     ${E7Log} "Two-chip setup ${VERSION}: the $R4 setup could not start (antivirus may have removed it)."
     ${If} $R3 = 0
-      MessageBox MB_OK|MB_ICONSTOP "The setup for this processor could not start. Your antivirus may have stopped it.$\r$\n$\r$\nDownload the setup for your processor instead from the release page: E7-Lab-Hydrator-windows-x64-setup.exe (Intel or AMD) or E7-Lab-Hydrator-windows-arm64-setup.exe (ARM).$\r$\n$\r$\nNot sure which? Settings > System > About > System type says $\"x64-based processor$\" (choose x64) or $\"ARM-based processor$\" (choose arm64)."
+      MessageBox MB_OK|MB_ICONSTOP "$(e7uNoStart)"
     ${EndIf}
     SetErrorLevel 2
   ${Else}

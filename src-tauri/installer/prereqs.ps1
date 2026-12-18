@@ -29,9 +29,11 @@
 #
 # Also run by `cli prereqs` (Windows and Mac). -CheckOnly installs nothing
 # and only reports. -StatusFile writes each item's state to an INI file as it
-# changes, which the installer's "Getting your PC ready" page shows live. The
+# changes, which the installer's "Getting your PC ready" page shows live,
+# in the installer's language with -Lang ko or ja (prereqs-text.json next to
+# this script; the console, the log and the app's lines stay in English). The
 # last line is E7LAB-RESULT:{json} for the app.
-param([switch]$SkipPowerShell, [switch]$CheckOnly, [string]$StatusFile)
+param([switch]$SkipPowerShell, [switch]$CheckOnly, [string]$StatusFile, [string]$Lang = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Each of these can be refused where a policy limits PowerShell (constrained
@@ -85,14 +87,62 @@ $Waits = @(0, 4, 10)   # seconds before each try
 $Steps = [ordered]@{}
 foreach ($key in @('webview2', 'powershell') + $Modules) { $Steps[$key] = @{ state = 'waiting'; detail = 'Waiting'; hint = ''; retry = '' } }
 
+# The installer page's text in its language: prereqs-text.json maps each
+# English text, or template with {0}, {1}..., to Korean and Japanese. Text
+# with no match stays English. Operators only, so it works where a policy
+# limits PowerShell (constrained language).
+$script:TrExact = @{}
+$script:TrTemplates = @()
+if ($StatusFile -and $Lang -in 'ko', 'ja') {
+    try {
+        $all = Get-Content -Raw -Encoding UTF8 -Path (Join-Path $PSScriptRoot 'prereqs-text.json') | ConvertFrom-Json
+        foreach ($p in $all.$Lang.PSObject.Properties) {
+            if ($p.Name -match '\{\d+\}') {
+                $pieces = $p.Name -split '\{\d+\}'
+                $escaped = foreach ($piece in $pieces) { ($piece -replace '\{\{', '{' -replace '\}\}', '}') -replace '([\\.*+?^$(){}|\[\]])', '\$1' }
+                $script:TrTemplates += @{ pattern = '^' + ($escaped -join '([\s\S]*?)') + '$'; text = $p.Value; literal = ($pieces -join '').Length }
+            } else {
+                $script:TrExact[$p.Name] = $p.Value
+            }
+        }
+        # The most specific template first.
+        $script:TrTemplates = @($script:TrTemplates | Sort-Object -Property @{ Expression = { $_.literal }; Descending = $true })
+    } catch { $script:TrExact = @{}; $script:TrTemplates = @() }
+}
+
+function Tr([string]$Text, [int]$Depth = 0) {
+    $core = $Text.Trim()
+    if (-not $core -or $Depth -gt 3 -or ($script:TrExact.Count -eq 0 -and $script:TrTemplates.Count -eq 0)) { return $Text }
+    $lead = if ($Text -match '^\s+') { $Matches[0] } else { '' }
+    $tail = if ($Text -match '\s+$') { $Matches[0] } else { '' }
+    if ($script:TrExact.ContainsKey($core)) { return $lead + $script:TrExact[$core] + $tail }
+    foreach ($t in $script:TrTemplates) {
+        if ($core -match $t.pattern) {
+            $found = $Matches.Clone()
+            $out = $t.text
+            for ($i = 1; $found.ContainsKey($i); $i++) { $out = $out -replace ('\{' + ($i - 1) + '\}'), ((Tr $found[$i] ($Depth + 1)) -replace '\$', '$$$$') }
+            return $lead + ($out -replace '\{\{', '{' -replace '\}\}', '}') + $tail
+        }
+    }
+    # Several sentences: each one on its own.
+    $parts = $core -split '(?<=[.!?:)])\s+(?=[A-Z"(])'
+    if ($parts.Count -lt 2) { return $Text }
+    $joined = ''
+    foreach ($part in $parts) {
+        $one = Tr $part ($Depth + 1)
+        $joined = if (-not $joined) { $one } elseif ($Lang -eq 'ja' -and $joined -match '[\u3002\u300D\uFF09]$') { $joined + $one } else { $joined + ' ' + $one }
+    }
+    return $lead + $joined + $tail
+}
+
 function Write-Status([string]$Run = 'running') {
     if (-not $StatusFile) { return }
     $lines = @('[run]', "state=$Run")
     foreach ($key in $Steps.Keys) {
         $lines += "[$key]"
         $lines += 'state=' + $Steps[$key].state
-        $lines += 'detail=' + ($Steps[$key].detail -replace '[\r\n]+', ' ')
-        $lines += 'hint=' + ($Steps[$key].hint -replace '[\r\n]+', ' ')
+        $lines += 'detail=' + ((Tr $Steps[$key].detail) -replace '[\r\n]+', ' ')
+        $lines += 'hint=' + ((Tr $Steps[$key].hint) -replace '[\r\n]+', ' ')
         $lines += 'retry=' + $Steps[$key].retry
     }
     # Written whole, then moved into place, so the page never reads half a file.
