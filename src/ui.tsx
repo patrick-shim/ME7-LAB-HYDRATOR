@@ -1,5 +1,6 @@
 import type { ComponentType, CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { dateLocale, t, tx } from "./i18n";
 import {
   Add20Regular, ArrowRight20Regular, ArrowSync20Regular, ArrowUndo20Regular, Bot20Regular, BotSparkle20Regular, Broom20Regular,
   Certificate20Regular, CheckmarkCircle20Regular, ChevronRight20Regular, Clock20Regular, Cloud20Regular, Copy20Regular, Delete20Regular,
@@ -37,11 +38,12 @@ export function Icon({ name, size = 18, spin = false }: { name: IconName; size?:
   return <Glyph aria-hidden="true" className={spin ? "glyph spinner" : "glyph"} style={{ width: size, height: size }} />;
 }
 
+/** An error to show: the engine's message in the window's language. */
 export function errorText(value: unknown): string {
-  return value instanceof Error ? value.message : typeof value === "string" ? value : "The request could not be completed. Please try again.";
+  return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("The request could not be completed. Please try again.");
 }
 
 export function readableDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
 }

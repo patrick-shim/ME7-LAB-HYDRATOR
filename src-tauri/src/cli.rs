@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation", "set"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait", "lenders"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -380,6 +380,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("tenant_wide_preview", "tenant-wide"),
     ("sweep_lab", "sweep [--remove --yes]"),
     ("list_labs", "labs"),
+    ("ui_language", "language"),
+    ("set_ui_language", "language --set en|ko|ja"),
     ("start_lab", "add-lab --tenant <domain>"),
     ("forget_lab", "forget-lab"),
     ("setup_tenant", "setup"),
@@ -975,6 +977,17 @@ async fn run(mut args: Args) -> Result<(), String> {
     }
     match args.command.as_str() {
         "labs" => print(&serde_json::to_value(state.profiles.load()?).unwrap_or_default()),
+        // The window's language; the command line itself stays in English.
+        "language" => {
+            if let Some(lang) = args.value("set") {
+                crate::save_ui_language(lang)?;
+            }
+            let saved = crate::saved_ui_language();
+            print(&serde_json::json!({ "language": saved.as_deref().unwrap_or("system"), "choices": crate::UI_LANGUAGES }));
+            if args.value("set").is_some() {
+                eprintln!("The window shows this language the next time it opens.");
+            }
+        }
         // The uninstaller runs this when you choose to delete the app's data:
         // no remembered sign-in stays in Credential Manager or the Keychain.
         "forget-sign-ins" => {
@@ -1781,14 +1794,14 @@ async fn run(mut args: Args) -> Result<(), String> {
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
-    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "licenses", "log",
+    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];
 
 fn usage() {
-    eprintln!("Every app action has a command (all but labs/add-lab/steps/personas/time-zones take --lab <id>):");
+    eprintln!("Every app action has a command (all but labs/language/add-lab/steps/personas/time-zones take --lab <id>):");
     for (action, command) in PARITY {
         eprintln!("  {command:<70} {}", action.replace('_', " "));
     }
@@ -1895,7 +1908,7 @@ fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> R
 fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
     )
 }
 

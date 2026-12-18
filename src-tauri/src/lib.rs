@@ -2054,6 +2054,44 @@ fn set_browser_profile(lab_id: String, directory: String, state: State<'_, AppSt
     state.profiles.upsert(profile)
 }
 
+/// The languages of the window (the command line stays in English).
+pub(crate) const UI_LANGUAGES: [&str; 3] = ["en", "ko", "ja"];
+
+fn ui_language_file() -> std::path::PathBuf {
+    profiles::data_dir().join("ui-language")
+}
+
+/// The window's language as last chosen in the window, on the command line or
+/// in the Windows installer; None until one of them chose (the window then
+/// follows the computer's language).
+pub(crate) fn saved_ui_language() -> Option<String> {
+    let text = std::fs::read_to_string(ui_language_file()).ok()?;
+    let lang = text.trim().trim_start_matches('\u{feff}').to_ascii_lowercase();
+    UI_LANGUAGES.contains(&lang.as_str()).then_some(lang)
+}
+
+pub(crate) fn save_ui_language(lang: &str) -> Result<(), String> {
+    let lang = lang.trim().to_ascii_lowercase();
+    if !UI_LANGUAGES.contains(&lang.as_str()) {
+        return Err(format!("Unknown language '{lang}': choose en, ko or ja."));
+    }
+    let file = ui_language_file();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not save the language in {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&file, &lang).map_err(|e| format!("Could not save the language in {}: {e}", file.display()))
+}
+
+#[tauri::command]
+fn ui_language() -> Option<String> {
+    saved_ui_language()
+}
+
+#[tauri::command]
+fn set_ui_language(lang: String) -> Result<(), String> {
+    save_ui_language(&lang)
+}
+
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
     let url = validate_external_url(&url)?;
@@ -2432,7 +2470,9 @@ pub fn run() {
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup, setup_removal_blocker, grants_checked,
             open_external, stop_operation,
             update_status, check_for_updates, set_auto_update,
-            computer_check, computer_status
+            computer_check, computer_status,
+            ui_language,
+            set_ui_language,
         ])
         .build(tauri::generate_context!());
     let app = match built {

@@ -1,7 +1,8 @@
+import { t, tx } from "./i18n";
 import { isDependencyBlock, stepStatus } from "./lab-view";
 import type { LabOptions, PlannedStep, StepEffect, StepState } from "./types";
 
-/** One line of the change set: a step, what the run does there, and the detail that says how. */
+/** One line of the change set: a step, what the run does there, and the detail that says how (in the window's language). */
 export interface ChangeLine {
   id: string;
   title: string;
@@ -67,17 +68,17 @@ function fallbackEffect(step: PlannedStep): StepEffect {
   return step.tenantWide ? "tenant_wide" : "create";
 }
 
-const YOU_DETAIL = "You do this in a Microsoft portal; the app shows each click and checks it.";
+const youDetail = () => t("You do this in a Microsoft portal; the app shows each click and checks it.");
 
 function detailOf(step: PlannedStep, effect: StepEffect): string {
   const inspection = step.inspection;
   switch (effect) {
-    case "skipped": return "Off in Lab options.";
-    case "reused": case "built": return inspection.status === "done" ? inspection.evidence : "";
-    case "blocked": case "waits": return inspection.status === "blocked" ? inspection.reason : step.message;
+    case "skipped": return t("Off in Lab options.");
+    case "reused": case "built": return inspection.status === "done" ? tx(inspection.evidence) : "";
+    case "blocked": case "waits": return tx(inspection.status === "blocked" ? inspection.reason : step.message);
     default: {
       const first = inspection.status === "needed" ? inspection.changes.find(change => !change.startsWith("Runs after") && change !== step.info.title) : undefined;
-      return first ?? (effect === "you" ? YOU_DETAIL : "");
+      return first !== undefined ? tx(first) : effect === "you" ? youDetail() : "";
     }
   }
 }
@@ -91,7 +92,7 @@ function place(plan: PlannedStep[], live: Record<string, StepState>, costs: Set<
   const lines = plan.map(step => {
     const effect = effectOf(step, live);
     counts[effect] += 1;
-    return { id: step.info.id, title: step.info.title, effect, detail: detailOf(step, effect), usd: costs.has(step.info.id) ? step.info.estMonthlyUsd : 0, tenantWide: !!step.tenantWide };
+    return { id: step.info.id, title: tx(step.info.title), effect, detail: detailOf(step, effect), usd: costs.has(step.info.id) ? step.info.estMonthlyUsd : 0, tenantWide: !!step.tenantWide };
   });
   const byOrder = (a: ChangeLine, b: ChangeLine) => ORDER.indexOf(a.effect) - ORDER.indexOf(b.effect);
   const changes = lines.filter(line => CHANGING.includes(line.effect)).sort(byOrder);
@@ -116,16 +117,24 @@ export function summarizeChanges(plan: PlannedStep[], live: Record<string, StepS
 
 /** The headline: what the run adds and changes, in the order an admin reads a change plan. */
 export function changeHeadline(summary: ChangeSummary): string {
-  const parts = [`${summary.adds} to add for the lab`];
-  if (summary.tenantWide > 0) parts.push(`${summary.tenantWide} tenant ${summary.tenantWide === 1 ? "setting" : "settings"} to change`);
-  return `${parts.join(", ")}, no existing items deleted.`;
+  if (summary.tenantWide === 0) return t("{adds} to add for the lab, no existing items deleted.", { adds: summary.adds });
+  return summary.tenantWide === 1
+    ? t("{adds} to add for the lab, 1 tenant setting to change, no existing items deleted.", { adds: summary.adds })
+    : t("{adds} to add for the lab, {count} tenant settings to change, no existing items deleted.", { adds: summary.adds, count: summary.tenantWide });
 }
 
 /** Under the headline: what needs you and what cannot start, in plain words. */
 export function changeFollowUp(summary: ChangeSummary): string {
   const parts: string[] = [];
-  if (summary.yours > 0) parts.push(`${summary.yours} ${summary.yours === 1 ? "step needs" : "steps need"} you in a Microsoft portal; the app shows each click.`);
-  if (summary.blocked > 0) parts.push(`${summary.blocked} ${summary.blocked === 1 ? "step cannot" : "steps cannot"} start yet${summary.waits > 0 ? `, and ${summary.waits} more ${summary.waits === 1 ? "waits" : "wait"} for ${summary.blocked === 1 ? "it" : "them"}` : ""}: the reason is in the list.`);
+  if (summary.yours > 0) parts.push(summary.yours === 1 ? t("1 step needs you in a Microsoft portal; the app shows each click.") : t("{count} steps need you in a Microsoft portal; the app shows each click.", { count: summary.yours }));
+  if (summary.blocked > 0) {
+    const values = { blocked: summary.blocked, waits: summary.waits };
+    parts.push(summary.waits === 0
+      ? summary.blocked === 1 ? t("1 step cannot start yet: the reason is in the list.") : t("{blocked} steps cannot start yet: the reason is in the list.", values)
+      : summary.blocked === 1
+        ? summary.waits === 1 ? t("1 step cannot start yet, and 1 more waits for it: the reason is in the list.") : t("1 step cannot start yet, and {waits} more wait for it: the reason is in the list.", values)
+        : summary.waits === 1 ? t("{blocked} steps cannot start yet, and 1 more waits for them: the reason is in the list.", values) : t("{blocked} steps cannot start yet, and {waits} more wait for them: the reason is in the list.", values));
+  }
   return parts.join(" ");
 }
 
@@ -134,21 +143,22 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
   if (!options) return [];
   const facts: ReturnType<typeof optionFacts> = [];
   const personas = options.personas.length;
-  facts.push({ icon: "people", text: `${personas} ${personas === 1 ? "persona" : "personas"}` });
-  facts.push({ icon: "license", text: options.licenseSkuId ? "A license for each persona" : "No licenses assigned" });
+  facts.push({ icon: "people", text: personas === 1 ? t("1 persona") : t("{count} personas", { count: personas }) });
+  facts.push({ icon: "license", text: options.licenseSkuId ? t("A license for each persona") : t("No licenses assigned") });
   if (options.includeVm) {
-    facts.push({ icon: "device", text: `${options.singleSession ? "Single-session" : "Multi-session"} Windows 11 VM, ${options.vmSize.replace("Standard_", "")} in ${options.region}` });
-    if (/^\d{4}$/.test(options.shutdownTime)) facts.push({ icon: "clock", text: `Shuts down daily at ${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` });
-    if (options.vmAgents) facts.push({ icon: "agents", text: "Claude Desktop and OpenClaw on the VM" });
+    const vm = { size: options.vmSize.replace("Standard_", ""), region: options.region };
+    facts.push({ icon: "device", text: options.singleSession ? t("Single-session Windows 11 VM, {size} in {region}", vm) : t("Multi-session Windows 11 VM, {size} in {region}", vm) });
+    if (/^\d{4}$/.test(options.shutdownTime)) facts.push({ icon: "clock", text: t("Shuts down daily at {time}", { time: `${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` }) });
+    if (options.vmAgents) facts.push({ icon: "agents", text: t("Claude Desktop and OpenClaw on the VM") });
   } else {
-    facts.push({ icon: "device", text: "No VM" });
+    facts.push({ icon: "device", text: t("No VM") });
   }
-  if (options.mcpGateway) facts.push({ icon: "globe", text: "Weather MCP server behind Azure AI Gateway" });
+  if (options.mcpGateway) facts.push({ icon: "globe", text: t("Weather MCP server behind Azure AI Gateway") });
   if (options.juiceShop) {
     const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
     const host = (options.juiceHost ?? "").trim();
-    facts.push({ icon: "globe", text: domain && host ? `OWASP Juice Shop at ${host}.${domain}`.replace(/[A-Z]/g, c => c.toLowerCase()) : "OWASP Juice Shop at its Azure address" });
+    facts.push({ icon: "globe", text: domain && host ? t("OWASP Juice Shop at {address}", { address: `${host}.${domain}`.toLowerCase() }) : t("OWASP Juice Shop at its Azure address") });
   }
-  facts.push({ icon: "billing", text: `Budget alert at US$${options.budgetUsd} a month` });
+  facts.push({ icon: "billing", text: t("Budget alert at US${amount} a month", { amount: options.budgetUsd }) });
   return facts;
 }

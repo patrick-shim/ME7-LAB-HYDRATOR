@@ -1,29 +1,30 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { T, mark, t, tx } from "./i18n";
 import { checksForScenario, countsForChecks, filterChecks, isUnverified, type StatusFilter } from "./readiness-view";
 import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId } from "./types";
 import { Icon, errorText, openLink, readableDate, type IconName } from "./ui";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
-  { id: "managed_endpoint", name: "Managed Windows", products: "Entra, Intune and Defender for Endpoint", icon: "device" },
-  { id: "local_ai", name: "Local AI governance", products: "Global Secure Access, Purview, Foundry and Agent 365", icon: "agent" },
-  { id: "security_operations", name: "Security investigation", products: "Sentinel, Log Analytics and Perception", icon: "search" },
+  { id: "managed_endpoint", name: mark("Managed Windows"), products: mark("Entra, Intune and Defender for Endpoint"), icon: "device" },
+  { id: "local_ai", name: mark("Local AI governance"), products: mark("Global Secure Access, Purview, Foundry and Agent 365"), icon: "agent" },
+  { id: "security_operations", name: mark("Security investigation"), products: mark("Sentinel, Log Analytics and Perception"), icon: "search" },
 ];
 
 const categories: { id: CheckCategory; name: string; icon: IconName }[] = [
-  { id: "licenses", name: "Licenses & service plans", icon: "license" },
-  { id: "roles", name: "Roles & permissions", icon: "key" },
-  { id: "connectors", name: "Connectors & service configuration", icon: "connector" },
-  { id: "payg", name: "Pay-as-you-go settings", icon: "billing" },
+  { id: "licenses", name: mark("Licenses & service plans"), icon: "license" },
+  { id: "roles", name: mark("Roles & permissions"), icon: "key" },
+  { id: "connectors", name: mark("Connectors & service configuration"), icon: "connector" },
+  { id: "payg", name: mark("Pay-as-you-go settings"), icon: "billing" },
 ];
 
 const statuses: Record<CheckStatus, { label: string; icon: IconName }> = {
-  ready: { label: "Detected", icon: "check" },
-  missing: { label: "Missing", icon: "cross" },
-  permission_required: { label: "Permission needed", icon: "key" },
-  manual_check: { label: "Verify in portal", icon: "external" },
-  unknown: { label: "Not verified", icon: "help" },
-  not_applicable: { label: "Not applicable", icon: "info" },
+  ready: { label: mark("Detected"), icon: "check" },
+  missing: { label: mark("Missing"), icon: "cross" },
+  permission_required: { label: mark("Permission needed"), icon: "key" },
+  manual_check: { label: mark("Verify in portal"), icon: "external" },
+  unknown: { label: mark("Not verified"), icon: "help" },
+  not_applicable: { label: mark("Not applicable"), icon: "info" },
 };
 
 function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: string) => void }) {
@@ -31,20 +32,20 @@ function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: 
   return <details className="check-row">
     <summary>
       <span className={`status-icon ${check.status}`}><Icon name={status.icon} size={18} /></span>
-      <div><div className="check-title">{check.title}</div><div className="check-description">{check.summary}</div></div>
-      <span className={`status-label ${check.status}`}>{status.label}</span>
+      <div><div className="check-title">{tx(check.title)}</div><div className="check-description">{tx(check.summary)}</div></div>
+      <span className={`status-label ${check.status}`}>{t(status.label)}</span>
       <span className="chevron"><Icon name="chevron" size={13} /></span>
     </summary>
     <div className="check-expanded">
       <dl>
-        <dt>Evidence</dt><dd>{check.evidence.length ? check.evidence.map((line, index) => <div key={index}>{line}</div>) : "No conclusive evidence was returned for this check."}</dd>
-        {check.remediation && <><dt>Next step</dt><dd>{check.remediation}</dd></>}
-        {check.requiredPermissions.length > 0 && <><dt>Read permissions</dt><dd>{check.requiredPermissions.join(", ")}</dd></>}
-        <dt>Used by</dt><dd>{check.scenarios.map(id => scenarios.find(scenario => scenario.id === id)?.name ?? id).join(", ")}</dd>
+        <dt>{t("Evidence")}</dt><dd>{check.evidence.length ? check.evidence.map((line, index) => <div key={index}>{tx(line)}</div>) : t("No conclusive evidence was returned for this check.")}</dd>
+        {check.remediation && <><dt>{t("Next step")}</dt><dd>{tx(check.remediation)}</dd></>}
+        {check.requiredPermissions.length > 0 && <><dt>{t("Read permissions")}</dt><dd>{check.requiredPermissions.join(", ")}</dd></>}
+        <dt>{t("Used by")}</dt><dd>{check.scenarios.map(id => { const name = scenarios.find(scenario => scenario.id === id)?.name; return name ? t(name) : id; }).join(t(", "))}</dd>
       </dl>
       <div className="check-links">
-        {check.portalUrl && <button className="button inline-link" onClick={() => openLink(check.portalUrl)}>Open Microsoft portal <Icon name="external" size={12} /></button>}
-        {check.sourceUrl && <button className="button inline-link" onClick={() => openLink(check.sourceUrl)}>Read documentation <Icon name="external" size={12} /></button>}
+        {check.portalUrl && <button className="button inline-link" onClick={() => openLink(check.portalUrl)}>{t("Open Microsoft portal")} <Icon name="external" size={12} /></button>}
+        {check.sourceUrl && <button className="button inline-link" onClick={() => openLink(check.sourceUrl)}>{t("Read documentation")} <Icon name="external" size={12} /></button>}
       </div>
     </div>
   </details>;
@@ -61,7 +62,7 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
     setBusy(true);
     try {
       const result = await invoke<ScanReport>("scan_readiness", { subscriptionId: subscriptionId || null });
-      if (result.tenantId !== tenantId) throw new Error("The scan returned a different tenant. Sign out and reconnect before scanning again.");
+      if (result.tenantId !== tenantId) throw new Error(t("The scan returned a different tenant. Sign out and reconnect before scanning again."));
       setReport(result);
     } catch (value) { onError(errorText(value)); }
     finally { setBusy(false); }
@@ -71,29 +72,30 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
   const counts = countsForChecks(scopedChecks);
   const visibleChecks = filterChecks(scopedChecks, filter);
   const open = (url: string) => { openLink(url).catch(value => onError(errorText(value))); };
+  const filters: [StatusFilter, string][] = [["all", t("All findings")], ["missing", t("Missing")], ["unverified", t("Need verification")], ["ready", t("Detected")]];
 
   return <>
-    <div className="page-actions inline"><button className="button primary" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? "Scanning tenant…" : report ? "Run scan again" : "Run readiness scan"}</button></div>
-    <h2 className="section-title">Three paths, one shared foundation</h2>
-    <div className="scenario-grid" aria-label="Filter by learning path">{scenarios.map(item => {
+    <div className="page-actions inline"><button className="button primary" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? t("Scanning tenant…") : report ? t("Run scan again") : t("Run readiness scan")}</button></div>
+    <h2 className="section-title">{t("Three paths, one shared foundation")}</h2>
+    <div className="scenario-grid" aria-label={t("Filter by learning path")}>{scenarios.map(item => {
       const checks = (report?.checks ?? []).filter(check => check.scenarios.includes(item.id));
       const missing = checks.filter(check => check.status === "missing").length;
       const unverified = checks.filter(isUnverified).length;
-      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{report ? `${checks.length} checks` : "In scope"}</span></div><h3>{item.name}</h3><p className="scenario-products">{item.products}</p><div className="scenario-foot">{report ? <><span><strong>{missing}</strong> missing</span><span><strong>{unverified}</strong> need verification</span></> : <span className="not-scanned">Waiting for the first scan</span>}</div></button>;
+      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{report ? t("{count} checks", { count: checks.length }) : t("In scope")}</span></div><h3>{t(item.name)}</h3><p className="scenario-products">{t(item.products)}</p><div className="scenario-foot">{report ? <><span><T text="{count} missing" count={<strong>{missing}</strong>} /></span><span><T text="{count} need verification" count={<strong>{unverified}</strong>} /></span></> : <span className="not-scanned">{t("Waiting for the first scan")}</span>}</div></button>;
     })}</div>
     <section aria-labelledby="findings-heading" aria-busy={busy}>
-      <div className="scan-topline"><h2 id="findings-heading">Readiness findings</h2><div className="timestamp"><Icon name="clock" size={13} />{report ? `Last scanned ${readableDate(report.scannedAt)}` : "Not scanned yet"}</div></div>
+      <div className="scan-topline"><h2 id="findings-heading">{t("Readiness findings")}</h2><div className="timestamp"><Icon name="clock" size={13} />{report ? t("Last scanned {when}", { when: readableDate(report.scannedAt) }) : t("Not scanned yet")}</div></div>
       {report && <>
-        {report.warnings.map((warning, index) => <div className="notice" key={index}><Icon name="info" size={17} /><div>{warning}</div></div>)}
-        <div className="summary-strip"><div className="summary-stat"><span className="status-icon ready"><Icon name="check" size={15} /></span><strong>{counts.ready}</strong>detected</div><div className="summary-stat"><span className="status-icon missing"><Icon name="cross" size={15} /></span><strong>{counts.missing}</strong>missing</div><div className="summary-stat"><Icon name="help" size={15} /><strong>{counts.unverified}</strong>need verification</div><div className="summary-stat"><strong>{counts.all}</strong>checks in view</div></div>
-        <div className="filter-row"><div className="filter-tabs" aria-label="Filter findings">{([ ["all", "All findings"], ["missing", "Missing"], ["unverified", "Need verification"], ["ready", "Detected"] ] as [StatusFilter, string][]).map(([id, label]) => <button key={id} className={`filter-tab ${filter === id ? "active" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span className="filter-count">{counts[id]}</span></button>)}</div></div>
+        {report.warnings.map((warning, index) => <div className="notice" key={index}><Icon name="info" size={17} /><div>{tx(warning)}</div></div>)}
+        <div className="summary-strip"><div className="summary-stat"><span className="status-icon ready"><Icon name="check" size={15} /></span><T text="{count} detected" count={<strong>{counts.ready}</strong>} /></div><div className="summary-stat"><span className="status-icon missing"><Icon name="cross" size={15} /></span><T text="{count} missing" count={<strong>{counts.missing}</strong>} /></div><div className="summary-stat"><Icon name="help" size={15} /><T text="{count} need verification" count={<strong>{counts.unverified}</strong>} /></div><div className="summary-stat"><T text="{count} checks in view" count={<strong>{counts.all}</strong>} /></div></div>
+        <div className="filter-row"><div className="filter-tabs" aria-label={t("Filter findings")}>{filters.map(([id, label]) => <button key={id} className={`filter-tab ${filter === id ? "active" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span className="filter-count">{counts[id]}</span></button>)}</div></div>
         {categories.map(category => {
           const checks = visibleChecks.filter(check => check.category === category.id);
-          return checks.length ? <section className="check-group" key={category.id} aria-label={category.name}><div className="check-group-title"><Icon name={category.icon} size={15} /><h3>{category.name}</h3><span>{checks.length} {checks.length === 1 ? "check" : "checks"}</span></div>{checks.map(check => <CheckRow key={check.id} check={check} openLink={open} />)}</section> : null;
+          return checks.length ? <section className="check-group" key={category.id} aria-label={t(category.name)}><div className="check-group-title"><Icon name={category.icon} size={15} /><h3>{t(category.name)}</h3><span>{checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div>{checks.map(check => <CheckRow key={check.id} check={check} openLink={open} />)}</section> : null;
         })}
-        <p className="scan-note">“Detected” confirms a prerequisite visible to this scan. Missing items that the lab can fix appear in the hydration plan; licenses and pay-as-you-go billing are yours to provide.</p>
+        <p className="scan-note">{t("“Detected” confirms a prerequisite visible to this scan. Missing items that the lab can fix appear in the hydration plan; licenses and pay-as-you-go billing are yours to provide.")}</p>
       </>}
-      {!report && <div className="empty-state"><div className="empty-icon"><Icon name="grid" size={29} /></div><h3>Optional, read-only check</h3><p>See which licenses, roles, connectors and pay-as-you-go settings are already present before you hydrate. Nothing is changed.</p></div>}
+      {!report && <div className="empty-state"><div className="empty-icon"><Icon name="grid" size={29} /></div><h3>{t("Optional, read-only check")}</h3><p>{t("See which licenses, roles, connectors and pay-as-you-go settings are already present before you hydrate. Nothing is changed.")}</p></div>}
     </section>
   </>;
 }

@@ -41,6 +41,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Window | Command |
 |---|---|
 | Labs: the labs on this computer | `labs` |
+| Language of the window (English, 한국어, 日本語) | `language` prints the saved choice (`system` until one is made: the window then follows the computer's language). `language --set en\|ko\|ja` saves it for the next time the window opens. The command line itself always answers in English |
 | Connect: add a tenant | `add-lab --tenant <domain>` |
 | Connect: set up this tenant / app ID | `setup` / `setup --id <app id>` (Ctrl+C cancels `setup`, as Cancel does in the window) |
 | Sign in / sign out | `sign-in [--remember]` / `forget-sign-in` (signing out in the window forgets a remembered sign-in too). When the tenant's lab was made on another computer, `sign-in` continues it here and prints `CONTINUED …` and `LAB <id>`: use that `--lab` from then on (a remembered sign-in moves with it); `NOTE …` when this computer's own lab must be dehydrated first, or when the account is not an active Global Administrator or Privileged Role Administrator (activate the role in Privileged Identity Management, then sign in again) |

@@ -41,6 +41,11 @@ a { color: var(--accent-text); }
 .theme-toggle { display: flex; align-items: center; gap: 8px; border: 1px solid var(--side-line); background: transparent; color: var(--side-text); padding: 7px 11px; border-radius: 9px; font-size: 12px; cursor: pointer; width: fit-content; }
 .theme-toggle:hover { background: rgba(255, 255, 255, 0.05); }
 .theme-toggle.bad { border-color: var(--bad); color: var(--bad); }
+.sidebar-toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+.lang-picker { position: relative; }
+.lang-picker:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lang-picker select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; color: inherit; font: inherit; padding: 0 2px; cursor: pointer; outline: none; }
+.lang-picker option { background: var(--panel); color: var(--text); }
 .updates { display: grid; gap: 7px; }
 .updates-auto { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--side-text); cursor: pointer; padding: 0 4px; }
 .updates-auto input { accent-color: var(--accent, #3d8bff); margin: 0; }
@@ -567,6 +572,9 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
   .nav-item { grid-template-columns: 1fr; justify-items: center; padding: 11px; }
   .nav-item.selected::before { left: -10px; }
   .theme-toggle { padding: 9px; }
+  .sidebar-toggles { flex-direction: column; align-items: center; }
+  /* Only the globe shows; the whole button still opens the language list. */
+  .lang-picker select { position: absolute; inset: 0; width: 100%; opacity: 0; }
   main { padding: 26px 24px; }
   .topbar { padding-inline: 24px; }
   .area-head { grid-template-columns: 40px minmax(0, 1fr) auto 16px; }

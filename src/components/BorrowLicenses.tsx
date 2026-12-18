@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Icon } from "../ui";
+import { t, tx } from "../i18n";
+import { Icon, errorText } from "../ui";
 import type { LabOptions, Lender, LicensePlan } from "../types";
 
 /** What the box says about the seats: how many are free, how many the lab needs. */
 export function seatsText(plan: LicensePlan): string {
-  return `Only ${plan.free ?? 0} ${plan.name} license(s) are free and ${plan.need.length} lab user(s) need one.`;
+  return t("Only {free} {license} license(s) are free and {need} lab user(s) need one.", { free: plan.free ?? 0, license: plan.name, need: plan.need.length });
 }
 
 /** The lenders shown first: the chosen ones, in the plan's order. */
@@ -42,7 +43,7 @@ export function BorrowLicenses({ labId, options, mode, locked, onLenders, onErro
     // Only the license and the personas change the count; the lenders are picked in the box.
   }, [labId, options.licenseSkuId, personas]);
 
-  if (failed) return <div className="notice turn"><Icon name="warning" size={17} /><div>Could not count the free licenses ({failed}). Hydrate still tries, and says what to do if a license is missing.</div></div>;
+  if (failed) return <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Could not count the free licenses ({error}). Hydrate still tries, and says what to do if a license is missing.", { error: errorText(failed) })}</div></div>;
   if (!plan) return null;
   return <BorrowView plan={plan} saved={options.licenseLenders ?? []} mode={mode} locked={locked} onLenders={onLenders} onError={onError} />;
 }
@@ -57,9 +58,9 @@ export function BorrowView({ plan, saved, mode, locked, onLenders, onError }: {
   const [saving, setSaving] = useState(false);
   useEffect(() => setPicked(plan.chosen), [plan]);
 
-  if (plan.problem) return <div className="notice turn"><Icon name="warning" size={17} /><div>{plan.problem}</div></div>;
+  if (plan.problem) return <div className="notice turn"><Icon name="warning" size={17} /><div>{tx(plan.problem)}</div></div>;
   if (plan.short === 0) return null;
-  if (plan.lendersError || plan.lenders.length < plan.short) return <div className="notice turn"><Icon name="warning" size={17} /><div>{plan.message}</div></div>;
+  if (plan.lendersError || plan.lenders.length < plan.short) return <div className="notice turn"><Icon name="warning" size={17} /><div>{tx(plan.message)}</div></div>;
 
   const confirmed = picked.length >= plan.short && picked.slice(0, plan.short).every(id => saved.includes(id));
   const shown = chosenLenders(plan, picked);
@@ -79,19 +80,19 @@ export function BorrowView({ plan, saved, mode, locked, onLenders, onError }: {
   return <div className="notice turn borrow-box">
     <Icon name="people" size={17} />
     <div>
-      <strong>Borrow {plan.short} license(s) from sample users</strong>
-      <p>{seatsText(plan)} Your demo tenant gave the others to its sample users. The app can borrow {plan.short} from these users when Hydrate runs, and Dehydrate gives them back. It never takes yours, an admin's, a guest's or one a group gives.</p>
-      <ul className="change-list">{shown.slice(0, plan.short).map(lender => <li key={lender.id}><strong>{lender.displayName}</strong> <code>{lender.upn}</code>{!lender.enabled && <em> (sign-in blocked, so nobody uses it)</em>}</li>)}</ul>
-      <p className="field-hint">{plan.note}</p>
-      {plan.lenders.length > plan.short && <details className="undo-list"><summary>Choose other users ({plan.lenders.length} could lend one)</summary>
+      <strong>{t("Borrow {count} license(s) from sample users", { count: plan.short })}</strong>
+      <p>{seatsText(plan)} {t("Your demo tenant gave the others to its sample users. The app can borrow {count} from these users when Hydrate runs, and Dehydrate gives them back. It never takes yours, an admin's, a guest's or one a group gives.", { count: plan.short })}</p>
+      <ul className="change-list">{shown.slice(0, plan.short).map(lender => <li key={lender.id}><strong>{lender.displayName}</strong> <code>{lender.upn}</code>{!lender.enabled && <em> {t("(sign-in blocked, so nobody uses it)")}</em>}</li>)}</ul>
+      <p className="field-hint">{tx(plan.note)}</p>
+      {plan.lenders.length > plan.short && <details className="undo-list"><summary>{t("Choose other users ({count} could lend one)", { count: plan.lenders.length })}</summary>
         {plan.lenders.map(lender => <label key={lender.id} className="check-line"><input type="checkbox" checked={picked.includes(lender.id)} disabled={locked || saving} onChange={event => toggle(lender.id, event.target.checked)} />
-          <span>{lender.displayName} <code>{lender.upn}</code>{!lender.enabled && " (sign-in blocked)"}</span></label>)}
-        {!enough && <p className="field-hint">Pick {plan.short - picked.length} more: the lab needs {plan.short}.</p>}
+          <span>{lender.displayName} <code>{lender.upn}</code>{!lender.enabled && " " + t("(sign-in blocked)")}</span></label>)}
+        {!enough && <p className="field-hint">{t("Pick {more} more: the lab needs {count}.", { more: plan.short - picked.length, count: plan.short })}</p>}
       </details>}
       {mode === "options"
-        ? <label className="check-line"><input type="checkbox" checked={confirmed} disabled={locked || saving || !enough} onChange={event => void save(event.target.checked ? picked : [])} />Yes, borrow these licenses for the lab</label>
+        ? <label className="check-line"><input type="checkbox" checked={confirmed} disabled={locked || saving || !enough} onChange={event => void save(event.target.checked ? picked : [])} />{t("Yes, borrow these licenses for the lab")}</label>
         : <div className="form-actions">
-          <button className="button primary small" onClick={() => void save(picked)} disabled={locked || saving || !enough}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />Borrow {plan.short === 1 ? "this license" : `these ${plan.short} licenses`}</button>
+          <button className="button primary small" onClick={() => void save(picked)} disabled={locked || saving || !enough}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{plan.short === 1 ? t("Borrow this license") : t("Borrow these {count} licenses", { count: plan.short })}</button>
         </div>}
     </div>
   </div>;

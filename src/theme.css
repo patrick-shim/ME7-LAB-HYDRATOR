@@ -79,6 +79,22 @@
   -webkit-font-smoothing: antialiased;
 }
 
+/*
+ * Korean and Japanese: the Latin letters keep Segoe UI / SF, and Hangul, kana
+ * and kanji fall through to the system's own fonts for that language.
+ * Headings drop the condensed display face, which has no CJK letters.
+ */
+:root:lang(ko) {
+  --font-text: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "SF Pro Text", system-ui, "Noto Sans KR", "Noto Sans", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", system-ui, "Noto Sans KR", sans-serif;
+}
+:root:lang(ja) {
+  --font-text: "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", "Meiryo UI", "Meiryo", -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "SF Pro Text", system-ui, "Noto Sans JP", "Noto Sans", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo UI", -apple-system, BlinkMacSystemFont, "Hiragino Sans", system-ui, "Noto Sans JP", sans-serif;
+}
+/* Korean breaks lines between words, not inside them. */
+:root:lang(ko) body { word-break: keep-all; overflow-wrap: break-word; }
+
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #f2f5fb;

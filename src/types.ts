@@ -278,7 +278,10 @@ export interface HuntingQuery {
 export interface LogLine {
   at: number;
   level: "info" | "done" | "wait" | "turn" | "error";
+  /** The engine's English; the log shows it translated. */
   text: string;
+  /** The step the line is about (its English title), shown before the text. */
+  step?: string;
 }
 
 export interface GuideItem {

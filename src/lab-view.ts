@@ -1,4 +1,5 @@
 import { residualKind } from "./cleanup";
+import { mark, t, tx } from "./i18n";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "dehydrate";
@@ -57,12 +58,12 @@ export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<P
 /** Client-side mirror of the backend checks, so the form can explain problems before saving. */
 export function optionProblems(options: LabOptions): string[] {
   const problems: string[] = [];
-  if (!/^[a-z0-9]+$/.test(options.region)) problems.push("Region must be an Azure region name such as eastus2.");
-  if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push("VM size must look like Standard_D4s_v5.");
-  if (!/^([01]\d|2[0-3])[0-5]\d$/.test(options.shutdownTime)) problems.push("Shutdown time must be HHMM, for example 1900.");
-  if (options.includeVm && !options.timeZone.trim()) problems.push("Choose a time zone for the shutdown schedule.");
-  if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push("Budget must be between US$10 and US$5,000 a month.");
-  if (!options.personas.length) problems.push("Pick at least one persona.");
+  if (!/^[a-z0-9]+$/.test(options.region)) problems.push(t("Region must be an Azure region name such as eastus2."));
+  if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push(t("VM size must look like Standard_D4s_v5."));
+  if (!/^([01]\d|2[0-3])[0-5]\d$/.test(options.shutdownTime)) problems.push(t("Shutdown time must be HHMM, for example 1900."));
+  if (options.includeVm && !options.timeZone.trim()) problems.push(t("Choose a time zone for the shutdown schedule."));
+  if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push(t("Budget must be between US$10 and US$5,000 a month."));
+  if (!options.personas.length) problems.push(t("Pick at least one persona."));
   problems.push(...juiceProblems(options));
   return problems;
 }
@@ -75,11 +76,11 @@ export function juiceProblems(options: LabOptions): string[] {
   const host = (options.juiceHost ?? "").trim();
   const token = (options.juiceToken ?? "").trim();
   const problems: string[] = [];
-  if (domain && /:\/\/|[/:]/.test(domain)) problems.push("Enter the domain alone, such as contoso.com, without https:// or a path.");
-  else if (domain && (domain.length > 253 || domain.split(".").length < 2 || !domain.split(".").every(label => DNS_LABEL.test(label)))) problems.push("Enter a domain such as contoso.com: lowercase letters, digits and hyphens, with a dot.");
-  if (host && !DNS_LABEL.test(host)) problems.push("Enter one host name label, such as juice: lowercase letters, digits and hyphens, no dots.");
-  if (!domain !== !host) problems.push("Enter both the domain and the host name for Juice Shop, or leave both empty.");
-  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes.");
+  if (domain && /:\/\/|[/:]/.test(domain)) problems.push(t("Enter the domain alone, such as contoso.com, without https:// or a path."));
+  else if (domain && (domain.length > 253 || domain.split(".").length < 2 || !domain.split(".").every(label => DNS_LABEL.test(label)))) problems.push(t("Enter a domain such as contoso.com: lowercase letters, digits and hyphens, with a dot."));
+  if (host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label, such as juice: lowercase letters, digits and hyphens, no dots."));
+  if (!domain !== !host) problems.push(t("Enter both the domain and the host name for Juice Shop, or leave both empty."));
+  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
   return problems;
 }
 
@@ -95,14 +96,19 @@ export function labLabel(lab: LabProfile): string {
   return lab.tenantName || lab.defaultDomain || lab.tenant;
 }
 
-/** Fills the placeholders a portal guide uses with this lab's names. */
+/** A portal guide's line in the window's language, with this lab's names in its placeholders. */
 export function fillGuide(text: string, lab: { labId: string; defaultDomain: string }): string {
+  return fillValue(tx(text), lab);
+}
+
+/** A value to type or paste: the lab's names filled in, the words left as they are. */
+export function fillValue(text: string, lab: { labId: string; defaultDomain: string }): string {
   return text
     .replaceAll("{lab}", lab.labId)
     .replaceAll("{group}", `LAB-E7-${lab.labId}`)
     .replaceAll("{workspace}", `law-e7lab-${lab.labId}`)
     .replaceAll("{domain}", lab.defaultDomain)
-    .replaceAll("{you}", "your admin account");
+    .replaceAll("{you}", t("your admin account"));
 }
 
 /** Where a step stands right now, from the plan and the live updates. */
@@ -162,7 +168,7 @@ export function isDependencyBlock(step: PlannedStep): boolean {
   return step.inspection.status === "blocked" && step.inspection.reason.startsWith("Waits for");
 }
 
-export const INTERRUPTED_MESSAGE = "Interrupted when the app closed. Choose Continue hydrating: it checks what already exists first.";
+export const INTERRUPTED_MESSAGE = mark("Interrupted when the app closed. Choose Continue hydrating: it checks what already exists first.");
 
 /** A run leaves a step blocked by a missing role or license to do, with this before the reason. */
 export const BLOCKED_PREFIX = "Blocked: ";
@@ -240,22 +246,22 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
 
 /** The deck headline. Never ends in an empty step title. */
 export function runHeadline(run: RunStatus, operationLabel: string | null = null, liveMessage = ""): string {
-  const title = run.step?.info.title ?? "";
-  const about = (prefix: string) => title ? `${prefix}: ${title}` : prefix;
+  const title = tx(run.step?.info.title ?? "");
+  const about = (prefix: string) => title ? t("{state}: {step}", { state: prefix, step: title }) : prefix;
   switch (run.kind) {
-    case "reading": return "Reading your tenant";
-    case "error": return "Could not read the tenant";
-    case "ready": return run.done === 0 ? "Ready to build your lab" : "Ready to continue";
-    case "blocked": return about("Blocked");
+    case "reading": return t("Reading your tenant");
+    case "error": return t("Could not read the tenant");
+    case "ready": return run.done === 0 ? t("Ready to build your lab") : t("Ready to continue");
+    case "blocked": return about(t("Blocked"));
     // After sign-in the step reports what it is doing; until then the user has to sign in.
-    case "portal": return liveMessage ? about("Working in Defender") : "Sign in to the Defender window the app opened";
-    case "cleanup": return operationLabel || "Cleaning up";
-    case "running": return title || operationLabel || "Working";
-    case "microsoft": return about("Waiting on Microsoft");
-    case "turn": return about("Your turn");
+    case "portal": return liveMessage ? about(t("Working in Defender")) : t("Sign in to the Defender window the app opened");
+    case "cleanup": return operationLabel ? tx(operationLabel) : t("Cleaning up");
+    case "running": return title || (operationLabel ? tx(operationLabel) : t("Working"));
+    case "microsoft": return about(t("Waiting on Microsoft"));
+    case "turn": return about(t("Your turn"));
     // A run goes on past a failed step (to the steps that do not need it); only a closed app stops it there.
-    case "failed": return !title ? "A step failed" : run.step?.message === INTERRUPTED_MESSAGE ? `Stopped at: ${title}` : `Failed: ${title}`;
-    case "done": return "Your lab is ready";
+    case "failed": return !title ? t("A step failed") : run.step?.message === INTERRUPTED_MESSAGE ? t("Stopped at: {step}", { step: title }) : t("Failed: {step}", { step: title });
+    case "done": return t("Your lab is ready");
   }
 }
 
@@ -274,9 +280,9 @@ export function remainingCost(plan: PlannedStep[], live: Record<string, StepStat
 }
 
 export function minutesText([low, high]: [number, number]): string {
-  if (high <= 1) return "about a minute";
-  if (low === high || low === 0) return `up to ${high} minutes`;
-  return `${low}–${high} minutes`;
+  if (high <= 1) return t("about a minute");
+  if (low === high || low === 0) return t("up to {high} minutes", { high });
+  return t("{low}–{high} minutes", { low, high });
 }
 
 export function clock(seconds: number): string {
@@ -293,57 +299,62 @@ function isReport(value: unknown): value is DehydrateReport {
   return !!value && typeof value === "object" && Array.isArray((value as DehydrateReport).residuals);
 }
 
-/** How an operation ended: from a failed step, then from the command's own result, then from the steps. */
-export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id, own = true): EndNotice {
+/**
+ * How an operation ended: from a failed step, then from the command's own result, then from the steps.
+ * The engine's words (the label, step names, messages) are shown in the window's language.
+ */
+export function operationOutcome(english: string, steps: StepUpdate[], result: CommandResult | null, englishName: (stepId: string) => string = id => id, own = true): EndNotice {
+  const label = tx(english);
+  const name = (stepId: string) => tx(englishName(stepId));
   // The user's own Stop is not a failure.
   if (result && !result.ok && /^Stopped at your request/.test(result.error)) {
-    const next = /Continue hydrating/.test(result.error) ? "Continue hydrating picks up from there." : "Nothing in the tenant was changed.";
-    return { tone: "turn", text: `${label} stopped, as you asked. ${next}`, items: [] };
+    const next = /Continue hydrating/.test(result.error) ? t("Continue hydrating picks up from there.") : t("Nothing in the tenant was changed.");
+    return { tone: "turn", text: t("{operation} stopped, as you asked.", { operation: label }) + " " + next, items: [] };
   }
   // Another computer ran the lab while this one slept: its own words say what to do.
   if (result && !result.ok && /^Stopped because another computer ran this lab/.test(result.error)) {
     const why = result.error.replace(/^Stopped because another computer ran this lab[^:]*: /, "");
-    return { tone: "turn", text: `${label} stopped. ${why}`, items: [] };
+    return { tone: "turn", text: t("{operation} stopped.", { operation: label }) + " " + tx(why), items: [] };
   }
   // The run went on past failed steps, unless the network or the sign-in was lost.
   const failures = steps.filter(item => item.state === "failed");
   if (failures.length > 0) {
     const lost = !!result && !result.ok && /^The network or your sign-in was lost/.test(result.error);
-    if (lost && result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
-    if (failures.length === 1) return { tone: "error", text: `${label} finished, but ${name(failures[0].stepId)} failed: ${failures[0].message}`, items: [] };
-    return { tone: "error", text: `${label} finished, but ${failures.length} steps failed. The steps that do not need them were built:`, items: failures.map(item => `${name(item.stepId)}: ${item.message}`) };
+    if (lost && result && !result.ok) return { tone: "error", text: t("{operation} stopped: {error}", { operation: label, error: tx(result.error) }), items: [] };
+    if (failures.length === 1) return { tone: "error", text: t("{operation} finished, but {step} failed: {error}", { operation: label, step: name(failures[0].stepId), error: tx(failures[0].message) }), items: [] };
+    return { tone: "error", text: t("{operation} finished, but {count} steps failed. The steps that do not need them were built:", { operation: label, count: failures.length }), items: failures.map(item => `${name(item.stepId)}: ${tx(item.message)}`) };
   }
   // A portal action ran, but the step still waits for you: your turn, not a failure.
-  if (result && !result.ok && result.error.startsWith("Not confirmed yet: ")) return { tone: "turn", text: `${label}: not confirmed yet. ${result.error.slice("Not confirmed yet: ".length)}`, items: [] };
-  if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
+  if (result && !result.ok && result.error.startsWith("Not confirmed yet: ")) return { tone: "turn", text: t("{operation}: not confirmed yet.", { operation: label }) + " " + tx(result.error.slice("Not confirmed yet: ".length)), items: [] };
+  if (result && !result.ok) return { tone: "error", text: t("{operation} stopped: {error}", { operation: label, error: tx(result.error) }), items: [] };
   if (result && isReport(result.value) && result.value.residuals.length > 0) {
     const residuals = result.value.residuals;
     // What you chose to keep, notes and portal-only reminders are not left
     // behind by mistake: the verdict below the banner calls them fine too.
     const open = residuals.filter(residual => !["kept", "note", "portal"].includes(residualKind(residual)));
-    const line = (residual: { label: string; reason: string }) => residual.reason ? `${residual.label}: ${residual.reason}` : residual.label;
+    const line = (residual: { label: string; reason: string }) => residual.reason ? `${tx(residual.label)}: ${tx(residual.reason)}` : tx(residual.label);
     if (open.length > 0) {
-      return { tone: "warning", text: `${label} finished, but ${open.length} ${open.length === 1 ? "item was" : "items were"} left in place:`, items: open.map(line) };
+      return { tone: "warning", text: open.length === 1 ? t("{operation} finished, but 1 item was left in place:", { operation: label }) : t("{operation} finished, but {count} items were left in place:", { operation: label, count: open.length }), items: open.map(line) };
     }
-    return { tone: "done", text: `${label} finished. Kept or left for you, as listed below:`, items: residuals.map(line) };
+    return { tone: "done", text: t("{operation} finished. Kept or left for you, as listed below:", { operation: label }), items: residuals.map(line) };
   }
   const waiting = steps.find(item => item.state === "waiting_for_user");
-  if (waiting) return { tone: "turn", text: `${label} needs you: ${name(waiting.stepId)}`, items: [] };
+  if (waiting) return { tone: "turn", text: t("{operation} needs you: {step}", { operation: label, step: name(waiting.stepId) }), items: [] };
   // A missing role or license is your turn, not a failure: the rest was built.
   const blocked = steps.find(item => blockedReason(item) !== null);
-  if (blocked) return { tone: "turn", text: `${label} built what it could. ${name(blocked.stepId)} needs you first: ${blockedReason(blocked)}`, items: [] };
+  if (blocked) return { tone: "turn", text: t("{operation} built what it could. {step} needs you first: {reason}", { operation: label, step: name(blocked.stepId), reason: tx(blockedReason(blocked)) }), items: [] };
   // Started from the command line or another window: this window never saw its result.
-  if (!own) return { tone: "done", text: `${label} ended. It was started outside this window, so open its page to see where the lab stands.`, items: [] };
-  return { tone: "done", text: `${label} finished.`, items: [] };
+  if (!own) return { tone: "done", text: t("{operation} ended. It was started outside this window, so open its page to see where the lab stands.", { operation: label }), items: [] };
+  return { tone: "done", text: t("{operation} finished.", { operation: label }), items: [] };
 }
 
 export function notificationTitle(tone: EndTone): string {
-  return tone === "error" ? "Stopped" : tone === "turn" ? "Your turn" : tone === "warning" ? "Finished, items left" : "Finished";
+  return tone === "error" ? t("Stopped") : tone === "turn" ? t("Your turn") : tone === "warning" ? t("Finished, items left") : t("Finished");
 }
 
 /** "about US$83 a month" */
 export function monthlyUsdText(usd: number): string {
-  return `about US$${usd} a month`;
+  return t("about US${amount} a month", { amount: usd });
 }
 
 /** Live step updates that arrived after a plan read started; older ones are

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import { ActivityLog } from "./HydratePage";
+import { dateLocale, t, tx } from "./i18n";
 import { Icon, desktop, errorText, type IconName } from "./ui";
 import { blockers, fixAll, headline, isNetwork, isWorking, mergeItem, progress, rowAction, settledLine, sidebarStatus } from "./computer-view";
 import type { ComputerItem, ComputerReport, LogLine } from "./types";
@@ -63,8 +64,8 @@ const TONE_ICON: Record<ComputerItem["state"], IconName> = {
 export function ComputerStatusButton({ items, running, onOpen }: { items: ComputerItem[]; running: boolean; onOpen: () => void }) {
   if (!desktop) return null;
   const status = sidebarStatus(items, running);
-  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title={`This computer: ${status.text}. The network this app needs, and optional PowerShell extras`} aria-label={`This computer: ${status.text}`}>
-    <i className={`computer-dot ${status.tone}`} aria-hidden="true" /><span>This computer: {status.text}</span>
+  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title={t("This computer: {status}. The network this app needs, and optional PowerShell extras", { status: status.text })} aria-label={t("This computer: {status}", { status: status.text })}>
+    <i className={`computer-dot ${status.tone}`} aria-hidden="true" /><span>{t("This computer: {status}", { status: status.text })}</span>
   </button>;
 }
 
@@ -75,11 +76,11 @@ function Row({ item, busy, running, mac, onRetry }: { item: ComputerItem; busy: 
   return <li className={`computer-row ${tone}`} aria-busy={working}>
     <span className="computer-glyph" aria-hidden="true"><Icon name={TONE_ICON[item.state]} size={17} spin={item.state === "checking"} /></span>
     <span className="computer-text">
-      <strong>{item.label}{!item.needed && <em> optional</em>}</strong>
-      <small>{item.detail || (working ? "Working…" : "")}</small>
+      <strong>{tx(item.label)}{!item.needed && <em> {t("optional")}</em>}</strong>
+      <small>{item.detail ? tx(item.detail) : working ? t("Working…") : ""}</small>
     </span>
     <span className="computer-side">
-      {working && item.attempt > 1 && <span className="chip">Try {item.attempt} of {item.of}</span>}
+      {working && item.attempt > 1 && <span className="chip">{t("Try {attempt} of {of}", { attempt: item.attempt, of: item.of })}</span>}
       {action && !running && <button className="button small ghost" onClick={() => onRetry(item.id)} disabled={busy}><Icon name={item.state === "failed" ? "refresh" : "plus"} size={13} />{action}</button>}
     </span>
   </li>;
@@ -110,43 +111,43 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
   const [saved, setSaved] = useState<string | null>(null);
   const saveDiagnostics = async () => {
     setSaving(true);
-    try { setSaved(`Saved: ${await invoke<string>("save_diagnostics", { labId: "" })}. Attach this file when you ask for help.`); }
-    catch (value) { setSaved(String(value)); }
+    try { setSaved(t("Saved: {file}. Attach this file when you ask for help.", { file: await invoke<string>("save_diagnostics", { labId: "" }) })); }
+    catch (value) { setSaved(errorText(value)); }
     finally { setSaving(false); }
   };
   return <dialog ref={dialog} className="cost-dialog computer-dialog" aria-labelledby="computer-title" onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="cost-head">
       <span className={`cost-icon computer-head ${ready ? "ok" : running ? "work" : needs.length ? "turn" : ""}`}><Icon name={ready ? "check" : running ? "refresh" : "device"} size={20} spin={!!running} /></span>
-      <div><h2 id="computer-title">Get this computer ready</h2>
+      <div><h2 id="computer-title">{t("Get this computer ready")}</h2>
         <p className="computer-headline">{mac
-          ? "The app needs to reach Microsoft (the network rows). PowerShell 7 and its modules are optional: they let the app check the Purview settings itself. Fix everything adds only what is missing on this Mac and changes nothing in your tenant; rows marked optional can stay missing."
-          : "The app needs to reach Microsoft (the network rows). PowerShell 7 and the two modules are optional extras: Windows PowerShell, built into Windows, does what the app needs. Fix everything adds what is missing on this PC and changes nothing in your tenant; rows marked optional can stay missing."}</p>
+          ? t("The app needs to reach Microsoft (the network rows). PowerShell 7 and its modules are optional: they let the app check the Purview settings itself. Fix everything adds only what is missing on this Mac and changes nothing in your tenant; rows marked optional can stay missing.")
+          : t("The app needs to reach Microsoft (the network rows). PowerShell 7 and the two modules are optional extras: Windows PowerShell, built into Windows, does what the app needs. Fix everything adds what is missing on this PC and changes nothing in your tenant; rows marked optional can stay missing.")}</p>
         <p className="computer-headline" role="status">{headline(items, running)}</p></div>
     </div>
-    <div className={`computer-bar ${running ? "live" : ""} ${ready ? "done" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={running ? percent : 100} aria-label="Check progress">
+    <div className={`computer-bar ${running ? "live" : ""} ${ready ? "done" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={running ? percent : 100} aria-label={t("Check progress")}>
       <span style={{ width: `${running ? Math.max(percent, 6) : items.length ? 100 : 0}%` }} />
     </div>
-    <h3 className="computer-group">Software</h3>
+    <h3 className="computer-group">{t("Software")}</h3>
     <ul className="computer-rows">{software.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
       {skipped.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
-      {!items.length && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>Starting the check</strong><small>PowerShell 7, the Microsoft modules and the network.</small></span></li>}
+      {!items.length && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>{t("Starting the check")}</strong><small>{t("PowerShell 7, the Microsoft modules and the network.")}</small></span></li>}
     </ul>
-    {network.length > 0 && <><h3 className="computer-group">Network</h3>
+    {network.length > 0 && <><h3 className="computer-group">{t("Network")}</h3>
       <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}</ul></>}
-    {mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for an administrator's name and password to install it.</p>}
-    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />PowerShell 7 is optional on Windows, so Fix everything leaves it out. Its own Install button adds it; Windows then asks for administrator approval (if no prompt appears, look for a flashing shield on the taskbar).</p>}
+    {mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />{t("Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for an administrator's name and password to install it.")}</p>}
+    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />{t("PowerShell 7 is optional on Windows, so Fix everything leaves it out. Its own Install button adds it; Windows then asks for administrator approval (if no prompt appears, look for a flashing shield on the taskbar).")}</p>}
     {saved && <p className="computer-note" role="status">{saved}</p>}
-    {busy && fixable && <p className="computer-note">{busy} is running. Fixing waits until it ends, so nothing changes under it.</p>}
-    <ActivityLog lines={log} live={!!running} title="Check log" />
+    {busy && fixable && <p className="computer-note">{t("{operation} is running. Fixing waits until it ends, so nothing changes under it.", { operation: tx(busy) })}</p>}
+    <ActivityLog lines={log} live={!!running} title={t("Check log")} />
     <div className="dialog-actions">
-      {checkedAt && !running && <span className="computer-when">Checked {new Date(checkedAt).toLocaleTimeString()}</span>}
-      <button className="button ghost" onClick={saveDiagnostics} disabled={!!running || saving} title="A zip of this computer's check and install logs, with no passwords or tokens, to send when you ask for help"><Icon name="zip" size={14} />{saving ? "Saving…" : "Save diagnostics"}</button>
-      <button className="button ghost" onClick={() => onRun(false)} disabled={!!running}><Icon name="refresh" size={14} spin={running === "check"} />Check again</button>
+      {checkedAt && !running && <span className="computer-when">{t("Checked {time}", { time: new Date(checkedAt).toLocaleTimeString(dateLocale()) })}</span>}
+      <button className="button ghost" onClick={saveDiagnostics} disabled={!!running || saving} title={t("A zip of this computer's check and install logs, with no passwords or tokens, to send when you ask for help")}><Icon name="zip" size={14} />{saving ? t("Saving…") : t("Save diagnostics")}</button>
+      <button className="button ghost" onClick={() => onRun(false)} disabled={!!running}><Icon name="refresh" size={14} spin={running === "check"} />{t("Check again")}</button>
       {fixable
-        ? <button className="button primary" onClick={() => onRun(true)} disabled={!!running || !!busy}><Icon name="rocket" size={14} />{running === "repair" ? "Fixing…" : "Fix everything"}</button>
-        : <button className="button primary" onClick={onClose} disabled={!!running}>{ready ? "Done" : "Close"}</button>}
-      {fixable && <button className="button ghost" onClick={onClose} disabled={!!running}>Later</button>}
-      {running && <button className="button ghost" onClick={onClose} title="The check carries on; This computer in the sidebar shows how it is going">Hide</button>}
+        ? <button className="button primary" onClick={() => onRun(true)} disabled={!!running || !!busy}><Icon name="rocket" size={14} />{running === "repair" ? t("Fixing…") : t("Fix everything")}</button>
+        : <button className="button primary" onClick={onClose} disabled={!!running}>{ready ? t("Done") : t("Close")}</button>}
+      {fixable && <button className="button ghost" onClick={onClose} disabled={!!running}>{t("Later")}</button>}
+      {running && <button className="button ghost" onClick={onClose} title={t("The check carries on; This computer in the sidebar shows how it is going")}>{t("Hide")}</button>}
     </div>
   </dialog>;
 }

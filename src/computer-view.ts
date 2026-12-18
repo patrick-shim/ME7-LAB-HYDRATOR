@@ -1,3 +1,4 @@
+import { t, tx } from "./i18n";
 import type { ComputerItem } from "./types";
 
 const WORKING: ComputerItem["state"][] = ["checking", "installing", "verifying"];
@@ -44,9 +45,9 @@ export function fixAll(items: ComputerItem[], mac: boolean): ComputerItem[] {
 
 /** The button a row offers: Install for optional software not there yet, Try again after a failure. */
 export function rowAction(item: ComputerItem, mac: boolean): string | null {
-  if (item.state === "failed") return "Try again";
+  if (item.state === "failed") return t("Try again");
   if (item.state !== "missing" || item.needed || isNetwork(item) || item.id === "location") return null;
-  return item.id === "powershell" && !mac ? "Install (asks for approval)" : "Install";
+  return item.id === "powershell" && !mac ? t("Install (asks for approval)") : t("Install");
 }
 
 /** Rows the app works without but which are not right (for example updates). */
@@ -58,29 +59,29 @@ export function warnings(items: ComputerItem[]): ComputerItem[] {
 export function headline(items: ComputerItem[], running: "check" | "repair" | null): string {
   if (running) {
     const now = items.find(item => item.state === "installing" || item.state === "verifying") ?? items.find(isWorking);
-    if (running === "repair") return now ? `Fixing: ${now.label}…` : "Fixing what is missing…";
-    return now ? `Checking: ${now.label}…` : "Checking this computer…";
+    if (running === "repair") return now ? t("Fixing: {item}…", { item: tx(now.label) }) : t("Fixing what is missing…");
+    return now ? t("Checking: {item}…", { item: tx(now.label) }) : t("Checking this computer…");
   }
-  if (!items.length) return "Not checked yet.";
+  if (!items.length) return t("Not checked yet.");
   const needs = blockers(items);
-  if (needs.length === 0) return warnings(items).length ? "This computer is ready. One thing works less well; see below." : "This computer is ready.";
-  if (needs.some(item => item.state === "failed")) return needs.length === 1 ? `Not ready: ${needs[0].label} needs attention.` : `Not ready: ${needs.length} things need attention.`;
-  return needs.length === 1 ? `One thing to add: ${needs[0].label}.` : `${needs.length} things to add. Fix everything adds them.`;
+  if (needs.length === 0) return warnings(items).length ? t("This computer is ready. One thing works less well; see below.") : t("This computer is ready.");
+  if (needs.some(item => item.state === "failed")) return needs.length === 1 ? t("Not ready: {item} needs attention.", { item: tx(needs[0].label) }) : t("Not ready: {count} things need attention.", { count: needs.length });
+  return needs.length === 1 ? t("One thing to add: {item}.", { item: tx(needs[0].label) }) : t("{count} things to add. Fix everything adds them.", { count: needs.length });
 }
 
 /** The sidebar's one-word status. */
 export function sidebarStatus(items: ComputerItem[], running: boolean): { tone: "ok" | "work" | "turn" | "bad" | "idle"; text: string } {
-  if (running) return { tone: "work", text: "Checking…" };
-  if (!items.length) return { tone: "idle", text: "Not checked" };
+  if (running) return { tone: "work", text: t("Checking…") };
+  if (!items.length) return { tone: "idle", text: t("Not checked") };
   const needs = blockers(items);
-  if (!needs.length) return { tone: "ok", text: "Ready" };
-  return needs.some(item => item.state === "failed") ? { tone: "bad", text: "Needs attention" } : { tone: "turn", text: `${needs.length} to add` };
+  if (!needs.length) return { tone: "ok", text: t("Ready") };
+  return needs.some(item => item.state === "failed") ? { tone: "bad", text: t("Needs attention") } : { tone: "turn", text: t("{count} to add", { count: needs.length }) };
 }
 
 /** The log line a settled row adds to the terminal. */
 export function settledLine(item: ComputerItem): { level: "done" | "turn" | "error" | "info"; text: string } | null {
-  if (item.state === "ready") return { level: "done", text: `${item.label}: ${item.detail || "ready"}` };
-  if (item.state === "missing") return { level: "turn", text: `${item.label}: ${item.detail || "missing"}` };
-  if (item.state === "failed") return { level: item.needed ? "error" : "turn", text: `${item.label}: ${item.detail || "failed"}` };
+  if (item.state === "ready") return { level: "done", text: `${tx(item.label)}: ${item.detail ? tx(item.detail) : t("ready")}` };
+  if (item.state === "missing") return { level: "turn", text: `${tx(item.label)}: ${item.detail ? tx(item.detail) : t("missing")}` };
+  if (item.state === "failed") return { level: item.needed ? "error" : "turn", text: `${tx(item.label)}: ${item.detail ? tx(item.detail) : t("failed")}` };
   return null;
 }

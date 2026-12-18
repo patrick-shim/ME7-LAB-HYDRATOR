@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, juiceHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, fillValue, juiceHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -9,7 +9,8 @@ import { ChangeSummary } from "./components/ChangeSummary";
 import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
 import { StepIcon } from "./components/StepIcon";
-import { Icon, openLink, type IconName } from "./ui";
+import { Icon, errorText, openLink, type IconName } from "./ui";
+import { dateLocale, mark, sentences, t, tx } from "./i18n";
 import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
 const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urbac"];
@@ -21,7 +22,7 @@ const PLAN_FRESH_MS = 5 * 60_000;
 export interface CachedPlan { plan: PlannedStep[]; at: number }
 
 /** Said under a failure: what Save diagnostics does and when to use it. */
-const DIAGNOSTICS_HINT = "Still failing with the same message? Choose Save diagnostics: it writes one zip to your Desktop, with no passwords or tokens, to send to whoever helps you.";
+const DIAGNOSTICS_HINT = mark("Still failing with the same message? Choose Save diagnostics: it writes one zip to your Desktop, with no passwords or tokens, to send to whoever helps you.");
 
 interface Props {
   lab: LabProfile;
@@ -46,7 +47,8 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const [busy, setBusy] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<PlanProgress | null>(null);
-  const [note, setNote] = useState<string | null>(null);
+  // A message from the app's engine (English, shown translated), or where diagnostics were saved.
+  const [note, setNote] = useState<{ text: string; file?: string } | null>(null);
   const [planError, setPlanError] = useState<string | null>(null);
   const [checks, setChecks] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
@@ -118,7 +120,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     setBusy(stepId); setNote(null);
     await checking.current?.catch(() => undefined);
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
-    if (result.ok && typeof result.value === "string") setNote(result.value);
+    if (result.ok && typeof result.value === "string") setNote({ text: result.value });
     setBusy(null);
     await loadPlan();
   }
@@ -211,7 +213,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   async function saveDiagnostics() {
     setBusy("diagnostics");
-    try { setNote(`Diagnostics saved: ${await invoke<string>("save_diagnostics", { labId: lab.labId })}`); } catch (value) { onError(value); } finally { setBusy(null); }
+    try { setNote({ text: "", file: await invoke<string>("save_diagnostics", { labId: lab.labId }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
   return <>
@@ -221,7 +223,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
       onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
     {plan && !running && !busy && !reading && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
-    {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note}</div></div>}
+    {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
       busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} />}
@@ -242,12 +244,12 @@ function CostDialog({ cost, locked, onCancel, onConfirm }: { cost: { steps: { ti
   }, []);
   return <dialog ref={dialog} className="cost-dialog" aria-labelledby="cost-title" onCancel={event => { event.preventDefault(); onCancel(); }}>
     <div className="cost-head"><span className="cost-icon"><Icon name="billing" size={22} /></span>
-      <div><h2 id="cost-title">This run starts about US${cost.total} a month in Azure charges</h2>
-        <p>They run until you choose Dehydrate or Save cost. Licenses and Perception usage are not included.</p></div></div>
-    <ul className="cost-lines">{cost.steps.map(item => <li key={item.title}><span>{item.title}</span><strong>US${item.usd} a month</strong></li>)}</ul>
+      <div><h2 id="cost-title">{t("This run starts about US${amount} a month in Azure charges", { amount: cost.total })}</h2>
+        <p>{t("They run until you choose Dehydrate or Save cost. Licenses and Perception usage are not included.")}</p></div></div>
+    <ul className="cost-lines">{cost.steps.map(item => <li key={item.title}><span>{tx(item.title)}</span><strong>{t("US${amount} a month", { amount: item.usd })}</strong></li>)}</ul>
     <div className="dialog-actions">
-      <button className="button ghost" onClick={onCancel}>Cancel</button>
-      <button ref={start} className="button primary" onClick={onConfirm} disabled={locked}><Icon name="play" size={15} />Start, {monthlyUsdText(cost.total)}</button>
+      <button className="button ghost" onClick={onCancel}>{t("Cancel")}</button>
+      <button ref={start} className="button primary" onClick={onConfirm} disabled={locked}><Icon name="play" size={15} />{t("Start, {cost}", { cost: monthlyUsdText(cost.total) })}</button>
     </div>
   </dialog>;
 }
@@ -259,7 +261,8 @@ const ORB: Record<RunStatus["kind"], IconName> = {
   running: "pulse", microsoft: "hourglass", turn: "hand", failed: "warning", done: "check",
 };
 
-const STATUS_TEXT: Record<StepStatus, string> = { done: "Done", running: "Working", waiting: "Your turn", failed: "Failed", blocked: "Blocked", todo: "To do" };
+/** A step's status in a word: translate with t() where it is shown. */
+const STATUS_TEXT: Record<StepStatus, string> = { done: mark("Done"), running: mark("Working"), waiting: mark("Your turn"), failed: mark("Failed"), blocked: mark("Blocked"), todo: mark("To do") };
 
 export function RunDeck(props: {
   run: RunStatus; plan: PlannedStep[] | null; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>;
@@ -273,7 +276,7 @@ export function RunDeck(props: {
 }) {
   const { run, plan, states, live, operation, otherLab, progress, log, stepStarted, now, busy, locked, nextCheck, cost } = props;
   const step = run.step;
-  const title = step?.info.title ?? "";
+  const title = tx(step?.info.title ?? "");
   const lastLine = [...log].reverse().find(line => line.level === "wait" || line.level === "info")?.text;
   const stepSeconds = step && stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
   const runSeconds = operation ? (now - Date.parse(operation.startedAt)) / 1000 : 0;
@@ -287,78 +290,83 @@ export function RunDeck(props: {
   let kind: string = run.kind;
   switch (run.kind) {
     case "reading":
-      detail = progress ? `${progress.checked} of ${progress.total} steps checked. Nothing changes while the app reads.` : "Nothing changes while the app reads.";
+      detail = progress ? t("{checked} of {total} steps checked. Nothing changes while the app reads.", { checked: progress.checked, total: progress.total }) : t("Nothing changes while the app reads.");
       break;
     case "ready":
-      detail = `${run.total - run.done} of ${run.total} steps left, usually ${minutesText(run.remaining)}. First: ${title}.`;
-      if (cost.total > 0) detail += ` Adds ${monthlyUsdText(cost.total)} in Azure charges.`;
-      action = <button className="button primary hero" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={16} />{run.done === 0 ? "Hydrate lab" : "Continue hydrating"}</button>;
+      detail = t("{left} of {total} steps left, usually {time}. First: {step}.", { left: run.total - run.done, total: run.total, time: minutesText(run.remaining), step: title });
+      if (cost.total > 0) detail = sentences(detail, t("Adds {cost} in Azure charges.", { cost: monthlyUsdText(cost.total) }));
+      action = <button className="button primary hero" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={16} />{run.done === 0 ? t("Hydrate lab") : t("Continue hydrating")}</button>;
       break;
     case "error":
-      detail = props.planError ?? "";
-      action = <button className="button primary" onClick={props.onRecheck}><Icon name="refresh" size={15} />Re-check</button>;
+      detail = tx(props.planError ?? "");
+      action = <button className="button primary" onClick={props.onRecheck}><Icon name="refresh" size={15} />{t("Re-check")}</button>;
       break;
     case "blocked":
-      detail = step?.inspection.status === "blocked" ? step.inspection.reason : step?.message ?? "";
-      if (run.canContinue) detail += " The other steps can be built now; this one, and the steps that need it, wait until it is fixed.";
+      detail = tx(step?.inspection.status === "blocked" ? step.inspection.reason : step?.message ?? "");
+      if (run.canContinue) detail = sentences(detail, t("The other steps can be built now; this one, and the steps that need it, wait until it is fixed."));
       action = <>
-        {run.canContinue && <button className="button primary" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={15} />{run.done === 0 ? "Hydrate the rest" : "Continue hydrating"}</button>}
-        <button className={run.canContinue ? "button" : "button primary"} onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={15} />Re-check</button>
+        {run.canContinue && <button className="button primary" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={15} />{run.done === 0 ? t("Hydrate the rest") : t("Continue hydrating")}</button>}
+        <button className={run.canContinue ? "button" : "button primary"} onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={15} />{t("Re-check")}</button>
       </>;
       break;
     case "portal":
-      detail = stepMessage || `The app is waiting for you to sign in there${title ? ` to finish: ${title}` : ""}. It gives up after 5 minutes.`;
+      detail = stepMessage ? tx(stepMessage)
+        : title ? t("The app is waiting for you to sign in there to finish: {step}. It gives up after 5 minutes.", { step: title })
+        : t("The app is waiting for you to sign in there. It gives up after 5 minutes.");
       break;
     case "cleanup":
-      detail = lastLine ?? "Removing what the lab created.";
+      detail = lastLine ? tx(lastLine) : t("Removing what the lab created.");
       break;
     case "running":
-      detail = `${stepMessage || lastLine || "Working…"} ${run.done} of ${run.total} steps done, usually ${minutesText(run.remaining)} left. You can switch pages; keep the app open and the computer awake until it ends.`;
+      detail = sentences((stepMessage || lastLine) ? tx(stepMessage || lastLine) : t("Working…"),
+        t("{done} of {total} steps done, usually {time} left. You can switch pages; keep the app open and the computer awake until it ends.", { done: run.done, total: run.total, time: minutesText(run.remaining) }));
       break;
     case "microsoft":
-      detail = `${lastLine ?? "Microsoft is working on it."} ${run.done} of ${run.total} steps done, usually ${minutesText(run.remaining)} left. You can switch pages; keep the app open and the computer awake until it ends.`;
+      detail = sentences(lastLine ? tx(lastLine) : t("Microsoft is working on it."),
+        t("{done} of {total} steps done, usually {time} left. You can switch pages; keep the app open and the computer awake until it ends.", { done: run.done, total: run.total, time: minutesText(run.remaining) }));
       break;
     case "turn": {
       const inApp = !!step && IN_APP_PORTAL_STEPS.includes(step.info.id);
-      const why = step?.message || live[step?.info.id ?? ""]?.message || "";
-      detail = inApp ? `${why ? `${why} ` : ""}The app can do this in its own Defender window. Sign in there once.`
-        : why || "One change in the Microsoft portal; the steps are below.";
+      const why = tx(step?.message || live[step?.info.id ?? ""]?.message || "");
+      detail = inApp ? sentences(why, t("The app can do this in its own Defender window. Sign in there once."))
+        : why || t("One change in the Microsoft portal; the steps are below.");
       // Ticks every second, so it stays out of the spoken status.
-      if (!inApp && nextCheck && !step?.selfAttested) countdown = `The app checks again in ${Math.max(0, Math.ceil((nextCheck - now) / 1000))} s.`;
+      if (!inApp && nextCheck && !step?.selfAttested) countdown = t("The app checks again in {seconds} s.", { seconds: Math.max(0, Math.ceil((nextCheck - now) / 1000)) });
       // A step the app builds that handed you a task: once it is done, Continue hydrating carries on.
       const appBuilt = !!step && step.info.mode !== "guided";
       // Other steps can be built while this one waits for you.
       const others = !appBuilt && !!run.canContinue;
-      if (others) detail += " Other steps can be built meanwhile: choose Continue hydrating. This one stays your turn.";
-      const continueButton = (appBuilt || others) && <button className={inApp || others ? "button" : "button primary"} onClick={props.onHydrate} disabled={locked} title={others ? "Builds the steps that do not wait for this one" : "Checks this step and carries on with the rest"}><Icon name="play" size={15} />Continue hydrating</button>;
+      if (others) detail = sentences(detail, t("Other steps can be built meanwhile: choose Continue hydrating. This one stays your turn."));
+      const continueButton = (appBuilt || others) && <button className={inApp || others ? "button" : "button primary"} onClick={props.onHydrate} disabled={locked} title={others ? t("Builds the steps that do not wait for this one") : t("Checks this step and carries on with the rest")}><Icon name="play" size={15} />{t("Continue hydrating")}</button>;
       action = inApp && step
         ? <>
-          <button className="button primary" onClick={() => props.onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={15} spin={busy === step.info.id} />{busy === step.info.id ? "Working in Defender…" : "Do it for me"}</button>
+          <button className="button primary" onClick={() => props.onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={15} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
           {continueButton}
         </>
         : <>
-          <button className={appBuilt ? "button" : "button primary"} onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />Show me what to do</button>
+          <button className={appBuilt ? "button" : "button primary"} onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />{t("Show me what to do")}</button>
           {continueButton}
         </>;
       break;
     }
     case "failed":
-      detail = `${step?.message || live[step?.info.id ?? ""]?.message || "This step failed."} Continue hydrating re-checks it and carries on with the rest. ${DIAGNOSTICS_HINT}`;
+      const failure = step?.message || live[step?.info.id ?? ""]?.message;
+      detail = sentences(failure ? tx(failure) : t("This step failed."), t("Continue hydrating re-checks it and carries on with the rest."), t(DIAGNOSTICS_HINT));
       action = <>
-        <button className="button primary" onClick={props.onHydrate} disabled={locked} title="Runs the lab from where it stopped: re-checks every step and carries on"><Icon name="play" size={15} />Continue hydrating</button>
-        <button className="button" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={15} />Save diagnostics</button>
+        <button className="button primary" onClick={props.onHydrate} disabled={locked} title={t("Runs the lab from where it stopped: re-checks every step and carries on")}><Icon name="play" size={15} />{t("Continue hydrating")}</button>
+        <button className="button" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={15} />{t("Save diagnostics")}</button>
       </>;
       break;
     case "done":
-      detail = `All ${run.total} steps are in place. From identity to iSOC, your lab is live.`;
-      action = <button className="button primary" onClick={props.onDone}><Icon name="arrow" size={15} />Open lab overview</button>;
+      detail = t("All {total} steps are in place. From identity to iSOC, your lab is live.", { total: run.total });
+      action = <button className="button primary" onClick={props.onDone}><Icon name="arrow" size={15} />{t("Open lab overview")}</button>;
       break;
   }
   // Another lab on this PC is busy: this lab's buttons wait for it, and the deck says so.
   if (otherLab && run.kind !== "running") {
     kind = "other";
-    headline = "Another lab is busy";
-    detail = `${otherLab.label}. This lab's buttons unlock when it ends; you can watch it on that lab's Hydrate page.`;
+    headline = t("Another lab is busy");
+    detail = t("{operation}. This lab's buttons unlock when it ends; you can watch it on that lab's Hydrate page.", { operation: tx(otherLab.label) });
     action = null;
   }
 
@@ -372,7 +380,7 @@ export function RunDeck(props: {
       <span className="deck-orb" aria-hidden="true"><span className="orb-ring" /><span className="orb-core"><Icon name={kind === "other" ? "hourglass" : ORB[run.kind]} size={24} spin={run.kind === "reading"} /></span></span>
       <div className="deck-text">
         <div aria-live="polite" aria-atomic="true">
-          {area && run.kind !== "done" && run.kind !== "ready" && kind !== "other" && <span className="deck-area">{journeyArea(area).name}</span>}
+          {area && run.kind !== "done" && run.kind !== "ready" && kind !== "other" && <span className="deck-area">{t(journeyArea(area).name)}</span>}
           <h2>{headline}</h2>
           <p>{detail}</p>
         </div>
@@ -380,33 +388,33 @@ export function RunDeck(props: {
       </div>
       {action && <div className="deck-action">{action}</div>}
     </div>
-    {plan && <ol className="deck-track" aria-label={`${run.done} of ${run.total} steps done`}>
+    {plan && <ol className="deck-track" aria-label={t("{done} of {total} steps done", { done: run.done, total: run.total })}>
       {ordered.map(item => {
         const status = stepStatus(item, states);
         const isActive = (run.kind === "running" || run.kind === "microsoft") && item.info.id === step?.info.id;
         const shown = isActive ? "active" : status;
         return <li key={item.info.id} style={{ "--c": `var(--j-${areaOf(item.info.id)})` } as CSSProperties}>
-          <button className={`seg ${shown}`} title={item.info.title} aria-label={`${item.info.title}: ${isActive ? "working" : STATUS_TEXT[status]}`} onClick={() => props.onJump(item.info.id)} />
+          <button className={`seg ${shown}`} title={tx(item.info.title)} aria-label={t("{step}: {status}", { step: tx(item.info.title), status: isActive ? t("Working") : t(STATUS_TEXT[status]) })} onClick={() => props.onJump(item.info.id)} />
         </li>;
       })}
     </ol>}
     <div className="deck-meta">
       {counts && <>
-        <button className="chip ok" onClick={() => counts.first.done && props.onJump(counts.first.done)}><Icon name="check" size={13} />{counts.done} done</button>
-        {counts.todo > 0 && <button className="chip" onClick={() => counts.first.todo && props.onJump(counts.first.todo)}>{counts.todo} to do</button>}
-        {counts.waiting > 0 && <button className="chip turn" onClick={() => counts.first.waiting && props.onJump(counts.first.waiting)}><Icon name="hand" size={13} />{counts.waiting} your turn</button>}
-        {counts.failed > 0 && <button className="chip bad" onClick={() => counts.first.failed && props.onJump(counts.first.failed)}><Icon name="warning" size={13} />{counts.failed} failed</button>}
-        {counts.blocked > 0 && <button className="chip turn" onClick={() => counts.first.blocked && props.onJump(counts.first.blocked)}>{counts.blocked} blocked</button>}
+        <button className="chip ok" onClick={() => counts.first.done && props.onJump(counts.first.done)}><Icon name="check" size={13} />{t("{count} done", { count: counts.done })}</button>
+        {counts.todo > 0 && <button className="chip" onClick={() => counts.first.todo && props.onJump(counts.first.todo)}>{t("{count} to do", { count: counts.todo })}</button>}
+        {counts.waiting > 0 && <button className="chip turn" onClick={() => counts.first.waiting && props.onJump(counts.first.waiting)}><Icon name="hand" size={13} />{t("{count} your turn", { count: counts.waiting })}</button>}
+        {counts.failed > 0 && <button className="chip bad" onClick={() => counts.first.failed && props.onJump(counts.first.failed)}><Icon name="warning" size={13} />{t("{count} failed", { count: counts.failed })}</button>}
+        {counts.blocked > 0 && <button className="chip turn" onClick={() => counts.first.blocked && props.onJump(counts.first.blocked)}>{t("{count} blocked", { count: counts.blocked })}</button>}
       </>}
       {operation && operation.kind === "hydrate" && <StopButton labId={operation.labId} />}
       <span className="deck-clock" aria-hidden="true">
         {operation && <>
-          {step && stepSeconds > 0 && <span><Icon name="clock" size={13} />This step {clock(stepSeconds)}</span>}
-          <span>Total {clock(runSeconds)}</span>
-          {step && usual[1] > 1 && <span>Usually {minutesText(usual)}</span>}
+          {step && stepSeconds > 0 && <span><Icon name="clock" size={13} />{t("This step {time}", { time: clock(stepSeconds) })}</span>}
+          <span>{t("Total {time}", { time: clock(runSeconds) })}</span>
+          {step && usual[1] > 1 && <span>{t("Usually {time}", { time: minutesText(usual) })}</span>}
         </>}
-        {!operation && run.kind === "ready" && <span><Icon name="clock" size={13} />Usually {minutesText(run.remaining)} in all</span>}
-        {!operation && !props.reading && props.readAt > 0 && <button className="link-button" onClick={props.onRecheck} disabled={locked}>{ago < 1 ? "Checked just now" : `Checked ${ago} min ago`}, re-check</button>}
+        {!operation && run.kind === "ready" && <span><Icon name="clock" size={13} />{t("Usually {time} in all", { time: minutesText(run.remaining) })}</span>}
+        {!operation && !props.reading && props.readAt > 0 && <button className="link-button" onClick={props.onRecheck} disabled={locked}>{ago < 1 ? t("Checked just now, re-check") : t("Checked {minutes} min ago, re-check", { minutes: ago })}</button>}
       </span>
     </div>
   </section>;
@@ -433,7 +441,9 @@ function timeOfDay(at: number): string {
 
 const LOG_MARK: Record<LogLine["level"], string> = { info: "›", done: "✓", wait: "◷", turn: "◆", error: "✕" };
 
-export function ActivityLog({ lines, live = false, title = "Live log" }: { lines: LogLine[]; live?: boolean; title?: string }) {
+/** The app's log. Lines are the engine's English, shown translated; Copy log copies them as written. */
+export function ActivityLog({ lines, live = false, title }: { lines: LogLine[]; live?: boolean; title?: string }) {
+  const heading = title ?? t("Live log");
   const [open, setOpen] = useState(true);
   const [copied, setCopied] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
@@ -442,16 +452,17 @@ export function ActivityLog({ lines, live = false, title = "Live log" }: { lines
     const element = box.current;
     if (element && pinned.current) element.scrollTop = element.scrollHeight;
   }, [lines, open]);
-  const text = lines.map(line => `${timeOfDay(line.at)}  ${line.text}`).join("\n");
+  // Copied as written, in English, for whoever helps.
+  const text = lines.map(line => `${timeOfDay(line.at)}  ${line.step ? `${line.step}: ` : ""}${line.text}`).join("\n");
   const copy = () => navigator.clipboard?.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
   return <section className={`terminal ${live ? "live" : ""}`}>
     <div className="terminal-head">
-      <button className="terminal-toggle" onClick={() => setOpen(!open)} aria-expanded={open}><Icon name="terminal" size={16} />{title}<span>{lines.length ? `${lines.length} lines` : "Nothing yet"}</span>{live && <i className="live-dot" aria-hidden="true" />}</button>
-      {lines.length > 0 && <button className="button ghost small on-dark" onClick={copy}><Icon name="copy" size={13} />{copied ? "Copied" : "Copy log"}</button>}
+      <button className="terminal-toggle" onClick={() => setOpen(!open)} aria-expanded={open}><Icon name="terminal" size={16} />{heading}<span>{lines.length === 1 ? t("1 line") : lines.length ? t("{count} lines", { count: lines.length }) : t("Nothing yet")}</span>{live && <i className="live-dot" aria-hidden="true" />}</button>
+      {lines.length > 0 && <button className="button ghost small on-dark" onClick={copy}><Icon name="copy" size={13} />{copied ? t("Copied") : t("Copy log")}</button>}
     </div>
-    {open && <div className="terminal-body" ref={box} role="log" aria-label={title} onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
-      {lines.length === 0 ? <div className="terminal-empty">Every action and every check the app makes shows up here as it happens.<span className="caret" aria-hidden="true" /></div>
-        : lines.map((line, index) => <div key={index} className={`log-line ${line.level}`}><time>{timeOfDay(line.at)}</time><b aria-hidden="true">{LOG_MARK[line.level]}</b><span>{line.text}{live && index === lines.length - 1 && <span className="caret" aria-hidden="true" />}</span></div>)}
+    {open && <div className="terminal-body" ref={box} role="log" aria-label={heading} onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
+      {lines.length === 0 ? <div className="terminal-empty">{t("Every action and every check the app makes shows up here as it happens.")}<span className="caret" aria-hidden="true" /></div>
+        : lines.map((line, index) => <div key={index} className={`log-line ${line.level}`}><time>{timeOfDay(line.at)}</time><b aria-hidden="true">{LOG_MARK[line.level]}</b><span>{line.step ? `${tx(line.step)}: ` : ""}{tx(line.text)}{live && index === lines.length - 1 && <span className="caret" aria-hidden="true" />}</span></div>)}
     </div>}
   </section>;
 }
@@ -487,47 +498,47 @@ export function Timeline(props: {
     return <section key={group.area.id} ref={element => { props.areas.current[group.area.id] = element; }} className={`area ${complete ? "complete" : ""}`} style={{ "--c": `var(--j-${group.area.id})` } as CSSProperties}>
       <button className="area-head" onClick={() => setOpenAreas({ ...openAreas, [group.area.id]: !open })} aria-expanded={open}>
         <span className="area-icon">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name="sparkle" size={20} />}</span>
-        <span className="area-title"><strong>{group.area.name}</strong><em>{group.area.phrase}</em></span>
+        <span className="area-title"><strong>{t(group.area.name)}</strong><em>{t(group.area.phrase)}</em></span>
         <span className="area-meter" aria-hidden="true"><i style={{ width: `${(done / group.steps.length) * 100}%` }} /></span>
-        <span className="area-count">{complete ? "All done" : `${done} of ${group.steps.length} done`}</span>
+        <span className="area-count">{complete ? t("All done") : t("{done} of {total} done", { done, total: group.steps.length })}</span>
         <Icon name="chevron" size={14} />
       </button>
       {open && <div className="area-steps">
-        <p className="area-covers">{group.area.covers}</p>
+        <p className="area-covers">{t(group.area.covers)}</p>
         {group.steps.map(step => {
           const status = stepStatus(step, states);
           const isActive = step.info.id === activeId && (run.kind === "running" || run.kind === "microsoft");
           const shown: StepStatus = isActive ? "running" : status;
           const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked");
           const inspection = step.inspection;
-          const message = shownMessage(live[step.info.id]?.message || step.message
-            || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? ""));
+          const message = tx(shownMessage(live[step.info.id]?.message || step.message
+            || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
           const seconds = stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
           return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>
               <span className={`tl-dot ${shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
               <StepIcon stepId={step.info.id} />
-              <span className="tl-title">{step.info.title}{shown !== "done" && !(expanded && (shown === "failed" || shown === "waiting")) && message && <small>{message}</small>}</span>
-              {step.info.estMonthlyUsd > 0 && <span className="tl-cost">US${step.info.estMonthlyUsd} a month</span>}
-              <span className={`tl-state ${shown}`}>{shown === "running" && seconds > 0 ? `Working ${clock(seconds)}` : STATUS_TEXT[shown]}</span>
+              <span className="tl-title">{tx(step.info.title)}{shown !== "done" && !(expanded && (shown === "failed" || shown === "waiting")) && message && <small>{message}</small>}</span>
+              {step.info.estMonthlyUsd > 0 && <span className="tl-cost">{t("US${amount} a month", { amount: step.info.estMonthlyUsd })}</span>}
+              <span className={`tl-state ${shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : t(STATUS_TEXT[shown])}</span>
             </button>
             {expanded && <div className="tl-body">
-              {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>Why it stopped</strong><p>{message}</p>
-                <p>{DIAGNOSTICS_HINT}</p>
-                <button className="button primary small" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={13} />Continue hydrating</button>
-                <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />Save diagnostics</button></div></div>}
-              {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>Why it is blocked</strong><p>{message}</p>
-                <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
+              {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("Why it stopped")}</strong><p>{message}</p>
+                <p>{t(DIAGNOSTICS_HINT)}</p>
+                <button className="button primary small" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
+                <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />{t("Save diagnostics")}</button></div></div>}
+              {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>{t("Why it is blocked")}</strong><p>{message}</p>
+                <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
-              <p className="tl-why">{step.info.why}</p>
-              {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{change}</li>)}</ul>}
-              {shown === "done" && inspection.status === "done" && <p className="tl-evidence"><Icon name="check" size={14} />{inspection.evidence}</p>}
+              <p className="tl-why">{tx(step.info.why)}</p>
+              {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
+              {shown === "done" && inspection.status === "done" && <p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p>}
               <div className="link-row">
-                {step.info.portalUrl && <button className="link-button" onClick={() => openLink(step.info.portalUrl!).catch(props.onError)}>Open in the portal<Icon name="external" size={13} /></button>}
-                <button className="link-button" onClick={() => openLink(step.info.learnUrl).catch(props.onError)}>Microsoft documentation<Icon name="external" size={13} /></button>
+                {step.info.portalUrl && <button className="link-button" onClick={() => openLink(step.info.portalUrl!).catch(props.onError)}>{t("Open in the portal")}<Icon name="external" size={13} /></button>}
+                <button className="link-button" onClick={() => openLink(step.info.learnUrl).catch(props.onError)}>{t("Microsoft documentation")}<Icon name="external" size={13} /></button>
               </div>
             </div>}
           </div>;
@@ -537,9 +548,9 @@ export function Timeline(props: {
   })}
     {isoc && <section ref={element => { props.areas.current.isoc = element; }} className={`isoc-card ${isoc.state === "done" ? "lit" : ""}`} style={{ "--c": "var(--j-isoc)" } as CSSProperties}>
       <span className="area-icon"><BrandIcon name="microsoft-sentinel" size={24} /></span>
-      <div><strong>iSOC</strong><em>{isoc.area.phrase}</em>
-        <p>{isoc.state === "done" ? "Signals, Defender and Perception are in place: incidents, hunting, Sentinel and Perception now meet in the Defender portal." : "Lights up when Signals, Defender and Perception are in place."}</p></div>
-      {isoc.state === "done" && <button className="button" onClick={() => openLink("https://security.microsoft.com/").catch(props.onError)}><Icon name="external" size={14} />Open the Defender portal</button>}
+      <div><strong>iSOC</strong><em>{t(isoc.area.phrase)}</em>
+        <p>{isoc.state === "done" ? t("Signals, Defender and Perception are in place: incidents, hunting, Sentinel and Perception now meet in the Defender portal.") : t("Lights up when Signals, Defender and Perception are in place.")}</p></div>
+      {isoc.state === "done" && <button className="button" onClick={() => openLink("https://security.microsoft.com/").catch(props.onError)}><Icon name="external" size={14} />{t("Open the Defender portal")}</button>}
     </section>}
   </div>;
 }
@@ -557,28 +568,28 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, others, onPortal
   return <div className="turn-box">
     {message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
     {inApp && <div className="turn-primary">
-      <div><strong>The app can do this for you.</strong> It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.</div>
-      <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? "Working in Defender…" : "Do it for me"}</button>
+      <div><strong>{t("The app can do this for you.")}</strong> {t("It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.")}</div>
+      <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
     </div>}
     {step.guide.length > 0 && <details className="turn-manual" open={!inApp}>
-      <summary>{inApp ? "Or do it yourself in the portal" : `${step.guide.length} clicks in the Microsoft portal`}</summary>
+      <summary>{inApp ? t("Or do it yourself in the portal") : step.guide.length === 1 ? t("1 click in the Microsoft portal") : t("{count} clicks in the Microsoft portal", { count: step.guide.length })}</summary>
       <ol className="guide-steps">{step.guide.map((item, index) => <li key={index}>
         <div className="guide-action">{fillGuide(item.action, lab)}{item.control && <> <span className="ui-chip">{fillGuide(item.control, lab)}</span></>}</div>
-        {item.value && <div className="guide-value"><code>{fillGuide(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(index, fillGuide(item.value!, lab))}><Icon name="copy" size={13} />{copied === index ? "Copied" : "Copy"}</button></div>}
-        {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{item.expect}</div>}
-        {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>Open this page<Icon name="external" size={13} /></button>}
+        {item.value && <div className="guide-value"><code>{fillValue(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(index, fillValue(item.value!, lab))}><Icon name="copy" size={13} />{copied === index ? t("Copied") : t("Copy")}</button></div>}
+        {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{fillGuide(item.expect, lab)}</div>}
+        {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>{t("Open this page")}<Icon name="external" size={13} /></button>}
       </li>)}</ol>
-      <p className="guide-note">{step.selfAttested ? "Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish." : appBuilt ? "The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest." : "The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it."} Labels are shown in English; the portal follows your display language.</p>
+      <p className="guide-note">{sentences(step.selfAttested ? t("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.") : appBuilt ? t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest.") : t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it."), t("Labels are shown in English; the portal follows your display language."))}</p>
       <div className="turn-actions">
-        <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{step.selfAttested ? "I've done it" : "Check now"}</button>
-        {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? "Checks this step and carries on with the rest" : "Builds the steps that do not wait for this one"}><Icon name="play" size={13} />Continue hydrating</button>}
-        {checkedAt > 0 && <span className="check-result" role="status">Not visible yet (checked {new Date(checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}). Microsoft can take a minute or two to show the change.</span>}
+        <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{step.selfAttested ? t("I've done it") : t("Check now")}</button>
+        {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? t("Checks this step and carries on with the rest") : t("Builds the steps that do not wait for this one")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>}
+        {checkedAt > 0 && <span className="check-result" role="status">{t("Not visible yet (checked {time}). Microsoft can take a minute or two to show the change.", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
       </div>
     </details>}
     {appBuilt && step.guide.length === 0 && <div className="turn-actions">
-      <button className="button small" onClick={() => onVerify(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />Check now</button>
-      <button className="button primary small" onClick={onHydrate} disabled={locked} title="Checks this step and carries on with the rest"><Icon name="play" size={13} />Continue hydrating</button>
-      {checkedAt > 0 && <span className="check-result" role="status">Not done yet (checked {new Date(checkedAt).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}).</span>}
+      <button className="button small" onClick={() => onVerify(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{t("Check now")}</button>
+      <button className="button primary small" onClick={onHydrate} disabled={locked} title={t("Checks this step and carries on with the rest")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
+      {checkedAt > 0 && <span className="check-result" role="status">{t("Not done yet (checked {time}).", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
     </div>}
   </div>;
 }
@@ -593,19 +604,19 @@ export function HuntingQueries({ queries, open, onError }: { queries: HuntingQue
     navigator.clipboard.writeText(text).then(done).catch(() => setFailed(index));
   };
   return <details className="hunt" open={open}>
-    <summary>Watch it in Defender advanced hunting ({queries.length === 1 ? "1 query" : `${queries.length} queries`})</summary>
+    <summary>{queries.length === 1 ? t("Watch it in Defender advanced hunting (1 query)") : t("Watch it in Defender advanced hunting ({count} queries)", { count: queries.length })}</summary>
     <div className="hunt-how">
-      <p>Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, at most the last 30 days.</p>
-      <button className="button small" onClick={() => openLink(ADVANCED_HUNTING).catch(onError)}>Open advanced hunting<Icon name="external" size={13} /></button>
+      <p>{t("Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, at most the last 30 days.")}</p>
+      <button className="button small" onClick={() => openLink(ADVANCED_HUNTING).catch(onError)}>{t("Open advanced hunting")}<Icon name="external" size={13} /></button>
     </div>
     {queries.map((query, index) => <div className="hunt-query" key={query.title}>
       <div className="hunt-title">
-        <strong>{query.title}</strong>
-        <button className="button ghost small" onClick={() => copy(index, query.text)}><Icon name="copy" size={13} />{copied === index ? "Copied" : "Copy query"}</button>
+        <strong>{tx(query.title)}</strong>
+        <button className="button ghost small" onClick={() => copy(index, query.text)}><Icon name="copy" size={13} />{copied === index ? t("Copied") : t("Copy query")}</button>
       </div>
-      <p className="hunt-purpose">{query.purpose}</p>
-      {failed === index && <p className="hunt-purpose" role="status">This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).</p>}
-      <pre className="hunt-text" tabIndex={0} aria-label={`Query: ${query.title}`}><code>{query.text}</code></pre>
+      <p className="hunt-purpose">{tx(query.purpose)}</p>
+      {failed === index && <p className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+      <pre className="hunt-text" tabIndex={0} aria-label={t("Query: {title}", { title: tx(query.title) })}><code>{query.text}</code></pre>
     </div>)}
   </details>;
 }
@@ -616,16 +627,16 @@ function StopButton({ labId }: { labId: string }) {
   const [error, setError] = useState("");
   const stop = useCallback(() => {
     setState("stopping");
-    invoke<string>("stop_operation", { labId }).catch(e => { setError(String(e)); setState("idle"); });
+    invoke<string>("stop_operation", { labId }).catch(e => { setError(errorText(e)); setState("idle"); });
   }, [labId]);
-  if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />Stopping after the change under way…</span>;
+  if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />{t("Stopping after the change under way…")}</span>;
   if (state === "asking") return <span className="chip turn">
-    Stop after the change under way? Continue hydrating picks up later.
-    <button className="link-button" onClick={stop}>Stop</button>
-    <button className="link-button" onClick={() => setState("idle")}>Keep running</button>
+    {t("Stop after the change under way? Continue hydrating picks up later.")}
+    <button className="link-button" onClick={stop}>{t("Stop")}</button>
+    <button className="link-button" onClick={() => setState("idle")}>{t("Keep running")}</button>
   </span>;
   return <>
-    <button className="chip" onClick={() => setState("asking")} title="Stops safely: the change under way is finished first">Stop</button>
+    <button className="chip" onClick={() => setState("asking")} title={t("Stops safely: the change under way is finished first")}>{t("Stop")}</button>
     {error && <span className="chip bad">{error}</span>}
   </>;
 }
