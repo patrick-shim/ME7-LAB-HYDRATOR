@@ -1,6 +1,7 @@
 //! Perception scenarios: the cloud resources, the Defender plans, the signals and the playbook list.
 
 use super::*;
+use crate::engine::scenario_phish;
 
 /// Perception scenarios turned off while the Defender plans the lab turned
 /// on are still on: the step says they still bill, and how to turn them off.
@@ -331,7 +332,7 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
     let lab = scenario_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
     let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
-    assert!(message.contains("with 8 findings") && message.contains("Of the 12 findings, 4 were not set up here"), "{message}");
+    assert!(message.contains("with 8 findings") && message.contains("Another 4 could not be set up here"), "{message}");
     // Refused a public container: the same size again, with a private one.
     let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
     let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().clone();
@@ -442,18 +443,132 @@ async fn signals_ask_for_sample_alerts_of_the_plans_that_are_on_and_are_sent_onc
             {"name": "VirtualMachines", "properties": {"pricingTier": "Free"}}
         ]}))
         .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "centralus"}]}))
-        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null));
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
     let lab = scenario_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
-    assert!(matches!(scenarios::ScenarioSignals.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes.iter().any(|c| c.starts_with("Mail a harmless test phish to admin@contoso.onmicrosoft.com")), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
     let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
     assert!(message.contains("Asked Defender for Cloud for sample alerts (KeyVaults, StorageAccounts)."), "{message}");
+    assert!(message.contains("Mailed a harmless test phish to admin@contoso.onmicrosoft.com") && !message.contains("Partly sent"), "{message}");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish"));
+    assert!(journal.output("abc123", scenarios::SIGNALS_PROBLEMS).unwrap().is_none());
+    // The lure goes to your own mailbox only, says what it is, and links to example.com.
+    let mail = api.calls_matching(Method::Post, "sendMail")[0].clone().unwrap();
+    assert_eq!(mail.pointer("/message/toRecipients/0/emailAddress/address"), Some(&json!("admin@contoso.onmicrosoft.com")));
+    assert_eq!(mail.pointer("/message/toRecipients").and_then(|v| v.as_array()).map(Vec::len), Some(1));
+    let body = mail.pointer("/message/body/content").and_then(|v| v.as_str()).unwrap();
+    assert!(body.contains("https://www.example.com/") && body.contains("E7 lab test message") && body.contains("harmless"), "{body}");
+    assert!(!body.contains("<script"), "{body}");
     let body = api.calls_matching(Method::Post, "simulate")[0].clone().unwrap();
     assert_eq!(body, json!({"properties": {"kind": "Bundles", "bundles": ["KeyVaults", "StorageAccounts"]}}));
     match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
         Inspection::Done { evidence } => assert!(evidence.starts_with("Signals last sent on ") && evidence.contains("Send the signals again"), "{evidence}"),
         other => panic!("{other:?}"),
     }
+}
+
+#[tokio::test]
+async fn sample_alerts_go_where_azure_takes_them_when_the_home_location_does_not() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // Seen on a lab subscription on 2026-12-18.
+    let refused = json!({"error": {"code": "NoRegisteredProviderFound", "message": "No registered resource provider found for location 'westcentralus' and API version '2022-01-01' for type 'locations/alerts'. The supported api-versions are '2015-06-01-preview, 2022-01-01'. The supported locations are 'westeurope, centralus'."}});
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "westcentralus"}]}))
+        .expect(Method::Post, "locations/westcentralus/alerts/default/simulate", 400, refused)
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("Asked Defender for Cloud for sample alerts (StorageAccounts).") && !message.contains("Partly"), "{message}");
+    // The US location before the European one, for a lab in eastus2; never westeurope once one took it.
+    assert!(api.calls_matching(Method::Post, "locations/westeurope").is_empty());
+    assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'centralus, westeurope'.", "westeurope"), vec!["westeurope", "centralus"]);
+    assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'West Europe, Central US'.", "koreacentral"), vec!["westeurope", "centralus"]);
+    assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'westeurope, centralus'.", "eastus2"), vec!["centralus", "westeurope"]);
+    assert!(scenarios::alert_locations("BadRequest: The supported locations are 'centralus'.", "eastus2").is_empty(), "only a location refusal moves the request");
+}
+
+#[tokio::test]
+async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let refused = json!({"error": {"code": "NoRegisteredProviderFound", "message": "No registered resource provider found for location 'westcentralus'. The supported locations are 'westcentralus'."}});
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "westcentralus"}]}))
+        .expect(Method::Post, "locations/westcentralus/alerts/default/simulate", 400, refused)
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Partly sent. Mailed a harmless test phish"), "{message}");
+    assert!(message.contains("Defender for Cloud did not take the request for sample alerts. Azure does not offer this in the location the app asked for."), "{message}");
+    assert!(!message.contains("/subscriptions/"), "no raw request in what the window shows: {message}");
+    let problems = journal.output("abc123", scenarios::SIGNALS_PROBLEMS).unwrap().unwrap();
+    assert!(problems.starts_with("Defender for Cloud did not take the request"), "{problems}");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("phish"));
+    match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("did not take the request") && evidence.ends_with("Send the signals again on Perception scenarios."), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+    // The page and the command line show what did not go.
+    let mut options = lab.options.clone();
+    options.include_vm = false;
+    journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert_eq!(view.signal_problems.as_deref(), Some(problems.as_str()));
+    assert!(scenarios::view_lines(&view).iter().any(|l| l.starts_with("SIGNALS  NOT ALL SENT | Defender for Cloud did not take")));
+    // Only the phish went: triage starts from the reported phish.
+    let triage = view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap();
+    assert!(triage.how.starts_with("In Outlook as admin@contoso.onmicrosoft.com, open the test phish \"Action needed: confirm your payroll details"), "{}", triage.how);
+    assert!(triage.how.contains("Report > Report phishing") && triage.how.contains("Choose that alert.") && !triage.how.contains("Defender for Cloud"), "{}", triage.how);
+    let investigate = view.playbooks.iter().find(|p| p.name == "Investigate attack").unwrap();
+    assert_eq!(investigate.how, "Choose the incident Defender makes from the test phish once you report it.");
+    // A later set where everything went clears the problems.
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "centralus"}]}))
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(journal.output("abc123", scenarios::SIGNALS_PROBLEMS).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_test_phish_the_lab_app_may_not_send_says_how_to_allow_it() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = scenario_lab();
+    let refused = FakeApi::new();
+    refused.expect(Method::Post, "/v1.0/me/sendMail", 403, json!({"error": {"code": "ErrorAccessDenied", "message": "Access is denied. Check credentials and try again."}}));
+    let ctx = StepCtx { lab: &lab, api: &refused, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let error = scenario_phish::send(&ctx).await.unwrap_err();
+    assert!(error.contains("Mail.Send, added in 1.0.29") && error.contains("Set up this tenant again"), "{error}");
+    let no_mailbox = FakeApi::new();
+    no_mailbox.expect(Method::Post, "/v1.0/me/sendMail", 404, json!({"error": {"code": "MailboxNotEnabledForRESTAPI", "message": "The mailbox is either inactive, soft-deleted, or is hosted on-premise."}}));
+    let ctx = StepCtx { lab: &lab, api: &no_mailbox, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let error = scenario_phish::send(&ctx).await.unwrap_err();
+    assert!(error.contains("has no Exchange Online mailbox"), "{error}");
+    assert!(journal.output("abc123", scenario_phish::PHISH_SUBJECT_KEY).unwrap().is_none(), "nothing recorded when nothing was sent");
+}
+
+#[test]
+fn signals_sent_to_a_removed_scenario_are_sent_again_after_the_next_build() {
+    let journal = Journal::in_memory().unwrap();
+    for step in [scenarios::CLOUD_STEP, "session-host", scenarios::SIGNALS_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
+    scenarios::forget_signals(&journal, "abc123").unwrap();
+    assert_eq!(journal.step_state("abc123", scenarios::SIGNALS_STEP).unwrap(), StepState::Done, "nothing was removed");
+    // Save cost removed the scenario's resource group.
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Pending, "").unwrap();
+    scenarios::forget_signals(&journal, "abc123").unwrap();
+    assert_eq!(journal.step_state("abc123", scenarios::SIGNALS_STEP).unwrap(), StepState::Pending);
+    assert!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().is_none());
 }
 
 #[test]

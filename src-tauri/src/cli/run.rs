@@ -523,7 +523,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             // Permissions added in later versions that this tenant's lab app lacks.
             let id = lab_id()?;
             crate::signed_in(&state, &id).await?;
-            let gaps = crate::lab_app_gaps(&state).await;
+            let gaps = crate::lab_app_gaps(&state, None).await;
             for gap in &gaps {
                 println!("MISSING {gap}");
             }
@@ -811,7 +811,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
-            for gap in crate::lab_app_gaps(&state).await {
+            for gap in crate::lab_app_gaps(&state, Some("dehydrate")).await {
                 crate::activitylog::write(&id, "undo", "", &gap);
                 println!("WARN {gap}");
             }

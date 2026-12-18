@@ -40,6 +40,7 @@ pub mod perception;
 pub mod perception_cost;
 pub mod scenarios;
 pub mod scenario_findings;
+pub mod scenario_phish;
 pub mod gsa;
 pub mod secops;
 pub mod steps;

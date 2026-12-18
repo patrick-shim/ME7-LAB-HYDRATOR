@@ -182,11 +182,12 @@ DeviceInfo
 fn scenario_alerts() -> HuntingQuery {
     HuntingQuery {
         title: "Alerts from the Perception scenario's signals".into(),
-        purpose: "The detection test's alert from the lab VM and Defender for Cloud's sample alerts of the last 7 days, newest first, with the devices they name. No row 15 minutes after the signals were sent: the VM may not report to Defender for Endpoint yet (see the next query).".into(),
+        purpose: "The detection test's alert from the lab VM, Defender for Cloud's sample alerts and the alert for the test phish once you report it, of the last 7 days, newest first, with the devices they name. No row for the lab VM 15 minutes after the signals were sent: the VM may not report to Defender for Endpoint yet (see the next query).".into(),
         text: "// Alerts from the lab's Perception signals, last 7 days
 AlertInfo
 | where Timestamp > ago(7d)
 | where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\"
+    or Title == \"Email reported by user as malware or phish\"
 | join kind=leftouter (AlertEvidence
     | where Timestamp > ago(7d) and isnotempty(DeviceName)
     | summarize Devices = make_set(DeviceName, 5) by AlertId) on AlertId

@@ -69,6 +69,9 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     // agent identities, and grant the Recon Agent its Graph read permissions.
     "AgentIdentity.Read.All",
     "AppRoleAssignment.ReadWrite.All",
+    // Perception scenarios mail the signed-in admin one harmless test phish
+    // to report in Outlook (engine/scenario_phish.rs); nothing else is sent.
+    "Mail.Send",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
@@ -570,11 +573,12 @@ pub(crate) fn missing_scopes(token: &str, wanted: &[&'static str]) -> Vec<&'stat
 }
 
 /// Write permissions added in later versions. A tenant set up before lacks
-/// them until Set up this tenant again; each says what it is for.
-pub const LATER_WRITE_SCOPES: &[(&str, &str)] = &[(
-    "Directory.AccessAsUser.All",
-    "Dehydrate needs it to delete the lab desktop's Entra device (added in 1.0.8)",
-)];
+/// them until Set up this tenant again; each says what it is for and which
+/// page warns about it (dehydrate or scenarios).
+pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
+    ("Directory.AccessAsUser.All", "Dehydrate needs it to delete the lab desktop's Entra device (added in 1.0.8)", "dehydrate"),
+    ("Mail.Send", "Perception scenarios need it to mail you the harmless test phish (added in 1.0.29)", "scenarios"),
+];
 
 async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
 where
@@ -1142,11 +1146,13 @@ mod tests {
     fn a_token_without_a_later_permission_is_noticed_and_an_unreadable_one_is_not() {
         use base64::Engine;
         let token = |claims: serde_json::Value| format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
-        let wanted: Vec<&'static str> = LATER_WRITE_SCOPES.iter().map(|(s, _)| *s).collect();
-        assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Device.ReadWrite.All" })), &wanted), vec!["Directory.AccessAsUser.All"]);
-        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All" })), &wanted).is_empty());
+        let wanted: Vec<&'static str> = LATER_WRITE_SCOPES.iter().map(|(s, _, _)| *s).collect();
+        assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Device.ReadWrite.All" })), &wanted), vec!["Directory.AccessAsUser.All", "Mail.Send"]);
+        assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All" })), &wanted), vec!["Mail.Send"]);
+        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send" })), &wanted).is_empty());
+        assert!(LATER_WRITE_SCOPES.iter().all(|(_, _, page)| ["dehydrate", "scenarios"].contains(page)));
         assert!(missing_scopes("opaque-token", &wanted).is_empty());
-        assert!(LATER_WRITE_SCOPES.iter().all(|(s, _)| GRAPH_WRITE_SCOPES.contains(s)), "setup asks for every later permission");
+        assert!(LATER_WRITE_SCOPES.iter().all(|(s, _, _)| GRAPH_WRITE_SCOPES.contains(s)), "setup asks for every later permission");
     }
 
     #[test]

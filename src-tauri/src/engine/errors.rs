@@ -51,6 +51,27 @@ fn first_sentence(message: &str) -> String {
     first.trim_end_matches('.').trim().to_owned()
 }
 
+/// The reason behind Azure and Microsoft Graph codes the lab meets often,
+/// in the app's own words so the window can translate it. Microsoft's own
+/// sentence follows it, untranslated, as evidence.
+pub(crate) fn known_reason(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "RequestDisallowedByPolicy" | "RequestDisallowedByAzure" => "An Azure Policy of this subscription does not allow it.",
+        "SkuNotAvailable" | "AllocationFailed" | "ZonalAllocationFailed" | "OverconstrainedAllocationRequest" | "OverconstrainedZonalAllocationRequest" => {
+            "Azure has no room for this VM size in this region right now."
+        }
+        "QuotaExceeded" => "The subscription's quota for this is used up in this region.",
+        "NoRegisteredProviderFound" | "LocationNotAvailableForResourceType" => "Azure does not offer this in the location the app asked for.",
+        "MissingSubscriptionRegistration" => "The subscription has not registered the Azure service this needs yet.",
+        "PublicAccessNotPermitted" => "The storage account does not allow public access.",
+        "ReadOnlyDisabledSubscription" | "SubscriptionNotFound" => "The Azure subscription is disabled or no longer exists.",
+        "ScopeLocked" => "A lock on the resource or its resource group stops the change.",
+        "ResourceGroupBeingDeleted" => "Azure is still deleting the resource group.",
+        "MailboxNotEnabledForRESTAPI" | "MailboxNotFound" => "The account has no Exchange Online mailbox.",
+        _ => return None,
+    })
+}
+
 /// One readable sentence from an API error, without URLs, paths or JSON,
 /// and with the next action for a refused sign-in, a missing permission or
 /// throttling.
@@ -71,6 +92,9 @@ pub fn summarize_error(error: &str) -> String {
         // deny, a disabled subscription, Conditional Access) need what
         // Microsoft says, Details included.
         let permission = status == 403 && code != crate::api::NOT_FROM_MICROSOFT && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
+        // Azure often names the real reason in Details ("Details: SkuNotAvailable: ...").
+        let inner = details.and_then(|d| d.split_once(':')).map(|(c, _)| c.trim()).filter(|c| !c.contains(' '));
+        let reason = known_reason(code).or_else(|| inner.and_then(known_reason));
         // The API layer adds its advice once it has tried again; an older
         // record carries only Microsoft's words.
         let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));
@@ -86,6 +110,17 @@ pub fn summarize_error(error: &str) -> String {
                 "Microsoft refused this (403){what}. Your account may not do this in the Azure subscription: Global Administrator is not enough for Azure, you need the Owner role on the subscription. Ask a subscription Owner to add you (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then choose Continue hydrating."
             ),
             403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Continue hydrating."),
+            // The reason in the app's words first, as its own sentence the
+            // window translates; Microsoft's answer after it as evidence.
+            _ if reason.is_some() && code != crate::api::NOT_FROM_MICROSOFT => {
+                let answer = match (code.is_empty(), first.is_empty()) {
+                    (true, true) => format!("Microsoft answered {status}."),
+                    (true, false) => format!("Microsoft answered {status}: {first}."),
+                    (false, true) => format!("Microsoft answered {status} ({code})."),
+                    (false, false) => format!("Microsoft answered {status} ({code}): {first}."),
+                };
+                [reason.unwrap_or_default(), answer.as_str()].join(" ")
+            }
             403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
             403 => format!("Microsoft refused this (403, {code}): {first}."),
             429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.".to_owned(),
@@ -99,7 +134,13 @@ pub fn summarize_error(error: &str) -> String {
             text = format!("{} Details: {}", text, details.trim_end_matches('.'));
             text.push('.');
         }
-        return if before.is_empty() { text } else { format!("{} {text}", before.trim_end_matches(':')) };
+        // The caller's words end as a sentence of their own, so each part translates.
+        let before = before.trim_end_matches(':').trim_end();
+        return match before.chars().last() {
+            None => text,
+            Some('.' | '!' | '?') => format!("{before} {text}"),
+            Some(_) => format!("{before}. {text}"),
+        };
     }
     // Not an API failure and no JSON: already the app's own words, with the next step.
     if !error.contains("\"message\":\"") && !error.contains(" returned ") {

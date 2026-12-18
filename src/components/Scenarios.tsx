@@ -55,11 +55,17 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
   onError: (value: unknown) => void;
 }) {
   const [view, setView] = useState<ScenarioView | null>(null);
+  const [gaps, setGaps] = useState<string[]>([]);
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
   const read = useCallback(() => {
     if (!desktop) return;
     invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(setView).catch(onError);
   }, [lab.labId, onError]);
+  // Permissions the signals need that this tenant's lab app was set up without.
+  useEffect(() => {
+    if (!desktop || !signedIn) { setGaps([]); return; }
+    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: "scenarios" }).then(setGaps).catch(() => setGaps([]));
+  }, [lab.labId, signedIn]);
   // Read again when a run ends: it may have built the scenario or sent signals.
   const running = !!operation;
   useEffect(() => { if (!running) read(); }, [read, running, lab.options]);
@@ -99,11 +105,13 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
       <p className="panel-copy">{sentences(view?.signalsAt
         ? t("Last sent {time}.", { time: view.signalsAt })
         : t("Not sent yet. Hydrate sends them once the scenario is built."), view?.signals && tx(view.signals))}</p>
-      <p className="panel-copy">{t("Each set raises a test alert on the lab VM and sample alerts from Defender for Cloud. They reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
+      {view?.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(view.signalProblems))}</div></div>}
+      {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="key" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={onSignIn}>{t("Open Connect")}</button></div></div>)}
+      <p className="panel-copy">{t("Each set raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish to report in Outlook (Report > Report phishing). Alerts reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
       {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
         {asking === "reset"
           ? t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra.")
-          : t("This runs the detection test on the lab VM again (starting it if it is stopped) and asks Defender for Cloud for new sample alerts. It takes 2 to 5 minutes.")}
+          : t("This runs the detection test on the lab VM again (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
         <div className="form-actions">
           <button className="button primary small" onClick={() => run(asking)} disabled={locked}><Icon name={asking === "reset" ? "undo" : "play"} size={13} />{asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}</button>
           <button className="button ghost small" onClick={() => setAsking(null)}>{t("Cancel")}</button>

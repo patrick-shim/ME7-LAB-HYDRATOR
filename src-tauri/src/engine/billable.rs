@@ -250,6 +250,7 @@ where
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
         }
     }
+    scenarios::forget_signals(journal, &lab.lab_id)?;
     // Perception may have billed the lab subscription: read it again on the
     // next hydrate instead of trusting an earlier confirmation.
     journal.delete_output(&lab.lab_id, &secops::attested_key("perception"))?;

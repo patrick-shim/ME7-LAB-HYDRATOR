@@ -44,6 +44,23 @@ describe("translation", () => {
     expect(txIn("en", "Type a message for the agent first.")).toBe("Type a message for the agent first.");
   });
 
+  it("keeps a placeholder inside its sentence when the next sentences have templates of their own", () => {
+    setCatalogForTests("ko", {
+      window: {},
+      engine: {
+        "Ran Defender for Endpoint's detection test on {0}.": "{0}에서 Defender for Endpoint 검색 테스트를 실행했습니다.",
+        "Partly sent.": "일부만 전송했습니다.",
+        "Alerts appear in the Defender portal in about 10 minutes.": "경고는 약 10분 후 Defender 포털에 표시됩니다.",
+      },
+    });
+    expect(txIn("ko", "Ran Defender for Endpoint's detection test on e7lab-ab12. Alerts appear in the Defender portal in about 10 minutes.")).toBe(
+      "e7lab-ab12에서 Defender for Endpoint 검색 테스트를 실행했습니다. 경고는 약 10분 후 Defender 포털에 표시됩니다.",
+    );
+    expect(txIn("ko", "Partly sent. Ran Defender for Endpoint's detection test on e7lab-ab12. Something new. Alerts appear in the Defender portal in about 10 minutes.")).toBe(
+      "일부만 전송했습니다. e7lab-ab12에서 Defender for Endpoint 검색 테스트를 실행했습니다. Something new. 경고는 약 10분 후 Defender 포털에 표시됩니다.",
+    );
+  });
+
   it("leaves no space after a Japanese full stop where the engine's value began with one", () => {
     setCatalogForTests("ja", { window: {}, engine: { "Could not delete {0}.{1}": "{0} を削除できませんでした。{1}" } });
     expect(txIn("ja", "Could not delete vm-1. Microsoft said: busy")).toBe("vm-1 を削除できませんでした。Microsoft said: busy");

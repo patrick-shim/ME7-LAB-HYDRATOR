@@ -464,6 +464,7 @@ impl Teardown {
                 }
                 journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             }
+            super::scenarios::forget_signals(journal, &lab.lab_id)?;
         }
         Ok(report)
     }

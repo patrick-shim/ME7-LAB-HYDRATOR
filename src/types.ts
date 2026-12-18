@@ -116,6 +116,8 @@ export interface ScenarioView {
   signalsAt: string | null;
   /** What was sent, in whole sentences. */
   signals: string | null;
+  /** What did not go in the last set and why, in whole sentences. */
+  signalProblems: string | null;
   playbooks: Playbook[];
   /** What the cloud scenario set up, as the last run saw it. */
   findings: ScenarioFinding[];

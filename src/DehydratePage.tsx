@@ -66,7 +66,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [gaps, setGaps] = useState<string[]>([]);
   useEffect(() => {
     if (!signedIn) { setGaps([]); return; }
-    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId }).then(setGaps).catch(() => setGaps([]));
+    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: "dehydrate" }).then(setGaps).catch(() => setGaps([]));
   }, [lab.labId, signedIn]);
 
   const load = useCallback(() => Promise.all([

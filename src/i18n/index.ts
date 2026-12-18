@@ -165,7 +165,12 @@ function templates(lang: Lang): Template[] {
 /** Where a message splits into sentences that may each be a template of their own. */
 const SENTENCE = /(?<=[.!?…:)"”])\s+(?=[A-Z"'(“‘])/;
 
-function matchOne(text: string, lang: Lang, depth: number): string | null {
+/**
+ * The translation of one template that matches the whole text. With `tight`,
+ * no placeholder may take in a sentence boundary: "Ran the test on {0}." must
+ * not swallow the sentences after the VM's name.
+ */
+function matchOne(text: string, lang: Lang, depth: number, tight = false): string | null {
   // The engine's text, or the window's own text that travels as data (a step's message, say).
   const exact = catalog(lang)?.engine[text] ?? catalog(lang)?.window[text];
   if (exact !== undefined) return exact;
@@ -173,6 +178,7 @@ function matchOne(text: string, lang: Lang, depth: number): string | null {
     if (!text.includes(template.anchor)) continue;
     const match = template.pattern.exec(text);
     if (!match) continue;
+    if (tight && match.slice(1).some(value => value !== undefined && SENTENCE.test(value))) continue;
     return template.translation
       .replace(/\{(\d+)\}/g, (whole, index: string) => {
         const value = match[Number(index) + 1];
@@ -191,26 +197,30 @@ function translateEngine(text: string, lang: Lang, depth: number): string {
   const core = text.trim();
   if (!core || !/[A-Za-z]/.test(core)) return text;
   if (core.includes("\n")) return lead + core.split("\n").map(line => translateEngine(line, lang, depth)).join("\n") + tail;
-  const whole = matchOne(core, lang, depth);
+  const whole = matchOne(core, lang, depth, true);
   if (whole !== null) return lead + whole + tail;
-  // A message made of several messages: translate the longest runs of sentences that match.
+  // A message made of several messages: translate the longest runs of sentences that match,
+  // first where each placeholder holds part of a sentence, then where one holds several
+  // (a reason Microsoft gave, say).
   const units = core.split(SENTENCE);
-  if (units.length < 2) return text;
+  if (units.length < 2) {
+    const loose = matchOne(core, lang, depth);
+    return loose === null ? text : lead + loose + tail;
+  }
   const out: string[] = [];
   let i = 0;
   while (i < units.length) {
-    let matched = false;
-    for (let j = units.length; j > i; j--) {
-      if (i === 0 && j === units.length) continue; // the whole text did not match
-      const translated = matchOne(units.slice(i, j).join(" "), lang, depth);
-      if (translated !== null) {
-        out.push(translated);
-        i = j;
-        matched = true;
-        break;
+    let translated: string | null = null;
+    for (const tight of [true, false]) {
+      for (let j = units.length; j > i && translated === null; j--) {
+        if (tight && i === 0 && j === units.length) continue; // tried above
+        translated = matchOne(units.slice(i, j).join(" "), lang, depth, tight);
+        if (translated !== null) i = j;
       }
+      if (translated !== null) break;
     }
-    if (!matched) out.push(units[i++]);
+    if (translated === null) out.push(units[i++]);
+    else out.push(translated);
   }
   // Japanese sentences need no space after their full stop.
   return lead + out.reduce((all, piece) => (all ? all + (lang === "ja" && /[。」）]$/.test(all) ? "" : " ") + piece : piece), "") + tail;

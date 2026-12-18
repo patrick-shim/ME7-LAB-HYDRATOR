@@ -10,6 +10,7 @@ const view: ScenarioView = {
   resourceGroup: "rg-e7lab-abc123-scenario",
   signalsAt: "2026-12-18 18:00",
   signals: "Ran Defender for Endpoint's detection test on e7lab-abc123-0.",
+  signalProblems: null,
   playbooks: [
     playbook("Close identity attack paths used in your environment", "unavailable"),
     playbook("Identify attack paths", "waiting"),

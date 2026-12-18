@@ -19,7 +19,9 @@
 //!   signals again sends a new set.
 
 use super::journal::{Change, Journal, StepState};
+use super::errors::summarize_error;
 use super::scenario_findings::{self as findings, FindingView, Names};
+use super::scenario_phish;
 use super::steps::VmSize;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, ARM};
@@ -37,6 +39,10 @@ pub const SIGNALS_STEP: &str = "scenario-signals";
 pub const SIGNALS_AT: &str = "scenarioSignalsAt";
 /// What was sent then, in whole sentences.
 pub const SIGNALS_SENT: &str = "scenarioSignals";
+/// What did not go then and why, in whole sentences; gone when all went.
+pub const SIGNALS_PROBLEMS: &str = "scenarioSignalProblems";
+/// Which kinds went then: endpoint, cloud and phish, comma-separated.
+pub const SIGNAL_KINDS: &str = "scenarioSignalKinds";
 /// Set by Reset the scenario: the next run deploys the resources again.
 pub const RESET: &str = "scenarioReset";
 const STORAGE_KEY: &str = "scenarioStorage";
@@ -592,7 +598,7 @@ impl Step for ScenarioCloud {
             )
         }];
         if !blocked.is_empty() {
-            said.push(format!("Of the {} findings, {} were not set up here (see Perception scenarios for why); Defender works on the others.", list.len(), blocked.len()));
+            said.push(format!("Another {} could not be set up here, mostly because of the subscription's Azure Policy: Perception scenarios lists them with the reason.", blocked.len()));
         }
         said.push(if reset { "Defender for Cloud shows them again after its next scan, within a few hours." } else { "Defender for Cloud lists them within a few hours." }.into());
         Ok(said.join(" "))
@@ -804,6 +810,50 @@ fn bundle(plan: &str) -> Option<&'static str> {
     })
 }
 
+/// The locations Azure names when it refuses a request in one it does not
+/// offer ("The supported locations are 'centralus, westeurope'."), the ones
+/// in `region`'s part of the world first.
+pub fn alert_locations(error: &str, region: &str) -> Vec<String> {
+    if !error.contains("NoRegisteredProviderFound") && !error.contains("LocationNotAvailableForResourceType") {
+        return Vec::new();
+    }
+    // Raw: a pattern in Azure's English answer, not words the window shows.
+    const SUPPORTED: &str = r"supported locations are '";
+    let Some(at) = error.find(SUPPORTED) else { return Vec::new() };
+    let rest = &error[at + SUPPORTED.len()..];
+    let list = rest.split('\'').next().unwrap_or_default();
+    let mut found: Vec<String> = list.split(',').map(|l| l.trim().to_ascii_lowercase().replace(' ', "")).filter(|l| !l.is_empty()).collect();
+    let home = area(region);
+    found.sort_by_key(|l| area(l) != home);
+    found
+}
+
+/// The part of the world an Azure region is in, by its name.
+fn area(region: &str) -> &'static str {
+    let r = region.to_ascii_lowercase();
+    if r.contains("europe") || ["uk", "france", "germany", "switzerland", "norway", "sweden", "poland", "italy", "spain"].iter().any(|p| r.starts_with(p)) {
+        "europe"
+    } else if r.ends_with("us") || r.contains("us2") || r.contains("us3") || ["canada", "brazil", "mexico"].iter().any(|p| r.starts_with(p)) {
+        "americas"
+    } else {
+        "other"
+    }
+}
+
+/// Once Save cost or a Dehydrate removed the scenario or the lab VM, the
+/// signals sent to them are history: the next Hydrate sends a new set to
+/// what it builds again.
+pub fn forget_signals(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    let gone = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? != StepState::Done) };
+    // A set sent before 1.0.29 named no kinds; it ran the detection test when there was a VM.
+    let tested_vm = journal.output(lab_id, SIGNAL_KINDS)?.is_none_or(|kinds| kinds.split(',').any(|k| k == "endpoint"));
+    if journal.step_state(lab_id, SIGNALS_STEP)? == StepState::Done && (gone(CLOUD_STEP)? || (tested_vm && gone("session-host")?)) {
+        journal.delete_output(lab_id, SIGNALS_AT)?;
+        journal.set_step(lab_id, SIGNALS_STEP, StepState::Pending, "Sent again once the scenario is built again.")?;
+    }
+    Ok(())
+}
+
 pub struct ScenarioSignals;
 
 impl ScenarioSignals {
@@ -822,16 +872,37 @@ impl ScenarioSignals {
             bundles.push("StorageAccounts".into());
         }
         bundles.sort();
-        let locations = ctx.api.list(&format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations?api-version=2015-06-01-preview")).await?;
-        let home = locations.first().map(|l| text(l, "/name")).filter(|n| !n.is_empty()).ok_or("Defender for Cloud gave no home location for this subscription.")?;
-        ctx.api
-            .call(
-                Method::Post,
-                &format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations/{home}/alerts/default/simulate?api-version=2022-01-01"),
-                Some(json!({ "properties": { "kind": "Bundles", "bundles": bundles } })),
-            )
-            .await?;
-        Ok(bundles)
+        let homes = ctx.api.list(&format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations?api-version=2015-06-01-preview")).await?;
+        let mut queue: Vec<String> = homes.iter().map(|l| text(l, "/name")).filter(|n| !n.is_empty()).collect();
+        if queue.is_empty() {
+            return Err("Defender for Cloud gave no home location for this subscription.".into());
+        }
+        let body = json!({ "properties": { "kind": "Bundles", "bundles": bundles } });
+        let mut tried: Vec<String> = Vec::new();
+        while !queue.is_empty() {
+            let location = queue.remove(0);
+            if tried.contains(&location) {
+                continue;
+            }
+            tried.push(location.clone());
+            let url = format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations/{location}/alerts/default/simulate?api-version=2022-01-01");
+            match ctx.api.call(Method::Post, &url, Some(body.clone())).await {
+                Ok(_) => return Ok(bundles),
+                Err(e) => {
+                    // The home location may not take the request (seen 2026-12-18:
+                    // westcentralus, when Azure takes it only in centralus and
+                    // westeurope): try the ones Azure names, nearest first.
+                    let others = alert_locations(&e.to_string(), &ctx.lab.options.region);
+                    let fresh: Vec<String> = others.into_iter().filter(|l| !tried.contains(l)).collect();
+                    if fresh.is_empty() {
+                        return Err(e.to_string());
+                    }
+                    ctx.note(format!("Defender for Cloud does not take sample alert requests in {location}; asking in {} instead.", fresh[0]));
+                    queue = fresh;
+                }
+            }
+        }
+        Err("Defender for Cloud took the request for sample alerts in none of its locations.".into())
     }
 
     /// Runs the detection test on the lab VM; true when its Defender sensor runs.
@@ -847,7 +918,7 @@ impl Step for ScenarioSignals {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: SIGNALS_STEP, stage: "Perception scenarios", title: "Send signals for Perception to work on",
-            why: "Perception's triage and investigation playbooks start from an alert. This runs Microsoft's own Defender for Endpoint detection test on the lab VM, which raises a real alert and incident in about 10 minutes, and asks Defender for Cloud for its sample alerts. Nothing harmful runs: the test only starts PowerShell the way an attacker would. Hydrate sends them once; Send the signals again on Perception scenarios sends a new set for each demo.",
+            why: "Perception's triage and investigation playbooks start from an alert. This runs Microsoft's own Defender for Endpoint detection test on the lab VM, which raises a real alert and incident in about 10 minutes, asks Defender for Cloud for its sample alerts, and mails you a harmless test phish: report it in Outlook and Defender for Office raises the alert its phishing triage works on. Nothing harmful runs: the test only starts PowerShell the way an attacker would, and the phish's link opens example.com. Hydrate sends them once; Send the signals again on Perception scenarios sends a new set for each demo.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: DETECTION_TEST,
             portal_url: Some("https://security.microsoft.com/alerts"),
@@ -861,50 +932,82 @@ impl Step for ScenarioSignals {
         }
         if let Some(at) = ctx.output(SIGNALS_AT)? {
             let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();
-            return Ok(Inspection::Done {
-                evidence: format!("Signals last sent on {at}. {sent} To send a new set for a demo, choose Send the signals again on Perception scenarios.").replace("  ", " "),
-            });
+            let problems = ctx.output(SIGNALS_PROBLEMS)?.unwrap_or_default();
+            let again = "To send a new set for a demo, choose Send the signals again on Perception scenarios.";
+            let evidence = [format!("Signals last sent on {at}."), sent, problems, again.to_owned()];
+            return Ok(Inspection::Done { evidence: evidence.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ") });
         }
         let mut changes = Vec::new();
         if ctx.lab.options.include_vm {
             changes.push(format!("Run Defender for Endpoint's detection test on the lab VM {}: an alert and an incident appear in the Defender portal in about 10 minutes (the VM is started if it is stopped)", ctx.vm_name()?));
         }
         changes.push("Ask Defender for Cloud for its sample alerts, for Storage and the other plans that are on".into());
+        changes.push(format!(
+            "Mail a harmless test phish to {}: report it in Outlook (Report > Report phishing) and Defender for Office raises the alert \"{}\"",
+            ctx.lab.operator_upn,
+            scenario_phish::ALERT
+        ));
         Ok(Inspection::Needed { changes })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut sent: Vec<String> = Vec::new();
+        let mut kinds: Vec<&str> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
         let vm_built = ctx.lab.options.include_vm && ctx.journal.step_state(&ctx.lab.lab_id, "session-host")? == StepState::Done;
         if vm_built {
             let vm = ctx.vm_name()?;
             match Self::endpoint_test(ctx, &vm).await {
-                Ok(true) => sent.push(format!("Ran Defender for Endpoint's detection test on {vm}.")),
-                Ok(false) => {
+                Ok(running) => {
                     sent.push(format!("Ran Defender for Endpoint's detection test on {vm}."));
-                    notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
+                    if running {
+                        kinds.push("endpoint");
+                    } else {
+                        notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
+                    }
                 }
                 Err(e) if super::stop::is_stopped(&e) => return Err(e),
-                Err(e) => notes.push(format!("The detection test did not run on {vm}: {e}")),
+                Err(e) => notes.push([format!("The detection test did not run on {vm}."), summarize_error(&e)].join(" ")),
             }
         } else if ctx.lab.options.include_vm {
             notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());
         }
         match Self::sample_alerts(ctx).await {
-            Ok(bundles) => sent.push(format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", "))),
+            Ok(bundles) => {
+                sent.push(format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", ")));
+                kinds.push("cloud");
+            }
             Err(e) if super::stop::is_stopped(&e) => return Err(e),
-            Err(e) => notes.push(format!("Defender for Cloud did not take the request for sample alerts: {e}")),
+            Err(e) => notes.push(["Defender for Cloud did not take the request for sample alerts.".to_owned(), summarize_error(&e)].join(" ")),
+        }
+        match scenario_phish::send(ctx).await {
+            Ok(sentence) => {
+                sent.push(sentence);
+                kinds.push("phish");
+            }
+            Err(e) if super::stop::is_stopped(&e) => return Err(e),
+            Err(e) => notes.push(["The test phish was not sent.".to_owned(), summarize_error(&e)].join(" ")),
         }
         if sent.is_empty() {
             notes.push("Choose Continue hydrating to try again.".into());
             return Err(notes.join(" "));
         }
         // Whole sentences, so the window can translate each one.
-        let all = sent.iter().chain(notes.iter()).cloned().collect::<Vec<_>>().join(" ");
-        ctx.set_output(SIGNALS_SENT, &all)?;
+        let went = sent.join(" ");
+        let problems = notes.join(" ");
+        ctx.set_output(SIGNALS_SENT, &went)?;
+        ctx.set_output(SIGNAL_KINDS, &kinds.join(","))?;
+        if problems.is_empty() {
+            ctx.journal.delete_output(&ctx.lab.lab_id, SIGNALS_PROBLEMS)?;
+        } else {
+            ctx.set_output(SIGNALS_PROBLEMS, &problems)?;
+        }
         ctx.set_output(SIGNALS_AT, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
-        Ok([all.as_str(), "Alerts appear in the Defender portal in about 10 minutes."].join(" "))
+        Ok(if problems.is_empty() {
+            [went.as_str(), "Alerts appear in the Defender portal in about 10 minutes."].join(" ")
+        } else {
+            ["Partly sent.", went.as_str(), problems.as_str(), "Alerts from what was sent appear in the Defender portal in about 10 minutes."].join(" ")
+        })
     }
 }
 
@@ -933,6 +1036,8 @@ pub struct ScenarioView {
     pub resource_group: String,
     pub signals_at: Option<String>,
     pub signals: Option<String>,
+    /// What did not go in the last set and why, in whole sentences.
+    pub signal_problems: Option<String>,
     pub playbooks: Vec<Playbook>,
     /// What the cloud scenario set up wrong, as the last run saw it.
     pub findings: Vec<FindingView>,
@@ -957,6 +1062,34 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let identity = identity_name(lab_id);
     let rg = rg_name(lab_id);
     let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));
+    // What the last set gave Perception; a set sent before 1.0.29 named no kinds.
+    let kinds = output(SIGNAL_KINDS)?.unwrap_or_else(|| "endpoint,cloud".into());
+    let sent = |kind: &str| kinds.split(',').any(|k| k == kind);
+    let phish = match (output(scenario_phish::PHISH_TO)?, output(scenario_phish::PHISH_SUBJECT_KEY)?) {
+        (Some(to), Some(subject)) if sent("phish") => Some(scenario_phish::how(&to, &subject)),
+        _ => None,
+    };
+    let choose = match (phish.is_some(), sent("endpoint"), sent("cloud")) {
+        (true, true, true) => format!("Choose that alert, the one Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud."),
+        (true, true, false) => format!("Choose that alert, or the one Defender raised on {vm} after the detection test (its title starts with [Test Alert])."),
+        (true, false, true) => "Choose that alert, or a sample alert from Defender for Cloud.".to_owned(),
+        (true, false, false) => "Choose that alert.".to_owned(),
+        (false, true, false) => format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert])."),
+        (false, false, true) => "Choose a sample alert from Defender for Cloud.".to_owned(),
+        (false, _, _) => format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud."),
+    };
+    let triage = [phish.clone().unwrap_or_default(), choose, "The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself.".to_owned()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let incident = if sent("endpoint") {
+        format!("Choose the incident Defender made from the test alert on {vm}.")
+    } else if phish.is_some() {
+        "Choose the incident Defender makes from the test phish once you report it.".to_owned()
+    } else {
+        "Choose an incident Defender made from one of the sample alerts.".to_owned()
+    };
 
     let need_option = "Turn on Perception scenarios in Lab options, then choose Continue hydrating.";
     let need_signals = "Hydrate sends the signals once the scenario is built; then choose Send the signals again for each demo.";
@@ -970,10 +1103,10 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     add(
         "Triage alert",
         "An alert",
-        pick(signals, format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud. The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself."), need_signals),
+        pick(signals, triage, need_signals),
         String::new(),
     );
-    add("Investigate attack", "An incident or alert", pick(signals, format!("Choose the incident Defender made from the test alert on {vm}."), need_signals), String::new());
+    add("Investigate attack", "An incident or alert", pick(signals, incident, need_signals), String::new());
     let article = || ("ready", "Choose any recent article under Threat intelligence > Threat analytics; the lab needs nothing more.".to_owned());
     add("Protect against a threat", "A threat intelligence article", article(), String::new());
     add("Detect emerging threats", "A threat intelligence article", article(), String::new());
@@ -1026,7 +1159,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let vms = if options.include_vm { Some(super::hunting::LabVms::of(journal, lab_id)?) } else { None };
     let queries = if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { Vec::new() };
     let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
-    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals: if chosen { output(SIGNALS_SENT)? } else { None }, playbooks: list, findings, queries })
+    let (signals, signal_problems) = if chosen { (output(SIGNALS_SENT)?, output(SIGNALS_PROBLEMS)?) } else { (None, None) };
+    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals, signal_problems, playbooks: list, findings, queries })
 }
 
 /// The scenario's lines for the command line.
@@ -1036,6 +1170,9 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     } else {
         "SCENARIO off: turn on Perception scenarios in Lab options (options --scenarios on), then hydrate.".into()
     }];
+    if let Some(problems) = &view.signal_problems {
+        lines.push(format!("SIGNALS  NOT ALL SENT | {problems}"));
+    }
     for f in &view.findings {
         let state = match f.state {
             findings::FindingState::Present => "PRESENT",

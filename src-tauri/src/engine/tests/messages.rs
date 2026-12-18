@@ -35,7 +35,7 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     assert!(!text.contains("/v1.0/") && !text.contains("DELETE"), "{text}");
 
     let missing = "Could not read the lab group: Not found: GET /v1.0/groups/x returned 404 (Request_ResourceNotFound): Resource 'x' does not exist. Check the id.";
-    assert_eq!(summarize_error(missing), "Could not read the lab group Microsoft answered 404: Resource 'x' does not exist.");
+    assert_eq!(summarize_error(missing), "Could not read the lab group. Microsoft answered 404: Resource 'x' does not exist.");
 
     let throttled = "GET /v1.0/users returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then choose Continue hydrating.";
     assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.");
@@ -44,15 +44,26 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Choose Sign in again on Connect"));
 
     let arm = "PUT /subscriptions/s/resourcegroups/rg/providers/Microsoft.Resources/deployments/vm returned 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2";
-    assert_eq!(summarize_error(arm), "Microsoft answered 400: The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2.");
+    // A reason the app knows, from the code or from Details, comes first in its own words.
+    assert_eq!(
+        summarize_error(arm),
+        "Azure has no room for this VM size in this region right now. Microsoft answered 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2."
+    );
+    let region = "Defender for Cloud did not take the request: POST /subscriptions/s/providers/Microsoft.Security/locations/westcentralus/alerts/default/simulate returned 400 (NoRegisteredProviderFound): No registered resource provider found for location 'westcentralus' and API version '2022-01-01' for type 'locations/alerts'. The supported locations are 'centralus, westeurope'.";
+    assert_eq!(
+        summarize_error(region),
+        "Defender for Cloud did not take the request. Azure does not offer this in the location the app asked for. Microsoft answered 400 (NoRegisteredProviderFound): No registered resource provider found for location 'westcentralus' and API version '2022-01-01' for type 'locations/alerts'."
+    );
 
     // A 403 that is not a missing permission keeps Microsoft's reason and Details.
     let policy = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy. Details: Policy 'Allowed locations' denies eastus2";
     let text = summarize_error(policy);
-    assert!(text.starts_with("Microsoft refused this (403, RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy."), "{text}");
+    assert!(text.starts_with("An Azure Policy of this subscription does not allow it. Microsoft answered 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy."), "{text}");
     assert!(text.contains("Allowed locations") && !text.contains("Set up this tenant again"), "{text}");
     let bare = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy)";
-    assert_eq!(summarize_error(bare), "Microsoft refused this (403, RequestDisallowedByPolicy).");
+    assert_eq!(summarize_error(bare), "An Azure Policy of this subscription does not allow it. Microsoft answered 403 (RequestDisallowedByPolicy).");
+    let other = "PUT /subscriptions/s/resourcegroups/rg returned 403 (DisallowedOperation)";
+    assert_eq!(summarize_error(other), "Microsoft refused this (403, DisallowedOperation).");
     // The app's own words, with their next step, stay whole.
     let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.";
     assert_eq!(summarize_error(own), own);

@@ -229,9 +229,10 @@ pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionI
 }
 
 /// What the tenant's lab app lacks of the permissions added in later
-/// versions, each with what it is for. Read from a Graph write token got
-/// silently (never a browser sign-in); empty when it cannot tell.
-pub(crate) async fn lab_app_gaps(state: &AppState) -> Vec<String> {
+/// versions, each with what it is for: those one page warns about
+/// (dehydrate or scenarios), or all of them. Read from a Graph write token
+/// got silently (never a browser sign-in); empty when it cannot tell.
+pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Vec<String> {
     let mut guard = state.session.lock().await;
     let Some(session) = guard.as_mut() else { return vec![] };
     let token = match session.auth.cached(Resource::GraphWrite) {
@@ -244,22 +245,22 @@ pub(crate) async fn lab_app_gaps(state: &AppState) -> Vec<String> {
             Err(_) => return vec![],
         },
     };
-    let wanted: Vec<&'static str> = auth::LATER_WRITE_SCOPES.iter().map(|(scope, _)| *scope).collect();
+    let wanted: Vec<&'static str> = auth::LATER_WRITE_SCOPES.iter().filter(|(_, _, p)| page.is_none_or(|page| page == *p)).map(|(scope, _, _)| *scope).collect();
     auth::missing_scopes(&token, &wanted)
         .into_iter()
         .map(|scope| {
-            let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _)| *s == scope).map(|(_, why)| *why).unwrap_or_default();
+            let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _, _)| *s == scope).map(|(_, why, _)| *why).unwrap_or_default();
             format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then choose Sign in again there.")
         })
         .collect()
 }
 
 #[tauri::command]
-pub(crate) async fn lab_app_permission_gaps(lab_id: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+pub(crate) async fn lab_app_permission_gaps(lab_id: String, page: Option<String>, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     if signed_in(&state, &lab_id).await.is_err() {
         return Ok(vec![]);
     }
-    Ok(lab_app_gaps(&state).await)
+    Ok(lab_app_gaps(&state, page.as_deref()).await)
 }
 
 /// Before an operation you started in the window: access to what it uses,

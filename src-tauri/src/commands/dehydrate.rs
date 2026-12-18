@@ -133,7 +133,7 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     };
-    for gap in lab_app_gaps(&state).await {
+    for gap in lab_app_gaps(&state, Some("dehydrate")).await {
         progress(gap);
     }
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
