@@ -679,6 +679,65 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
 }
 
 #[test]
+fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it() {
+    use crate::engine::scenario_findings::{self as findings, FindingState, FindingView};
+    let journal = Journal::in_memory().unwrap();
+    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    for (key, value) in [("scenarioStorage", "ste7abc123x"), ("scenarioVault", "kv-e7lab-abc123-1a2b"), ("scenarioPublicIp", "20.1.2.3"), (scenarios::SIGNALS_AT, "2026-12-18 18:00"), (scenarios::SIGNAL_KINDS, "endpoint,phish")] {
+        journal.set_output("abc123", key, value).unwrap();
+    }
+    // Findings kept before 1.0.30 have only their text: they are placed when read.
+    let old = [("ssh-open", FindingState::Present), ("over-privileged-identity", FindingState::Present), ("vault-open", FindingState::Blocked)]
+        .map(|(id, state)| FindingView { id: id.into(), text: "t.".into(), state, note: String::new(), resource: String::new(), short: String::new(), playbooks: vec![] });
+    let stored = serde_json::to_value(&old).unwrap();
+    let stored: Vec<serde_json::Value> = stored.as_array().unwrap().iter().map(|f| serde_json::json!({"id": f["id"], "text": f["text"], "state": f["state"], "note": ""})).collect();
+    journal.set_output("abc123", findings::FINDINGS_KEY, &serde_json::to_string(&stored).unwrap()).unwrap();
+
+    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    let kinds: Vec<(&str, &str, &str)> = view.resources.iter().map(|r| (r.kind, r.name.as_str(), r.address.as_str())).collect();
+    assert_eq!(kinds, [("web-server", "vm-e7lab-abc123-web", "20.1.2.3"), ("identity", "id-e7lab-abc123-web", ""), ("vault", "kv-e7lab-abc123-1a2b", ""), ("storage", "ste7abc123x", "")]);
+    assert!(view.defender_plans);
+    assert_eq!(view.signal_kinds, ["endpoint", "phish"]);
+    let ssh = view.findings.iter().find(|f| f.id == "ssh-open").unwrap();
+    assert_eq!((ssh.resource.as_str(), ssh.short.as_str()), ("web-server", "SSH (port 22) is open to the internet."));
+    assert_eq!(ssh.playbooks, ["Identify attack paths", "Reduce exposures risk"]);
+    assert_eq!(view.findings.iter().find(|f| f.id == "over-privileged-identity").unwrap().playbooks, ["Assess identity risks", "Identify attack paths"]);
+    assert_eq!(view.findings.iter().find(|f| f.id == "vault-open").unwrap().resource, "vault");
+
+    // Every finding sits on a resource the view names, and every playbook it
+    // names is one of the 13, with its agents and the part of the lab it uses.
+    let names: Vec<&str> = view.playbooks.iter().map(|p| p.name).collect();
+    for f in findings::Finding::ALL {
+        assert!(["web-server", "identity", "vault", "storage"].contains(&f.resource()));
+        assert!(f.short().ends_with('.'), "a whole sentence the window can translate: {}", f.short());
+        assert!(f.playbooks().iter().all(|p| names.contains(p)), "{:?}", f.playbooks());
+    }
+    for p in &view.playbooks {
+        assert!(!p.agents.is_empty() && p.agents.iter().all(|a| a.ends_with("Agent")), "{}: {:?}", p.name, p.agents);
+        assert!(["scenario", "signals", "personas", "juice", "threat-intelligence", "none"].contains(&p.source), "{}", p.source);
+    }
+    let triage = view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap();
+    assert_eq!((triage.agents, triage.source), (&["Triage Agent"][..], "signals"));
+    assert_eq!(view.playbooks.iter().find(|p| p.name == "Protect web app").unwrap().agents, ["Web App Pen Test Agent", "Web App Risk Reduction Agent"]);
+
+    // The command line prints the same tree.
+    let lines = scenarios::view_lines(&view);
+    assert!(lines.contains(&"RESOURCE web-server  vm-e7lab-abc123-web 20.1.2.3".to_owned()), "{lines:#?}");
+    let ssh = lines.iter().position(|l| l.starts_with("FINDING  PRESENT") && l.contains("t.")).unwrap();
+    assert_eq!(lines[ssh + 1], "  USED BY Identify attack paths, Reduce exposures risk");
+    let blocked = lines.iter().position(|l| l.starts_with("FINDING  NOT SET UP")).unwrap();
+    assert!(!lines[blocked + 1].starts_with("  USED BY"), "only a finding there to find names its playbooks");
+    let triage = lines.iter().position(|l| l.starts_with("PLAYBOOK") && l.contains("Triage alert")).unwrap();
+    assert_eq!(lines[triage + 1], "  AGENTS  Triage Agent");
+
+    // Before the scenario is built, it names no resources.
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Pending, "").unwrap();
+    assert!(scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap().resources.is_empty());
+}
+
+#[test]
 fn the_scenario_server_key_has_no_private_key_and_is_a_valid_ed25519_key() {
     use base64::Engine as _;
     let key = scenarios::unusable_ssh_key();

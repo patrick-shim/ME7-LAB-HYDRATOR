@@ -8,6 +8,7 @@ import { BorrowLicenses } from "./components/BorrowLicenses";
 import { ChangeSummary } from "./components/ChangeSummary";
 import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
+import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
 import { Icon, copyText, errorText, openLink, type IconName } from "./ui";
 import { dateLocale, mark, sentences, t, tx } from "./i18n";
@@ -37,10 +38,12 @@ interface Props {
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
   /** The lab's options changed here (the Perception token box). */
   onLabSaved: (lab: LabProfile) => void;
+  /** Opens a playbook on the Perception scenarios page (the scenario tree's chips). */
+  onPlaybook?: (name: string) => void;
 }
 
 /** Hydrate: the journey, one mission deck that always says what is happening, a live log, and the steps by area. */
-export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onError, runOperation, onLabSaved }: Props) {
+export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onError, runOperation, onLabSaved, onPlaybook }: Props) {
   const [rawPlan, setPlan] = useState<PlannedStep[] | null>(cached?.plan ?? null);
   const [readAt, setReadAt] = useState<number>(cached?.at ?? 0);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
@@ -226,7 +229,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} />}
+      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -470,6 +473,9 @@ export function ActivityLog({ lines, live = false, title }: { lines: LogLine[]; 
 
 // ------------------------------------------------------------------ timeline
 
+/** The step that builds the Perception scenario (engine/scenarios.rs CLOUD_STEP): it shows the scenario tree. */
+const SCENARIO_STEP = "scenario-cloud";
+
 export function Timeline(props: {
   plan: PlannedStep[]; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>; lab: LabProfile; run: RunStatus;
   rows: MutableRefObject<Record<string, HTMLDivElement | null>>; areas: MutableRefObject<Record<string, HTMLElement | null>>;
@@ -482,8 +488,12 @@ export function Timeline(props: {
   onSaveToken: (token: string) => Promise<void>;
   /** Saves the sample users you confirmed may lend a license (Licenses step). */
   onSaveLenders: (ids: string[]) => Promise<void>;
+  /** Opens a playbook on the Perception scenarios page. */
+  onPlaybook?: (name: string) => void;
 }) {
   const { plan, states, live, lab, run, rows, stepStarted, now, busy, locked, journey } = props;
+  // The scenario tree reads the lab's record again whenever a step's state changes.
+  const stamp = Object.keys(states).sort().map(id => `${id}:${states[id]}`).join();
   const [openAreas, setOpenAreas] = useState<Record<string, boolean>>({});
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   const activeId = run.kind === "ready" ? null : run.step?.info.id;
@@ -510,7 +520,9 @@ export function Timeline(props: {
           const status = stepStatus(step, states);
           const isActive = step.info.id === activeId && (run.kind === "running" || run.kind === "microsoft");
           const shown: StepStatus = isActive ? "running" : status;
-          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked");
+          const tree = step.info.id === SCENARIO_STEP && shown === "done" && step.inspection.status === "done";
+          // The built scenario opens on its tree: what Perception gets from the lab.
+          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree);
           const inspection = step.inspection;
           const message = tx(shownMessage(live[step.info.id]?.message || step.message
             || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
@@ -536,7 +548,10 @@ export function Timeline(props: {
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
-              {shown === "done" && inspection.status === "done" && <p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p>}
+              {tree && <ScenarioTreeLoader labId={lab.labId} stamp={stamp} onPlaybook={props.onPlaybook} />}
+              {shown === "done" && inspection.status === "done" && (tree
+                ? <details className="tl-evidence-more"><summary>{t("What the last check saw")}</summary><p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p></details>
+                : <p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p>)}
               <div className="link-row">
                 {step.info.portalUrl && <button className="link-button" onClick={() => openLink(step.info.portalUrl!).catch(props.onError)}>{t("Open in the portal")}<Icon name="external" size={13} /></button>}
                 <button className="link-button" onClick={() => openLink(step.info.learnUrl).catch(props.onError)}>{t("Microsoft documentation")}<Icon name="external" size={13} /></button>

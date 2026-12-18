@@ -51,6 +51,9 @@ export default function App() {
   const [labId, setLabIdState] = useState<string | null>(null);
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [page, setPage] = useState<Page>("labs");
+  // A playbook chosen in Hydrate's scenario tree, shown when Perception scenarios opens.
+  const [playbookFocus, setPlaybookFocus] = useState<string | null>(null);
+  const clearPlaybookFocus = useCallback(() => setPlaybookFocus(null), []);
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
   useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch { /* private mode */ } }, [theme]);
@@ -357,10 +360,10 @@ export default function App() {
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
-          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
+          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
-        {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
+        {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
         {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [], labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
 
         <footer className="scope-footer"><span>{t(CLOSING_LINE)}</span><span>{t("Created by {author}", { author: AUTHOR })}</span></footer>

@@ -31,6 +31,12 @@ pub const CLIENT_KEY: &str = "scenarioIdentityClientId";
 use super::steps::azure_role::CONTRIBUTOR;
 const SECRET: &str = "payments-db-password";
 
+/// The scenario's resources, as `ScenarioResource::kind` names them.
+pub const WEB_SERVER: &str = "web-server";
+pub const IDENTITY: &str = "identity";
+pub const VAULT: &str = "vault";
+pub const STORAGE: &str = "storage";
+
 /// One thing the scenario sets up wrong on purpose, as Defender for Cloud
 /// and Perception find it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,6 +93,51 @@ impl Finding {
             Finding::StorageOpen => "storage-open",
             Finding::SharedKey => "shared-key",
             Finding::VaultOpen => "vault-open",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Finding> {
+        Finding::ALL.into_iter().find(|f| f.id() == id)
+    }
+
+    /// The scenario resource it is on (`ScenarioResource::kind`).
+    pub fn resource(self) -> &'static str {
+        match self {
+            Finding::SshOpen | Finding::VulnerableLibrary => WEB_SERVER,
+            Finding::OverPrivilegedIdentity => IDENTITY,
+            Finding::VaultAccessPolicies | Finding::SecretNeverExpires | Finding::VaultNoPurgeProtection | Finding::VaultOpen => VAULT,
+            Finding::SensitiveData | Finding::StorageHttp | Finding::PublicContainer | Finding::StorageOpen | Finding::SharedKey => STORAGE,
+        }
+    }
+
+    /// What it is, told under its resource (which names the resource).
+    pub fn short(self) -> &'static str {
+        match self {
+            Finding::SshOpen => "SSH (port 22) is open to the internet.",
+            Finding::VulnerableLibrary => "It holds a library with a critical vulnerability (Log4Shell). It is a file only: nothing runs it.",
+            Finding::OverPrivilegedIdentity => "Contributor on the scenario's resource group, and it can read the key vault's secret: more than a web server needs.",
+            Finding::SensitiveData => "It holds a made-up customer export with card numbers, which the web server can write.",
+            Finding::VaultAccessPolicies => "It uses access policies instead of Azure role-based access control.",
+            Finding::SecretNeverExpires => "Its secret payments-db-password never expires.",
+            Finding::VaultNoPurgeProtection => "It has no purge protection.",
+            Finding::StorageHttp => "It accepts plain HTTP, not only HTTPS.",
+            Finding::PublicContainer => "It allows public containers, and its customer-exports container is public.",
+            Finding::StorageOpen | Finding::VaultOpen => "It is reachable from the whole internet.",
+            Finding::SharedKey => "It accepts shared keys, not only Microsoft Entra sign-in.",
+        }
+    }
+
+    /// The playbooks that work on it, by their names in the Defender portal.
+    /// Every finding is also a recommendation for Plan for posture remediation.
+    pub fn playbooks(self) -> &'static [&'static str] {
+        use super::scenarios::{ASSESS_IDENTITY, ATTACK_PATHS, EXPOSURES};
+        match self {
+            // The attack path: from the web server open to the internet, through
+            // its identity, to the vault's secret and the customer data.
+            Finding::SshOpen | Finding::VulnerableLibrary => &[ATTACK_PATHS, EXPOSURES],
+            Finding::OverPrivilegedIdentity => &[ASSESS_IDENTITY, ATTACK_PATHS],
+            Finding::SensitiveData => &[ATTACK_PATHS],
+            _ => &[EXPOSURES],
         }
     }
 
@@ -402,6 +453,28 @@ pub struct FindingView {
     pub state: FindingState,
     /// Why it is blocked, in a whole sentence; empty otherwise.
     pub note: String,
+    /// The resource it is on (`Finding::resource`).
+    #[serde(default)]
+    pub resource: String,
+    /// What it is, told under its resource.
+    #[serde(default)]
+    pub short: String,
+    /// The playbooks that work on it.
+    #[serde(default)]
+    pub playbooks: Vec<String>,
+}
+
+impl FindingView {
+    /// Where it sits in the scenario and which playbooks use it (a record
+    /// kept before 1.0.30 has only the text).
+    fn placed(mut self) -> Self {
+        if let Some(f) = Finding::from_id(&self.id) {
+            self.resource = f.resource().to_owned();
+            self.short = f.short().to_owned();
+            self.playbooks = f.playbooks().iter().map(|p| (*p).to_owned()).collect();
+        }
+        self
+    }
 }
 
 /// What Azure turned off as it made the scenario, by finding id.
@@ -452,7 +525,7 @@ pub fn report(seen: &Observed, blocked: &BTreeMap<String, String>, names: &Names
                 (false, Some(why)) => (FindingState::Blocked, why.clone()),
                 (false, None) => (FindingState::Fixed, String::new()),
             };
-            FindingView { id: f.id().to_owned(), text: f.text(names), state, note }
+            FindingView { id: f.id().to_owned(), text: f.text(names), state, note, resource: String::new(), short: String::new(), playbooks: vec![] }.placed()
         })
         .collect()
 }
@@ -464,7 +537,8 @@ pub fn keep(ctx: &StepCtx<'_>, findings: &[FindingView]) -> Result<(), String> {
 
 /// The findings the last run saw, for the scenarios page.
 pub fn kept(journal: &super::journal::Journal, lab_id: &str) -> Result<Vec<FindingView>, String> {
-    Ok(journal.output(lab_id, FINDINGS_KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    let kept: Vec<FindingView> = journal.output(lab_id, FINDINGS_KEY)?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    Ok(kept.into_iter().map(FindingView::placed).collect())
 }
 
 /// The step's evidence: what is there, what policy kept out, what was fixed.

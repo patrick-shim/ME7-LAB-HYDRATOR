@@ -507,6 +507,13 @@ impl Step for FoundryAgent {
             for poll in 0..polls {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,
+                    // Seen live: a create that answered 404 "Project not found"
+                    // still made the agent, and the next try answered 409. The
+                    // name is this lab's own, in this lab's project: it is ours.
+                    Err(e) if e.status() == Some(409) && e.to_string().to_ascii_lowercase().contains("already exists") => {
+                        ctx.note(format!("Agent {} was made by the try before: continuing with it.", agent_name(&ctx.lab.lab_id)));
+                        break;
+                    }
                     // Renewing access was refused: nothing reached Foundry, so no role is propagating.
                     Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
                     Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),

@@ -104,7 +104,7 @@ const PUBLIC_ACCESS_REFUSED: &str = "PublicAccessNotPermitted";
 const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
 /// Defender CSPM, a month, for each server, storage account and database of the subscription.
 pub const CSPM_USD: f64 = 5.11;
-const ATTACK_PATHS: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
+const ATTACK_PATHS_LEARN: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
 const DETECTION_TEST: &str = "https://learn.microsoft.com/en-us/defender-endpoint/run-detection-test";
 
 fn chosen(ctx: &StepCtx<'_>) -> bool {
@@ -467,7 +467,7 @@ impl Step for ScenarioCloud {
             id: CLOUD_STEP, stage: "Perception scenarios", title: "Build the cloud scenario for Perception",
             why: "Perception's posture, attack path and identity playbooks need findings to work on. This builds a few Azure resources set up wrong on purpose, as a careless team might: a web server with SSH open to the internet and a vulnerable library on disk, a managed identity with more access than it needs, and a key vault and storage account it reaches. Defender for Cloud finds them within hours, and the playbooks then recommend and fix. It is built within the subscription's Azure Policy: what the policy turns off is shown as not set up. Nobody can sign in to the server, the library never runs, and the vault's secret and the customer data are made up.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: ATTACK_PATHS,
+            learn_url: ATTACK_PATHS_LEARN,
             portal_url: None,
             depends_on: &["resource-group"], est_monthly_usd: MONTHLY_USD,
         }
@@ -703,7 +703,7 @@ impl Step for ScenarioDefender {
             id: PLANS_STEP, stage: "Perception scenarios", title: "Turn on Defender for Cloud plans for the scenario",
             why: "Free Defender for Cloud lists misconfigurations, but attack paths need Defender CSPM, which also scans machines without an agent for vulnerabilities, once a day. Defender for Key Vault raises alerts on the vault. Both are set for the whole subscription, so they cover and bill every server, storage account and database in it: the app records what was there before, and Save cost and Dehydrate put it back.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: ATTACK_PATHS,
+            learn_url: ATTACK_PATHS_LEARN,
             portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings"),
             depends_on: &[], est_monthly_usd: 15,
         }
@@ -1027,12 +1027,65 @@ impl Step for ScenarioSignals {
 
 // ---------------------------------------------------------------- the playbook list
 
+// The playbooks' names in the Defender portal.
+pub const TRIAGE: &str = "Triage alert";
+pub const INVESTIGATE: &str = "Investigate attack";
+pub const PROTECT_THREAT: &str = "Protect against a threat";
+pub const DETECT_EMERGING: &str = "Detect emerging threats";
+pub const EXTRACT_TI: &str = "Extract threat intelligence";
+pub const ATTACK_PATHS: &str = "Identify attack paths";
+pub const POSTURE: &str = "Plan for posture remediation";
+pub const EXPOSURES: &str = "Reduce exposures risk";
+pub const PHISHING_RISK: &str = "Reduce credential phishing risk";
+pub const IDENTITY_PATHS: &str = "Close identity attack paths used in your environment";
+pub const ASSESS_IDENTITY: &str = "Assess identity risks";
+pub const WEB_PEN_TEST: &str = "Run web pen test";
+pub const PROTECT_WEB: &str = "Protect web app";
+
+/// Which part of the lab gives a playbook its input (`Playbook::source`).
+pub mod source {
+    /// The cloud scenario's resources and their findings.
+    pub const SCENARIO: &str = "scenario";
+    /// The test alerts each set of signals raises.
+    pub const SIGNALS: &str = "signals";
+    /// The lab's admin personas.
+    pub const PERSONAS: &str = "personas";
+    /// Juice Shop at your host name.
+    pub const JUICE: &str = "juice";
+    /// Microsoft's threat intelligence articles: nothing to build.
+    pub const THREAT_INTELLIGENCE: &str = "threat-intelligence";
+    /// Needs something this lab does not build.
+    pub const NONE: &str = "none";
+}
+
+/// Each playbook's agents (Microsoft Learn, December 2026) and what in the
+/// lab gives it its input.
+pub const PLAYBOOK_AGENTS: &[(&str, &[&str], &str)] = &[
+    (TRIAGE, &["Triage Agent"], source::SIGNALS),
+    (INVESTIGATE, &["Attack Investigation Agent"], source::SIGNALS),
+    (PROTECT_THREAT, &["Threat Intelligence Agent", "Recon Agent", "Posture Prioritization Agent", "Detection Authoring Agent"], source::THREAT_INTELLIGENCE),
+    (DETECT_EMERGING, &["Threat Intelligence Agent", "Detection Authoring Agent"], source::THREAT_INTELLIGENCE),
+    (EXTRACT_TI, &["Threat Intelligence Agent"], source::THREAT_INTELLIGENCE),
+    (ATTACK_PATHS, &["Recon Agent"], source::SCENARIO),
+    (POSTURE, &["Posture Prioritization Agent"], source::SCENARIO),
+    (EXPOSURES, &["Risk Reduction Agent"], source::SCENARIO),
+    (PHISHING_RISK, &["Identity Risk Reduction Agent"], source::PERSONAS),
+    (IDENTITY_PATHS, &["Identity Risk Reduction Agent"], source::NONE),
+    (ASSESS_IDENTITY, &["Recon Agent"], source::SCENARIO),
+    (WEB_PEN_TEST, &["Web App Pen Test Agent"], source::JUICE),
+    (PROTECT_WEB, &["Web App Pen Test Agent", "Web App Risk Reduction Agent"], source::JUICE),
+];
+
 /// One of Perception's playbooks, with what this lab gives it.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Playbook {
     /// The playbook's name in the Defender portal.
     pub name: &'static str,
+    /// The Perception agents it runs.
+    pub agents: &'static [&'static str],
+    /// Which part of the lab gives it its input (`source`).
+    pub source: &'static str,
     /// What the playbook asks for when you run it.
     pub input: &'static str,
     /// ready, waiting, partly or unavailable.
@@ -1043,11 +1096,28 @@ pub struct Playbook {
     pub how: String,
 }
 
+/// A resource the cloud scenario made.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScenarioResource {
+    /// web-server, identity, vault or storage (`scenario_findings::WEB_SERVER`, ...).
+    pub kind: &'static str,
+    pub name: String,
+    /// The web server's public address; empty for the others.
+    pub address: String,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioView {
     pub chosen: bool,
     pub resource_group: String,
+    /// What the cloud scenario made, once it is built.
+    pub resources: Vec<ScenarioResource>,
+    /// Whether Defender for Cloud's plans for the scenario are on.
+    pub defender_plans: bool,
+    /// endpoint, cloud and phish: what the last set sent.
+    pub signal_kinds: Vec<String>,
     pub signals_at: Option<String>,
     pub signals: Option<String>,
     /// What did not go in the last set and why, in whole sentences.
@@ -1117,54 +1187,55 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     };
     let mut list = Vec::new();
     let mut add = |name: &'static str, input: &'static str, (state, how): (&'static str, String), value: String| {
-        list.push(Playbook { name, input, state, value, how });
+        let (agents, source) = PLAYBOOK_AGENTS.iter().find(|(n, _, _)| *n == name).map(|(_, a, s)| (*a, *s)).unwrap_or((&[], source::NONE));
+        list.push(Playbook { name, agents, source, input, state, value, how });
     };
     add(
-        "Triage alert",
+        TRIAGE,
         "An alert",
         pick(signals, triage, need_signals),
         String::new(),
     );
-    add("Investigate attack", "An incident or alert", pick(signals, incident, need_signals), String::new());
+    add(INVESTIGATE, "An incident or alert", pick(signals, incident, need_signals), String::new());
     let article = || ("ready", "Choose any recent article under Threat intelligence > Threat analytics; the lab needs nothing more.".to_owned());
-    add("Protect against a threat", "A threat intelligence article", article(), String::new());
-    add("Detect emerging threats", "A threat intelligence article", article(), String::new());
-    add("Extract threat intelligence", "A threat intelligence article", article(), String::new());
+    add(PROTECT_THREAT, "A threat intelligence article", article(), String::new());
+    add(DETECT_EMERGING, "A threat intelligence article", article(), String::new());
+    add(EXTRACT_TI, "A threat intelligence article", article(), String::new());
     add(
-        "Identify attack paths",
+        ATTACK_PATHS,
         "An Azure subscription",
         pick(cloud && plans, format!("Defender CSPM finds paths from the web server in {rg}, open to the internet with a critically vulnerable library, to the key vault and storage account its identity reaches. It needs the first agentless scan, which runs once a day: allow up to 24 hours after Hydrate."), "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
         subscription_id.to_owned(),
     );
-    add("Plan for posture remediation", "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
-    add("Reduce exposures risk", "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the storage account that accepts plain HTTP."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add(POSTURE, "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add(EXPOSURES, "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the storage account that accepts plain HTTP."), "Waits for the cloud scenario on Hydrate."), String::new());
     add(
-        "Reduce credential phishing risk",
+        PHISHING_RISK,
         "Nothing to choose",
         if done("personas")? { ("ready", "The lab's admin personas hold admin roles and sign in with an access pass, not with phishing-resistant sign-in, so the playbook has findings.".to_owned()) } else { ("waiting", "Waits for the lab personas on Hydrate.".to_owned()) },
         String::new(),
     );
     add(
-        "Close identity attack paths used in your environment",
+        IDENTITY_PATHS,
         "Nothing to choose",
         ("unavailable", "Needs identity attack paths from an on-premises Active Directory watched by Defender for Identity, which this lab does not have.".to_owned()),
         String::new(),
     );
     add(
-        "Assess identity risks",
+        ASSESS_IDENTITY,
         "A subscription and a managed identity",
         pick(cloud, format!("Choose managed identity {identity}: Contributor on {rg}, able to read the key vault's secret and write to the storage account, more than a web server needs."), "Waits for the cloud scenario on Hydrate."),
         if cloud { format!("{subscription_id} / {identity}") } else { String::new() },
     );
     let juice = if options.juice_shop { "Waits for Juice Shop's domain on Hydrate (Add Juice Shop's DNS records at your DNS provider)." } else { "Turn on Juice Shop with your own domain in Lab options." };
     add(
-        "Run web pen test",
+        WEB_PEN_TEST,
         "A target domain",
         if web { ("ready", "Juice Shop runs at this address; Perception tests it once you verify it under Approved targets.".to_owned()) } else { ("waiting", juice.to_owned()) },
         if web { host.clone() } else { String::new() },
     );
     add(
-        "Protect web app",
+        PROTECT_WEB,
         "A target domain",
         if web { ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF, which a later version adds.".to_owned()) } else { ("waiting", juice.to_owned()) },
         if web { host } else { String::new() },
@@ -1180,7 +1251,22 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
     // Only the set the app still counts as sent: a forgotten one is history.
     let (signals, signal_problems) = if signals_at.is_some() { (output(SIGNALS_SENT)?, output(SIGNALS_PROBLEMS)?) } else { (None, None) };
-    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals, signal_problems, playbooks: list, findings, queries })
+    let resources = if cloud {
+        let named = |kind: &'static str, name: Option<String>, address: Option<String>| name.map(|name| ScenarioResource { kind, name, address: address.unwrap_or_default() });
+        [
+            named(findings::WEB_SERVER, Some(vm_name(lab_id)), output(IP_KEY)?),
+            named(findings::IDENTITY, Some(identity.clone()), None),
+            named(findings::VAULT, output(VAULT_KEY)?, None),
+            named(findings::STORAGE, output(STORAGE_KEY)?, None),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    } else {
+        Vec::new()
+    };
+    let signal_kinds = if signals_at.is_some() { kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect() } else { Vec::new() };
+    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries })
 }
 
 /// The scenario's lines for the command line.
@@ -1193,6 +1279,10 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     if let Some(problems) = &view.signal_problems {
         lines.push(format!("SIGNALS  NOT ALL SENT | {problems}"));
     }
+    for r in &view.resources {
+        let address = if r.address.is_empty() { String::new() } else { format!(" {}", r.address) };
+        lines.push(format!("RESOURCE {:<11} {}{address}", r.kind, r.name));
+    }
     for f in &view.findings {
         let state = match f.state {
             findings::FindingState::Present => "PRESENT",
@@ -1201,10 +1291,17 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
         };
         let note = if f.note.is_empty() { String::new() } else { format!(" | {}", f.note) };
         lines.push(format!("FINDING  {state:<11} {}{note}", f.text));
+        // The playbooks that work on it, while it is there to find.
+        if f.state == findings::FindingState::Present && !f.playbooks.is_empty() {
+            lines.push(format!("  USED BY {}", f.playbooks.join(", ")));
+        }
     }
     for p in &view.playbooks {
         let value = if p.value.is_empty() { String::new() } else { format!(" | {}", p.value) };
         lines.push(format!("PLAYBOOK {:<11} {} ({}){value} | {}", p.state.to_uppercase(), p.name, p.input, p.how));
+        if !p.agents.is_empty() {
+            lines.push(format!("  AGENTS  {}", p.agents.join(", ")));
+        }
     }
     lines
 }

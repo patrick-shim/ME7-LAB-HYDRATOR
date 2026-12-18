@@ -92,3 +92,53 @@ async fn a_failed_install_says_what_is_missing_and_where_the_log_is() {
     let api = FakeApi::new();
     assert!(matches!(super::vm_agents::VmAgents.inspect(&StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" }).await.unwrap(), Inspection::Done { .. }));
 }
+
+const OLD_PLATFORM: &str = "4.18.25080.5";
+
+fn expect_protection(api: &FakeApi, version: &str) {
+    api.expect(Method::Get, "managedDevices/dev1/windowsProtectionState", 200, json!({"antiMalwareVersion": version, "realTimeProtectionEnabled": true}));
+}
+
+#[tokio::test]
+async fn an_old_defender_platform_is_updated_on_the_vm_by_the_app() {
+    use super::ai_agents::{LocalAgents, PLATFORM_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "updating", "INSTALLED 2\nPLATFORM 4.18.26100.3");
+    // Intune still reports the old platform for a few hours: the version read on the VM counts.
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Sign in to the lab VM once"), "the platform is no longer the gap: {message}");
+    assert_eq!(api.remaining(), 0);
+    let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
+    assert!(script.contains("KB4052623") && script.contains("EulaAccepted") && !script.contains("AcceptEula"), "installs only updates with no terms to accept");
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().starts_with("e7lab-abc123|4.18.26100.3|"));
+}
+
+#[tokio::test]
+async fn a_platform_windows_update_does_not_offer_is_asked_of_you_and_not_retried_the_same_day() {
+    use super::ai_agents::LocalAgents;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "updating", "NONE OFFERED\nPLATFORM 4.18.25080.5");
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Windows Update on e7lab-abc123 does not offer a newer Defender platform yet.") && message.contains("KB4052623"), "{message}");
+    // Continue hydrating again the same day: no second Windows Update run.
+    expect_protection(&api, OLD_PLATFORM);
+    expect_protection(&api, OLD_PLATFORM);
+    let again = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(again.contains("already asked Windows Update"), "{again}");
+    assert_eq!(api.calls_matching(Method::Put, "runCommands/").len(), 1);
+    assert_eq!(api.remaining(), 0);
+}

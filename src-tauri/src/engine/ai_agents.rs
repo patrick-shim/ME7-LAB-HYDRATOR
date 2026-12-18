@@ -6,6 +6,7 @@ use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
@@ -126,6 +127,34 @@ pub fn local_agents_query(vms: &super::hunting::LabVms) -> String {
 /// Agent discovery needs this Defender platform version or later.
 pub const MIN_PLATFORM: &str = "4.18.26090.9";
 
+/// What the app read on the VM after it asked Windows Update for the
+/// Defender platform: "<vm>|<version>|<RFC 3339 time>". Intune reports the
+/// platform hours late, so a newer version read here counts.
+pub const PLATFORM_KEY: &str = "defenderPlatform";
+
+/// The app asks Windows Update again at most this often (it takes minutes).
+const PLATFORM_RETRY_HOURS: i64 = 12;
+
+/// Run on the lab VM as SYSTEM: installs the Defender platform update
+/// (KB4052623) that Windows Update offers every Windows device, updates the
+/// signatures, then prints the platform version. Accepts no licence terms:
+/// an update that asks for them is left to you.
+pub const PLATFORM_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$session = New-Object -ComObject Microsoft.Update.Session
+$searcher = $session.CreateUpdateSearcher()
+$searcher.ServerSelection = 2
+$found = @($searcher.Search("IsInstalled=0 and IsHidden=0").Updates | Where-Object { $_.Title -match 'KB4052623' -and $_.EulaAccepted })
+if ($found.Count -gt 0) {
+  $list = New-Object -ComObject Microsoft.Update.UpdateColl
+  foreach ($update in $found) { [void]$list.Add($update) }
+  $download = $session.CreateUpdateDownloader(); $download.Updates = $list; [void]$download.Download()
+  $install = $session.CreateUpdateInstaller(); $install.Updates = $list
+  "INSTALLED $($install.Install().ResultCode)"
+} else { 'NONE OFFERED' }
+try { Update-MpSignature -UpdateSource MicrosoftUpdateServer -ErrorAction Stop } catch { "SIGNATURES $($_.Exception.Message)" }
+"PLATFORM $((Get-MpComputerStatus).AMProductVersion)"
+"#;
+
 /// True when `version` (a.b.c.d) is at least `min`.
 pub fn version_at_least(version: &str, min: &str) -> bool {
     let parse = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
@@ -152,17 +181,46 @@ pub fn agent_names(result: &Value) -> Vec<String> {
 pub struct LocalAgents;
 
 impl LocalAgents {
+    /// The VM's Defender protection state, as Intune last heard it.
+    async fn protection(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
+        // Not readable: don't guess, let the query speak.
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
+    }
+
+    /// What the app last read on this VM after asking Windows Update: (version, when).
+    fn platform_read(ctx: &StepCtx<'_>, vm: &str) -> Result<Option<(String, String)>, String> {
+        Ok(ctx.output(PLATFORM_KEY)?.and_then(|v| {
+            let mut parts = v.splitn(3, '|');
+            let (machine, version, at) = (parts.next()?, parts.next()?, parts.next().unwrap_or_default());
+            machine.eq_ignore_ascii_case(vm).then(|| (version.to_owned(), at.to_owned()))
+        }))
+    }
+
+    /// The VM's Defender platform when it is too old for agent discovery:
+    /// Intune's report, or the newer version the app read on the VM itself.
+    fn too_old(ctx: &StepCtx<'_>, vm: &str, state: &Value) -> Result<Option<String>, String> {
+        let mut version = s(state, "antiMalwareVersion");
+        if let Some((read, _)) = Self::platform_read(ctx, vm)? {
+            if version.is_empty() || version_at_least(&read, &version) {
+                version = read;
+            }
+        }
+        Ok((!version.is_empty() && !version_at_least(&version, MIN_PLATFORM)).then_some(version))
+    }
+
+    async fn old_platform(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+        match Self::protection(ctx).await? {
+            Some(state) => Self::too_old(ctx, &ctx.vm_name()?, &state),
+            None => Ok(None),
+        }
+    }
+
     /// Why discovery cannot work on the VM yet, read from Intune.
     async fn prerequisite_gap(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
-        let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
+        let Some(state) = Self::protection(ctx).await? else { return Ok(None) };
         let vm = ctx.vm_name()?;
-        let state = match ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await {
-            Ok(Some(state)) => state,
-            // Not readable: don't guess, let the query speak.
-            Ok(None) | Err(_) => return Ok(None),
-        };
-        let version = s(&state, "antiMalwareVersion");
-        if !version.is_empty() && !version_at_least(&version, MIN_PLATFORM) {
+        if let Some(version) = Self::too_old(ctx, &vm, &state)? {
             return Ok(Some(format!(
                 "Update the Defender platform on {vm}: it has {version} and agent discovery needs {MIN_PLATFORM} or later. On the VM run Windows Update (Microsoft Defender Antivirus platform update, KB4052623), then choose Check now."
             )));
@@ -171,6 +229,36 @@ impl LocalAgents {
             return Ok(Some(format!("Turn on Defender real-time protection on {vm}; agent discovery needs it. Then choose Check now.")));
         }
         Ok(None)
+    }
+
+    /// Asks Windows Update on the VM for the Defender platform, at most
+    /// every PLATFORM_RETRY_HOURS; what it then reads on the VM is kept.
+    /// A note when it could not, for the step's message.
+    async fn update_platform(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+        use super::vm_agents::VmAgents;
+        let vm = ctx.vm_name()?;
+        let now = chrono::Utc::now();
+        let tried = Self::platform_read(ctx, &vm)?.and_then(|(_, at)| chrono::DateTime::parse_from_rfc3339(&at).ok());
+        if tried.is_some_and(|at| now.signed_duration_since(at) < chrono::Duration::hours(PLATFORM_RETRY_HOURS)) {
+            return Ok(Some(format!("The app already asked Windows Update on {vm} for it today; Windows Update did not offer a new enough platform yet.")));
+        }
+        VmAgents::ensure_running(ctx, &vm, format!("Starting {vm} to update its Defender platform…")).await?;
+        ctx.note(format!("Asking Windows Update on {vm} for the Defender platform update (KB4052623); this takes a few minutes…"));
+        let output = match VmAgents::run_on_vm(ctx, &vm, "Updating the Defender platform", PLATFORM_SCRIPT, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await {
+            Ok(output) => output,
+            Err(e) => return Ok(Some(format!("The app could not update it on {vm} with Windows Update: {e}"))),
+        };
+        let version = output.lines().find_map(|line| line.trim().strip_prefix("PLATFORM ")).map(str::trim).unwrap_or_default();
+        if !version.is_empty() {
+            ctx.set_output(PLATFORM_KEY, &format!("{vm}|{version}|{}", now.to_rfc3339()))?;
+        }
+        Ok(if version_at_least(version, MIN_PLATFORM) {
+            None
+        } else if output.contains("NONE OFFERED") {
+            Some(format!("Windows Update on {vm} does not offer a newer Defender platform yet."))
+        } else {
+            Some(format!("The app ran Windows Update on {vm}, and Defender still reports {version}."))
+        })
     }
 
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {
@@ -223,10 +311,13 @@ impl Step for LocalAgents {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        // An old Defender platform: the app updates it on the VM itself first.
+        let tried = if Self::old_platform(ctx).await?.is_some() { Self::update_platform(ctx).await? } else { None };
         // Nothing to create: what the person does is asked until Defender reports an agent.
-        Ok(match Self::prerequisite_gap(ctx).await? {
-            Some(gap) => gap,
-            None => Self::what_to_do(ctx).into(),
+        Ok(match (Self::prerequisite_gap(ctx).await?, tried) {
+            (Some(gap), Some(why)) => format!("{why} {gap}"),
+            (Some(gap), None) => gap,
+            (None, _) => Self::what_to_do(ctx).into(),
         })
     }
 }

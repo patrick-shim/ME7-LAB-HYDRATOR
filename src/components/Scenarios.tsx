@@ -1,60 +1,47 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { dateLocale, mark, sentences, t, tx } from "../i18n";
+import { dateLocale, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../HydratePage";
-import { Icon, desktop, errorText, openLink, type IconName } from "../ui";
+import { Icon, desktop, errorText, openLink } from "../ui";
 import type { CommandResult } from "../lab-view";
-import type { LabProfile, Operation, Playbook, ScenarioFinding, ScenarioView, SignalAlerts } from "../types";
+import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts } from "../types";
+import { ScenarioTree } from "./ScenarioTree";
+import { ALERT_KINDS, STATES, playbookId, sortedPlaybooks } from "./scenario-states";
+
+export { ALERT_KINDS, FINDING_STATES, STATES, playbookId, sortedFindings, sortedPlaybooks } from "./scenario-states";
 
 /** Defender portal > Investigation & response > Alerts. */
 export const ALERTS_URL = "https://security.microsoft.com/alerts";
 /** The Defender portal: its Perception > Playbooks page has no address of its own. */
 export const DEFENDER_URL = "https://security.microsoft.com/";
 
-/** The playbook states, in English: translated with t() where they are shown. */
-const STATES: Record<Playbook["state"], { label: string; tone: string; icon: IconName }> = {
-  ready: { label: mark("Ready"), tone: "ok", icon: "check" },
-  partly: { label: mark("Partly"), tone: "turn", icon: "hand" },
-  waiting: { label: mark("Waiting"), tone: "", icon: "hourglass" },
-  unavailable: { label: mark("Not in this lab"), tone: "", icon: "cross" },
-};
-
-/** The finding states, in English: translated with t() where they are shown. */
-const FINDING_STATES: Record<ScenarioFinding["state"], { label: string; tone: string; icon: IconName }> = {
-  present: { label: mark("There to find"), tone: "ok", icon: "check" },
-  fixed: { label: mark("Fixed"), tone: "turn", icon: "undo" },
-  blocked: { label: mark("Not set up here"), tone: "", icon: "cross" },
-};
-
-/** The order the findings are listed in: what Defender can find first. */
-const FINDING_ORDER: ScenarioFinding["state"][] = ["present", "fixed", "blocked"];
-
-export function sortedFindings(list: ScenarioFinding[]): ScenarioFinding[] {
-  return [...list].sort((a, b) => FINDING_ORDER.indexOf(a.state) - FINDING_ORDER.indexOf(b.state));
-}
-
-/** The order the playbooks are listed in: what you can run now comes first. */
-const ORDER: Playbook["state"][] = ["ready", "partly", "waiting", "unavailable"];
-
-export function sortedPlaybooks(list: Playbook[]): Playbook[] {
-  return [...list].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
-}
-
 /** The scenario's resource group in the Azure portal. */
 export function groupUrl(lab: LabProfile, group: string): string {
   return lab.subscriptionId ? `https://portal.azure.com/#@${lab.tenantId || lab.tenant}/resource/subscriptions/${lab.subscriptionId}/resourceGroups/${group}/overview` : "https://portal.azure.com/";
 }
 
-export function ScenariosPage({ lab, signedIn, operation, runOperation, onOptions, onSignIn, onError }: {
+export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, onFocused, onOptions, onSignIn, onError }: {
   lab: LabProfile;
   signedIn: boolean;
   operation: Operation | null;
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  /** A playbook chosen in Hydrate's tree, to show once the page opens. */
+  focus?: string | null;
+  onFocused?: () => void;
   onOptions: () => void;
   onSignIn: () => void;
   onError: (value: unknown) => void;
 }) {
   const [view, setView] = useState<ScenarioView | null>(null);
+  // The playbook row to bring into view and highlight for a moment.
+  const [shown, setShown] = useState<{ name: string; at: number } | null>(() => focus ? { name: focus, at: Date.now() } : null);
+  useEffect(() => { if (focus) onFocused?.(); }, [focus, onFocused]);
+  useEffect(() => {
+    if (!shown) return;
+    const timer = window.setTimeout(() => setShown(null), 2400);
+    return () => window.clearTimeout(timer);
+  }, [shown]);
+  const show = useCallback((name: string) => setShown({ name, at: Date.now() }), []);
   const [gaps, setGaps] = useState<string[]>([]);
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
   const read = useCallback(() => {
@@ -92,7 +79,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
       {t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")}
       {" "}<button className="button small" onClick={onOptions}>{t("Open Lab options")}</button>
     </div></div>
-    {view && <PlaybookList view={view} onError={onError} />}
+    {view && <PlaybookList view={view} shown={shown} onError={onError} />}
   </>;
 
   return <>
@@ -127,17 +114,10 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
       {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
     </section>
 
-    {view && view.findings.length > 0 && <FindingList findings={view.findings} />}
-    {view ? <PlaybookList view={view} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
+    {view && view.resources.length > 0 && <section className="panel form-panel"><ScenarioTree view={view} heading="h2" onPlaybook={show} /></section>}
+    {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;
 }
-
-/** What each kind of signal is, and how long Defender takes to raise its alert: in English, translated where shown. */
-const ALERT_KINDS: Record<SignalAlerts["kinds"][number]["kind"], { name: string; wait: string }> = {
-  endpoint: { name: mark("Endpoint detection test"), wait: mark("None yet. Defender for Endpoint raises it about 10 minutes after the set is sent.") },
-  cloud: { name: mark("Defender for Cloud sample alerts"), wait: mark("None yet. They usually arrive within a few minutes.") },
-  phish: { name: mark("Reported test phish"), wait: mark("None yet. Report the test phish in Outlook (Report > Report phishing): the alert comes 10 to 30 minutes later.") },
-};
 
 /** Perception scenarios > Check the alerts: which of the last set's alerts Defender shows yet. */
 export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled: boolean; why?: string }) {
@@ -163,52 +143,40 @@ export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled:
   </div>;
 }
 
-/** What the cloud scenario set up wrong, as the last run saw it. */
-export function FindingList({ findings }: { findings: ScenarioFinding[] }) {
-  const present = findings.filter(item => item.state === "present").length;
-  const blocked = findings.filter(item => item.state === "blocked").length;
-  return <section className="panel form-panel">
-    <div className="panel-title"><span className="brand-chip"><Icon name="shield" size={20} /></span><h2>{t("What Defender for Cloud can find")}</h2></div>
-    <p className="panel-copy">{sentences(t("{present} of {total} findings are there to find. Defender for Cloud lists them within a few hours of the build, and attack paths after its daily scan.", { present, total: findings.length }),
-      blocked > 0 && t("The ones marked Not set up here are not allowed in this subscription, mostly by its Azure Policy; Perception works on the others."))}</p>
-    <ul className="playbooks">{sortedFindings(findings).map(item => {
-      const state = FINDING_STATES[item.state];
-      return <li key={item.id} className={`playbook finding ${item.state}`}>
-        <div className="playbook-head">
-          <span>{tx(item.text)}</span>
-          <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
-        </div>
-        {item.note && <p>{tx(item.note)}</p>}
-      </li>;
-    })}</ul>
-  </section>;
-}
-
-export function PlaybookList({ view, onError }: { view: ScenarioView; onError: (value: unknown) => void }) {
+export function PlaybookList({ view, shown, onError }: { view: ScenarioView; shown?: { name: string; at: number } | null; onError: (value: unknown) => void }) {
   const ready = view.playbooks.filter(item => item.state === "ready").length;
   return <section className="panel form-panel">
     <div className="panel-title"><span className="brand-chip"><Icon name="agents" size={20} /></span><h2>{t("Perception's playbooks")}</h2></div>
     <p className="panel-copy">{sentences(t("{ready} of {total} playbooks have what they need in this lab.", { ready, total: view.playbooks.length }),
       t("In the Defender portal, choose Perception > Playbooks, then the playbook, then New session. Give it what it asks for and choose Start session; the run shows under Sessions."))}
       {" "}<button className="link-button" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open the Defender portal")}<Icon name="external" size={13} /></button></p>
-    <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} />)}</ul>
+    <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} shown={shown?.name === item.name ? shown.at : 0} />)}</ul>
   </section>;
 }
 
-function PlaybookRow({ item }: { item: Playbook }) {
+/** `shown`: when the row was last chosen elsewhere (0: not chosen), to bring it into view. */
+function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  const row = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (!shown || !row.current) return;
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    row.current.scrollIntoView?.({ behavior: still ? "auto" : "smooth", block: "center" });
+    row.current.focus({ preventScroll: true });
+  }, [shown]);
   const state = STATES[item.state];
   function copy() {
     if (!navigator.clipboard) { setCopied("no"); return; }
     navigator.clipboard.writeText(item.value).then(() => { setCopied("yes"); window.setTimeout(() => setCopied(null), 1500); }, () => setCopied("no"));
   }
-  return <li className={`playbook ${item.state}`}>
+  return <li ref={row} id={playbookId(item.name)} tabIndex={-1} className={`playbook ${item.state}${shown ? " shown" : ""}`}>
     <div className="playbook-head">
-      {/* The Defender portal names its playbooks in English. */}
+      {/* The Defender portal names its playbooks and agents in English. */}
       <strong lang="en">{item.name}</strong>
       <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
     </div>
     <span className="playbook-input">{t("Asks for: {input}", { input: tx(item.input) })}</span>
+    {item.agents.length > 0 && <span className="tree-agents">{item.agents.map(agent => <span key={agent} lang="en" className="tree-agent"><Icon name="agent" size={12} />{agent}</span>)}</span>}
     <p>{tx(item.how)}</p>
     {item.value && <div className="playbook-value">
       <code>{item.value}</code>

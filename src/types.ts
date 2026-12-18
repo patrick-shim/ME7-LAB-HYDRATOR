@@ -88,6 +88,10 @@ export interface LabOptions {
 export interface Playbook {
   /** The playbook's name in the Defender portal. */
   name: string;
+  /** The Perception agents it runs, by their names in the Defender portal. */
+  agents: string[];
+  /** Which part of the lab gives it its input. */
+  source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "none";
   /** What the playbook asks for when you run it. */
   input: string;
   state: "ready" | "waiting" | "partly" | "unavailable";
@@ -106,18 +110,38 @@ export interface ScenarioFinding {
   state: "present" | "fixed" | "blocked";
   /** Why it is blocked; empty otherwise. */
   note: string;
+  /** The resource it is on (ScenarioResource.kind). */
+  resource: string;
+  /** What it is, told under its resource, in a whole sentence. */
+  short: string;
+  /** The playbooks that work on it, by name. */
+  playbooks: string[];
 }
 
-/** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
+/** A resource the cloud scenario made (engine/scenarios.rs ScenarioResource). */
+export interface ScenarioResource {
+  kind: "web-server" | "identity" | "vault" | "storage";
+  name: string;
+  /** The web server's public address; empty for the others. */
+  address: string;
+}
+
 /** What the last set of signals raised so far, from Defender advanced hunting. */
 export interface SignalAlerts {
   signalsAt: string;
   kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null }[];
 }
 
+/** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
 export interface ScenarioView {
   chosen: boolean;
   resourceGroup: string;
+  /** What the cloud scenario made, once it is built. */
+  resources: ScenarioResource[];
+  /** Whether Defender for Cloud's plans for the scenario are on. */
+  defenderPlans: boolean;
+  /** What the last set sent. */
+  signalKinds: ("endpoint" | "cloud" | "phish")[];
   /** When Hydrate or Send the signals again last sent them. */
   signalsAt: string | null;
   /** What was sent, in whole sentences. */

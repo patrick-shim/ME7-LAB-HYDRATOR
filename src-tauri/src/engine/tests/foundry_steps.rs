@@ -232,6 +232,26 @@ async fn creating_the_foundry_agent_waits_for_a_new_project_to_reach_the_agent_s
 }
 
 #[tokio::test]
+async fn a_create_that_answered_not_found_but_made_the_agent_is_continued_not_failed() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        // Seen live on 1.0.30: the first create answered 404 yet made the agent,
+        // and the next try answered 409.
+        .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
+        .expect(Method::Post, "agents?", 409, json!({"error": {"code": "conflict", "message": "Agent 'e7lab-abc123-helpdesk' already exists."}}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(message.contains("helpdesk identity"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 2, "no third create");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded, so Dehydrate removes it");
+}
+
+#[tokio::test]
 async fn a_foundry_project_that_never_reaches_the_agent_service_says_to_continue_later() {
     use super::foundry::FoundryAgent;
     let api = FakeApi::new();

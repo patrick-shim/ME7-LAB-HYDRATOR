@@ -1,57 +1,143 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { FindingList, PlaybookList, groupUrl, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
+import { PlaybookList, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
+import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
 import type { LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
-const playbook = (name: string, state: Playbook["state"], value = ""): Playbook => ({ name, input: "An alert", state, value, how: `How to run ${name}.` });
+const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
+  ({ name, agents, source, input: "An alert", state, value, how: `How to run ${name}.` });
+
+const finding = (id: string, resource: string, short: string, state: ScenarioFinding["state"], playbooks: string[], note = ""): ScenarioFinding =>
+  ({ id, resource, short, text: `The whole sentence for ${id}.`, state, note, playbooks });
 
 const view: ScenarioView = {
   chosen: true,
   resourceGroup: "rg-e7lab-abc123-scenario",
+  resources: [
+    { kind: "web-server", name: "vm-e7lab-abc123-web", address: "20.1.2.3" },
+    { kind: "identity", name: "id-e7lab-abc123-web", address: "" },
+    { kind: "vault", name: "kv-e7lab-abc123-bbbb", address: "" },
+    { kind: "storage", name: "ste7abc123aaaa", address: "" },
+  ],
+  defenderPlans: true,
+  signalKinds: ["endpoint", "phish"],
   signalsAt: "2026-12-18 18:00",
   signals: "Ran Defender for Endpoint's detection test on e7lab-abc123-0.",
   signalProblems: null,
   playbooks: [
-    playbook("Close identity attack paths used in your environment", "unavailable"),
-    playbook("Identify attack paths", "waiting"),
-    playbook("Assess identity risks", "ready", "sub-1 / id-e7lab-abc123-web"),
-    playbook("Protect web app", "partly", "juice.contoso.com"),
+    playbook("Close identity attack paths used in your environment", "unavailable", ["Identity Risk Reduction Agent"], "none"),
+    playbook("Identify attack paths", "waiting", ["Recon Agent"], "scenario", "sub-1"),
+    playbook("Assess identity risks", "ready", ["Recon Agent"], "scenario", "sub-1 / id-e7lab-abc123-web"),
+    playbook("Plan for posture remediation", "ready", ["Posture Prioritization Agent"], "scenario"),
+    playbook("Reduce exposures risk", "ready", ["Risk Reduction Agent"], "scenario"),
+    playbook("Triage alert", "ready", ["Triage Agent"], "signals"),
+    playbook("Reduce credential phishing risk", "ready", ["Identity Risk Reduction Agent"], "personas"),
+    playbook("Protect web app", "partly", ["Web App Pen Test Agent", "Web App Risk Reduction Agent"], "juice", "juice.contoso.com"),
+    playbook("Protect against a threat", "ready", ["Threat Intelligence Agent", "Recon Agent"], "threat-intelligence"),
   ],
   findings: [
-    { id: "vault-open", text: "Key vault kv-e7lab-abc123-bbbb is reachable from the whole internet.", state: "blocked", note: "Azure turned this off as it made the resource: an Azure Policy of this subscription does not allow it." },
-    { id: "storage-http", text: "Storage account ste7abc123aaaa accepts plain HTTP, not only HTTPS.", state: "fixed", note: "" },
-    { id: "ssh-open", text: "Web server vm-e7lab-abc123-web has SSH (port 22) open to the internet.", state: "present", note: "" },
-  ] satisfies ScenarioFinding[],
+    finding("vault-open", "vault", "It is reachable from the whole internet.", "blocked", ["Reduce exposures risk"], "Azure turned this off as it made the resource: an Azure Policy of this subscription does not allow it."),
+    finding("storage-http", "storage", "It accepts plain HTTP, not only HTTPS.", "fixed", ["Reduce exposures risk"]),
+    finding("ssh-open", "web-server", "SSH (port 22) is open to the internet.", "present", ["Identify attack paths", "Reduce exposures risk"]),
+    finding("identity-over", "identity", "Contributor on the scenario's resource group.", "present", ["Assess identity risks", "Identify attack paths"]),
+  ],
   queries: [],
 };
 
 describe("Perception scenarios page", () => {
   it("lists what can run now first", () => {
-    expect(sortedPlaybooks(view.playbooks).map(item => item.state)).toEqual(["ready", "partly", "waiting", "unavailable"]);
+    expect(sortedPlaybooks(view.playbooks).map(item => item.state)).toEqual(["ready", "ready", "ready", "ready", "ready", "ready", "partly", "waiting", "unavailable"]);
+    expect(sortedFindings(view.findings).map(item => item.state)).toEqual(["present", "present", "fixed", "blocked"]);
   });
 
-  it("shows each playbook with what it asks for, how to run it, and a Copy button only for a value", () => {
+  it("shows each playbook with what it asks for, its agents, how to run it, and a Copy button only for a value", () => {
     const html = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
-    expect(html).toContain("1 of 4 playbooks have what they need in this lab.");
+    expect(html).toContain("6 of 9 playbooks have what they need in this lab.");
     expect(html).toContain("Perception &gt; Playbooks");
     expect(html).toContain("<strong lang=\"en\">Assess identity risks</strong>");
+    expect(html).toContain(`id="${playbookId("Assess identity risks")}"`);
+    expect(html).toContain("Web App Risk Reduction Agent");
     expect(html).toContain("sub-1 / id-e7lab-abc123-web");
     expect(html).toContain("How to run Identify attack paths.");
-    expect(html.match(/>Copy</g)?.length).toBe(2);
+    expect(html.match(/>Copy</g)?.length).toBe(3);
     expect(html.indexOf("Assess identity risks")).toBeLessThan(html.indexOf("Close identity attack paths"));
   });
 
-  it("lists the findings there to find first and says why one is not set up", () => {
-    expect(sortedFindings(view.findings).map(item => item.state)).toEqual(["present", "fixed", "blocked"]);
-    const html = renderToStaticMarkup(<FindingList findings={view.findings} />);
-    expect(html).toContain("1 of 3 findings are there to find.");
-    expect(html).toContain("Not set up here");
-    expect(html).toContain("an Azure Policy of this subscription does not allow it.");
-    expect(html.indexOf("SSH (port 22)")).toBeLessThan(html.indexOf("reachable from the whole internet"));
+  it("gives each playbook row an id a tree chip can bring into view", () => {
+    expect(playbookId("Close identity attack paths used in your environment")).toBe("playbook-close-identity-attack-paths-used-in-your-environment");
   });
 
   it("opens the scenario's own resource group in the Azure portal", () => {
     const lab = { tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
     expect(groupUrl(lab, view.resourceGroup)).toBe("https://portal.azure.com/#@t-1/resource/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario/overview");
+  });
+});
+
+describe("Perception scenario tree", () => {
+  const html = renderToStaticMarkup(<ScenarioTree view={view} onPlaybook={() => undefined} />);
+
+  it("sums up what the lab gives Perception", () => {
+    expect(html).toContain("What this lab gives Perception");
+    expect(html).toContain("2 findings to find; 1 are not set up here.");
+    expect(html).toContain("6 of 9 playbooks are ready.");
+  });
+
+  it("names each resource the scenario built, with what it sets up wrong under it", () => {
+    for (const name of ["rg-e7lab-abc123-scenario", "vm-e7lab-abc123-web", "20.1.2.3", "id-e7lab-abc123-web", "kv-e7lab-abc123-bbbb", "ste7abc123aaaa"]) {
+      expect(html).toContain(name);
+    }
+    expect(html.indexOf("vm-e7lab-abc123-web")).toBeLessThan(html.indexOf("SSH (port 22) is open"));
+    expect(html.indexOf("SSH (port 22) is open")).toBeLessThan(html.indexOf("id-e7lab-abc123-web"));
+    expect(html).toContain("an Azure Policy of this subscription does not allow it.");
+    expect(html).toContain("Not set up here");
+  });
+
+  it("puts the playbooks that work on a finding beside it, only while it is there to find", () => {
+    const ssh = html.slice(html.indexOf("SSH (port 22) is open"), html.indexOf("id-e7lab-abc123-web"));
+    expect(ssh).toContain(">Identify attack paths</button>");
+    expect(ssh).toContain(">Reduce exposures risk</button>");
+    const fixed = html.slice(html.indexOf("plain HTTP"), html.indexOf("Defender for Cloud plans"));
+    expect(fixed).not.toContain("</button>");
+  });
+
+  it("puts a playbook that takes every finding on the resource group", () => {
+    const group = html.slice(html.indexOf("rg-e7lab-abc123-scenario"), html.indexOf("vm-e7lab-abc123-web"));
+    expect(group).toContain(">Plan for posture remediation</button>");
+  });
+
+  it("shows the signals sent, the other lab steps, and what this lab does not have", () => {
+    expect(html).toContain("Endpoint detection test");
+    expect(html).toContain("Reported test phish");
+    expect(html).not.toContain("Defender for Cloud sample alerts");
+    expect(html).toContain("Juice Shop at juice.contoso.com.");
+    expect(html).toContain(">Reduce credential phishing risk</button>");
+    expect(html).toContain(">Protect against a threat</button>");
+    expect(html).toContain("How to run Close identity attack paths used in your environment.");
+  });
+
+  it("names a chip's agents for a screen reader and keeps playbook names in English", () => {
+    expect(html).toContain('aria-label="Protect web app: Partly. Web App Pen Test Agent, Web App Risk Reduction Agent"');
+    expect(html).toMatch(/<button type="button" lang="en" class="chip tree-chip ok"/);
+  });
+
+  it("lists by playbook: each with its agents and what in the lab it works on", () => {
+    const byPlaybook = renderToStaticMarkup(<ByPlaybook view={view} onPlaybook={() => undefined} />);
+    const assess = byPlaybook.slice(byPlaybook.indexOf(">Assess identity risks<"), byPlaybook.indexOf(">Plan for posture remediation<"));
+    expect(assess).toContain("Recon Agent");
+    expect(assess).toContain("Contributor on the scenario&#x27;s resource group.");
+    expect(assess).not.toContain("SSH (port 22)");
+    const posture = byPlaybook.slice(byPlaybook.indexOf(">Plan for posture remediation<"), byPlaybook.indexOf(">Reduce exposures risk<"));
+    expect(posture).toContain("SSH (port 22)");
+    expect(posture).toContain("Contributor on the scenario");
+    expect(posture).not.toContain("plain HTTP");
+    const triage = byPlaybook.slice(byPlaybook.indexOf(">Triage alert<"));
+    expect(triage).toContain("Endpoint detection test");
+    expect(byPlaybook.indexOf(">Assess identity risks<")).toBeLessThan(byPlaybook.indexOf(">Close identity attack paths"));
+  });
+
+  it("shows plain names, not buttons, where no page can open a playbook", () => {
+    const still = renderToStaticMarkup(<ScenarioTree view={view} />);
+    expect(still).toContain("disabled");
+    expect(still).not.toContain("Choose a playbook to see how to run it.");
   });
 });
