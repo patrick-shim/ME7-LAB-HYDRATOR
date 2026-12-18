@@ -144,7 +144,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <ul className="change-list">{billable.items.map((item, index) => <li key={index}>{tx(item.label)}{item.monthlyUsd > 0 && <span className="cost-tag">{t("about US${amount} a month", { amount: item.monthlyUsd })}</span>}</li>)}</ul>
       {billable.licensedPersonas > 0 && <label className="check-field"><input type="checkbox" checked={removeLicenses} onChange={event => setRemoveLicenses(event.target.checked)} />{t("Also take the license back from {count} persona(s); the users stay", { count: billable.licensedPersonas })}</label>}
       <label className="check-field"><input type="checkbox" checked={confirmBillable} onChange={event => setConfirmBillable(event.target.checked)} />{t("I understand the VM, its disks and the Log Analytics data are deleted")}</label>
-      <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? t("Removing…") : t("Remove billable resources")}</button></div>
+      <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? t("Removing…") : t("Save cost")}</button></div>
     </section>}
 
     {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">

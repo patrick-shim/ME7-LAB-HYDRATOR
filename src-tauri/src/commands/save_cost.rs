@@ -14,7 +14,7 @@ fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, Strin
     Ok(state.journal.outputs(lab_id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect())
 }
 
-/// What "Remove billable resources only" would delete, with the monthly saving.
+/// What Save cost would delete, with the monthly saving.
 #[tauri::command]
 pub(crate) async fn billable_preview(lab_id: String, state: State<'_, AppState>) -> Result<engine::BillablePreview, String> {
     let licensed = license_holders(&state, &lab_id).await?.len();

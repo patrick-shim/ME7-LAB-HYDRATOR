@@ -297,18 +297,19 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
 pub fn shortage(plan: &LicensePlan) -> String {
     let free = plan.free.unwrap_or(0);
     let start = format!("Only {free} {} license(s) are free and {} lab user(s) need one.", plan.name, plan.need.len());
-    if !plan.lenders_error.is_empty() {
-        return format!("{start} The app could not check who could lend one: {}. Free {} in the Microsoft 365 admin center (Billing > Licenses), or untick personas in Lab options, then choose Re-check.", plan.lenders_error, plan.short);
-    }
-    if plan.lenders.len() >= plan.short {
-        return format!("{start} The app can borrow {} from sample users of this tenant and give them back when you dehydrate. Choose Borrow licenses to see who and confirm, or untick personas in Lab options.", plan.short);
-    }
-    let missing = plan.short - plan.lenders.len();
-    let others = match plan.lenders.len() {
-        0 => "No other user holds one the app may borrow".to_owned(),
-        n => format!("Only {n} other user(s) hold one the app may borrow"),
+    // Whole sentences after the first, so the window translates each one.
+    let rest = if !plan.lenders_error.is_empty() {
+        format!("The app could not check who could lend one: {}. Free {} in the Microsoft 365 admin center (Billing > Licenses), or untick personas in Lab options, then choose Re-check.", plan.lenders_error, plan.short)
+    } else if plan.lenders.len() >= plan.short {
+        format!("The app can borrow {} from sample users of this tenant and give them back when you dehydrate. The box below names them: confirm with its Borrow button, or untick personas in Lab options.", plan.short)
+    } else {
+        let missing = plan.short - plan.lenders.len();
+        match plan.lenders.len() {
+            0 => format!("No other user holds one the app may borrow (it never borrows yours, an admin's, a guest's or one a group gives). Free {missing} more in the Microsoft 365 admin center (Billing > Licenses), or untick personas in Lab options, then choose Re-check."),
+            n => format!("Only {n} other user(s) hold one the app may borrow (it never borrows yours, an admin's, a guest's or one a group gives). Free {missing} more in the Microsoft 365 admin center (Billing > Licenses), or untick personas in Lab options, then choose Re-check."),
+        }
     };
-    format!("{start} {others} (it never borrows yours, an admin's, a guest's or one a group gives). Free {missing} more in the Microsoft 365 admin center (Billing > Licenses), or untick personas in Lab options, then choose Re-check.")
+    [start, rest].join(" ")
 }
 
 /// The plan lines for the licenses the lab borrows.

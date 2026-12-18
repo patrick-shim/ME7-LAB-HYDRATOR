@@ -727,6 +727,14 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 println!("{line}");
             }
         }
+        "scenario-alerts" => {
+            let id = lab_id()?;
+            let alerts = crate::scenario_alerts_for(&state, &id).await;
+            save_rotated(&state, &id).await?;
+            for line in engine::scenario_alerts::lines(&alerts?) {
+                println!("{line}");
+            }
+        }
         "perception-cost" => {
             let id = lab_id()?;
             let cost = crate::perception_cost_for(&state, &id).await;
@@ -925,7 +933,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
-    "scenario-reset", "scenario-signals", "scenarios",
+    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];

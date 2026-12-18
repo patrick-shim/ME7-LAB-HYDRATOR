@@ -678,7 +678,7 @@ impl Step for McpGateway {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-gateway", stage: "AI agents", title: "Publish the weather server through Azure AI Gateway",
-            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 20 every 5 minutes, and Agent 365 can discover and block it. Microsoft's pricing gives 10,000 free requests a month per subscription, counted across all its AI gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it. The app tells you when the subscription has other gateways.",
+            why: "Azure AI Gateway puts the MCP server behind one governed address: only its weather tool is allowed, callers sign in with Microsoft Entra ID, calls are limited to 60 every 5 minutes, and Agent 365 can discover and block it. Microsoft's pricing gives 10,000 free requests a month per subscription, counted across all its AI gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it. The app tells you when the subscription has other gateways.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-gateway/",
             portal_url: Some(GATEWAY_PORTAL),

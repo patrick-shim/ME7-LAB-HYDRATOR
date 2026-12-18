@@ -508,8 +508,8 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
     #[test]
     fn the_known_app_is_looked_up_first_but_adopted_only_when_setup_made_it() {
         let known = SCRIPT.find("if ($KnownAppId)").expect("known app lookup");
-        let tagged = SCRIPT.find("tags/any(t:t eq '$tag')").expect("tagged lookup");
-        assert!(known < tagged);
+        // The tagged lookup of setup, not the one Remove makes for earlier registrations.
+        let tagged = known + SCRIPT[known..].find("tags/any(t:t eq '$tag')").expect("tagged lookup");
         // An app registration entered by hand is checked like any other: never
         // renamed, re-tagged or consented unless tenant setup made it.
         let checked = &SCRIPT[known..tagged];

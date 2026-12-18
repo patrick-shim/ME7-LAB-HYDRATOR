@@ -109,6 +109,12 @@ export interface ScenarioFinding {
 }
 
 /** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
+/** What the last set of signals raised so far, from Defender advanced hunting. */
+export interface SignalAlerts {
+  signalsAt: string;
+  kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null }[];
+}
+
 export interface ScenarioView {
   chosen: boolean;
   resourceGroup: string;

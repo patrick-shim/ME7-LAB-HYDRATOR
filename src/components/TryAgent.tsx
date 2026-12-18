@@ -46,14 +46,14 @@ export function agentState(lab: LabProfile, steps: StepRecord[]) {
 }
 
 export function TurnView({ turn }: { turn: Turn }) {
-  if (turn.who === "you") return <div className="chat-turn you"><span className="chat-who">You</span><p>{turn.text}</p></div>;
+  if (turn.who === "you") return <div className="chat-turn you"><span className="chat-who">{t("You")}</span><p>{turn.text}</p></div>;
   const reply = turn.reply;
   return <div className={`chat-turn agent${turn.error ? " failed" : ""}`}>
-    <span className="chat-who">{reply?.agent ?? "Agent"}</span>
+    <span className="chat-who">{reply?.agent ?? t("Agent")}</span>
     {reply?.tools.map((tool, index) => <details key={index} className={`chat-tool${tool.error ? " failed" : ""}`}>
       <summary><Icon name={tool.error ? "warning" : "connector"} size={13} />{tool.error ? t("{tool} failed", { tool: tool.tool }) : t("Used {tool}", { tool: tool.tool })}{tool.server ? " " + t("({server} server, through Azure AI Gateway)", { server: tool.server }) : ""}</summary>
       {tool.arguments && <p><T text="{label} {value}" label={<strong>{t("Asked:")}</strong>} value={<code>{tool.arguments}</code>} /></p>}
-      {tool.error ? <p>{tool.error}</p> : <p><T text="{label} {value}" label={<strong>{t("Answered:")}</strong>} value={<code>{tool.output}</code>} /></p>}
+      {tool.error ? <p>{tx(tool.error)}</p> : <p><T text="{label} {value}" label={<strong>{t("Answered:")}</strong>} value={<code>{tool.output}</code>} /></p>}
     </details>)}
     {reply?.problems.map((problem, index) => <p key={index} className="chat-problem"><Icon name="warning" size={13} />{tx(problem)}</p>)}
     {turn.error ? <p className="chat-problem"><Icon name="warning" size={13} />{errorText(turn.error)}</p> : <p>{turn.text}</p>}

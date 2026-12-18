@@ -82,6 +82,19 @@ pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation:
     Ok(reply)
 }
 
+/// Which alerts the last set of signals raised so far, from Defender
+/// advanced hunting. Read only.
+#[tauri::command]
+pub(crate) async fn scenario_alerts(lab_id: String, state: State<'_, AppState>) -> Result<engine::scenario_alerts::SignalAlerts, String> {
+    scenario_alerts_for(&state, &lab_id).await
+}
+
+pub(crate) async fn scenario_alerts_for(state: &AppState, lab_id: &str) -> Result<engine::scenario_alerts::SignalAlerts, String> {
+    signed_in(state, lab_id).await?;
+    let api = engine_api(state, lab_id, false);
+    engine::scenario_alerts::read(&api, &state.journal, lab_id).await
+}
+
 /// Perception's cost this month, from Cost Management where it bills. Read only.
 #[tauri::command]
 pub(crate) async fn perception_cost(lab_id: String, state: State<'_, AppState>) -> Result<engine::perception_cost::PerceptionCost, String> {

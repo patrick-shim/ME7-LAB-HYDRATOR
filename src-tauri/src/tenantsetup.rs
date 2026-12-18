@@ -225,7 +225,44 @@ where
             let _ = api.delete(&url(&format!("directory/deletedItems/{id}"))).await;
         }
     }
+    remove_earlier(api, &admin.id, app_id, pause, progress).await;
     Ok(BootstrapResult { removed: true, tenant_id: admin.tenant_id.clone(), kept, ..Default::default() })
+}
+
+/// Setup before 1.0.30 made a new registration on every run, owned by
+/// nobody. With the tenant setup going away, each other tagged registration
+/// that setup could have reused goes too; any other is left alone. Best
+/// effort: what fails is said, and the removal goes on.
+async fn remove_earlier<F>(api: &dyn Api, me: &str, app_id: &str, pause: Duration, progress: &mut F)
+where
+    F: FnMut(String) + Send,
+{
+    if me.is_empty() {
+        return;
+    }
+    let tagged = match api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await {
+        Ok(apps) => apps,
+        Err(e) => return progress(format!("Could not look for earlier lab app registrations ({e}). Delete any named E7 Lab Hydrator under App registrations in the Entra admin center.")),
+    };
+    let mut deleted = Vec::new();
+    for app in tagged.iter().filter(|a| text(a, "appId") != app_id) {
+        if !matches!(refusal_for(api, app, me).await, Ok("")) {
+            continue;
+        }
+        let id = text(app, "id");
+        match api.delete(&url(&format!("applications/{id}"))).await {
+            Ok(_) => deleted.push(id),
+            Err(e) => progress(format!("Could not delete the earlier lab app registration {} ({e}). Delete it under App registrations in the Entra admin center.", text(app, "appId"))),
+        }
+    }
+    if deleted.is_empty() {
+        return;
+    }
+    progress(format!("Deleted {} earlier lab app registration(s) that tenant setup made before.", deleted.len()));
+    tokio::time::sleep(pause + pause).await;
+    for id in deleted {
+        let _ = api.delete(&url(&format!("directory/deletedItems/{id}"))).await;
+    }
 }
 
 async fn set_up<F>(api: &dyn Api, admin: &Admin, graph_scopes: &[&str], known_app_id: Option<&str>, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
@@ -609,6 +646,38 @@ mod tests {
         let result = remove(&shared, &admin(), "lab-app", Duration::ZERO, &mut |_| {}).await.unwrap();
         assert!(result.kept.contains("other accounts also own it") && result.kept.contains("Your own consent to it was removed."), "{}", result.kept);
         assert!(shared.calls_matching(Method::Delete, "applications/obj-lab").is_empty());
+    }
+
+    #[tokio::test]
+    async fn remove_also_deletes_earlier_registrations_setup_could_have_reused() {
+        let api = FakeApi::lenient();
+        let app = |id: &str, extra: Value| {
+            let mut app = json!({ "id": format!("obj-{id}"), "appId": id, "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } });
+            app.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            app
+        };
+        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [app("lab-app", json!({}))] }))
+            .expect(Method::Get, "obj-lab-app/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Delete, "applications/obj-lab-app", 204, Value::Null)
+            .expect(Method::Get, "tags/any", 200, json!({ "value": [
+                app("lab-app", json!({})),
+                app("old-1", json!({})),
+                app("theirs", json!({})),
+                app("secret", json!({ "passwordCredentials": [{ "keyId": "k" }] })),
+            ] }))
+            .expect(Method::Get, "obj-old-1/owners", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-old-1/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-theirs/owners", 200, json!({ "value": [{ "id": "someone-else" }] }))
+            .expect(Method::Get, "obj-theirs/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-secret/owners", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-secret/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Delete, "applications/obj-old-1", 204, Value::Null);
+        let mut said = Vec::new();
+        let result = remove(&api, &admin(), "lab-app", Duration::ZERO, &mut |line| said.push(line)).await.unwrap();
+        assert!(result.removed && result.kept.is_empty());
+        assert_eq!(api.calls_matching(Method::Delete, "applications/").len(), 2, "the lab's own and the one earlier setup left: {said:?}");
+        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m != Method::Delete || !(u.contains("obj-theirs") || u.contains("obj-secret"))));
+        assert!(said.iter().any(|l| l == "Deleted 1 earlier lab app registration(s) that tenant setup made before."), "{said:?}");
     }
 
     #[test]

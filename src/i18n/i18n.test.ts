@@ -68,7 +68,7 @@ describe("translation", () => {
   it("names the removal's own button where the engine's advice named Continue hydrating", () => {
     const busy = "Microsoft answered 409 because it was still busy: wait a few minutes, then choose Continue hydrating.";
     setCatalogForTests("ko", {
-      window: { "Continue hydrating": "구축 계속", "Remove leftovers": "남은 항목 제거", "Dehydrate lab": "랩 정리", "Remove lab {lab}'s objects": "랩 {lab}의 개체 제거", "Re-check": "다시 점검" },
+      window: { "Continue hydrating": "구축 계속", "Remove leftovers": "남은 항목 제거", "Save cost": "비용 절약", "Dehydrate lab": "랩 정리", "Remove lab {lab}'s objects": "랩 {lab}의 개체 제거", "Re-check": "다시 점검" },
       engine: { [busy]: "Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [구축 계속]을 선택하세요." },
     });
     setCatalogForTests("ja", {
@@ -77,6 +77,7 @@ describe("translation", () => {
     });
     const swapped = (again: string) => busy.replace("Continue hydrating", again);
     expect(txIn("ko", swapped("Remove leftovers again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [남은 항목 제거]를 선택하세요.");
+    expect(txIn("ko", swapped("Save cost again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [비용 절약]을 선택하세요.");
     expect(txIn("ko", swapped("Dehydrate lab again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [랩 정리]를 선택하세요.");
     expect(txIn("ko", swapped("Remove lab abc123's objects again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [랩 abc123의 개체 제거]를 선택하세요.");
     expect(txIn("ko", busy.replace("choose Continue hydrating", "choose Re-check"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [다시 점검]을 선택하세요.");

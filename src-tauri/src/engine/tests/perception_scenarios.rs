@@ -546,7 +546,8 @@ async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() 
     assert!(problems.starts_with("Defender for Cloud did not take the request"), "{problems}");
     assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("phish"));
     match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
-        Inspection::Done { evidence } => assert!(evidence.contains("did not take the request") && evidence.ends_with("Send the signals again on Perception scenarios."), "{evidence}"),
+        // Later runs name that set's problems as history and leave the details to the page.
+        Inspection::Done { evidence } => assert!(evidence.contains("Part of that set did not go out") && !evidence.contains("did not take the request") && evidence.ends_with("Send the signals again on Perception scenarios."), "{evidence}"),
         other => panic!("{other:?}"),
     }
     // The page and the command line show what did not go.

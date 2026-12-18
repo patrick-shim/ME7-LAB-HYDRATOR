@@ -942,9 +942,11 @@ impl Step for ScenarioSignals {
         }
         if let Some(at) = ctx.output(SIGNALS_AT)? {
             let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();
-            let problems = ctx.output(SIGNALS_PROBLEMS)?.unwrap_or_default();
+            // That set's problems are history: named, not repeated as if they just happened.
+            let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
+            let problems = if partly { "Part of that set did not go out: Perception scenarios says what and why." } else { "" };
             let again = "To send a new set for a demo, choose Send the signals again on Perception scenarios.";
-            let evidence = [format!("Signals last sent on {at}."), sent, problems, again.to_owned()];
+            let evidence = [format!("Signals last sent on {at}."), sent, problems.to_owned(), again.to_owned()];
             return Ok(Inspection::Done { evidence: evidence.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ") });
         }
         let mut changes = Vec::new();

@@ -250,7 +250,7 @@ pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Vec<St
         .into_iter()
         .map(|scope| {
             let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _, _)| *s == scope).map(|(_, why, _)| *why).unwrap_or_default();
-            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then choose Sign in again there.")
+            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again and sign in as a Global Administrator; then choose Sign in again if the app asks.")
         })
         .collect()
 }

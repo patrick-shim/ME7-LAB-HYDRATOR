@@ -29,7 +29,7 @@ pub(super) fn turns(steps: &[crate::engine::journal::StepRecord], only: &[String
         }
         for (step, reason) in &blocked {
             println!("BLOCKED {step}: {reason}");
-            if *step == "licenses" && reason.contains("Borrow licenses") {
+            if *step == "licenses" && reason.contains("The app can borrow") {
                 println!("NEXT licenses --lenders shows who could lend a license; options --borrow auto confirms them.");
             }
         }

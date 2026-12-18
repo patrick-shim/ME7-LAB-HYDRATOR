@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { mark, sentences, t, tx } from "../i18n";
+import { dateLocale, mark, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../HydratePage";
-import { Icon, desktop, openLink, type IconName } from "../ui";
+import { Icon, desktop, errorText, openLink, type IconName } from "../ui";
 import type { CommandResult } from "../lab-view";
-import type { LabProfile, Operation, Playbook, ScenarioFinding, ScenarioView } from "../types";
+import type { LabProfile, Operation, Playbook, ScenarioFinding, ScenarioView, SignalAlerts } from "../types";
 
 /** Defender portal > Investigation & response > Alerts. */
 export const ALERTS_URL = "https://security.microsoft.com/alerts";
@@ -123,12 +123,44 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
         <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
         {view && <button className="button ghost" onClick={() => openLink(groupUrl(lab, view.resourceGroup)).catch(onError)}>{t("Open the scenario's resources")}<Icon name="external" size={13} /></button>}
       </div>
+      {view?.signalsAt && <AlertsCheck key={view.signalsAt} labId={lab.labId} disabled={locked} why={why} />}
       {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
     </section>
 
     {view && view.findings.length > 0 && <FindingList findings={view.findings} />}
     {view ? <PlaybookList view={view} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;
+}
+
+/** What each kind of signal is, and how long Defender takes to raise its alert: in English, translated where shown. */
+const ALERT_KINDS: Record<SignalAlerts["kinds"][number]["kind"], { name: string; wait: string }> = {
+  endpoint: { name: mark("Endpoint detection test"), wait: mark("None yet. Defender for Endpoint raises it about 10 minutes after the set is sent.") },
+  cloud: { name: mark("Defender for Cloud sample alerts"), wait: mark("None yet. They usually arrive within a few minutes.") },
+  phish: { name: mark("Reported test phish"), wait: mark("None yet. Report the test phish in Outlook (Report > Report phishing): the alert comes 10 to 30 minutes later.") },
+};
+
+/** Perception scenarios > Check the alerts: which of the last set's alerts Defender shows yet. */
+export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled: boolean; why?: string }) {
+  const [alerts, setAlerts] = useState<SignalAlerts | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  async function check() {
+    setBusy(true); setProblem(null);
+    try { setAlerts(await invoke<SignalAlerts>("scenario_alerts", { labId })); } catch (value) { setProblem(errorText(value)); } finally { setBusy(false); }
+  }
+  const time = (value: string) => new Date(value).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+  return <div className="alerts-check">
+    <div className="form-actions">
+      <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Asks Defender which alerts the last set raised so far. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the alerts")}</button>
+    </div>
+    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
+    {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
+      <Icon name={item.count > 0 ? "check" : "hourglass"} size={13} /> <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
+      {item.count > 0
+        ? (item.count === 1 ? t("1 alert") : t("{count} alerts", { count: item.count })) + (item.last ? " " + t("(newest {time})", { time: time(item.last) }) : "")
+        : t(ALERT_KINDS[item.kind].wait)}
+    </li>)}</ul>}
+  </div>;
 }
 
 /** What the cloud scenario set up wrong, as the last run saw it. */

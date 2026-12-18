@@ -22,7 +22,7 @@ use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
 use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
 use save_cost::{billable_preview, remove_billable};
-use scenarios::{agent_chat, perception_cost, scenario_run};
+use scenarios::{agent_chat, perception_cost, scenario_alerts, scenario_run};
 use session::{get_session, lab_app_permission_gaps, sign_in, sign_out, stop_operation};
 use status::{issue_access_pass, lab_status, vm_access, vm_power};
 use crate::{control, engine, secretclip};
@@ -129,6 +129,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "forget-lab" => value(forget_lab(lab()?, state()).await),
         "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
         "perception-cost" => value(perception_cost(lab()?, state()).await),
+        "scenario-alerts" => value(scenario_alerts(lab()?, state()).await),
         // Not signed in here: say so, never "nothing missing".
         "permissions" => {
             session::signed_in(&state(), &lab()?).await?;

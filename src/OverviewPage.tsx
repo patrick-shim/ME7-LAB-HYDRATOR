@@ -169,7 +169,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab
 
     <section className="panel form-panel">
       <div className="panel-title"><Icon name="zip" size={19} /><h2>{t("Something went wrong?")}</h2></div>
-      <p className="panel-copy">{t("Save diagnostics writes one zip to your Desktop with this lab's step states, its activity log and its settings. It holds no passwords or tokens. Send it to whoever helps you.")}</p>
+      <p className="panel-copy">{t("Save diagnostics writes one zip with this lab's step states, its activity log and its settings to your Desktop (on a Mac, to a folder the app opens in Finder). It holds no passwords or tokens. Send it to whoever helps you.")}</p>
       <div className="form-actions">
         <button className="button" onClick={saveDiagnostics} disabled={busy === "diagnostics"}><Icon name={busy === "diagnostics" ? "refresh" : "zip"} size={14} spin={busy === "diagnostics"} />{t("Save diagnostics")}</button>
       </div>

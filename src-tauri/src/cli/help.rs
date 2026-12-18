@@ -12,6 +12,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("perception_cost", "perception-cost"),
     ("scenario_view", "scenarios"),
     ("scenario_run", "scenario-signals (or scenario-reset)"),
+    ("scenario_alerts", "scenario-alerts"),
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),

@@ -11,10 +11,9 @@ use super::{ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
 
-/// Steps whose resources cost money every month. "Remove billable resources
-/// only" undoes just these, keeps everything else (identities, groups,
-/// policies, Defender and Intune configuration) so the lab can be rebuilt
-/// later by hydrating again. The weather server and its AI gateway live in
+/// Steps whose resources cost money every month. Save cost undoes just these
+/// and keeps everything else (identities, groups, policies, Defender and
+/// Intune configuration), so the lab can be rebuilt later by hydrating again. The weather server and its AI gateway live in
 /// the resource group: they are listed so Save cost names them and the next
 /// Hydrate rebuilds them, instead of showing them as done.
 pub const BILLABLE_STEPS: &[&str] = &[
@@ -129,7 +128,7 @@ where
             }
             Err(e) => {
                 crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Save cost: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove billable resources again"), portal_url: None });
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Save cost again"), portal_url: None });
                 if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
                     halted = Some(why);
                     break;
@@ -207,7 +206,7 @@ where
                 Err(e) => {
                     returned_all = false;
                     crate::activitylog::write(&lab.lab_id, "error", "licenses", &format!("Save cost: could not return the license of {name}: {e}"));
-                    report.residuals.push(Residual { label: format!("License of {name}"), reason: cleanup_reason(&e.to_string(), "Remove billable resources again"), portal_url: None });
+                    report.residuals.push(Residual { label: format!("License of {name}"), reason: cleanup_reason(&e.to_string(), "Save cost again"), portal_url: None });
                 }
             }
         }

@@ -251,7 +251,7 @@ export function txIn(lang: Lang, text: string): string {
  * then name the button that runs the removal again.
  */
 const RETRY_BUTTONS: { pattern: RegExp; english: string; label: (match: RegExpMatchArray, lang: Lang) => string }[] = [
-  { pattern: /Remove billable resources again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Remove billable resources") },
+  { pattern: /Save cost again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Save cost") },
   { pattern: /Remove leftovers again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Remove leftovers") },
   { pattern: /Dehydrate lab again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Dehydrate lab") },
   { pattern: /Remove lab ([A-Za-z0-9]+)'s objects again/, english: "Continue hydrating", label: (match, lang) => fill(windowText(lang, "Remove lab {lab}'s objects"), { lab: match[1] }) },

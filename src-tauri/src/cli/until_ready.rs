@@ -70,7 +70,7 @@ pub(super) async fn until_ready(mut args: Args) -> Result<(), String> {
     }
     for (id, reason) in &blocked {
         println!("BLOCKED {id}: {reason}");
-        if id == "licenses" && reason.contains("Borrow licenses") {
+        if id == "licenses" && reason.contains("The app can borrow") {
             println!("NEXT licenses --lenders shows who could lend a license; options --borrow auto confirms them.");
         }
     }

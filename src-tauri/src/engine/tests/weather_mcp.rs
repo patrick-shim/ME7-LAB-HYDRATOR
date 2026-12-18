@@ -350,3 +350,10 @@ async fn turning_the_option_off_says_what_an_earlier_run_left() {
     assert!(evidence.contains("still in the lab") && evidence.contains("Dehydrate"), "{evidence}");
     assert!(api.calls.lock().unwrap().is_empty());
 }
+
+#[test]
+fn the_gateway_step_states_the_limit_the_gateway_is_built_with() {
+    let why = super::mcp::McpGateway.info().why;
+    let minutes = super::mcp::LIMIT_SECONDS / 60;
+    assert!(why.contains(&format!("limited to {} every {minutes} minutes", super::mcp::CALL_LIMIT)), "{why}");
+}

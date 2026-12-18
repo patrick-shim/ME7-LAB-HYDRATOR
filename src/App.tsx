@@ -64,6 +64,9 @@ export default function App() {
   const signedIn = !!session && !!lab && session.labId === lab.labId;
   const reachable = reachablePages(lab, signedIn);
   const fail = useCallback((value: unknown) => setError(errorText(value)), []);
+  // Permissions a newer version needs that this tenant's lab app was set up
+  // without: said on Connect, Hydrate and Lab overview until setup adds them.
+  const [gaps, setGaps] = useState<string[]>([]);
   const computer = useComputerCheck(fail);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
@@ -100,6 +103,12 @@ export default function App() {
   const outcomes = useRef<Record<string, StepUpdate>>({});
   const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
   const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"]; outside?: boolean } | null>(null);
+  // A failure or the end of a run is said at the top of the page: bring it into
+  // view, so a button pressed far down the page never seems to do nothing.
+  const errorRef = useRef<HTMLDivElement>(null);
+  const endedRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (error) showNotice(errorRef.current); }, [error]);
+  useEffect(() => { if (ended) showNotice(endedRef.current); }, [ended]);
   const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
   const pendingEnd = useRef<Operation | null>(null);
   const [settled, setSettled] = useState(0);
@@ -196,6 +205,12 @@ export default function App() {
     return list;
   }, []);
 
+  const idle = !operation;
+  useEffect(() => {
+    if (!desktop || !signedIn || !lab) { setGaps([]); return; }
+    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: null }).then(setGaps).catch(() => setGaps([]));
+  }, [lab, signedIn, session, idle]);
+
   const acceptLab = useCallback((profile: LabProfile) => {
     setLabs(previous => previous.some(item => item.labId === profile.labId) ? previous.map(item => item.labId === profile.labId ? profile : item) : [...previous, profile]);
   }, []);
@@ -216,7 +231,13 @@ export default function App() {
   useEffect(() => {
     if (!desktop) return;
     Promise.all([refreshLabs(), invoke<ActiveSession | null>("get_session")]).then(([list, active]) => {
-      if (active) { setSession(active); setLabId(active.labId); setPage("hydrate"); return; }
+      if (active) {
+        setSession(active);
+        setLabId(active.labId);
+        const open = list.find(item => item.labId === active.labId);
+        setPage(!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate");
+        return;
+      }
       // Reopen the lab used last time, so a returning user is one click from signing in.
       let last: string | null = null;
       try { last = localStorage.getItem(LAST_LAB_KEY); } catch { /* private mode */ }
@@ -289,7 +310,7 @@ export default function App() {
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><pre>{updates.justUpdated.notes}</pre></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
-        {!operation && ended && <div className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
+        {!operation && ended && <div ref={endedRef} tabIndex={-1} className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
             {ended.items.length > 0 && <ul>{ended.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
@@ -302,7 +323,9 @@ export default function App() {
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
         {accessSignIn && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div><strong>{t("Your turn: sign in for {name} in the browser window that opened.", { name: tx(accessSignIn) })}</strong> {t("Microsoft asks for it (extra verification, or the sign-in ended). Use the same account; the app waits up to 5 minutes.")}
           {" "}<button className="button small ghost" onClick={() => invoke("cancel_access_sign_in").catch(fail)}>{t("Cancel sign-in")}</button></div></div>}
-        {error && <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}
+        {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}
+
+        {(page === "hydrate" || page === "overview") && signedIn && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={() => go("connect")}>{t("Open Connect")}</button></div></div>)}
 
         {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
           const message = await invoke<string>("forget_lab", { labId: id });
@@ -310,7 +333,7 @@ export default function App() {
           await refreshLabs();
           return message;
         }} onError={fail} />}
-        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} updating={operation?.kind === "update"} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
         {page === "readiness" && lab && signedIn && <>
           <Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} />
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
@@ -318,7 +341,7 @@ export default function App() {
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
-          ? <HydratePage lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
+          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
         {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
@@ -330,13 +353,24 @@ export default function App() {
   </div>;
 }
 
+/** Scrolls a notice at the top of the page into view and moves focus to it. */
+function showNotice(element: HTMLElement | null) {
+  if (!element) return;
+  // Someone typing in a field keeps their place: only a pressed button is followed.
+  const active = document.activeElement;
+  if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement || (active instanceof HTMLElement && active.isContentEditable)) return;
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView?.({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+  element.focus({ preventScroll: true });
+}
+
 /** One glance at the top of every page: working, waiting on Microsoft, or idle. */
 function StatusPill({ operation, step, titles, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; onOpen: () => void }) {
   if (!operation) return <div className="status-pill idle" role="status"><i />{t("Idle")}</div>;
   const now = step && titles[step.id] ? tx(titles[step.id]) : null;
   const label = tx(operation.label);
   return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={now ? t("{operation}, now {step}. Open it", { operation: label, step: now }) : t("{operation}. Open it", { operation: label })}>
-    <i />{label}{now && <span>{now}</span>}
+    <i />{label}{now && <span>{t("Now: {step}", { step: now })}</span>}
   </button>;
 }
 

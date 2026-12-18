@@ -38,6 +38,12 @@ export function Icon({ name, size = 18, spin = false }: { name: IconName; size?:
   return <Glyph aria-hidden="true" className={spin ? "glyph spinner" : "glyph"} style={{ width: size, height: size }} />;
 }
 
+/** Copies text; false when this computer refused (no clipboard, or a locked-down webview). */
+export async function copyText(text: string): Promise<boolean> {
+  if (!navigator.clipboard) return false;
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
 /** An error to show: the engine's message in the window's language. */
 export function errorText(value: unknown): string {
   return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("The request could not be completed. Please try again.");

@@ -432,7 +432,7 @@ impl Step for Licenses {
                 }
                 let Some(lender) = lenders.as_mut().and_then(|l| l.pop_front()) else {
                     return Err(format!(
-                        "No free {license} license for {upn} ({count} persona(s) licensed so far), and no sample user you confirmed is left to borrow one from. On Hydrate, choose Re-check, then Borrow licenses to see who could lend one; or untick personas in Lab options; or free licenses in the Microsoft 365 admin center. Then choose Continue hydrating."
+                        "No free {license} license for {upn} ({count} persona(s) licensed so far), and no sample user you confirmed is left to borrow one from. On Hydrate, choose Re-check: a box names who could lend one, and its Borrow button confirms them. Or untick personas in Lab options, or free licenses in the Microsoft 365 admin center. Then choose Continue hydrating."
                     ));
                 };
                 licenses::borrow(ctx, &lender, &sku, &license).await?;

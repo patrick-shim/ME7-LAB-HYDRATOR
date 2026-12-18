@@ -59,6 +59,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("forget-lab", "Forget a lab on this computer (the tenant is not changed)"),
     ("agent-chat", "Try the agent: send a message (--message, optional --conversation)"),
     ("perception-cost", "Perception's cost this month"),
+    ("scenario-alerts", "Perception scenarios > Check the alerts: what the last set of signals raised so far"),
     ("permissions", "Permissions added in later versions that the lab app was set up without"),
     ("sign-out", "Sign out"),
 ];

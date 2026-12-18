@@ -120,7 +120,7 @@ async fn licenses_wait_for_your_confirmation_before_borrowing() {
     expect_lender_reads(&api);
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
     let Inspection::Blocked { reason } = steps::Licenses.inspect(&ctx).await.unwrap() else { panic!("blocked while nobody is confirmed") };
-    assert!(reason.starts_with("Only 1 Microsoft 365 E7 (Microsoft_365_E7) license(s) are free and 2 lab user(s) need one.") && reason.contains("Borrow licenses"), "{reason}");
+    assert!(reason.starts_with("Only 1 Microsoft 365 E7 (Microsoft_365_E7) license(s) are free and 2 lab user(s) need one.") && reason.contains("The app can borrow") && reason.contains("Borrow button"), "{reason}");
 
     lab.options.license_lenders = vec!["adele".into()];
     let api = FakeApi::lenient();

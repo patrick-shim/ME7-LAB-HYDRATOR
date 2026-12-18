@@ -50,8 +50,10 @@ function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n:
   </section>;
 }
 
-export function ConnectPage({ lab, session, log, notice, updating, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
+export function ConnectPage({ lab, session, log, notice, gaps, updating, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
   lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null;
+  /** Permissions this version needs that the tenant's lab app lacks: Set up this tenant again adds them. */
+  gaps: string[];
   /** An update is installing: the app restarts when it is done, so nothing starts meanwhile. */
   updating: boolean;
   onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
@@ -130,8 +132,9 @@ export function ConnectPage({ lab, session, log, notice, updating, onLab, onSess
 
     <StepPanel n={1} done={ready} brand="entra-id" icon="key" title={t("Set up this tenant (one time)")}
       text={<T text={"Creates a small sign-in app (an \"app registration\", named E7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>e7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
+      {ready && !again && busy !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)}</div></div>)}
       {ready && !again ? <div className="done-row"><span className="field-hint"><T text="App registration ready, client ID {id}" id={<code>{lab.clientId}</code>} /></span>
-        <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title={t("Run setup again when a new version needs more permissions or the app registration was removed.")}>{t("Set up this tenant again")}</button></div> : <>
+        <button className={gaps.length > 0 ? "button primary small" : "button ghost small"} onClick={() => setAgain(true)} disabled={!!busy} title={t("Run setup again when a new version needs more permissions or the app registration was removed.")}>{t("Set up this tenant again")}</button></div> : <>
         {again && <p className="field-hint">{t("Setting up again adds any permission a newer version needs and keeps everything the lab built.")}</p>}
         <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
           {busy === "setup" ? <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>

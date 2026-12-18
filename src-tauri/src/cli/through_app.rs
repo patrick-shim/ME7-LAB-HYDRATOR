@@ -40,6 +40,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         // The window's sign-in: no sign-in saved here needed.
         "agent-chat" => "agent-chat",
         "perception-cost" => "perception-cost",
+        "scenario-alerts" => "scenario-alerts",
         "permissions" => "permissions",
         _ => return None,
     })
@@ -197,6 +198,13 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     if command == "agent-chat" {
         let reply: engine::agentchat::AgentReply = serde_json::from_value(value).map_err(|e| e.to_string())?;
         for line in agent_lines(&reply) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    if command == "scenario-alerts" {
+        let alerts: engine::scenario_alerts::SignalAlerts = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        for line in engine::scenario_alerts::lines(&alerts) {
             println!("{line}");
         }
         return Ok(());
