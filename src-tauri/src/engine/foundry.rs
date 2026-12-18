@@ -416,6 +416,8 @@ impl FoundryAgent {
         for poll in 0..polls {
             match ctx.api.get_opt(&agent_url(ctx)).await {
                 Ok(agent) => return Ok(agent),
+                // Renewing access was refused: nothing reached Foundry, so no role is propagating.
+                Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
                 Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                 Err(e) if host_not_ready(&e) => {
                     host_waits += 1;
@@ -473,6 +475,7 @@ impl Step for FoundryAgent {
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
             }),
             Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity", agent_name(&ctx.lab.lab_id))] }),
+            Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => Err(m),
             Err(e) if is_unauthorized(&e) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
             // 403: the role is still propagating; apply waits for it.
             Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: vec![ROLE_PROPAGATING.into()] }),
@@ -494,6 +497,8 @@ impl Step for FoundryAgent {
             for poll in 0..polls {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,
+                    // Renewing access was refused: nothing reached Foundry, so no role is propagating.
+                    Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
                     Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                     Err(e) if host_not_ready(&e) => return Err(host_not_ready_message(ctx)),
                     Err(ApiError::Permission(_)) if poll + 1 < polls => {

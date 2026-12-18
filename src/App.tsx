@@ -83,6 +83,9 @@ export default function App() {
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
+  // A browser sign-in an operation waits for: named here, with a way to stop waiting.
+  const [accessSignIn, setAccessSignIn] = useState<string | null>(null);
+  useEvent<{ labId: string; name: string | null }>("access-sign-in", useCallback(next => setAccessSignIn(next.name), []));
   // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
   useEffect(() => {
     if (!desktop) return;
@@ -297,6 +300,8 @@ export default function App() {
           <button className="dismiss" onClick={() => setEnded(null)} aria-label="Dismiss"><Icon name="cross" size={15} /></button>
         </div>}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>The window closes by itself when <strong>{closing}</strong> ends.</div></div>}
+        {accessSignIn && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div><strong>Your turn: sign in for {accessSignIn} in the browser window that opened.</strong> Microsoft asks for it (extra verification, or the sign-in ended). Use the same account; the app waits up to 5 minutes.
+          {" "}<button className="button small ghost" onClick={() => invoke("cancel_access_sign_in").catch(fail)}>Cancel sign-in</button></div></div>}
         {error && <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label="Dismiss error"><Icon name="cross" size={15} /></button></div>}
 
         {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
@@ -490,25 +495,33 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
     try { onLab(await invoke<LabProfile>("set_client_id", { labId: lab.labId, clientId: clientId.trim() })); setManual(false); } catch (value) { onError(value); }
   }
 
-  const loadSubs = useCallback(async () => {
+  // Opening Connect never opens a browser by itself: only Refresh may, when
+  // Azure asks for a sign-in the first one did not cover.
+  const loadSubs = useCallback(async (interactive: boolean) => {
     setBusy("subs"); setSubsWarning(null);
     try {
-      const result = await invoke<SubscriptionList>("list_subscriptions");
+      const result = await invoke<SubscriptionList>("list_subscriptions", { interactive });
       setSubs(result.subscriptions); setSubsWarning(result.warning);
     } catch (value) { setSubsWarning(errorText(value)); } finally { setBusy(null); }
   }, []);
 
-  useEffect(() => { if (session) loadSubs(); }, [session, loadSubs]);
+  useEffect(() => { if (session) loadSubs(false); }, [session, loadSubs]);
 
   async function signIn() {
     setBusy("sign-in");
     try {
+      setSubs([]); setSubsWarning(null); setRoleWarning(null);
       const result = await invoke<SignedIn>("sign_in", { labId: lab.labId });
       setRoleWarning(result.roleWarning ?? null);
       if (result.notice) await onNotice(result.notice);
       onSession({ labId: result.labId, info: result.info });
       onLab((await invoke<LabProfile[]>("list_labs")).find(item => item.labId === result.labId) ?? lab);
-    } catch (value) { onError(value); } finally { setBusy(null); }
+    } catch (value) {
+      // A new sign-in replaces the old one from its start: after a failed or
+      // cancelled one, this window is signed out.
+      if (session) onSession(null);
+      onError(value);
+    } finally { setBusy(null); }
   }
 
   async function cancel() {
@@ -544,7 +557,9 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
       text="Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in in memory only, so you sign in again after you restart it. If another of your computers already made a lab in this tenant, this computer continues that lab.">
       <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
       {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{notice.message}</div></div>}
-      {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName}, tenant {session.info.tenantId}</div></div></div>
+      {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{session.info.tenantName}, tenant {session.info.tenantId}</div></div>
+          <button className="button small" onClick={signIn} disabled={!desktop || !ready || !!busy} title="Sign in again, for example after activating a role in PIM or with another account of this tenant."><Icon name="refresh" size={14} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in again"}</button>
+          {busy === "sign-in" && <button className="button small ghost" onClick={cancel}>Cancel</button>}</div>
         : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? "Waiting for Microsoft sign-in…" : "Sign in with Microsoft"}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>Cancel</button>}</div>}
       {session && roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{roleWarning}</div></div>}
@@ -558,7 +573,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${item.state})` : ""}</option>)}
         {lab.subscriptionId && !subs.some(item => item.id === lab.subscriptionId) && <option value={lab.subscriptionId}>{lab.subscriptionName || lab.subscriptionId}</option>}
       </select>{lab.subscriptionId && <span className="field-hint">{lab.subscriptionId}</span>}</label>
-        <button className="button small" onClick={loadSubs} disabled={!!busy}><Icon name="refresh" size={14} spin={busy === "subs"} />Refresh</button></div>}
+        <button className="button small" onClick={() => loadSubs(true)} disabled={!!busy}><Icon name="refresh" size={14} spin={busy === "subs"} />Refresh</button></div>}
       {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{subsWarning}</div></div>}
       {subs.some(item => item.state.toLowerCase() !== "enabled") && <p className="field-hint">Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.</p>}
     </StepPanel>
@@ -856,8 +871,14 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
 
   // Billing follows the VM's power state; the desktop's own status lags behind it.
   const missing = desktopState?.power === "missing";
-  const stopped = ["deallocated", "deallocating", "stopped", "stopping"].includes(desktopState?.power ?? "");
-  const available = !stopped && !missing && desktopState?.status === "Available";
+  // Deallocated: no compute charges. Stopped (shut down from inside Windows):
+  // still allocated, so compute still costs money and only Stop the VM ends it.
+  const powerState = desktopState?.power ?? "";
+  const deallocated = powerState === "deallocated";
+  const deallocating = powerState === "deallocating";
+  const halted = powerState === "stopped" || powerState === "stopping";
+  const stopped = deallocated || deallocating;
+  const available = !stopped && !halted && !missing && desktopState?.status === "Available";
   const vmOff = lab.options?.includeVm === false;
   const leftOver = vmOff && desktopState !== undefined && !missing;
   const lab1 = status?.personas.find(p => p.alias === "lab-user1");
@@ -880,16 +901,18 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         <div className="summary-stat"><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>Recorded changes</span></div>
       </div>
 
-      {(!vmOff || leftOver) && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : "wait"}`}>
+      {(!vmOff || leftOver) && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : halted ? "halted" : "wait"}`}>
         <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the lab VM</h2></div>
-        {leftOver && <p className="guide-note" role="note">The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute while it runs: stop it below, or remove it with Save cost or Dehydrate.</p>}
+        {leftOver && <p className="guide-note" role="note">The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: {deallocated ? "it is deallocated now; remove it with Save cost or Dehydrate." : "choose Stop the VM below, or remove it with Save cost or Dehydrate."}</p>}
         <div className="desktop-status" role="status">
           <i className="status-dot" />
           {desktopError && desktopState === undefined ? `Could not check the desktop: ${desktopError}`
             : desktopState === undefined ? "Checking the desktop…"
             : missing ? "The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating."
             : available ? <><strong>{desktopState.host}</strong> is ready to connect.</>
-            : stopped ? <><strong>{desktopState.host}</strong>: the VM is stopped. Choose Start the VM, then wait 2 to 3 minutes.</>
+            : deallocating ? <><strong>{desktopState.host}</strong> is being deallocated: compute charges stop in a minute or two.</>
+            : deallocated ? <><strong>{desktopState.host}</strong> is stopped (deallocated), so its compute costs nothing.{vmOff ? "" : " To use it, choose Start the VM, then wait 2 to 3 minutes."}</>
+            : halted ? <><strong>{desktopState.host}</strong> was shut down from inside Windows but is still allocated, so its compute still costs money. Choose Stop the VM to stop the charges{vmOff ? "" : ", or Start the VM to use it again"}.</>
             : desktopState.status === "NotRegistered" ? <><strong>{desktopState.host}</strong> is {desktopState.power === "running" ? "running" : desktopState.power} but not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built.</>
             : <><strong>{desktopState.host}</strong> is {desktopState.power === "running" ? "running" : desktopState.power}; Azure Virtual Desktop reports it as {desktopState.status}. That clears a few minutes after a start or an update; if it stays, stop and start the VM.</>}
         </div>
@@ -900,7 +923,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || (desktopState !== undefined && !stopped)}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || (desktopState !== undefined && !deallocated && powerState !== "stopped")}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
           <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
         </div>
         <p className="field-hint">Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>

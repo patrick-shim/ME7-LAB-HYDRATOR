@@ -313,11 +313,30 @@ pub struct HttpApi {
     /// part-way: Dehydrate, cleanups and reads finish what they started,
     /// even if an old stop request was left behind.
     stoppable: bool,
+    /// Addresses that stayed unreachable through every wait: the next
+    /// request to one is tried once, with no waits, so a run that goes on
+    /// (Dehydrate tries each change) does not spend a minute on each. Any
+    /// answer from that address clears it.
+    unreachable: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl HttpApi {
     pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>, lab_id: &str) -> Self {
-        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false }
+        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false, unreachable: Default::default() }
+    }
+
+    fn known_unreachable(&self, origin: &str) -> bool {
+        self.unreachable.lock().map(|u| u.contains(origin)).unwrap_or(false)
+    }
+
+    fn set_unreachable(&self, origin: &str, gone: bool) {
+        if let Ok(mut u) = self.unreachable.lock() {
+            if gone {
+                u.insert(origin.to_owned());
+            } else {
+                u.remove(origin);
+            }
+        }
     }
 
     /// The client of a Hydrate run, whose waits a Stop ends.
@@ -364,7 +383,8 @@ impl Api for HttpApi {
                     // have reached Microsoft is sent again only when sending it
                     // twice cannot create a second object. The waits (about a
                     // minute) outlast Wi-Fi or VPN coming back after a sleep.
-                    if (e.is_connect() || safe_to_resend(method, url)) && (attempt as usize) <= NETWORK_WAITS.len() {
+                    let origin = origin_of(url);
+                    if (e.is_connect() || safe_to_resend(method, url)) && (attempt as usize) <= NETWORK_WAITS.len() && !self.known_unreachable(&origin) {
                         let wait = NETWORK_WAITS[attempt as usize - 1];
                         crate::activitylog::note(&self.lab_id, "", &format!("{} {}: {kind}; trying again in {wait} s (attempt {attempt}).", method.as_str(), origin_of(url)));
                         if self.stoppable {
@@ -374,10 +394,12 @@ impl Api for HttpApi {
                         }
                         continue;
                     }
+                    self.set_unreachable(&origin, true);
                     crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
                     return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", origin_of(url), crate::computer::proxy_hint())));
                 }
             };
+            self.set_unreachable(&origin_of(url), false);
             let status = response.status().as_u16();
             let retry_after = response
                 .headers()
@@ -412,7 +434,7 @@ impl Api for HttpApi {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
                 let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
                 let message = format!(
-                    "Microsoft refused the sign-in token, also a fresh one{}. If your sign-in expired or was revoked, sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again.",
+                    "Microsoft refused the sign-in token, also a fresh one{}. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again.",
                     if detail.is_empty() { String::new() } else { format!(" ({detail})") }
                 );
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }) });

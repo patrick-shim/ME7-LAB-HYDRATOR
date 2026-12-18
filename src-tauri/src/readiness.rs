@@ -169,7 +169,7 @@ pub async fn admin_role_warning(client: &Client, graph_token: &str, session: &Se
             && ["Global Administrator", "Privileged Role Administrator"].iter().any(|name| field(definition, "displayName").eq_ignore_ascii_case(name))
     });
     (!admin).then(|| format!(
-        "You are signed in as {}, which is not an active Global Administrator of {} right now. Hydrate changes tenant-wide settings and needs that role. If the role is eligible for you in Privileged Identity Management, activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles), then sign in again. Otherwise sign in with the lab tenant's admin account.",
+        "You are signed in as {}, which is not an active Global Administrator of {} right now. Hydrate changes tenant-wide settings and needs that role. If the role is eligible for you in Privileged Identity Management, activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles), then choose Sign in again on Connect. Otherwise choose Sign in again and use the lab tenant's admin account.",
         session.user_principal_name, session.tenant_name
     ))
 }

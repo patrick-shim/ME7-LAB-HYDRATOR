@@ -174,6 +174,15 @@ describe("operation outcome", () => {
     const notice = operationOutcome("Hydrating", [], { ok: false, error: "Stopped at your request before 'Create the VM'. Nothing was left half done; Continue hydrating picks up from here." });
     expect(notice.tone).toBe("turn");
     expect(notice.text).toContain("as you asked");
+    expect(notice.text).toContain("Continue hydrating picks up");
+    const dehydrate = operationOutcome("Dehydrating lab x", [], { ok: false, error: "Stopped at your request while the browser sign-in for Azure was open, so nothing was started and nothing in the tenant was changed. Choose Dehydrate lab again and sign in when the browser opens." });
+    expect(dehydrate.text).toBe("Dehydrating lab x stopped, as you asked. Nothing in the tenant was changed.");
+  });
+
+  it("says another computer ran the lab, with what to do", () => {
+    const notice = operationOutcome("Hydrating", [], { ok: false, error: "Stopped because another computer ran this lab before 'Create the VM': Lab abc123 was run on DESKTOP-B while this computer was asleep or offline. Choose Continue hydrating here once DESKTOP-B is done." });
+    expect(notice.tone).toBe("turn");
+    expect(notice.text).toBe("Hydrating stopped. Lab abc123 was run on DESKTOP-B while this computer was asleep or offline. Choose Continue hydrating here once DESKTOP-B is done.");
   });
 
   it("names a failed step first", () => {

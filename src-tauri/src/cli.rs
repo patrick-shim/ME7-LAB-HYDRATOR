@@ -294,6 +294,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("set_client_id", "setup --id <app id>"),
     ("sign_in", "sign-in"),
     ("cancel_sign_in", "sign-in (Ctrl+C cancels)"),
+    ("cancel_access_sign_in", "sign-in (Ctrl+C stops waiting for a browser sign-in)"),
     ("cancel_setup", "setup (Ctrl+C cancels)"),
     ("sign_out", "forget-sign-in"),
     ("list_subscriptions", "subscriptions"),
@@ -424,6 +425,15 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     if let Some(l) = lab.as_deref() {
         crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
     }
+    // The window, not this command, needs the sign-in: say so, and how to
+    // use the one saved by cli sign-in --remember instead.
+    let result = result.map_err(|e| {
+        if e.starts_with("Sign in to this lab's tenant first.") {
+            format!("{WINDOW_NOT_SIGNED_IN} {}. Sign in there on Connect, or add --local to run here with the sign-in saved by cli sign-in --remember.", lab.as_deref().unwrap_or("?"))
+        } else {
+            e
+        }
+    });
     if command == "hydrate" {
         // The same lines and exit code as a run here, also when a step failed
         // (the window then answers with the error alone: read the record).
@@ -692,7 +702,16 @@ fn is_refusal(e: &str) -> bool {
         || e.starts_with("No stored sign-in for this lab")
         || e == "That lab is not saved on this machine."
         || e == "Run setup first."
+        // Only a sign-in fixes these: the window's, or a new cli sign-in.
+        || e.starts_with("Sign in to this lab's tenant first.")
+        || e.starts_with(WINDOW_NOT_SIGNED_IN)
+        || e.contains("needs a browser sign-in, and it did not finish")
+        || e.contains("asks for a browser sign-in")
+        || (e.contains("could not be resumed") && !e.contains("Could not reach login.microsoftonline.com"))
 }
+
+/// Starts the answer when the open window has no sign-in for the lab.
+const WINDOW_NOT_SIGNED_IN: &str = "The E7 Lab Hydrator window is open but not signed in to lab";
 
 /// `update`: the window's "Check for updates" and its "Install updates by
 /// themselves" switch. With the app open it installs there (the window
@@ -908,8 +927,16 @@ async fn run(mut args: Args) -> Result<(), String> {
             // Azure (or write access) may ask for a verification the first
             // sign-in did not: do it now, while you are at the browser, not as
             // a failed step later.
+            let ask = crate::Ask {
+                browser: true,
+                run: false,
+                strict: false,
+                again: "Run cli sign-in again to finish it.",
+                cancel: "press Ctrl+C to stop waiting.",
+                shown: &|_: Option<&str>| {},
+            };
             for resource in [Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange] {
-                if let Err(error) = crate::ensure_access(&state, &id, resource, &|message: &str| eprintln!("{message}")).await {
+                if let Err(error) = crate::ensure_access(&state, &id, resource, &|message: &str| eprintln!("{message}"), &ask).await {
                     println!("NOTE {error}");
                 }
             }
@@ -1753,6 +1780,10 @@ mod tests {
         assert!(super::is_refusal(&crate::lablock::acquire("refusal-test", "Hydrate").and_then(|_l| crate::lablock::acquire("refusal-test", "Hydrate").map(|_| ())).unwrap_err()));
         assert!(!super::is_refusal("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again."));
         assert!(!super::is_refusal("Sign in first."));
+        assert!(super::is_refusal("Sign in to this lab's tenant first."));
+        assert!(super::is_refusal(&format!("{} abc123. Sign in there on Connect.", super::WINDOW_NOT_SIGNED_IN)));
+        assert!(super::is_refusal("The stored sign-in could not be resumed; run sign-in again. AADSTS700082: expired."));
+        assert!(!super::is_refusal("The stored sign-in could not be resumed; run sign-in again. Could not reach login.microsoftonline.com (network, proxy or timeout)."));
         assert!(!super::is_refusal("The app did not answer."));
     }
 

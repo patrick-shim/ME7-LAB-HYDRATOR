@@ -446,6 +446,8 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .desktop-card.ok .status-dot { background: var(--ok); box-shadow: 0 0 0 4px var(--ok-soft); }
 .desktop-card.wait .status-dot { background: var(--ms); animation: breathe 2.4s ease-in-out infinite; }
 .desktop-card.stopped .status-dot { background: var(--faint); }
+.desktop-card.halted { border-color: color-mix(in srgb, var(--turn) 45%, var(--line)); }
+.desktop-card.halted .status-dot { background: var(--turn); }
 .connect-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
 .connect-steps li::marker { font-weight: 700; color: var(--accent-text); }
 .tap-box { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line)); background: var(--ok-soft); }

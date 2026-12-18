@@ -596,7 +596,7 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.");
 
     let expired = "Permission required: GET /v1.0/me returned 401 (InvalidAuthenticationToken): Access token has expired or is not yet valid.";
-    assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Sign in again on Connect"));
+    assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Choose Sign in again on Connect"));
 
     let arm = "PUT /subscriptions/s/resourcegroups/rg/providers/Microsoft.Resources/deployments/vm returned 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2";
     assert_eq!(summarize_error(arm), "Microsoft answered 400: The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2.");
@@ -3373,4 +3373,55 @@ async fn a_lost_network_ends_the_run_at_once_with_one_message() {
     // The next step was not tried, so it is not marked failed either.
     assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_ne!(journal.step_state("abc123", "second").unwrap(), StepState::Failed);
+}
+
+/// Every request fails as when the Wi-Fi or VPN is gone.
+struct Offline {
+    calls: std::sync::Mutex<Vec<(Method, String)>>,
+}
+
+#[async_trait::async_trait]
+impl crate::api::Api for Offline {
+    async fn send(&self, method: Method, url: &str, _body: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+        self.calls.lock().unwrap().push((method, url.to_owned()));
+        Err(crate::api::ApiError::Failed("Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.".into()))
+    }
+}
+
+#[tokio::test]
+async fn a_lost_network_stops_dehydrate_and_save_cost_after_one_failed_delete() {
+    let journal = Journal::in_memory().unwrap();
+    for (step, id) in [("lab-group", "g1"), ("tap-policy", "g2"), ("persona-users", "u1")] {
+        journal.record("abc123", step, &Change::Created { label: format!("Object {id}"), delete_url: format!("https://graph.microsoft.com/v1.0/groups/{id}"), purge_url: None }).unwrap();
+    }
+    let api = Offline { calls: Default::default() };
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let deletes = api.calls.lock().unwrap().iter().filter(|(m, _)| *m == Method::Delete).count();
+    assert_eq!(deletes, 1, "only the first delete is tried");
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Not tried: the network or your sign-in was lost")), "{:?}", report.residuals);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 3, "nothing is closed");
+
+    // Save cost stops the same way, and gives back no license on a lost network.
+    let journal = Journal::in_memory().unwrap();
+    for (step, id) in [("resource-group", "a"), ("session-host", "b")] {
+        journal.record("abc123", step, &Change::Created { label: format!("Resource {id}"), delete_url: format!("https://graph.microsoft.com/v1.0/groups/{id}"), purge_url: None }).unwrap();
+    }
+    let api = Offline { calls: Default::default() };
+    let report = remove_billable(&lab(), &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    assert_eq!(api.calls.lock().unwrap().iter().filter(|(m, _)| *m == Method::Delete).count(), 1);
+    assert!(api.calls.lock().unwrap().iter().all(|(_, u)| !u.contains("assignLicense")));
+    assert!(report.residuals.iter().any(|r| r.reason.contains("Choose Save cost again")), "{:?}", report.residuals);
+}
+
+#[tokio::test]
+async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
+    let leftovers: Vec<super::sweep::Leftover> = ["a", "b", "c"]
+        .iter()
+        .map(|n| super::sweep::Leftover { kind: "Group".into(), name: format!("LAB-E7-{n}"), delete_url: Some(format!("https://graph.microsoft.com/v1.0/groups/{n}")), purge_url: None, billable: false })
+        .collect();
+    let api = Offline { calls: Default::default() };
+    let report = super::sweep::remove(&api, &leftovers, "Remove leftovers again", |_| {}).await;
+    assert_eq!(api.calls.lock().unwrap().iter().filter(|(m, _)| *m == Method::Delete).count(), 1);
+    assert_eq!(report.left.len(), 3);
+    assert!(report.left[2].1.starts_with("Not tried: the network or your sign-in was lost"), "{:?}", report.left);
 }

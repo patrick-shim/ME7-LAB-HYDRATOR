@@ -405,8 +405,13 @@ pub struct SweepReport {
 /// `again`: the button (or command) that runs this again, named in a failure.
 pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
     let mut report = SweepReport::default();
+    let mut halted: Option<String> = None;
     for item in leftovers {
         let label = format!("{} {}", item.kind, item.name);
+        if let Some(why) = &halted {
+            report.left.push((label, format!("Not tried: {why}. {again} once that is fixed.")));
+            continue;
+        }
         let Some(url) = &item.delete_url else {
             let why = if item.kind.contains("being deleted") {
                 "Azure is deleting it already."
@@ -419,7 +424,13 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, leftovers: &[Leftove
         notify(format!("Removing leftover {label}…"));
         match super::remove_object(api, url, item.purge_url.as_deref()).await {
             Ok(()) => report.removed.push(label),
-            Err(e) => report.left.push((label, super::cleanup_reason(&e, again))),
+            Err(e) => {
+                // Each further delete would wait and fail the same way.
+                if super::access_lost(&e) {
+                    halted = Some(format!("the network or your sign-in was lost ({})", super::readable_message(&e).trim_end_matches('.')));
+                }
+                report.left.push((label, super::cleanup_reason(&e, again)));
+            }
         }
     }
     report

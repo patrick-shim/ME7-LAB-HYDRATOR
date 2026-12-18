@@ -267,7 +267,7 @@ impl AuthSession {
         }
         match self.refresher()?.refresh(resource, "").await {
             Ok(refreshed) => Ok(self.store(resource, refreshed)),
-            Err(e) => Err(e.message(resource)),
+            Err(e) => Err(user_message(&e, resource)),
         }
     }
 }
@@ -310,7 +310,29 @@ pub enum Remedy {
     Network,
     /// The lab app lacks a permission or consent: Set up this tenant again.
     Setup,
+    /// A browser sign-in cannot help: the lab app was removed or disabled,
+    /// the account is not in the tenant, or Conditional Access blocks it.
+    Blocked,
 }
+
+/// Codes a browser sign-in cannot fix (Microsoft shows an error page and
+/// never calls back): the app is gone or disabled (700016, 7000112), the
+/// account or tenant is not there (50020, 90002), or Conditional Access
+/// blocks the sign-in or wants a compliant or registered device (53003,
+/// 53000, 50097).
+const BLOCKED_CODES: &[&str] = &["AADSTS700016", "AADSTS7000112", "AADSTS50020", "AADSTS90002", "AADSTS53003", "AADSTS53000", "AADSTS50097"];
+
+/// Starts the message of a renewal that only a new browser sign-in fixes.
+pub const SIGN_IN_AGAIN: &str = "Microsoft asks you to sign in again";
+
+/// A renewal Microsoft refused (sign in again, or set up the tenant again):
+/// nothing was sent, and waiting for a role to propagate will not help.
+pub fn renewal_refused(message: &str) -> bool {
+    message.contains(SIGN_IN_AGAIN) || message.contains(REFUSED_MARK)
+}
+
+/// In every refused-renewal message that is not a sign-in.
+const REFUSED_MARK: &str = "access was refused for this sign-in";
 
 /// Codes after which only an interactive sign-in helps: extra verification
 /// (50076, 50079, 50158, 50072, 50074, 50078), a session ended by policy,
@@ -336,7 +358,9 @@ const SIGN_IN_CODES: &[&str] = &[
 ];
 
 pub fn remedy(reason: &str) -> Remedy {
-    if SIGN_IN_CODES.iter().any(|code| reason.contains(code)) {
+    if BLOCKED_CODES.iter().any(|code| reason.contains(code)) {
+        Remedy::Blocked
+    } else if SIGN_IN_CODES.iter().any(|code| reason.contains(code)) {
         Remedy::SignIn
     } else if reason.contains("returned an HTML page") || reason.contains(" Token endpoint: ") || reason.contains("Could not reach login.microsoftonline.com") {
         Remedy::Network
@@ -350,7 +374,7 @@ pub fn remedy(reason: &str) -> Remedy {
 /// fixed by it too); other resources only when Microsoft asks for it.
 pub fn browser_can_fix(resource: Resource, reason: &str) -> bool {
     match remedy(reason) {
-        Remedy::Network => false,
+        Remedy::Network | Remedy::Blocked => false,
         Remedy::SignIn => true,
         Remedy::Setup => resource == Resource::GraphWrite,
     }
@@ -398,18 +422,32 @@ impl RefreshError {
         match remedy(reason) {
             Remedy::Network => format!("{NETWORK_PREFIX} A proxy or firewall answered instead of Microsoft's sign-in service while renewing {name} access.{reason} Check the network connection (Wi-Fi, VPN or proxy), then run it again."),
             Remedy::SignIn => format!(
-                "Microsoft asks you to sign in again for {name} (extra verification, or the sign-in ended).{reason} In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
+                "{SIGN_IN_AGAIN} for {name} (extra verification, or the sign-in ended).{reason} In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
             ),
-            Remedy::Setup => match resource {
-                Resource::Azure => "The app could not get Azure access for this sign-in. Choose Set up this tenant again on Connect, then sign in again.",
-                Resource::Graph => "Microsoft Graph access could not be refreshed. Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
-                Resource::GraphWrite => "Write access to Microsoft Graph was refused. Run Set up this tenant again so the lab app has its write permissions, then sign in again.",
-                Resource::Foundry => "Microsoft Foundry access was refused. Run Set up this tenant again so the lab app can create Foundry agents, then sign in again.",
-                Resource::Exchange | Resource::Compliance => "Exchange Online access was refused. Run Set up this tenant again so the lab app can read the audit and Purview settings, then sign in again.",
-            }
-            .to_string()
-                + reason,
+            Remedy::Blocked => format!(
+                "{name} {REFUSED_MARK}, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in.{reason} If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account."
+            ),
+            Remedy::Setup => format!(
+                "{name} {REFUSED_MARK}. {}{reason}",
+                match resource {
+                    Resource::Azure => "Choose Set up this tenant again on Connect, then Sign in again there.",
+                    Resource::Graph => "Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
+                    Resource::GraphWrite => "Choose Set up this tenant again on Connect so the lab app has its write permissions, then Sign in again there.",
+                    Resource::Foundry => "Choose Set up this tenant again on Connect so the lab app can create Foundry agents, then Sign in again there.",
+                    Resource::Exchange | Resource::Compliance => "Choose Set up this tenant again on Connect so the lab app can read the audit and Purview settings, then Sign in again there.",
+                }
+            ),
         }
+    }
+}
+
+/// The renewal message as a person reads it: without the internal network
+/// marker the run uses to stop the whole run.
+pub fn user_message(e: &RefreshError, resource: Resource) -> String {
+    let m = e.message(resource);
+    match m.strip_prefix(NETWORK_PREFIX) {
+        Some(rest) => rest.trim().to_owned(),
+        None => m,
     }
 }
 
@@ -583,6 +621,7 @@ where
                 Remedy::Network => format!("Microsoft did not finish the sign-in.{reason} Check the network connection (Wi-Fi, VPN or proxy), then sign in again.{}", crate::computer::proxy_hint()),
                 Remedy::SignIn => format!("Microsoft did not finish the sign-in.{reason} Sign in again and finish the verification it asks for."),
                 Remedy::Setup => format!("Microsoft did not finish the sign-in.{reason} Choose Set up this tenant again on Connect, then sign in again."),
+                Remedy::Blocked => format!("Microsoft refused the sign-in.{reason} The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account."),
             }
         })?;
     Ok(AuthSession {
@@ -875,6 +914,19 @@ mod tests {
         assert!(!browser_can_fix(Resource::GraphWrite, proxy));
         let message = RefreshError::Refused(proxy.into()).message(Resource::GraphWrite);
         assert!(message.starts_with(NETWORK_PREFIX) && message.contains("proxy or firewall"), "{message}");
+        assert!(user_message(&RefreshError::Refused(proxy.into()), Resource::GraphWrite).starts_with("A proxy or firewall"));
+        assert!(user_message(&RefreshError::Network, Resource::Azure).starts_with("Microsoft sign-in could not be reached"));
+
+        // What a browser sign-in cannot fix never opens one, not even for write access.
+        for code in ["AADSTS700016", "AADSTS53003", "AADSTS50097"] {
+            let blocked = format!(" Microsoft said: {code}: refused.");
+            assert_eq!(remedy(&blocked), Remedy::Blocked);
+            assert!(!browser_can_fix(Resource::GraphWrite, &blocked));
+            assert!(renewal_refused(&RefreshError::Refused(blocked.clone()).message(Resource::Foundry)));
+        }
+        assert!(renewal_refused(&RefreshError::Refused(mfa.into()).message(Resource::Foundry)));
+        assert!(renewal_refused(&RefreshError::Refused(consent.into()).message(Resource::Foundry)));
+        assert!(!renewal_refused("Permission required: Foundry User role is still propagating."));
     }
 
     #[test]

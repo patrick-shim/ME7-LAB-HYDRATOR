@@ -682,7 +682,7 @@ pub fn summarize_error(error: &str) -> String {
             _ if code == crate::api::NOT_FROM_MICROSOFT => core.to_owned(),
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
-            401 => format!("Microsoft refused the sign-in (401){what}. Sign in again on Connect, then choose Continue hydrating."),
+            401 => format!("Microsoft refused the sign-in (401){what}. Choose Sign in again on Connect, then Continue hydrating."),
             // Azure's own refusal: Global Administrator is not an Azure role,
             // and setting up the tenant again does not change it.
             403 if ["AuthorizationFailed", "LinkedAuthorizationFailed"].iter().any(|c| c.eq_ignore_ascii_case(code)) => format!(
@@ -891,18 +891,47 @@ where
 /// A failure that every step after it would hit too: the network is gone or
 /// the sign-in ended. The run stops at once with one message instead of
 /// failing each remaining step in turn.
-fn run_wide(error: &str, title: &str) -> Option<String> {
-    // A lab resource's own address that does not answer (a new name still
-    // reaching DNS) stops just its step, not the run.
-    let lab_host = [".services.ai.azure.com", ".cognitiveservices.azure.com", ".azurecontainerapps.io", ".azure-api.net"].iter().any(|h| error.contains(h));
-    let lost = (error.contains("Microsoft could not be reached") && !lab_host)
-        || error.starts_with(crate::auth::NETWORK_PREFIX)
-        || error.contains("You were signed out")
-        || error.contains("Microsoft refused the sign-in token");
-    lost.then(|| format!(
-        "The network or your sign-in was lost at '{title}', so nothing after it was tried. Choose Continue hydrating once it is back (sign in again on Connect if the app asks). {}",
+pub(crate) fn run_wide(error: &str, title: &str) -> Option<String> {
+    access_lost(error).then(|| format!(
+        "The network or your sign-in was lost at '{title}', so nothing after it was tried. Choose Continue hydrating once it is back (choose Sign in again on Connect if the app asks). {}",
         readable_message(error)
     ))
+}
+
+/// The network or the sign-in is gone: every further request would wait and
+/// fail the same way. Only Microsoft sign-in (no address in the message) or
+/// Microsoft Graph not answering means the network is gone. Any other
+/// address (Azure behind a proxy the app cannot use, Exchange, a lab
+/// resource's new name still reaching DNS) stops just its step; a real loss
+/// shows at the next Graph call.
+pub(crate) fn access_lost(error: &str) -> bool {
+    let unreachable = error.find("Microsoft could not be reached").is_some_and(|at| match error[at..].split_once(" at https://") {
+        None => true,
+        Some((_, host)) => host.starts_with("graph.microsoft.com") || host.starts_with("login.microsoftonline.com"),
+    });
+    unreachable
+        || error.starts_with(crate::auth::NETWORK_PREFIX)
+        || error.contains("You were signed out")
+        || error.contains("Microsoft refused the sign-in token")
+        || error.contains(crate::auth::SIGN_IN_AGAIN)
+}
+
+/// Why a removal pass stops before its next item: another computer took the
+/// lab over, or (after `error`) the network or the sign-in was lost.
+pub(crate) fn halt_reason(lab_id: &str, error: Option<&str>) -> Option<String> {
+    if let Some(why) = stop::taken(lab_id) {
+        return Some(why);
+    }
+    error.filter(|e| access_lost(e)).map(|e| format!("the network or your sign-in was lost ({})", readable_message(e).trim_end_matches('.')))
+}
+
+/// The residual for what a stopped removal pass did not try.
+pub(crate) fn not_tried(why: &str, again: &str) -> Residual {
+    Residual {
+        label: "The rest of the lab's changes".into(),
+        reason: format!("Not tried: {why}. They stay on the record: {again} once that is fixed, and it picks up from there."),
+        portal_url: None,
+    }
 }
 
 async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, String> {
@@ -1076,9 +1105,14 @@ where
     F: FnMut(String) + Send,
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    let mut halted = None;
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
         if still_used_by(lab, journal, &entry)?.is_some() {
             continue;
+        }
+        if let Some(why) = halt_reason(&lab.lab_id, None) {
+            halted = Some(why);
+            break;
         }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
@@ -1105,9 +1139,17 @@ where
             }
             Err(e) => {
                 crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Save cost: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove billable resources again"), portal_url: None })
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove billable resources again"), portal_url: None });
+                if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
+                    halted = Some(why);
+                    break;
+                }
             }
         }
+    }
+    if let Some(why) = &halted {
+        crate::activitylog::note(&lab.lab_id, "", &format!("Save cost stopped: {why}."));
+        report.residuals.push(not_tried(why, "Choose Save cost again"));
     }
     // The workspace goes with the resource group: the portal reminders that
     // belong to it (disconnect it from the Defender portal) are shown now, and
@@ -1135,7 +1177,7 @@ where
     if licenses_shared && !persona_user_ids.is_empty() {
         report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
     }
-    if !sku.is_empty() && !licenses_shared {
+    if !sku.is_empty() && !licenses_shared && halted.is_none() {
         let mut returned_all = true;
         for id in persona_user_ids {
             // Only a persona that holds the license gives one back: a second
@@ -1187,7 +1229,9 @@ where
     if journal.step_state(&lab.lab_id, "perception")? == StepState::Done {
         journal.set_step(&lab.lab_id, "perception", StepState::Pending, "Check Perception billing again after saving cost.")?;
     }
-    check_agent_identity_gone(lab, api, journal, &mut report).await;
+    if halted.is_none() {
+        check_agent_identity_gone(lab, api, journal, &mut report).await;
+    }
     Ok(report)
 }
 
@@ -1455,17 +1499,23 @@ pub enum Pass {
 pub struct Teardown {
     touched: std::collections::BTreeSet<String>,
     pub report: DehydrateReport,
+    /// Set once a pass stopped early (network or sign-in lost, or another
+    /// computer took the lab over): the passes after it try nothing.
+    pub halted: Option<String>,
 }
 
 impl Teardown {
     pub fn start(journal: &Journal, lab_id: &str) -> Result<Self, String> {
-        Ok(Self { touched: dehydrate_preview(journal, lab_id)?.into_iter().map(|e| e.step_id).collect(), report: DehydrateReport { removed: vec![], residuals: vec![] } })
+        Ok(Self { touched: dehydrate_preview(journal, lab_id)?.into_iter().map(|e| e.step_id).collect(), report: DehydrateReport { removed: vec![], residuals: vec![] }, halted: None })
     }
 
     pub async fn undo<F>(&mut self, lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], notify: &mut F, pass: Pass) -> Result<(), String>
     where
         F: FnMut(String) + Send,
     {
+        if self.halted.is_some() {
+            return Ok(());
+        }
         let report = &mut self.report;
         let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| (e.step_id == "operator-roles") == (pass == Pass::Operator)).collect();
         // Perception's billing is checked last of the lab's changes: when it
@@ -1487,6 +1537,11 @@ impl Teardown {
             }
         }
         for entry in order {
+        if let Some(why) = halt_reason(&lab.lab_id, None) {
+            report.residuals.push(not_tried(&why, "Dehydrate lab again"));
+            self.halted = Some(why);
+            break;
+        }
         match keep_for_other_lab(lab, api, journal, &entry, report).await {
             Ok(true) => continue,
             Ok(false) => {}
@@ -1566,7 +1621,14 @@ impl Teardown {
             Err(e) => {
                 // Microsoft's full answer goes to the activity log; the line says what to do.
                 crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Dehydrate lab again"), portal_url: None })
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Dehydrate lab again"), portal_url: None });
+                // Each further delete would wait and fail the same way.
+                if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
+                    crate::activitylog::note(&lab.lab_id, "", &format!("Dehydrate stopped: {why}."));
+                    report.residuals.push(not_tried(&why, "Dehydrate lab again"));
+                    self.halted = Some(why);
+                    break;
+                }
             }
         }
         }

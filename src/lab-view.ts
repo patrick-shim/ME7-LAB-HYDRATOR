@@ -278,7 +278,15 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
   const failed = steps.find(item => item.state === "failed");
   if (failed) return { tone: "error", text: `${label} stopped at ${name(failed.stepId)}: ${failed.message}`, items: [] };
   // The user's own Stop is not a failure.
-  if (result && !result.ok && /^Stopped at your request/.test(result.error)) return { tone: "turn", text: `${label} stopped, as you asked. Continue hydrating picks up from there.`, items: [] };
+  if (result && !result.ok && /^Stopped at your request/.test(result.error)) {
+    const next = /Continue hydrating/.test(result.error) ? "Continue hydrating picks up from there." : "Nothing in the tenant was changed.";
+    return { tone: "turn", text: `${label} stopped, as you asked. ${next}`, items: [] };
+  }
+  // Another computer ran the lab while this one slept: its own words say what to do.
+  if (result && !result.ok && /^Stopped because another computer ran this lab/.test(result.error)) {
+    const why = result.error.replace(/^Stopped because another computer ran this lab[^:]*: /, "");
+    return { tone: "turn", text: `${label} stopped. ${why}`, items: [] };
+  }
   if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
   if (result && isReport(result.value) && result.value.residuals.length > 0) {
     const count = result.value.residuals.length;

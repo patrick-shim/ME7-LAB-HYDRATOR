@@ -28,6 +28,9 @@ pub const EXTENSION: &str = "com.e7labhydrator.lab";
 pub const STALE_MINUTES: i64 = 15;
 /// How often a running computer refreshes its mark.
 pub const BEAT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// How often it looks at the clock: after a sleep, the refresh (and the
+/// check whether another computer took the lab) comes within this long.
+const TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
@@ -180,13 +183,24 @@ fn taken_over(extension: &Value, mark: &Mark, now: DateTime<Utc>) -> Option<Stri
     let other_running = busy_elsewhere(extension, &mark.machine_id, now).is_some();
     let since = DateTime::parse_from_rfc3339(&mark.since).ok()?.with_timezone(&Utc);
     let last_run = DateTime::parse_from_rfc3339(&s(extension, "lastRun")).ok().map(|t| t.with_timezone(&Utc));
-    let other_ran = s(extension, "runMachineId").is_empty() && s(extension, "lastMachine") != mark.machine_name && last_run.is_some_and(|t| t > since);
+    // Machine ids, not names: two computers can share a name. Marks
+    // written before 1.0.22 carry only the name.
+    let last_other = match s(extension, "lastMachineId") {
+        id if id.is_empty() => s(extension, "lastMachine") != mark.machine_name,
+        id => id != mark.machine_id,
+    };
+    let other_ran = s(extension, "runMachineId").is_empty() && last_other && last_run.is_some_and(|t| t > since);
     (other_running || other_ran).then(|| {
         let who = match s(extension, if other_running { "runMachine" } else { "lastMachine" }) {
             name if name.is_empty() => "another computer".to_owned(),
             name => format!("the computer {name}"),
         };
-        format!("Lab {} was run on {who} while this computer was asleep or offline. This run stops after the change under way, so the two do not work on the lab at once; choose Continue hydrating here later to check what is there.", mark.lab_id)
+        let next = if mark.op == "Hydrate" {
+            format!("Choose Continue hydrating here once {who} is done, to check what is there.")
+        } else {
+            format!("Run {} here again once {who} is done; what was not removed yet stays on this computer's record.", mark.op)
+        };
+        format!("Lab {} was run on {who} while this computer was asleep or offline, so this run stopped after the change under way: two computers must not work on the lab at once. {next}", mark.lab_id)
     })
 }
 
@@ -249,6 +263,7 @@ fn body(mark: &Mark, running: bool, now: DateTime<Utc>) -> Value {
         "subscriptionId": mark.subscription_id,
         "subscriptionName": mark.subscription_name,
         "lastMachine": mark.machine_name,
+        "lastMachineId": mark.machine_id,
         "lastRun": stamp,
     })
 }
@@ -287,6 +302,17 @@ struct Mark {
     subscription_id: String,
     subscription_name: String,
     group: Mutex<Option<String>>,
+    /// Another computer took the lab over: the mark in the tenant is its own now.
+    taken: std::sync::atomic::AtomicBool,
+}
+
+impl Mark {
+    /// Stops this run with its reason: the mark is no longer this computer's.
+    fn give_up(&self, why: &str) {
+        self.taken.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::activitylog::note(&self.lab_id, "", why);
+        let _ = crate::engine::stop::request_because(&self.lab_id, why);
+    }
 }
 
 /// This computer's run mark on a lab. `end` clears it; until then it is
@@ -316,6 +342,7 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
         subscription_id: lab.subscription_id.clone(),
         subscription_name: lab.subscription_name.clone(),
         group: Mutex::new(group.clone()),
+        taken: Default::default(),
     });
     if let Some(group) = &group {
         match read(api.as_ref(), group).await {
@@ -334,8 +361,14 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
     let beat = {
         let (mark, api) = (mark.clone(), api.clone());
         tokio::spawn(async move {
+            // Wall-clock time: a monotonic clock stands still while a Mac
+            // sleeps, so after waking the refresh is due within one tick.
+            let mut refreshed = std::time::SystemTime::now();
             loop {
-                tokio::time::sleep(BEAT).await;
+                tokio::time::sleep(TICK).await;
+                if refreshed.elapsed().unwrap_or_default() < BEAT {
+                    continue;
+                }
                 let mut group = mark.group.lock().await;
                 if group.is_none() {
                     // A first run creates the group on the way: mark it once it exists.
@@ -344,16 +377,27 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
                 let Some(id) = group.clone() else { continue };
                 // Read before writing: after a sleep or a lost network, another
                 // computer may have taken the lab over. Then this run stops.
-                if let Ok(Some(extension)) = read(api.as_ref(), &id).await {
-                    if let Some(taken) = taken_over(&extension, &mark, Utc::now()) {
-                        crate::activitylog::note(&mark.lab_id, "", &taken);
-                        let _ = crate::engine::stop::request(&mark.lab_id);
+                // A failed read writes nothing (the mark may be another
+                // computer's by now) and is tried again at the next tick.
+                let Ok(extension) = read(api.as_ref(), &id).await else { continue };
+                refreshed = std::time::SystemTime::now();
+                if let Some(taken) = extension.as_ref().and_then(|e| taken_over(e, &mark, Utc::now())) {
+                    mark.give_up(&taken);
+                    return;
+                }
+                if let Err(ApiError::NotFound(_)) = write(api.as_ref(), &id, body(&mark, true, Utc::now())).await {
+                    // The group was deleted: by this run's own Dehydrate, by a
+                    // rebuild on another computer (look it up again), or by a
+                    // Dehydrate on another computer while this Hydrate slept.
+                    let gone = matches!(api.get_opt(&format!("{GRAPH}/v1.0/groups/{id}?$select=id")).await, Ok(None));
+                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
+                    if gone && group.is_none() && mark.op == "Hydrate" {
+                        mark.give_up(&format!(
+                            "The lab group LAB-E7-{} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
+                            mark.lab_id
+                        ));
                         return;
                     }
-                }
-                // The group was deleted (this run's own Dehydrate, or a rebuild): look it up again.
-                if let Err(ApiError::NotFound(_)) = write(api.as_ref(), &id, body(&mark, true, Utc::now())).await {
-                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
                 }
             }
         })
@@ -387,11 +431,30 @@ impl RunMark {
         if let Some(beat) = self.beat.take() {
             beat.abort();
         }
+        // Another computer holds the lab now: its mark stays as it is.
+        if self.mark.taken.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let mut group = self.mark.group.lock().await;
         if group.is_none() {
             *group = group_of(self.api.as_ref(), &self.mark.lab_id, None).await;
         }
         if let Some(id) = group.as_ref() {
+            // Clear only this computer's own mark (or none): never one that
+            // another computer wrote meanwhile.
+            match read(self.api.as_ref(), id).await {
+                Ok(Some(extension)) => {
+                    let holder = s(&extension, "runMachineId");
+                    if !holder.is_empty() && holder != self.mark.machine_id {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes."));
+                    return;
+                }
+                Ok(None) => {}
+            }
             match write(self.api.as_ref(), id, body(&self.mark, false, Utc::now())).await {
                 // The lab group is gone (Dehydrate deleted it): nothing is left to clear.
                 Ok(()) | Err(ApiError::NotFound(_)) => {}
@@ -623,6 +686,7 @@ mod tests {
             subscription_id: "sub-1".into(),
             subscription_name: "Lab subscription".into(),
             group: Mutex::new(None),
+            taken: Default::default(),
         };
         let now = Utc::now();
         let running = body(&mark, true, now);
@@ -652,6 +716,7 @@ mod takeover_tests {
             subscription_id: String::new(),
             subscription_name: String::new(),
             group: Mutex::new(None),
+            taken: Default::default(),
         }
     }
 
@@ -669,5 +734,40 @@ mod takeover_tests {
         assert!(taken_over(&own, &mark(), now).is_none());
         let earlier = json!({"runMachineId": "", "lastMachine": "DESKTOP", "lastRun": "2026-12-17T08:00:00Z"});
         assert!(taken_over(&earlier, &mark(), now).is_none());
+        // Another computer with the same name is told apart by its id.
+        let twin = json!({"runMachineId": "", "lastMachine": "LAPTOP", "lastMachineId": "other", "lastRun": "2026-12-17T09:35:00Z"});
+        assert!(taken_over(&twin, &mark(), now).is_some());
+        let mine = json!({"runMachineId": "", "lastMachine": "LAPTOP", "lastMachineId": "me", "lastRun": "2026-12-17T09:35:00Z"});
+        assert!(taken_over(&mine, &mark(), now).is_none());
+        // A Dehydrate is told to run again, not to continue hydrating.
+        let dehydrate = Mark { op: "Dehydrate".into(), ..mark() };
+        assert!(taken_over(&busy, &dehydrate, now).is_some_and(|m| m.contains("Run Dehydrate here again") && !m.contains("Continue hydrating")));
+    }
+
+    /// A tenant whose lab extension another computer holds.
+    struct Held {
+        writes: std::sync::Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Api for Held {
+        async fn send(&self, method: Method, _url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, ApiError> {
+            if method != Method::Get {
+                *self.writes.lock().unwrap() += 1;
+            }
+            Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}) })
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_run_never_clears_another_computers_mark() {
+        let api = Arc::new(Held { writes: Default::default() });
+        let run = RunMark { mark: Arc::new(Mark { group: Mutex::new(Some("g1".into())), ..mark() }), api: api.clone(), beat: None };
+        run.end().await;
+        assert_eq!(*api.writes.lock().unwrap(), 0, "the other computer's live mark stays");
+        let taken = RunMark { mark: Arc::new(Mark { group: Mutex::new(Some("g1".into())), ..mark() }), api: api.clone(), beat: None };
+        taken.mark.taken.store(true, std::sync::atomic::Ordering::SeqCst);
+        taken.end().await;
+        assert_eq!(*api.writes.lock().unwrap(), 0);
     }
 }

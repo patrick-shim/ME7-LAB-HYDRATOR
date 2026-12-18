@@ -264,7 +264,7 @@ impl Step for Personas {
                             }
                             PersonaOwner::OtherLab(other) => {
                                 return Ok(Inspection::Blocked {
-                                    reason: format!("{upn} belongs to lab {other}, which another computer made in this tenant. Sign in again on the Connect page: this computer then continues lab {other}."),
+                                    reason: format!("{upn} belongs to lab {other}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {other}."),
                                 });
                             }
                             PersonaOwner::Unmarked => {

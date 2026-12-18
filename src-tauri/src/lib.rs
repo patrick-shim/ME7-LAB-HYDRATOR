@@ -47,6 +47,8 @@ type SharedSession = Arc<Mutex<Option<ConnectedSession>>>;
 pub(crate) struct AppState {
     pub(crate) session: SharedSession,
     auth_cancel: Mutex<Option<CancellationToken>>,
+    /// Browser sign-ins an operation waits for now, at most one per resource.
+    access_open: std::sync::Mutex<Vec<(Resource, CancellationToken)>>,
     /// Cancels a tenant setup while it waits for the browser sign-in.
     setup_cancel: Mutex<Option<CancellationToken>>,
     generation: AtomicU64,
@@ -78,6 +80,7 @@ impl AppState {
         Ok(Self {
             session: Arc::new(Mutex::new(None)),
             auth_cancel: Mutex::new(None),
+            access_open: Default::default(),
             setup_cancel: Mutex::new(None),
             generation: AtomicU64::new(0),
             client: reqwest::Client::builder()
@@ -134,7 +137,7 @@ impl TokenSource for SessionTokens {
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
-        let signed_out = || ApiError::Permission("You were signed out. Sign in again and resume.".into());
+        let signed_out = || ApiError::Permission("You were signed out. Sign in on Connect, then run it again.".into());
         // The lock is held only to read or store: a refresh (and its retries)
         // runs without it, so the window and other calls are never blocked.
         let refresher = {
@@ -240,7 +243,7 @@ async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bool>, app: t
     let _busy = take_busy(&state, &app, &lab_id, "sweep", label)?;
     let lab = lab_context(&state, &lab_id).await?;
     if remove {
-        ensure_write_access(&state, &app, &lab_id).await?;
+        ensure_write_access(&state, &app, &lab_id, Purpose::Leftovers).await?;
     }
     let api = engine_api(&state, &lab_id, true);
     // Removing is refused while another computer runs this lab: what it is
@@ -313,7 +316,7 @@ async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Optio
     }
     let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the objects of lab {other_lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state, &app, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::OtherLab).await?;
     let api: Arc<dyn Api> = Arc::new(engine_api(&state, &lab_id, true));
     let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
     remove_other(&lab, api, &state.journal, &saved, &other_lab_id, |message| {
@@ -687,6 +690,9 @@ async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
     if let Some(cancel) = state.auth_cancel.lock().await.take() {
         cancel.cancel();
     }
+    if let Ok(open) = state.access_open.lock() {
+        open.iter().for_each(|(_, c)| c.cancel());
+    }
     *state.session.lock().await = None;
     Ok(())
 }
@@ -749,7 +755,7 @@ pub(crate) async fn lab_app_gaps(state: &AppState) -> Vec<String> {
         .into_iter()
         .map(|scope| {
             let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _)| *s == scope).map(|(_, why)| *why).unwrap_or_default();
-            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then sign in again.")
+            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then choose Sign in again there.")
         })
         .collect()
 }
@@ -762,31 +768,70 @@ async fn lab_app_permission_gaps(lab_id: String, state: State<'_, AppState>) -> 
     Ok(lab_app_gaps(&state).await)
 }
 
-/// Before a run you started in the window: access to everything a run uses,
+/// Before an operation you started in the window: access to what it uses,
 /// with a browser sign-in where Microsoft asks for one (extra verification for
 /// Azure, a sign-in ended by policy, a write permission added later). A run
 /// itself never opens a sign-in (see `SessionTokens`).
-async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle, lab_id: &str) -> Result<(), String> {
+async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle, lab_id: &str, purpose: Purpose) -> Result<(), String> {
     let notify = |message: &str| {
         activitylog::note(lab_id, "", message);
         let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
     };
-    // Graph write access is needed for every run; the others are tried so
-    // their verification happens now, not as a failed step later.
-    ensure_access(state, lab_id, Resource::GraphWrite, &notify).await?;
-    for resource in [Resource::Azure, Resource::Foundry, Resource::Exchange] {
-        ensure_access(state, lab_id, resource, &notify).await?;
+    let shown = |open: Option<&str>| {
+        let _ = app.emit("access-sign-in", json!({ "labId": lab_id, "name": open }));
+    };
+    let (resources, again): (&[Resource], &str) = match purpose {
+        // Graph write access is needed for every run; the others are tried so
+        // their verification happens now, not as a failed step later.
+        Purpose::Hydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange], "Continue hydrating picks up from here: choose it and sign in when the browser opens."),
+        Purpose::Dehydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Dehydrate lab again and sign in when the browser opens."),
+        Purpose::SaveCost => (&[Resource::GraphWrite, Resource::Azure], "Choose Save cost again and sign in when the browser opens."),
+        Purpose::Leftovers => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove leftovers again and sign in when the browser opens."),
+        Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure], "Choose to remove that lab's objects again and sign in when the browser opens."),
+    };
+    let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in at the top of the window to stop waiting.", shown: &shown };
+    for &resource in resources {
+        ensure_access(state, lab_id, resource, &notify, &ask).await?;
     }
     Ok(())
 }
 
+/// What an operation needs access for, and so which sign-ins it asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Hydrate,
+    Dehydrate,
+    SaveCost,
+    Leftovers,
+    OtherLab,
+}
+
+/// How `ensure_access` asks for a browser sign-in, and what it says after
+/// one that did not finish.
+pub(crate) struct Ask<'a> {
+    /// Open the browser when only a sign-in helps; else say how to open it.
+    pub(crate) browser: bool,
+    /// A cancelled sign-in is the person's own Stop of the run.
+    pub(crate) run: bool,
+    /// A sign-in that did not finish stops the operation, for every
+    /// resource; else only for Graph write access (the rest is noted, and
+    /// what needs it says so).
+    pub(crate) strict: bool,
+    /// What to do next, after a sign-in that did not finish.
+    pub(crate) again: &'a str,
+    /// How to stop waiting for the browser sign-in.
+    pub(crate) cancel: &'a str,
+    /// Told when a browser sign-in opens (its resource) and when it ends (None).
+    pub(crate) shown: &'a (dyn Fn(Option<&str>) + Sync),
+}
+
 /// One resource's access token, renewed silently and, when only a browser
 /// sign-in can fix a refusal, through one. The session lock is held only to
-/// read and to store: the sign-in runs without it, and Stop, Cancel on
-/// Connect or signing out end it. A refusal a sign-in cannot fix is an error
-/// for Graph write access and a note for the rest (the steps that need it say
-/// what to do).
-pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Resource, notify: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+/// read and to store: the sign-in runs without it, and Cancel sign-in, Stop,
+/// Cancel on Connect or signing out end it. A refusal a sign-in cannot fix
+/// is an error for Graph write access and a note for the rest (the steps
+/// that need it say what to do).
+pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Resource, notify: &(dyn Fn(&str) + Sync), ask: &Ask<'_>) -> Result<(), String> {
     let generation = state.generation.load(Ordering::SeqCst);
     let (refresher, browser) = {
         let guard = state.session.lock().await;
@@ -799,12 +844,25 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     let name = auth::resource_name(resource);
     let refreshed = match refresher.refresh(resource, lab_id).await {
         Ok(refreshed) => refreshed,
+        Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) && !ask.browser => {
+            return Err(format!("{name} asks for a browser sign-in (extra verification, or the sign-in ended).{reason} {}", ask.again));
+        }
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) => {
-            notify(&format!(
-                "Microsoft asks for a sign-in for {name}.{reason} A browser window opens: sign in there with the same account and finish any verification it asks for. The app waits up to 5 minutes; Stop cancels it."
-            ));
+            // One browser sign-in per resource at a time. Its token sits in
+            // `access_open`, so Cancel sign-in and signing out end it.
             let cancel = CancellationToken::new();
-            *state.auth_cancel.lock().await = Some(cancel.clone());
+            {
+                let mut open = state.access_open.lock().map_err(|_| "The app's sign-in state is unavailable.")?;
+                if open.iter().any(|(r, _)| *r == resource) {
+                    return Err(format!("A browser sign-in for {name} is already open. Finish it there first; {}", ask.cancel));
+                }
+                open.push((resource, cancel.clone()));
+            }
+            notify(&format!(
+                "Microsoft asks for a sign-in for {name}.{reason} A browser window opens: sign in there with the same account and finish any verification it asks for. The app waits up to 5 minutes; {}",
+                ask.cancel
+            ));
+            (ask.shown)(Some(name));
             let stopped = async {
                 while !engine::stop::requested(lab_id) {
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -814,30 +872,61 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
                 biased;
                 _ = stopped => {
                     engine::stop::clear(lab_id);
-                    Err(format!("Stopped while the browser sign-in for {name} was open. Nothing in the tenant was changed."))
+                    cancel.cancel();
+                    Err(String::new())
                 }
-                result = browser.run(cancel) => result,
+                result = browser.run(cancel.clone()) => result,
             };
+            if let Ok(mut open) = state.access_open.lock() {
+                open.retain(|(r, _)| *r != resource);
+            }
+            (ask.shown)(None);
             match result {
                 Ok(refreshed) => refreshed,
-                Err(error) => {
-                    let message = format!("{name} access needs a browser sign-in, and it did not finish: {error} Nothing in the tenant was changed. Start the run again and sign in when the browser opens.");
+                Err(_) if cancel.is_cancelled() => {
+                    let message = if ask.run {
+                        format!("{} while the browser sign-in for {name} was open, so nothing was started and nothing in the tenant was changed. {}", engine::stop::STOPPED, ask.again)
+                    } else {
+                        format!("The browser sign-in for {name} was cancelled. {}", ask.again)
+                    };
                     activitylog::note(lab_id, "", &message);
                     return Err(message);
                 }
+                Err(error) => {
+                    let message = format!("{name} access needs a browser sign-in, and it did not finish: {error} Nothing in the tenant was changed. {}", ask.again);
+                    activitylog::note(lab_id, "", &message);
+                    if resource == Resource::GraphWrite || ask.strict {
+                        return Err(message);
+                    }
+                    return Ok(());
+                }
             }
         }
-        Err(e) if resource == Resource::GraphWrite => return Err(e.message(resource)),
+        Err(e) if resource == Resource::GraphWrite => return Err(auth::user_message(&e, resource)),
         Err(e) => {
             // The steps that use it report it, with what to do.
-            activitylog::note(lab_id, "", &format!("{name} access is not available yet: {}", e.message(resource)));
+            activitylog::note(lab_id, "", &format!("{name} access is not available yet: {}", auth::user_message(&e, resource)));
             return Ok(());
         }
     };
     state.ensure_current(generation)?;
     let mut guard = state.session.lock().await;
-    let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or("You were signed out. Sign in again and resume.")?;
+    let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or("You were signed out. Sign in on Connect, then run it again.")?;
     session.auth.store(resource, refreshed);
+    Ok(())
+}
+
+/// Cancel sign-in: ends the browser sign-in an operation waits for. The
+/// session stays; the operation stops before it changed anything.
+#[tauri::command]
+async fn cancel_access_sign_in(state: State<'_, AppState>) -> Result<(), String> {
+    let open: Vec<CancellationToken> = state.access_open.lock().map(|o| o.iter().map(|(_, c)| c.clone()).collect()).unwrap_or_default();
+    if open.is_empty() {
+        return Err("No browser sign-in is open: the run has gone on, or it already stopped.".into());
+    }
+    for cancel in open {
+        cancel.cancel();
+    }
     Ok(())
 }
 
@@ -848,16 +937,28 @@ pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi
 // ------------------------------------------------------------ subscription & options
 
 #[tauri::command]
-async fn list_subscriptions(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SubscriptionList, String> {
+async fn list_subscriptions(interactive: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SubscriptionList, String> {
     let generation = state.generation.load(Ordering::SeqCst);
-    // Azure may ask for extra verification the Graph sign-in did not: the
-    // browser opens for it here, where you are waiting for the list.
+    // Azure may ask for extra verification the Graph sign-in did not. The
+    // browser opens for it only when you chose Refresh; opening Connect
+    // says so instead of opening a browser by itself.
     let lab_id = state.session.lock().await.as_ref().map(|s| s.lab_id.clone()).ok_or("Sign in before listing subscriptions.")?;
     let notify = |message: &str| {
         activitylog::note(&lab_id, "", message);
         let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
     };
-    if let Err(error) = ensure_access(&state, &lab_id, Resource::Azure, &notify).await {
+    let shown = |open: Option<&str>| {
+        let _ = app.emit("access-sign-in", json!({ "labId": lab_id, "name": open }));
+    };
+    let ask = Ask {
+        browser: interactive.unwrap_or(false),
+        run: false,
+        strict: true,
+        again: "Choose Refresh beside the subscription list and sign in when the browser opens.",
+        cancel: "choose Cancel sign-in at the top of the window to stop waiting.",
+        shown: &shown,
+    };
+    if let Err(error) = ensure_access(&state, &lab_id, Resource::Azure, &notify, &ask).await {
         state.ensure_current(generation)?;
         return Ok(SubscriptionList { subscriptions: vec![], warning: Some(error) });
     }
@@ -889,7 +990,7 @@ async fn select_subscription(lab_id: String, subscription_id: String, app: tauri
     ensure_idle(&state)?;
     let info = signed_in(&state, &lab_id).await?;
     uuid::Uuid::parse_str(&subscription_id).map_err(|_| "Select a valid Azure subscription.")?;
-    let list = list_subscriptions(app, state.clone()).await?;
+    let list = list_subscriptions(Some(false), app, state.clone()).await?;
     let subscription = list
         .subscriptions
         .into_iter()
@@ -1135,7 +1236,7 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
         None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
     }
     let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state, &app, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::Hydrate).await?;
     let mark = mark_run(&state, &lab_id, "Hydrate").await?;
     if let Err(stopped) = engine::stop::check(&lab_id, "the first step") {
         engine::stop::clear(&lab_id);
@@ -1401,7 +1502,9 @@ pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &L
     let mut notify = progress;
     let mut teardown = engine::Teardown::start(journal, &lab.lab_id)?;
     teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Lab).await?;
-    remove_unrecorded(lab, api, journal, &mut teardown.report, progress).await;
+    if teardown.halted.is_none() {
+        remove_unrecorded(lab, api, journal, &mut teardown.report, progress).await;
+    }
     teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Operator).await?;
     teardown.finish(lab, api, journal).await
 }
@@ -1486,7 +1589,7 @@ fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) -> Result<O
 async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
     let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state, &app, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::Dehydrate).await?;
     let api = engine_api(&state, &lab_id, true);
     // Roles this lab gave on another computer: recorded here first. The
     // preview records them too; one that appears only now was never offered,
@@ -1641,7 +1744,7 @@ pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Ve
 async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
     let _busy = take_busy(&state, &app, &lab_id, "remove-billable", format!("Removing billable resources of lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
-    ensure_write_access(&state, &app, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::SaveCost).await?;
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
     let mark = mark_run(&state, &lab_id, "Save cost").await?;
@@ -2078,7 +2181,7 @@ pub fn run() {
             set_browser_profile,
             vm_access,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
-            sign_in, cancel_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
+            sign_in, cancel_sign_in, cancel_access_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
             list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup, setup_removal_blocker, grants_checked,
@@ -2132,6 +2235,7 @@ mod tests {
         let state = AppState {
             session: Arc::new(Mutex::new(None)),
             auth_cancel: Mutex::new(None),
+            access_open: Default::default(),
             setup_cancel: Mutex::new(None),
             generation: AtomicU64::new(0),
             client: reqwest::Client::new(),
