@@ -142,6 +142,10 @@ pub enum Resource {
     Compliance,
 }
 
+impl Resource {
+    pub const ALL: [Resource; 6] = [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange, Resource::Compliance];
+}
+
 struct CachedToken {
     value: AccessToken,
     /// Wall-clock time: a monotonic clock stops while a Mac sleeps, which

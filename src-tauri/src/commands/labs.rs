@@ -94,7 +94,7 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": false }));
     let result = result?;
     // As after a sign-in: the lab as it is saved now, not as it was before the wait.
-    state.profiles.update(&lab_id, |profile| {
+    let profile = state.profiles.update(&lab_id, |profile| {
         profile.client_id = result.app_id;
         if !result.tenant_id.is_empty() {
             profile.tenant_id = result.tenant_id;
@@ -102,8 +102,34 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
         if !result.tenant_name.is_empty() {
             profile.tenant_name = result.tenant_name;
         }
-    })
+    })?;
+    renew_sign_in(&app, &state, &profile).await?;
+    Ok(profile)
 }
+
+/// After setup: a sign-in made with another app registration lacks what
+/// this one was just given (seen 2026-12-18: the test phish refused with
+/// Mail.Send granted), so it ends and the window asks for a new one. With
+/// the same registration, the next call gets tokens with the new permissions.
+async fn renew_sign_in(app: &tauri::AppHandle, state: &AppState, profile: &LabProfile) -> Result<(), String> {
+    let mut session = state.session.lock().await;
+    let Some(current) = session.as_mut().filter(|s| s.lab_id == profile.lab_id) else { return Ok(()) };
+    if current.auth.config.client_id.eq_ignore_ascii_case(&profile.client_id) {
+        for resource in auth::Resource::ALL {
+            current.auth.forget(resource);
+        }
+        return Ok(());
+    }
+    *session = None;
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    // A sign-in remembered for the command line was made with the old one too.
+    cli::forget_refresh(&profile.lab_id)?;
+    activitylog::write(&profile.lab_id, "note", "", SIGN_IN_AGAIN);
+    let _ = app.emit("session-ended", serde_json::json!({ "labId": profile.lab_id, "reason": SIGN_IN_AGAIN }));
+    Ok(())
+}
+
+pub(crate) const SIGN_IN_AGAIN: &str = "The lab now uses a new app registration: sign in again on Connect, so the app works with what setup gave it.";
 
 /// Copies a Temporary Access Pass and clears it from the clipboard after a
 /// minute, even while the window is in the background.

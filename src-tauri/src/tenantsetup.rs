@@ -118,14 +118,17 @@ async fn owner_ids(api: &dyn Api, object_id: &str) -> Result<Vec<String>, ApiErr
 
 /// Why an existing app registration may not be reused (empty: it may). The
 /// tag is public: anyone who can register apps can carry it. So an app is
-/// reused only when the signed-in admin alone owns it, it has no secrets,
-/// certificates or federated credentials, and its only redirect is the
-/// public-client http://localhost. Same rules as Select-LabApp in the script.
+/// reused only when nobody but the signed-in admin owns it, it has no
+/// secrets, certificates or federated credentials, and its only redirect is
+/// the public-client http://localhost. One nobody owns can be changed only
+/// by an administrator: tenant setup before 1.0.30 made them so (seen
+/// 2026-12-18: eight such registrations in one tenant, one per setup).
+/// Same rules as Select-LabApp in the script.
 pub fn reuse_refusal(app: &Value, owners: &[String], federated: usize, me: &str) -> &'static str {
     if !array(app, "tags").iter().any(|t| t.as_str() == Some(TAG)) {
         return "tenant setup did not create it (it has no e7-lab-hydrator tag)";
     }
-    if !owners.iter().any(|o| o == me) {
+    if !owners.is_empty() && !owners.iter().any(|o| o == me) {
         return "you are not an owner";
     }
     if owners.iter().any(|o| o != me) {
@@ -148,6 +151,25 @@ pub fn reuse_refusal(app: &Value, owners: &[String], federated: usize, me: &str)
     ""
 }
 
+/// Makes you the owner of the lab's registration, so the next setup reuses
+/// it and Remove the tenant setup may delete it. Microsoft does not do it for
+/// an app made through Graph. Best effort: setup goes on without it.
+async fn claim<F>(api: &dyn Api, id: &str, me: &str, progress: &mut F)
+where
+    F: FnMut(String) + Send,
+{
+    let owned = async {
+        if owner_ids(api, id).await?.iter().any(|o| o == me) {
+            return Ok(());
+        }
+        api.call(crate::api::Method::Post, &url(&format!("applications/{id}/owners/$ref")), Some(json!({ "@odata.id": format!("https://graph.microsoft.com/v1.0/directoryObjects/{me}") }))).await.map(|_| ())
+    }
+    .await;
+    if let Err(e) = owned {
+        progress(format!("Could not make you the owner of the lab app registration ({e}). The next setup may make another one; Remove the tenant setup still removes this one."));
+    }
+}
+
 async fn refusal_for(api: &dyn Api, app: &Value, me: &str) -> Result<&'static str, ApiError> {
     let id = text(app, "id");
     let owners = owner_ids(api, &id).await?;
@@ -164,7 +186,8 @@ where
     if let Some(app) = app.filter(|a| array(a, "tags").iter().any(|t| t.as_str() == Some(TAG))) {
         let me = admin.id.as_str();
         let owners = owner_ids(api, &text(&app, "id")).await?;
-        let why = if !owners.iter().any(|o| o == me) {
+        // Nobody owns one made by tenant setup before 1.0.30: it is this lab's.
+        let why = if !owners.is_empty() && !owners.iter().any(|o| o == me) {
             "you are not an owner, so another admin set it up and may still use it"
         } else if owners.iter().any(|o| o != me) {
             "other accounts also own it"
@@ -331,20 +354,22 @@ where
             progress(format!("Not reusing the app registration {} ({}): {why}. A new one is created.", text(&candidate, "appId"), text(&candidate, "displayName")));
         }
     }
-    let app_id = match &existing {
+    let (object_id, app_id) = match &existing {
         Some(app) => {
             progress("Updating the existing lab app registration...".into());
             api.call(crate::api::Method::Patch, &url(&format!("applications/{}", text(app, "id"))), Some(body)).await?;
-            text(app, "appId")
+            (text(app, "id"), text(app, "appId"))
         }
         None => {
             progress("Creating the lab app registration...".into());
-            text(&api.call(crate::api::Method::Post, &url("applications"), Some(body)).await?, "appId")
+            let created = api.call(crate::api::Method::Post, &url("applications"), Some(body)).await?;
+            (text(&created, "id"), text(&created, "appId"))
         }
     };
     if uuid::Uuid::parse_str(&app_id).is_err() {
         return Err(ApiError::Failed("Microsoft Graph did not return the new app registration's ID.".into()));
     }
+    claim(api, &object_id, me, &mut *progress).await;
 
     let mut sp = get_sp(api, &app_id).await?;
     let mut posted = false;
@@ -455,6 +480,8 @@ mod tests {
         let api = FakeApi::lenient();
         tenant(&api);
         api.expect(Method::Post, "/v1.0/applications", 201, json!({ "id": "obj-1", "appId": NEW_APP }))
+            .expect(Method::Get, "obj-1/owners", 200, json!({ "value": [] }))
+            .expect(Method::Post, "obj-1/owners/$ref", 204, Value::Null)
             .expect(Method::Post, "/v1.0/servicePrincipals", 201, json!({ "id": "lab-sp" }))
             .expect(Method::Get, &format!("appId eq '{NEW_APP}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }));
         defaults(&api);
@@ -474,6 +501,8 @@ mod tests {
         }
         assert_eq!(grants[0].as_ref().unwrap()["scope"], "User.Read Group.ReadWrite.All offline_access");
         assert!(steps.iter().any(|s| s.contains("Skipped permissions this tenant does not offer yet: Unknown.Scope")), "{steps:?}");
+        // You own it, so the next setup reuses it instead of making another.
+        assert_eq!(api.calls_matching(Method::Post, "applications/obj-1/owners/$ref").len(), 1);
     }
 
     #[tokio::test]
@@ -526,6 +555,30 @@ mod tests {
         assert_eq!(api.calls_matching(Method::Patch, "applications/obj-b").len(), 1);
         assert!(api.calls_matching(Method::Patch, "applications/obj-a").is_empty());
         assert!(steps.iter().any(|s| s.contains("Not reusing the app registration app-a") && s.contains("secrets or certificates")), "{steps:?}");
+    }
+
+    #[tokio::test]
+    async fn the_labs_own_app_nobody_owns_is_reused_and_made_yours() {
+        // Tenant setup before 1.0.30 left its registrations without an owner,
+        // so every setup made another (eight in one tenant, seen 2026-12-18).
+        let api = FakeApi::lenient();
+        tenant(&api);
+        let lab_app = "33333333-2222-3333-4444-555555555555";
+        api.expect(Method::Get, &format!("applications?$filter=appId eq '{lab_app}'"), 200, json!({ "value": [{ "id": "obj-lab", "appId": lab_app, "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
+            .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [] }))
+            .expect(Method::Patch, "applications/obj-lab", 204, Value::Null)
+            .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [] }))
+            .expect(Method::Post, "obj-lab/owners/$ref", 204, Value::Null)
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{lab_app}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }));
+        defaults(&api);
+        let result = set_up(&api, &admin(), &["User.Read"], Some(lab_app), Duration::ZERO, &mut |_| {}).await.unwrap();
+        assert_eq!(result.app_id, lab_app);
+        let posts = api.calls_matching(Method::Post, "/v1.0/applications");
+        assert!(posts.len() == 1 && posts[0].as_ref().is_some_and(|b| b.get("@odata.id").is_some()), "no new registration, only the owner: {posts:?}");
+        let owner = api.calls_matching(Method::Post, "obj-lab/owners/$ref")[0].clone().unwrap();
+        assert_eq!(owner["@odata.id"], format!("https://graph.microsoft.com/v1.0/directoryObjects/{ME}"));
+        assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[], 0, ME), "");
+        assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &["someone".into()], 0, ME), "you are not an owner");
     }
 
     #[tokio::test]

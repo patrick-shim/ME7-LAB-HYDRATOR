@@ -138,6 +138,11 @@ export default function App() {
   // Dehydrate and tenant setup report progress as plain lines: keep them in the same log.
   useEvent<string>("dehydrate-progress", useCallback(message => addLog("info", message), [addLog]));
   useEvent<string>("setup-progress", useCallback(message => addLog("info", message), [addLog]));
+  // Setup gave the lab a new app registration: the sign-in made with the old one ends.
+  useEvent<{ labId: string; reason: string }>("session-ended", useCallback(ended => {
+    setSession(current => current?.labId === ended.labId ? null : current);
+    addLog("turn", ended.reason);
+  }, [addLog]));
   const lastOperation = useRef<Operation | null>(null);
   useEffect(() => {
     if (operation && !lastOperation.current && operation.kind === "update") addLog("info", english("{0}. The app restarts by itself.", operation.label));
