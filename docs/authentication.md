@@ -1,6 +1,8 @@
 # How the app signs in
 
-**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, with PowerShell, and grants it the delegated permissions listed in [setup.md](setup.md). That list is kept in step with the scopes in `src-tauri/src/auth.rs` by a test. The registration is a public client: no secret or certificate.
+**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, and grants it the delegated permissions listed in [setup.md](setup.md). That list is kept in step with the scopes in `src-tauri/src/auth.rs` by a test. The registration is a public client: no secret or certificate. Tenant setup needs no PowerShell: the app makes the Microsoft Graph calls itself after a Global Administrator signs in in the browser. (`templates/bootstrap.ps1` is only a manual alternative for someone who sets a tenant up by hand.)
+
+Setup signs in through Microsoft's own **Microsoft Graph Command Line Tools** app, with the permissions `User.Read`, `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Entra keeps that consent for the admin on that Microsoft app. It is the same consent `Connect-MgGraph` leaves.
 
 ## Sign-in
 
@@ -19,4 +21,4 @@
 
 The app creates and removes lab objects (users, the lab group, Intune policies, Azure resources, role assignments, Foundry resources and agents) and changes a few tenant settings it records and restores on Dehydrate. Azure access is your own: Azure RBAC decides what the app can do in the subscription.
 
-**Remove tenant setup** deletes the registration and its consent grants. Signing out does not revoke consent and does not sign you out of Microsoft in your browser.
+**Remove tenant setup** deletes the lab's own registration and its consent grants. It does not remove the consent for Microsoft's **Microsoft Graph Command Line Tools** app. An admin who wants that gone removes it in the Entra admin center under **Enterprise applications > Microsoft Graph Command Line Tools > Permissions**. Signing out does not revoke consent and does not sign you out of Microsoft in your browser.

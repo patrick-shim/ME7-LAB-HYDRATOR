@@ -78,8 +78,9 @@ Before tagging, check:
 
 - [ ] `npm test`, `npm run test:rust` and clippy pass (they include the check that a log line never carries a token).
 - [ ] `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml` and `Cargo.lock` show the new version (the release's first job checks all five).
-- [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates.
+- [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates. Write it for the people using the app (what they get, what to do after updating), with no test counts or code-structure notes.
 - [ ] README, setup.md and support.md describe what changed.
+- [ ] Regenerate `docs/E7-Lab-Overview.docx` and `docs/E7-Lab-Overview.pdf` from the README for every release. Open both and check that bold and italic render (no literal `**` in the output).
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
 Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer for both Windows chips: `src-tauri/installer/universal.nsi` carries the two below and runs the one that matches the PC, passing its command line through), `-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. The release also carries the same files without the version in the name (`E7-Lab-Hydrator-windows-setup.exe`, `E7-Lab-Hydrator-macos-apple-silicon.dmg`; these are the ones the `releases/latest/download/` links use), the update signatures (`.sig`), the Mac `.app.tar.gz` update archive, `latest.json` and `SHA256SUMS`. The updater's `latest.json` keeps pointing each installed app at the setup for its own chip. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
@@ -123,5 +124,5 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
 
 ## Notes
 
-- **Tenant setup needs PowerShell**: PowerShell 7 on a Mac; on Windows PowerShell 7 or the built-in Windows PowerShell. It calls Microsoft Graph directly with the app's sign-in and needs no PowerShell module.
+- **Tenant setup needs no PowerShell**: the app makes the Microsoft Graph calls itself after a Global Administrator signs in in the browser. `templates/bootstrap.ps1` is only a manual alternative.
 - **npm registry:** `package-lock.json` points at the public npm registry. If your network uses an internal mirror, set it in your user `.npmrc`; npm uses it in place of the public registry automatically.

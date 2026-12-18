@@ -73,15 +73,17 @@ If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, n
 
 **PowerShell 7.** Optional: the app uses it only to read the Purview settings itself, and without it you confirm that step in the portal. Tenant setup and the lab do not need it. To add it, open **This computer** at the bottom of the sidebar and choose **Fix everything**. The app downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, and macOS asks for your password to install it (your Mac account must be an administrator; if it is not, the app says so and your IT team installs PowerShell 7, for example from Self Service or Company Portal); then the app adds the two optional PowerShell modules for your user. Each step is tried up to three times, and a row that still fails has **Try again**. You can open the check any time from **This computer** at the bottom of the sidebar.
 
-To do it yourself instead: `brew install powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` runs the same check and fix, and ends with `READY` or says what is missing.
+To do it yourself instead: `brew install powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `e7lab prereqs` (the function below) runs the same check and fix, and ends with `READY` or says what is missing.
 
 A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again). Updates the app installs itself (0.3.33 and later) are not downloaded by a browser, so macOS does not mark them and they should open without it.
 
-The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`. To type `e7lab <command>` instead, add this line to `~/.zshrc` once and open a new Terminal window:
+The command line on a Mac: add this function to `~/.zshrc` once and open a new Terminal window. It finds the app in Applications in your home folder or in /Applications:
 
 ```
-alias e7lab='"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli'
+e7lab() { local app="$HOME/Applications/E7 Lab Hydrator.app"; [ -d "$app" ] || app="/Applications/E7 Lab Hydrator.app"; "$app/Contents/MacOS/e7-lab-hydrator" cli "$@"; }
 ```
+
+Then type `e7lab <command>`.
 
 Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
@@ -89,8 +91,8 @@ Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
 **Uninstall on a Mac.** Uninstalling never changes the tenant, so dehydrate a lab you no longer want first.
 
-1. In Terminal, forget the sign-ins remembered for the command line: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli forget-sign-ins`.
-2. Quit the app and drag **E7 Lab Hydrator** from Applications to the Trash.
+1. In Terminal, forget the sign-ins remembered for the command line: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
+2. Quit the app and drag **E7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
 3. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 
 

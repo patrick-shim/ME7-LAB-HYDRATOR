@@ -12,6 +12,8 @@
 
 ## Windows へのインストール
 
+このアプリは、Windows 10 または 11 (S モードを除く)、または Apple シリコンの Mac で使えます。さらに詳しい手順は、英語のインストール ガイドの「[Windows での初回起動](install-for-colleagues.md#first-run-on-windows)」と「[Mac](install-for-colleagues.md#on-a-mac)」をご覧ください。
+
 1. [E7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe) をダウンロードします。1 つのインストーラーで Intel、AMD、ARM の PC に対応しています。このリンクからは常に最新バージョンがダウンロードされます。
 2. インストーラーにはまだコード署名がないため、Edge と Windows がそれぞれ 1 回ずつ警告を表示します。
    1. Edge のダウンロード一覧でファイルにマウス ポインターを合わせ、**…** (その他のアクション、More actions) を選んでから、**保存 (Keep)** を選びます。
@@ -32,6 +34,8 @@
    ```
    xattr -cr "/Applications/E7 Lab Hydrator.app"
    ```
+
+   アプリをホーム フォルダーの Applications フォルダーに入れた場合は、パスを `~/Applications/"E7 Lab Hydrator.app"` にしてください。
 
    成功した場合は何も表示されません。その後、アプリを開きます。
    .dmg の代わりに、ターミナルで次の 1 行を実行してインストールすることもできます (`xattr` の手順は不要です)。
@@ -66,7 +70,7 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 1. **ラボのオプション (Lab options)** で **Perception シナリオ (Perception scenarios)** をオンにして保存し、**構築 (Hydrate)** で **構築を続ける (Continue hydrating)** を選択します。アプリは、意図的に誤って構成した小さな Azure リソース (インターネットに公開された SSH、サーバー上の脆弱なライブラリ (ファイルのみ)、過剰な権限を持つマネージド ID、架空の顧客データを保存したストレージ アカウントとキー コンテナー) を専用のリソース グループに作成し、Defender CSPM と Defender for Key Vault を有効にしてから、テスト アラートを送信します。サブスクリプションの Azure Policy が許可しない設定は作成せず、[Perception シナリオ] ページに [ここでは未構成] と理由を表示します。コストはシナリオのリソースで月額約 US$39 (サブスクリプションで小さいサーバー サイズが使えない場合は、作成できる次のサイズを使うため最大で月額約 US$129) で、これにサブスクリプション全体の Defender CSPM (サーバー、ストレージ アカウント、データベースごとに月額約 US$5.11) と Defender for Key Vault (キー コンテナーごとに月額約 US$0.25) が加わります。アプリは作成前に、サブスクリプションでの合計を表示します。
 2. サイドバーの **Perception シナリオ (Perception scenarios)** ページに、Perception の 13 個のプレイブックが準備完了のものから順に表示されます。入力する値がある場合は **コピー (Copy)** でコピーしてください。同じページの **Defender for Cloud が検出できる項目** に、シナリオの 12 件の検出結果が、検出可能、修正済み、ここでは未構成のいずれかで表示されます。
 3. Defender ポータルで **Perception > Playbooks**、プレイブック、**New session** の順に選択し、値を入力して **Start session** を選択します。
-4. シグナルを送信するたびに、アプリはご自身のメールボックスに無害なテスト用フィッシング メール ("Action needed: confirm your payroll details before Friday") も送信します。Outlook でこのメールを開いて **報告 > フィッシングの報告 (Report > Report phishing)** を選択すると、数分以内に Defender がアラート "Email reported by user as malware or phish" を作成し、**Triage alert** プレイブックで使えます。1.0.28 以前にセットアップしたテナントでは、[Perception シナリオ] ページの案内どおり、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** をグローバル管理者として 1 回実行してください (メール送信の権限 `Mail.Send`)。
+4. シグナルを送信するたびに、アプリはご自身のメールボックスに無害なテスト用フィッシング メール ("Action needed: confirm your payroll details before Friday") も送信します。Outlook でこのメールを開いて **報告 > フィッシングの報告 (Report > Report phishing)** を選択すると、10 ～ 30 分以内に Defender がアラート "Email reported by user as malware or phish" を作成し、**Triage alert** プレイブックで使えます。[Perception シナリオ] ページの **アラートを確認 (Check the alerts)** を選ぶと、前回のシグナルのセットで発生したアラート (エンドポイントのテスト、サンプル アラート、報告したフィッシング メール) をポータルに移動せずに確認できます。1.0.28 以前にセットアップしたテナントでは、[Perception シナリオ] ページの案内どおり、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** をグローバル管理者として 1 回実行してください (メール送信の権限 `Mail.Send`)。
 5. デモの前には **シグナルを再送信 (Send the signals again)** で新しいアラートを送信し、誰かがリソースを修正した場合は **シナリオをリセット (Reset the scenario)** で誤った状態に戻してください。**コスト節約 (Save cost)** と **撤去 (Dehydrate)** は、シナリオのリソースを削除し、2 つのプランを元に戻します。
 
 ## 言語
@@ -78,5 +82,5 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 ## ヘルプ
 
 - サイドバーの下部にある **このコンピューター (This computer)** は、このコンピューターが Microsoft に接続できるかどうかと、アプリに必要なものがそろっているかどうかをチェックします。**すべて修正 (Fix everything)** を選ぶと、不足しているものが追加されます。
-- **診断情報を保存 (Save diagnostics)** を選ぶと、パスワードとトークンを取り除いた zip ファイルが 1 つデスクトップに保存されます。質問するときに、このファイルを添えて送ってください。
+- **診断情報を保存 (Save diagnostics)** を選ぶと、パスワードとトークンを取り除いた zip ファイルが 1 つ保存されます。保存先は、Windows ではデスクトップ、Mac ではアプリのデータ フォルダー内の diagnostics フォルダー (`~/Library/Application Support/E7LabHydrator/diagnostics`) です。保存が終わると、ウィンドウに保存先が表示されます。質問するときに、このファイルを添えて送ってください。
 - 問題と解決方法: [support.md](support.md) (英語)

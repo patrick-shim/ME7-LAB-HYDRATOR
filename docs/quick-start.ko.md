@@ -12,6 +12,8 @@
 
 ## Windows에 설치
 
+이 앱은 Windows 10 또는 11(S 모드 제외)이나 Apple silicon Mac에서 사용할 수 있습니다. 더 자세한 도움말은 영어 설치 안내의 [Windows 첫 실행](install-for-colleagues.md#first-run-on-windows)과 [Mac](install-for-colleagues.md#on-a-mac) 부분을 참고하세요.
+
 1. [E7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe)를 다운로드합니다. 설치 프로그램 하나로 Intel, AMD, ARM PC를 모두 지원합니다. 이 링크는 항상 최신 버전을 내려받습니다.
 2. 설치 프로그램에 아직 코드 서명이 없어서 Edge와 Windows가 각각 한 번씩 경고합니다.
    1. Edge의 다운로드 목록에서 파일 위에 마우스를 올리고 **…**(기타 작업, More actions)를 선택한 다음 **유지**(Keep)를 선택합니다.
@@ -32,6 +34,8 @@
    ```
    xattr -cr "/Applications/E7 Lab Hydrator.app"
    ```
+
+   앱을 홈 폴더의 Applications 폴더에 넣었다면 경로를 `~/Applications/"E7 Lab Hydrator.app"`으로 바꾸세요.
 
    제대로 실행되면 아무것도 출력되지 않습니다. 그런 다음 앱을 엽니다.
    .dmg 대신 터미널 명령 한 줄로 설치할 수도 있습니다(`xattr` 단계가 필요 없습니다).
@@ -64,9 +68,9 @@
 Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니다.
 
 1. **랩 옵션**(Lab options)에서 **Perception 시나리오**(Perception scenarios)를 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 서버에 둔 취약한 라이브러리(파일만), 권한이 과한 관리 ID, 가짜 고객 데이터가 든 스토리지 계정과 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 구독의 Azure Policy가 허용하지 않는 설정은 만들지 않고 [Perception 시나리오] 페이지에 [여기서는 구성 안 됨]과 이유로 표시합니다. 비용은 시나리오 리소스에 월 약 US$39이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$129), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
-2. 사이드바의 **Perception 시나리오**(Perception scenarios) 페이지에 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요. 같은 페이지의 **Defender for Cloud가 찾을 수 있는 항목**에 시나리오의 발견 항목 12개가 찾을 수 있음, 수정됨, 여기서는 구성 안 됨으로 나옵니다.
+2. 사이드바의 **Perception 시나리오**(Perception scenarios) 페이지에 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요. 같은 페이지의 **Defender for Cloud가 찾을 수 있는 항목**에 시나리오의 발견 항목 12개가 발견 가능, 수정됨, 여기서는 구성 안 됨으로 나옵니다.
 3. Defender 포털에서 **Perception > Playbooks**, 플레이북, **New session**을 차례로 선택하고 값을 넣은 다음 **Start session**을 선택합니다.
-4. 앱은 신호를 보낼 때마다 본인 사서함으로 무해한 테스트 피싱 메일("Action needed: confirm your payroll details before Friday")도 보냅니다. Outlook에서 이 메일을 열고 **보고 > 피싱 보고**(Report > Report phishing)를 선택하면 몇 분 안에 Defender가 "Email reported by user as malware or phish" 경고를 만들고, **Triage alert** 플레이북에 이 경고를 쓸 수 있습니다. 1.0.28 이하에서 설정한 테넌트는 [Perception 시나리오] 페이지의 안내대로 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요(메일 보내기 권한 `Mail.Send`).
+4. 앱은 신호를 보낼 때마다 본인 사서함으로 무해한 테스트 피싱 메일("Action needed: confirm your payroll details before Friday")도 보냅니다. Outlook에서 이 메일을 열고 **보고 > 피싱 보고**(Report > Report phishing)를 선택하면 10~30분 안에 Defender가 "Email reported by user as malware or phish" 경고를 만들고, **Triage alert** 플레이북에 이 경고를 쓸 수 있습니다. [Perception 시나리오] 페이지의 **경고 확인**(Check the alerts)을 선택하면 마지막 신호 세트로 생긴 경고(엔드포인트 테스트, 샘플 경고, 신고한 피싱)를 포털에 가지 않고 확인할 수 있습니다. 1.0.28 이하에서 설정한 테넌트는 [Perception 시나리오] 페이지의 안내대로 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요(메일 보내기 권한 `Mail.Send`).
 5. 데모 전에는 **신호 다시 보내기**(Send the signals again)로 새 경고를 보내고, 누군가 리소스를 고쳤다면 **시나리오 초기화**(Reset the scenario)로 다시 잘못된 상태로 되돌리세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 시나리오 리소스를 지우고 두 플랜을 원래대로 돌려놓습니다.
 
 ## 언어
@@ -78,5 +82,5 @@ Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니�
 ## 도움말
 
 - 사이드바 아래쪽의 **이 컴퓨터**(This computer)는 이 컴퓨터가 Microsoft에 연결할 수 있는지, 앱에 필요한 것이 갖춰져 있는지 점검합니다. 누락된 것은 **모두 해결**(Fix everything)을 선택하면 추가됩니다.
-- **진단 정보 저장**(Save diagnostics)을 선택하면 암호와 토큰을 제외한 zip 파일 하나가 바탕 화면에 저장됩니다. 질문할 때 이 파일을 함께 보내세요.
+- **진단 정보 저장**(Save diagnostics)을 선택하면 암호와 토큰을 제외한 zip 파일 하나가 저장됩니다. Windows에서는 바탕 화면에, Mac에서는 앱의 데이터 폴더 안 diagnostics 폴더(`~/Library/Application Support/E7LabHydrator/diagnostics`)에 저장되며, 저장이 끝나면 창에 저장 위치가 표시됩니다. 질문할 때 이 파일을 함께 보내세요.
 - 문제와 해결 방법: [support.md](support.md)(영어)

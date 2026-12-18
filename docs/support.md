@@ -6,7 +6,7 @@ When a run stops or something looks wrong, send whoever helps you the lab's diag
 
 1. Open **Lab overview**.
 2. Under **Something went wrong?**, choose **Save diagnostics**.
-3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop (on a Mac, to the `diagnostics` folder in `~/Library/Application Support/E7LabHydrator`, which it shows in Finder) and shows the path. Send that file.
+3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop on Windows (on a Mac, to the `diagnostics` folder in `~/Library/Application Support/E7LabHydrator`) and the window then says where it saved it ("Saved to <path>"). Send that file.
 
 No lab yet, or the problem is the install or this computer? Open **This computer** at the bottom of the sidebar and choose **Save diagnostics** there: the zip then holds this computer's logs only.
 
@@ -110,13 +110,13 @@ xattr -cr "/Applications/E7 Lab Hydrator.app"
 
 ![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](img/install/mac-first-run.png)
 
-Nothing is printed when it works: the next prompt simply appears. Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
+If the app is in Applications in your home folder, use `~/Applications/"E7 Lab Hydrator.app"` as the path. Nothing is printed when it works: the next prompt simply appears. Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
 
 The Windows installer writes each run to `install.log` (the processor, WebView2, what it did and how it ended) and what it found and installed for PowerShell (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log`, both in the log folder (`%LOCALAPPDATA%\E7LabHydrator\logs`). If the app's window does not open after an install, `install.log` says whether WebView2 was added; install **Microsoft Edge WebView2 Runtime** from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. In the app, **This computer** at the bottom of the sidebar opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything. **Save diagnostics** in that window zips these logs, with no lab needed.
 
 **On a company-managed Mac**, a policy may block apps that Apple has not notarized, so neither the Terminal line nor **Open Anyway** helps. Ask IT whether they can allow the app (bundle ID `com.me7labs.hydrator`; each release's `SHA256SUMS` checks the download), or use a Mac without that policy.
 
-**The command line on a Mac** is `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`; the [command line page](cli.md) shows a short `e7lab` alias for it.
+**The command line on a Mac**: the [command line page](cli.md) shows a short `e7lab` function for it that works wherever the app is installed (Applications, or Applications in your home folder).
 
 ## Updates
 

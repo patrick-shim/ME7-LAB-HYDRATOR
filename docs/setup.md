@@ -14,9 +14,9 @@ Open **Labs**, enter the tenant ID or a verified domain (for example `contoso-la
 
 ## 2. Tenant setup (one time per tenant)
 
-**Connect → Set up tenant** runs `templates/bootstrap.ps1` with PowerShell 7 (`pwsh`), falling back to Windows PowerShell. It:
+**Connect → Set up tenant** needs no PowerShell: the app makes the Microsoft Graph calls itself after a Global Administrator signs in in the browser. (`templates/bootstrap.ps1` is only a manual alternative for someone who sets a tenant up by hand.) It:
 
-1. Opens a Microsoft sign-in (the app's own, in the browser you chose) for `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant. The script then calls Microsoft Graph directly with that sign-in: it needs no PowerShell module, so it also works where an organisation blocks the PowerShell Gallery.
+1. Opens a Microsoft sign-in (through Microsoft's own **Microsoft Graph Command Line Tools** app, in the browser you chose) for `User.Read`, `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Sign in as a Global Administrator of the lab tenant. The app then calls Microsoft Graph directly with that sign-in, so it also works where an organisation blocks the PowerShell Gallery.
 2. Creates a single-tenant public-client app registration named **E7 Lab Hydrator**, tagged `e7-lab-hydrator`, redirect URI `http://localhost`, no secret. It reuses an existing one, and updates its permissions, only when tenant setup made it (it carries the `e7-lab-hydrator` tag), you are its only owner, and it has no secret, certificate, federated credential or other redirect address. Otherwise it leaves that registration unchanged, says why, and makes a new one. The exception is this lab's own registration (the client ID the lab already uses, which you own): when it gained a co-owner, a secret, a certificate, a federated credential or another redirect address, setup stops and names the change to undo, so no second registration is left behind with your consent.
 3. Grants its delegated permissions **for your account only** (consent type Principal), so teammates in the same tenant each consent for themselves.
 
@@ -159,7 +159,7 @@ When nothing is left, **Remove the tenant setup** (the last section of the Dehyd
 
 | Symptom | Next action |
 | --- | --- |
-| macOS: "E7 Lab Hydrator is damaged and can't be opened" | Choose **Cancel**, then in Terminal: `xattr -cr "/Applications/E7 Lab Hydrator.app"`. See [install guide](install-for-colleagues.md#on-a-mac) |
+| macOS: "E7 Lab Hydrator is damaged and can't be opened" | Choose **Cancel**, then in Terminal: `xattr -cr "/Applications/E7 Lab Hydrator.app"` (use `~/Applications/"E7 Lab Hydrator.app"` if the app is in Applications in your home folder). See [install guide](install-for-colleagues.md#on-a-mac) |
 | The Purview check says PowerShell was not found | PowerShell 7 is optional, and tenant setup does not use it. On a Mac, open **This computer** in the sidebar and choose **Fix everything** (or run `cli prereqs`), or `brew install powershell`. On Windows the app uses Windows PowerShell; PowerShell 7's own **Install** button adds it (Windows asks for administrator approval). Or confirm the Purview step in the portal |
 | A network row says a proxy or firewall answered instead of Microsoft | Something on this network put its own page (or a proxy sign-in request) in place of Microsoft's answer. Ask IT to allow the address the row names, then choose **Check again** |
 | The app says your organisation's PowerShell policy blocks its scripts | A policy (AllSigned, or Constrained Language mode from WDAC or AppLocker) stops the app's PowerShell scripts. Only the optional Purview check uses them: confirm that step in the portal instead. Tenant setup and the lab do not use PowerShell |
