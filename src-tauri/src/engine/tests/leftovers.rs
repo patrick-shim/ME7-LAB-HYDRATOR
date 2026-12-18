@@ -254,3 +254,26 @@ async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
     assert_eq!(report.left.len(), 3);
     assert!(report.left[2].1.starts_with("Not tried: the network or your sign-in was lost"), "{:?}", report.left);
 }
+
+#[tokio::test]
+async fn the_kept_juice_shop_homes_certificate_is_not_a_leftover_and_does_not_bill() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let home = "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home";
+    // Certificates made before 1.0.30 carry the lab's tag; the home keeps them.
+    let rows = json!({"data": [
+        {"id": format!("{home}/managedCertificates/e7lab-juice-contoso-com"), "name": "e7lab-juice-contoso-com", "type": "microsoft.app/managedenvironments/managedcertificates", "resourceGroup": "rg-e7lab-shared", "state": "Succeeded", "lab": "abc123"},
+        {"id": "/subscriptions/s/resourceGroups/rg-other/providers/Microsoft.App/managedEnvironments/cae-other/managedCertificates/e7lab-x", "name": "e7lab-x", "type": "microsoft.app/managedenvironments/managedcertificates", "resourceGroup": "rg-other", "state": "Succeeded", "lab": "abc123"},
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.Storage/storageAccounts/st1", "name": "st1", "type": "microsoft.storage/storageaccounts", "resourceGroup": "rg-e7lab-shared", "state": "Succeeded", "lab": "abc123"}
+    ]});
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, rows.clone());
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    let names: Vec<&str> = found.iter().map(|l| l.name.as_str()).collect();
+    assert!(!names.contains(&"e7lab-juice-contoso-com"), "the home's, kept with it: {names:?}");
+    assert!(names.contains(&"e7lab-x"), "a certificate elsewhere tagged for the lab is still listed");
+    assert!(names.contains(&"st1"), "anything else tagged for the lab in the home's group is still listed");
+
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, rows);
+    let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(left.leftovers.iter().all(|l| l.name != "e7lab-juice-contoso-com"), "{:?}", left.leftovers);
+}

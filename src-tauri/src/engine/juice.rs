@@ -197,10 +197,12 @@ pub fn app_body(lab_id: &str, region: &str, environment_id: &str, custom_domains
     })
 }
 
-pub fn certificate_body(lab_id: &str, region: &str, host: &str) -> Value {
+/// The certificate belongs to the home, not to a lab: it is free, stays with
+/// the home so the custom domain keeps working, and goes when the home goes.
+pub fn certificate_body(region: &str, host: &str) -> Value {
     json!({
         "location": region,
-        "tags": { "e7lab": lab_id },
+        "tags": { "e7lab-home": "juice-shop", "managed-by": "E7 Lab Hydrator" },
         "properties": { "subjectName": host, "domainControlValidation": "CNAME" }
     })
 }
@@ -989,7 +991,7 @@ impl Step for JuiceDomain {
             let existing = ctx.api.get_opt(&cert_url).await?;
             if needs_put(existing.as_ref()) {
                 ctx.note(issuing_note(&host));
-                ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&id, &region, &host))).await.map_err(|e| e.to_string())?;
+                ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&region, &host))).await.map_err(|e| e.to_string())?;
                 issued = true;
             } else if existing.as_ref().is_some_and(|c| state(c) == "Succeeded") {
                 ctx.note(format!("Using the certificate for {host} kept in your Juice Shop home."));
@@ -1035,7 +1037,7 @@ async fn renew_certificate(ctx: &StepCtx<'_>, url: &str, id: &str, region: &str,
         }
         super::stop::pause(&ctx.lab.lab_id, std::time::Duration::from_secs(5)).await?;
     }
-    ctx.api.call(Method::Put, &cert_url, Some(certificate_body(id, region, host))).await.map_err(|e| e.to_string())?;
+    ctx.api.call(Method::Put, &cert_url, Some(certificate_body(region, host))).await.map_err(|e| e.to_string())?;
     let cert = wait_certificate(ctx, &cert_url, host).await?;
     let bound = vec![json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&cert, "/id") })];
     ctx.api.call(Method::Put, url, Some(app_body(id, region, env_id, &bound))).await.map_err(|e| e.to_string())?;
@@ -1133,7 +1135,10 @@ mod tests {
         assert_eq!(home["tags"][HOME_TAG], "juice-shop", "the home carries its own tag");
         assert!(home["tags"].get("e7lab").is_none(), "not a lab's tag: the leftover search and the other-labs check must not count the home");
         assert_eq!(home["properties"]["workloadProfiles"][0]["workloadProfileType"], "Consumption", "no dedicated profile: an empty home costs nothing");
-        assert_eq!(certificate_body("abc123", "eastus2", "juice.contoso.com")["properties"]["domainControlValidation"], "CNAME");
+        let cert = certificate_body("eastus2", "juice.contoso.com");
+        assert_eq!(cert["properties"]["domainControlValidation"], "CNAME");
+        assert!(cert["tags"].get("e7lab").is_none(), "the home's, not a lab's: kept with the home, never a lab's leftover");
+        assert_eq!(cert["tags"][HOME_TAG], "juice-shop");
         assert_eq!(certificate_name("juice.contoso.com"), "e7lab-juice-contoso-com");
     }
 

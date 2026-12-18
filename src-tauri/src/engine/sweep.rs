@@ -137,6 +137,13 @@ pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<
     search(lab, api, journal, true).await
 }
 
+/// A managed certificate of the Juice Shop home (see `juice::certificate_body`).
+fn home_certificate(row: &Value) -> bool {
+    s(row, "type").eq_ignore_ascii_case("microsoft.app/managedenvironments/managedcertificates")
+        && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
+        && s(row, "id").to_ascii_lowercase().contains(&format!("/managedenvironments/{}/", super::juice::HOME_ENV.to_ascii_lowercase()))
+}
+
 async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: bool) -> Result<Findings, String> {
     let known = if skip_known { known(journal, &lab.lab_id)? } else { Known { urls: HashSet::new(), names: HashSet::new(), live_device: false } };
     let mut found: Vec<Leftover> = Vec::new();
@@ -190,6 +197,10 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                             billable: !deleting,
                             held: false,
                         });
+                    } else if home_certificate(row) {
+                        // The Juice Shop home's certificate (tagged for the lab before
+                        // 1.0.30): free, kept with the home so the custom domain keeps
+                        // working, and removed with it. Not a lab's leftover.
                     } else if !groups.contains(&s(row, "resourceGroup").to_ascii_lowercase()) {
                         // Outside a lab group: listed, removed in the portal (each type has its own API version),
                         // except this lab's Juice Shop in the Juice Shop home, which the app removes.
