@@ -32,6 +32,7 @@ pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
 pub mod juice;
+pub mod licenses;
 pub mod mcp;
 pub mod perception;
 pub mod gsa;
@@ -129,6 +130,10 @@ pub struct LabOptions {
     /// The token Perception shows for the host name under Approved targets (public once in DNS).
     #[serde(default)]
     pub juice_token: String,
+    /// Users of the tenant you agreed may lend their license to the lab when
+    /// too few are free (1.0.23). Dehydrate gives the licenses back.
+    #[serde(default)]
+    pub license_lenders: Vec<String>,
 }
 
 impl LabOptions {
@@ -1557,7 +1562,10 @@ impl Teardown {
             return Ok(());
         }
         let report = &mut self.report;
-        let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| (e.step_id == "operator-roles") == (pass == Pass::Operator)).collect();
+        // Borrowed licenses go back in the last pass too: only once the lab's
+        // users, also those made on other computers, are gone is a seat free.
+        let last = |e: &journal::Entry| e.step_id == "operator-roles" || licenses::is_borrow(&e.change);
+        let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| last(e) == (pass == Pass::Operator)).collect();
         // Perception's billing is checked last of the lab's changes: when it
         // bills to the lab's resource group, deleting that group ends it, so
         // an earlier check would report billing that is about to stop.
@@ -1567,7 +1575,7 @@ impl Teardown {
         let left = not_removed(report);
         if pass == Pass::Operator && left > 0 {
             let before = order.len();
-            order.retain(|e| keep.iter().any(|s| s == &e.step_id));
+            order.retain(|e| keep.iter().any(|s| s == &e.step_id) || licenses::is_borrow(&e.change));
             if order.len() < before {
                 report.residuals.push(Residual {
                     label: "Your admin roles and subscription Owner".into(),
@@ -1621,6 +1629,9 @@ impl Teardown {
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
         let outcome = match (&entry.change, entry.step_id.as_str()) {
+            // A license borrowed from a sample user: given back once a seat is
+            // free. Until everything else is removed, a seat may still be held.
+            (Change::Patched { url, prior, .. }, _) if licenses::is_borrow(&entry.change) => licenses::give_back(api, url, prior, not_removed(report) == 0).await,
             // The policy was made in the portal (the app lacked permission then),
             // but it carries the lab's name: find it and delete it.
             (Change::Manual { undo_hint, portal_url, .. }, "mde-onboarding") => match delete_named_edr_policy(api, &lab.lab_id).await {
@@ -1665,7 +1676,7 @@ impl Teardown {
                 if matches!(&entry.change, Change::Created { delete_url, .. } if entry.step_id == "lab-group" && delete_url.contains("/groups/") && !delete_url.contains("/members")) {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
-                report.removed.push(label);
+                report.removed.push(if licenses::is_borrow(&entry.change) { format!("Gave back: {label}") } else { label });
             }
             Ok(UndoOutcome::Drifted(reason)) => {
                 journal.mark_undone(entry.id)?;
@@ -2076,6 +2087,7 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
             }
             Ok(UndoOutcome::Removed)
         }
+        Change::Patched { url, prior, .. } if licenses::is_borrow(change) => licenses::give_back(api, url, prior, true).await,
         Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => {
             let Some(current) = api.get_opt(url).await? else {
                 return Ok(UndoOutcome::Drifted("Left as is: this setting no longer exists in the tenant, so there is nothing to put back.".into()));

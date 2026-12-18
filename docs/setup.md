@@ -4,7 +4,7 @@
 > **ATTENTION: you need all three of these before you start.**
 > - **A Microsoft Diamond tenant or a CDX tenant**, where you are Global Administrator. Never use a production tenant: the app changes tenant-wide settings.
 > - **An Azure subscription in that same tenant**, where you are Owner. The lab's desktop, logs and AI resources run there, at about US$83 a month while the lab is up.
-> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses.
+> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses. When too few are free, it can borrow them from the tenant's sample users you confirm and give them back on Dehydrate (see the README, *Not enough free licenses*).
 
 E7 Lab Hydrator works against **your** lab tenant and **your** Azure subscription in that same tenant. You need Global Administrator in the tenant and Owner on the subscription (or Contributor plus User Access Administrator).
 

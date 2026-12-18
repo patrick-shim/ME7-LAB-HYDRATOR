@@ -4,6 +4,7 @@ import { useEvent } from "./events";
 import { clock, fillGuide, juiceHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
+import { BorrowLicenses } from "./components/BorrowLicenses";
 import { ChangeSummary } from "./components/ChangeSummary";
 import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
@@ -112,6 +113,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     await loadPlan();
   }
 
+  /** Borrow licenses on the Licenses step: the lenders are saved with the lab's options, then the plan is read again. */
+  async function saveLenders(ids: string[]) {
+    if (!lab.options) return;
+    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, licenseLenders: ids } }));
+    await loadPlan();
+  }
+
   /** The Perception token box: saved with the lab's options, then the records are read again. */
   async function saveToken(token: string) {
     if (!lab.options) return;
@@ -206,7 +214,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} />}
+      busy={busy} locked={locked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} />}
   </>;
 }
 
@@ -450,6 +458,8 @@ export function Timeline(props: {
   onDiagnostics: () => void;
   /** Saves Perception's token for Juice Shop's host name in Lab options. */
   onSaveToken: (token: string) => Promise<void>;
+  /** Saves the sample users you confirmed may lend a license (Licenses step). */
+  onSaveLenders: (ids: string[]) => Promise<void>;
 }) {
   const { plan, states, live, lab, run, rows, stepStarted, now, busy, locked, journey } = props;
   const [openAreas, setOpenAreas] = useState<Record<string, boolean>>({});
@@ -498,6 +508,7 @@ export function Timeline(props: {
                 <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />Save diagnostics</button></div></div>}
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>Why it is blocked</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? "Reading…" : "Re-check"}</button></div></div>}
+              {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}

@@ -12,7 +12,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 > **ATTENTION: you need all three of these before you start.**
 > - **A Microsoft Diamond tenant or a CDX tenant**, where you are Global Administrator. Never use a production tenant: the app changes tenant-wide settings.
 > - **An Azure subscription in that same tenant**, where you are Owner. The lab's desktop, logs and AI resources run there, at about US$83 a month while the lab is up.
-> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses.
+> - **Free Microsoft 365 E7 licenses in that tenant.** The app assigns them to the lab's users. It never buys licenses. A demo tenant often gives most of them to its sample users: the app can then borrow them from the sample users you confirm, and Dehydrate gives them back (see [Not enough free licenses](#not-enough-free-licenses)).
 
 | Area | What the app sets up |
 | --- | --- |
@@ -116,7 +116,7 @@ After an update that needs new permissions (1.0.4 did), choose **Set up this ten
 | Option | Default | What it changes |
 | --- | --- | --- |
 | Personas | All 8 | Which test accounts the app creates (see [Identity](#identity)) |
-| License for personas | The tenant license the app recommends, if there is one | The license each persona gets. **Don't assign licenses** skips licensing |
+| License for personas | The tenant's E7 license; without one, an E5 suite; without either, an Agent 365 add-on | The license each persona gets. **Don't assign licenses** skips licensing. Lab Billing Admin gets none: its role works without one. When too few are free, the box below the list names the sample users the app can borrow from, with one checkbox to confirm (see [Not enough free licenses](#not-enough-free-licenses)) |
 | Test VM | On | Off skips the desktop, the wait for Intune enrollment, the Global Secure Access client and the check for AI agents on the desktop |
 | Azure region | `eastus2` | Where the resource group and its resources are created. Before the first build, the plan checks that the region offers a 4-vCPU size to your subscription and has 4 free cores, and says so if it does not |
 | VM size | `Standard_D4s_v5` (4 vCPU, 16 GB) | If the region does not offer that size to your subscription, or the subscription has too few free cores for it, the app picks an equivalent 4-vCPU size that fits |
@@ -128,6 +128,18 @@ After an update that needs new permissions (1.0.4 did), choose **Set up this ten
 | OWASP Juice Shop for Perception's pen test | Off | On adds three steps under Security operations: Juice Shop in its own Container Apps environment (about US$12 a month), the DNS records you add for your own host name, and Azure's free certificate for it. **Your domain** and **Host name** (both optional, such as `contoso.com` and `juice`) name the host Perception tests; empty, Juice Shop answers only at its Azure address. **Perception token** (optional) lets the app check Perception's TXT record. See [OWASP Juice Shop for Perception's pen test](#owasp-juice-shop-for-perceptions-pen-test-lab-option). From the command line: `options --juice on --juice-domain contoso.com --juice-host juice` |
 
 Choose **Save and review the plan**.
+
+#### Not enough free licenses
+
+A CDX or Diamond demo tenant gives most of its E5 or E7 licenses to its sample users (Adele Vance, Megan Bowen and the others), so a new lab often finds too few free. The app then offers to borrow them:
+
+1. Lab options (under **License for personas**), and the **Assign E7 licenses to personas** step on Hydrate while it is Blocked, show how many licenses are free, how many lab users need one, and the sample users the app would borrow from. Accounts whose sign-in is blocked come first, since nobody uses them. **Choose other users** picks different ones.
+2. The app never borrows from you, from anyone who holds an admin role (active or eligible, also through a group), from a guest, an agent, any lab's user, or a license a group gives (removing that would free nothing).
+3. Nothing is borrowed until you confirm: tick **Yes, borrow these licenses for the lab** in Lab options, or choose **Borrow these licenses** on the step. Hydrate then takes a license from a confirmed user only when Microsoft answers that no seat is free, and records each one.
+4. While the lab has a sample user's license, that user's mailbox and OneDrive stop working. Microsoft deletes a mailbox about 30 days after its license is removed, so dehydrate within 30 days if their demo mail matters to you.
+5. Dehydrate gives each license back once the lab's users are deleted, with the same service plans turned off as before. The result lists **Gave back: …** for each. If no seat is free by then (someone took it meanwhile), it is listed as **Left as is** with what to do. A license borrowed on another computer is on the lab's list in the tenant, so Dehydrate on any computer gives it back.
+
+From the command line: `licenses --lenders` shows the same, and `options --borrow auto` confirms the users it suggests (`--borrow <id,id>` names them, `--borrow none` takes the confirmation back).
 
 ### 5. Hydrate
 
@@ -216,7 +228,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 | --- | --- | --- |
 | Create the lab security group | Automatic | Creates the security group `LAB-E7-<id>`, with a description that marks it as this lab's |
 | Create lab personas | Automatic | Creates the selected personas as `lab-<role>@<your default domain>` with a random password nobody sees, marks each one as this lab's (`employeeType` = `E7 Lab <id>`) and adds it to the lab group |
-| Assign E7 licenses to personas | Automatic | Assigns the license you chose to each persona. Skipped when you chose not to assign licenses |
+| Assign E7 licenses to personas | Automatic | Assigns the license you chose to each persona that needs one (Lab Billing Admin does not), Lab User 1 and 2 first. When too few are free, it borrows them only from the sample users you confirmed and records each one, so Dehydrate gives it back. Until you confirm, the step is Blocked and shows who could lend one. Skipped when you chose not to assign licenses |
 | Allow Temporary Access Pass for the lab group | Automatic | Turns on the Temporary Access Pass sign-in method for the lab group, keeping any other groups it already covers |
 | Grant time-bound admin roles (PIM) | Automatic | Gives each persona its Entra roles as 30-day active PIM assignments (shorter if the tenant's PIM policy requires it; the step reports the shortest it used) |
 | Let lab devices enroll in Intune automatically | Automatic | Adds the lab group to Intune automatic enrollment, so the VM enrolls when it joins Entra. If the tenant already enrolls all users, it is left as it is |
@@ -418,7 +430,7 @@ Dehydrate works from the journal: it undoes what this lab recorded on this compu
 2. **Your choice on tenant-wide changes.** For each of your admin roles and subscription Owner, the Temporary Access Pass policy, the Intune enrollment scope, the Defender connection in Intune, unified RBAC, Perception, the Perception agents' access, Global Secure Access and its traffic profiles, Agent 365, the Agent 365 connection to Azure AI Gateway and Purview DSPM, choose **Undo** or **Leave as is** (for Perception the second choice reads **Remind me to turn it off**). Only Perception's pay-as-you-go is set to **Undo** by default, because it bills; the rest default to **Leave as is**.
 3. **Removal.** Objects are deleted, and the lab's deleted Entra users and groups and its Foundry resource are purged from their recycle bins, so the names are free again. An Azure delete counts as done only when Azure no longer finds the object.
 4. **Objects not on this computer's record.** Next, Dehydrate removes what still carries this lab's marker but is not on this computer's record, made while another computer ran the lab or left by an interrupted run. These are the same objects **Find leftovers** removes (see below). Something that has the lab's name but not its marker is not deleted; the result lists it as **Check in the portal**.
-5. **Your admin roles and subscription Owner go last**, and only when everything else is removed: a retried delete may still need them. While anything else is left, they stay and the result says so; the next Dehydrate that removes the rest removes them too.
+5. **Borrowed licenses go back, then your admin roles and subscription Owner go last.** Licenses borrowed from sample users are given back once the lab's users are gone (their seats are then free). Your roles and Owner go only when everything else is removed: a retried delete may still need them. While anything else is left, they stay and the result says so; the next Dehydrate that removes the rest removes them too.
 6. **Settings the app changed are restored only if they still hold the value the lab set.** A setting you changed by hand afterwards is kept and listed, and so is one that no longer exists in the tenant (there is nothing to put back).
 7. **Changes you undo in a portal.** Some changes exist only in a Microsoft portal: the Defender portal connection, unified RBAC, Perception, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM, and the DNS records of the Juice Shop option, which stay in your domain until you remove them. The list of recorded changes marks each one **You undo in portal**, and the result lists each with what to do and an **Open portal** button. Global Secure Access activation cannot be undone; turn off the traffic profiles if you no longer want traffic routed.
 8. **Billing check.** Dehydrate ends by reading the tenant and the subscription back and says whether anything the lab created still costs money, including whether Perception's pay-as-you-go is still on. Perception counts as the lab's when it bills to the lab resource group or the lab recorded turning it on; billed anywhere else, it is listed as **Left as is** with where it bills, since it may serve more than the lab. A source it could not read is reported as "could not check", never as clean.

@@ -51,6 +51,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("sweep", "Find leftovers of the lab (--remove --yes deletes them)"),
     ("tenant-wide", "List the tenant-wide changes Dehydrate asks about"),
     ("licenses", "License choices for the lab users"),
+    ("license-plan", "Free licenses, who needs one, and who could lend one"),
     ("readiness", "The readiness scan (optional --subscription)"),
     ("forget-lab", "Forget a lab on this computer (the tenant is not changed)"),
     ("sign-out", "Sign out"),

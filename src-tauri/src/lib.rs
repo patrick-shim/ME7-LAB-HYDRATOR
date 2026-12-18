@@ -1059,13 +1059,29 @@ async fn list_license_skus(lab_id: String, state: State<'_, AppState>) -> Result
     license_skus(&state, &lab_id).await
 }
 
-/// The tenant's enabled licenses, recommended (E7 or Agent 365) first, then
-/// by free seats. The window's license list and `cli licenses` show it.
+/// How well a license covers the lab: E7 first, then an E5 suite, then an
+/// Agent 365 add-on (which alone turns on no Defender, Intune or Purview).
+fn license_rank(part: &str, has_agent_365: bool) -> u8 {
+    let part = part.to_ascii_uppercase();
+    if part.contains("E7") {
+        0
+    } else if part.contains("E5") && !part.contains("SECURITY") && !part.contains("COMPLIANCE") {
+        1
+    } else if has_agent_365 {
+        2
+    } else {
+        3
+    }
+}
+
+/// The tenant's enabled licenses, best for the lab first (E7, then E5, then
+/// an Agent 365 add-on), then by free seats. Only the best kind the tenant
+/// has is recommended. The window's license list and `cli licenses` show it.
 pub(crate) async fn license_skus(state: &AppState, lab_id: &str) -> Result<Vec<LicenseSku>, String> {
     signed_in(state, lab_id).await?;
     let api = engine_api(state, lab_id, false);
     let skus = api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,servicePlans")).await?;
-    let mut result: Vec<LicenseSku> = skus
+    let mut ranked: Vec<(u8, LicenseSku)> = skus
         .iter()
         .filter(|s| s.get("capabilityStatus").and_then(Value::as_str) == Some("Enabled"))
         .map(|s| {
@@ -1076,16 +1092,48 @@ pub(crate) async fn license_skus(state: &AppState, lab_id: &str) -> Result<Vec<L
                 .get("servicePlans")
                 .and_then(Value::as_array)
                 .is_some_and(|plans| plans.iter().any(|p| p.get("servicePlanName").and_then(Value::as_str) == Some("AGENT_365")));
-            LicenseSku {
-                sku_id: s.get("skuId").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                recommended: part.to_ascii_uppercase().contains("E7") || has_agent_365,
-                sku_part_number: part,
-                available: enabled - consumed,
-            }
+            let rank = license_rank(&part, has_agent_365);
+            (rank, LicenseSku { sku_id: s.get("skuId").and_then(Value::as_str).unwrap_or_default().to_owned(), recommended: false, sku_part_number: part, available: (enabled - consumed).max(0) })
         })
         .collect();
-    result.sort_by(|a, b| b.recommended.cmp(&a.recommended).then(b.available.cmp(&a.available)));
-    Ok(result)
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.available.cmp(&a.1.available)));
+    let best = ranked.first().map(|(rank, _)| *rank).filter(|rank| *rank < 3);
+    Ok(ranked.into_iter().map(|(rank, mut sku)| {
+        sku.recommended = Some(rank) == best;
+        sku
+    }).collect())
+}
+
+/// The lab's license plan: free seats of the chosen license, the lab users
+/// that still need one, and, when they are short, the sample users who could
+/// lend theirs. Read before anything is borrowed: Lab options and the
+/// Licenses step show it, and nothing is borrowed until you confirm who.
+/// `options` are the window's unsaved options; without them, the saved ones.
+#[tauri::command]
+async fn license_plan(lab_id: String, options: Option<LabOptions>, state: State<'_, AppState>) -> Result<engine::licenses::LicensePlan, String> {
+    license_plan_for(&state, &lab_id, options).await
+}
+
+pub(crate) async fn license_plan_for(state: &AppState, lab_id: &str, options: Option<LabOptions>) -> Result<engine::licenses::LicensePlan, String> {
+    let info = signed_in(state, lab_id).await?;
+    let profile = state.profiles.get(lab_id)?;
+    let options = options.or(profile.options).ok_or("Choose the lab options first.")?;
+    if info.default_domain.is_empty() {
+        return Err("Could not read the tenant's default domain. Sign in again.".into());
+    }
+    let lab = LabContext {
+        lab_id: profile.lab_id,
+        tenant_id: info.tenant_id,
+        default_domain: info.default_domain,
+        operator_id: info.user_id,
+        operator_upn: info.user_principal_name,
+        subscription_id: profile.subscription_id,
+        options,
+        other_labs: vec![],
+    };
+    let api = engine_api(state, lab_id, false);
+    let ctx = engine::StepCtx { lab: &lab, api: &api, journal: &state.journal, step_id: "licenses" };
+    engine::licenses::plan(&ctx).await
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1149,6 +1197,7 @@ pub(crate) fn initial_options() -> LabOptions {
         juice_domain: String::new(),
         juice_host: String::new(),
         juice_token: String::new(),
+        license_lenders: vec![],
     }
 }
 
@@ -2100,6 +2149,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
             sweep_lab(lab()?, remove, Some(remove), app.clone(), state()).await
         }
         "licenses" => value(list_license_skus(lab()?, state()).await),
+        "license-plan" => value(license_plan(lab()?, None, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
         "forget-lab" => value(forget_lab(lab()?, state()).await),
         "sign-out" => value(sign_out(app.clone(), state()).await),
@@ -2333,7 +2383,7 @@ pub fn run() {
             vm_access,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, cancel_access_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
-            list_license_skus, persona_catalog, default_options, time_zones, save_options, scan_readiness,
+            list_license_skus, license_plan, persona_catalog, default_options, time_zones, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup, setup_removal_blocker, grants_checked,
             open_external, stop_operation,
@@ -2377,6 +2427,15 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn e7_then_an_e5_suite_comes_before_an_agent_365_add_on() {
+        assert_eq!(super::license_rank("Microsoft_365_E7", true), 0);
+        assert_eq!(super::license_rank("SPE_E5", false), 1);
+        assert_eq!(super::license_rank("AGENT_365_ADDON", true), 2, "an add-on alone turns on no Defender, Intune or Purview");
+        assert_eq!(super::license_rank("IDENTITY_THREAT_PROTECTION", false), 3);
+        assert_eq!(super::license_rank("Microsoft_365_E5_Security", false), 3, "E5 Security is not the suite");
+    }
+
     #[test]
     fn a_portal_step_still_waiting_is_not_reported_as_done() {
         let journal = crate::engine::journal::Journal::in_memory().unwrap();

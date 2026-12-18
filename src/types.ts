@@ -76,6 +76,8 @@ export interface LabOptions {
   juiceHost?: string;
   /** The token Perception shows for the host name under Approved targets. */
   juiceToken?: string;
+  /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
+  licenseLenders?: string[];
 }
 
 export interface EdgeProfile {
@@ -121,6 +123,27 @@ export interface SignedIn {
   notice: TenantLabNotice | null;
   /** Set when the account is not an active Global Administrator of the tenant. */
   roleWarning?: string | null;
+}
+
+/** A user of the tenant who could lend the license to the lab (engine/licenses.rs Lender). */
+export interface Lender { id: string; displayName: string; upn: string; enabled: boolean }
+
+/** Free seats, who needs one, and who could lend one (engine/licenses.rs LicensePlan). */
+export interface LicensePlan {
+  skuId: string; skuPartNumber: string; name: string;
+  /** Why the license cannot be assigned at all; empty when it can. */
+  problem: string;
+  free: number | null;
+  need: string[];
+  short: number;
+  lenders: Lender[];
+  chosen: string[];
+  confirmed: boolean;
+  lendersError: string;
+  /** What stops the lab while seats are short and nobody is confirmed. */
+  message: string;
+  /** What lending means for the sample users. */
+  note: string;
 }
 
 export interface LicenseSku {

@@ -7,6 +7,7 @@
 //! grant is checked before it is recorded.
 
 use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
+use super::licenses::{self, Lender};
 use super::perception::{self, Grant, Holder};
 use super::{steps, sweep, LabContext, StepCtx};
 use crate::api::{Api, ApiError, GRAPH, Method};
@@ -29,9 +30,11 @@ fn s(value: &Value, key: &str) -> String {
 
 /// The list entry for a recorded change, if it is a grant without a mark:
 /// `o:<role>:<principal>` for your directory role, `a:<id>` for an agent's
-/// Graph permission, `d:<id>` for an agent's Entra role.
+/// Graph permission, `d:<id>` for an agent's Entra role, `l:<user>:<sku>`
+/// for a license borrowed from a sample user.
 pub fn key_of(entry: &Entry) -> Option<String> {
     match (&entry.change, entry.step_id.as_str()) {
+        (Change::Patched { .. }, "licenses") => licenses::borrowed(entry).map(|(user, sku)| format!("l:{user}:{sku}")),
         (Change::RoleAssigned { principal_id, role_definition_id, .. }, "operator-roles") => Some(format!("o:{role_definition_id}:{principal_id}")),
         (Change::Created { delete_url, .. }, "perception-agents") => {
             let path = delete_url.strip_prefix(&format!("{GRAPH}/v1.0/"))?;
@@ -208,6 +211,30 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             Ok(Check::CannotTell(why)) => found.unchecked.push(why),
             Err(e) => {
                 found.unchecked.push(format!("a directory role of the admin who ran the lab: {e}"));
+                retry.push(key.clone());
+            }
+        }
+    }
+    // A license borrowed on another computer, not given back yet: the user
+    // still lacks it. Recorded here so this Dehydrate gives it back.
+    let mut name: Option<String> = None;
+    for key in list.iter().filter(|k| k.starts_with("l:")) {
+        let Some((user, sku)) = key[2..].split_once(':').filter(|(u, k)| is_id(u) && is_id(k)) else { continue };
+        match api.get_opt(&format!("{GRAPH}/v1.0/users/{user}?$select=id,displayName,userPrincipalName,assignedLicenses")).await {
+            Ok(Some(found_user)) if !licenses::holds(&found_user, sku) => {
+                if name.is_none() {
+                    name = Some(licenses::name_of(api, sku).await);
+                }
+                let lender = Lender { id: user.to_owned(), display_name: s(&found_user, "displayName"), upn: s(&found_user, "userPrincipalName"), enabled: true, disabled_plans: vec![] };
+                let change = licenses::borrow_change(&lender, sku, name.as_deref().unwrap_or_default());
+                crate::engine::activity::note(&lab.lab_id, "licenses", &format!("{} was borrowed by this lab on another computer: recorded here too, so Dehydrate gives it back.", change.label()));
+                journal.record(&lab.lab_id, "licenses", &change)?;
+                found.count += 1;
+            }
+            // Given back already, or the user is gone.
+            Ok(_) => {}
+            Err(e) => {
+                found.unchecked.push(format!("a license this lab borrowed from a sample user: {e}"));
                 retry.push(key.clone());
             }
         }

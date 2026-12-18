@@ -9,6 +9,7 @@ import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
 import { blockedReason, juiceHostName, labLabel, notificationTitle, operationOutcome, shownMessage, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
+import { BorrowLicenses } from "./components/BorrowLicenses";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
 import { JourneyRail } from "./components/JourneyRail";
@@ -666,9 +667,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
         if (skus === null) return null;
         if (skuError) return <div className="notice turn"><Icon name="warning" size={17} /><div>Could not read the tenant's licenses ({skuError}). Choose Save and review the plan to go on without licenses, or sign in again on Connect and reopen Lab options.</div></div>;
         if (!options.licenseSkuId) return <div className="notice turn"><Icon name="warning" size={17} /><div>Personas get no license, so Defender, Purview, Intune and Agent 365 features stay off for them. Choose a license if the tenant has one.</div></div>;
-        const sku = skus.find(item => item.skuId === options.licenseSkuId);
-        if (sku && sku.available < options.personas.length) return <div className="notice turn"><Icon name="warning" size={17} /><div>Only {sku.available} {licenseName(sku.skuPartNumber)} license(s) are free for {options.personas.length} personas. Personas that already hold it keep theirs; for the others, free up or buy licenses, or pick fewer personas.</div></div>;
-        return null;
+        return <BorrowLicenses labId={lab.labId} options={options} mode="options" locked={busy} onLenders={ids => set("licenseLenders", ids)} onError={onError} />;
       })()}
     </section>
 
@@ -1083,7 +1082,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       {keptOnly
         ? <p className="panel-copy">The lab's own objects are gone. What is left are tenant-wide changes you chose to keep, and they stay as they are. To turn any of them back, choose Undo for it below and Dehydrate lab again. Otherwise you can remove the tenant setup further down.</p>
         : entries.length > 0
-        ? <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.</p>
+        ? <p className="panel-copy">Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Licenses the lab borrowed from sample users go back to them. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.</p>
         : <p className="panel-copy">This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Other tenant settings changed on another computer are undone from that computer's Dehydrate.</p>}
       {entries.length > 0 && <details className="undo-list"><summary>See all {entries.length} recorded changes</summary>
         {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{kinds[entry.change.kind]}</span><strong>{entry.change.label}</strong>

@@ -33,8 +33,8 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone"];
-const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone"];
+const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait", "lenders"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut iter = args.iter();
@@ -273,9 +273,41 @@ fn turns(steps: &[crate::engine::journal::StepRecord], only: &[String], print: b
         }
         for (step, reason) in &blocked {
             println!("BLOCKED {step}: {reason}");
+            if *step == "licenses" && reason.contains("Borrow licenses") {
+                println!("NEXT licenses --lenders shows who could lend a license; options --borrow auto confirms them.");
+            }
         }
     }
     waiting.into_iter().chain(blocked.into_iter().map(|(step, _)| step)).map(str::to_owned).collect()
+}
+
+/// The license plan in lines: what is free, who needs one, and who could lend one.
+fn borrow_lines(plan: &engine::licenses::LicensePlan) -> Vec<String> {
+    if plan.sku_id.is_empty() {
+        return vec!["LICENSES none: lab users get no license (options --license <skuId> chooses one).".into()];
+    }
+    if !plan.problem.is_empty() {
+        return vec![format!("BLOCKED licenses: {}", plan.problem)];
+    }
+    let free = plan.free.map_or_else(|| "unknown".to_owned(), |f| f.to_string());
+    let mut lines = vec![format!("LICENSES {}: {free} free, {} lab user(s) still need one, {} short", plan.name, plan.need.len(), plan.short)];
+    if plan.short == 0 {
+        return lines;
+    }
+    if !plan.lenders_error.is_empty() || plan.lenders.len() < plan.short {
+        lines.push(format!("BLOCKED licenses: {}", engine::licenses::shortage(plan)));
+    }
+    for lender in &plan.lenders {
+        let mark = if plan.chosen.contains(&lender.id) { "LEND" } else { "COULD_LEND" };
+        let blocked = if lender.enabled { "" } else { " (sign-in blocked)" };
+        lines.push(format!("{mark} {} {} ({}){blocked}", lender.id, lender.display_name, lender.upn));
+    }
+    if plan.confirmed {
+        lines.push("CONFIRMED the lab borrows the LEND users' licenses on the next Hydrate; Dehydrate gives them back.".into());
+    } else if plan.chosen.len() >= plan.short {
+        lines.push(format!("NEXT options --borrow auto (the LEND users) or --borrow <id,id> confirms who lends. {}", engine::licenses::MAILBOX_NOTE));
+    }
+    lines
 }
 
 fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
@@ -302,6 +334,7 @@ fn app_command(args: &Args) -> Option<&'static str> {
         "sweep" => "sweep",
         "operation" => "operation",
         "session" => "session",
+        "licenses" if args.flag("lenders") => "license-plan",
         "licenses" => "licenses",
         "readiness" => "readiness",
         "forget-lab" => "forget-lab",
@@ -338,10 +371,11 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("list_subscriptions", "subscriptions"),
     ("select_subscription", "subscription --id <subscription>"),
     ("list_license_skus", "licenses"),
+    ("license_plan", "licenses --lenders"),
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token/--borrow"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -716,6 +750,9 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
     }
     for (id, reason) in &blocked {
         println!("BLOCKED {id}: {reason}");
+        if id == "licenses" && reason.contains("Borrow licenses") {
+            println!("NEXT licenses --lenders shows who could lend a license; options --borrow auto confirms them.");
+        }
     }
     waiting.extend(blocked);
     for (id, message) in &failed {
@@ -1135,8 +1172,36 @@ async fn run(mut args: Args) -> Result<(), String> {
             if let Some(t) = args.value("juice-token") {
                 options.juice_token = t.trim().to_owned();
             }
+            // The sample users who may lend their license: the ones listed,
+            // none, or (auto) those licenses --lenders suggests.
+            let mut borrow_note = None;
+            if let Some(b) = args.value("borrow") {
+                options.license_lenders = match b.trim() {
+                    "" | "none" => vec![],
+                    "auto" => {
+                        resume(&state, &id).await?;
+                        let plan = crate::license_plan_for(&state, &id, Some(options.clone())).await;
+                        save_rotated(&state, &id).await?;
+                        let plan = plan?;
+                        if !plan.problem.is_empty() {
+                            return Err(plan.problem);
+                        }
+                        if plan.short > 0 && plan.chosen.len() < plan.short {
+                            return Err(engine::licenses::shortage(&plan));
+                        }
+                        let names: Vec<String> = plan.chosen.iter().filter_map(|c| plan.lenders.iter().find(|l| &l.id == c)).map(|l| format!("{} ({})", l.display_name, l.upn)).collect();
+                        borrow_note = Some(if names.is_empty() {
+                            format!("No license needs borrowing: {} {} license(s) are free for {} lab user(s).", plan.free.unwrap_or(0), plan.name, plan.need.len())
+                        } else {
+                            format!("The lab borrows the {} license of {}. Dehydrate gives them back. {}", plan.name, names.join(", "), engine::licenses::MAILBOX_NOTE)
+                        });
+                        plan.chosen
+                    }
+                    list => list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect(),
+                };
+            }
             // A new lab gets the license the window would pick: the tenant's
-            // E7 (or Agent 365) license, read with the remembered sign-in.
+            // E7 (else E5, else Agent 365) license, read with the remembered sign-in.
             let mut license_note = None;
             if new_lab && args.value("license").is_none() {
                 let skus = match resume(&state, &id).await {
@@ -1152,7 +1217,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                         options.license_sku_id = sku.sku_id.clone();
                         license_note = Some(format!("Lab users get {} ({} free). --license none assigns no license.", sku.sku_part_number, sku.available));
                     }
-                    Ok(None) => license_note = Some("The tenant has no E7 or Agent 365 license, so no license is assigned. Run licenses, then options --license <skuId> to choose one.".into()),
+                    Ok(None) => license_note = Some("The tenant has no E7, E5 or Agent 365 license, so no license is assigned. Run licenses, then options --license <skuId> to choose one.".into()),
                     Err(e) => license_note = Some(format!("No license is assigned: the app could not read the tenant's licenses ({e}). Run licenses, then options --license <skuId>.")),
                 }
             }
@@ -1161,6 +1226,9 @@ async fn run(mut args: Args) -> Result<(), String> {
             profile.options = Some(options);
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
             if let Some(note) = license_note {
+                println!("NOTE {note}");
+            }
+            if let Some(note) = borrow_note {
                 println!("NOTE {note}");
             }
             if new_lab && zone.2 && args.value("time-zone").is_none() {
@@ -1478,6 +1546,16 @@ async fn run(mut args: Args) -> Result<(), String> {
         "time-zones" => {
             for zone in crate::timezone::list() {
                 println!("ZONE {:<34} {}", zone.id, zone.label);
+            }
+        }
+        "licenses" if args.flag("lenders") => {
+            let id = lab_id()?;
+            let plan = crate::license_plan_for(&state, &id, None).await;
+            save_rotated(&state, &id).await?;
+            let plan = plan?;
+            print(&serde_json::to_value(&plan).unwrap_or_default());
+            for line in borrow_lines(&plan) {
+                println!("{line}");
             }
         }
         "licenses" => {

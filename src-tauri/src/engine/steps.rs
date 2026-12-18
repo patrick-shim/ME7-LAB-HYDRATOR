@@ -356,6 +356,14 @@ impl Licenses {
             .and_then(Value::as_array)
             .is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku))))
     }
+
+    /// The license's readable name, read once and only when a message needs it.
+    async fn name(ctx: &StepCtx<'_>, sku: &str, known: &mut Option<String>) -> String {
+        if known.is_none() {
+            *known = Some(super::licenses::name_of(ctx.api, sku).await);
+        }
+        known.clone().unwrap_or_default()
+    }
 }
 
 #[async_trait]
@@ -363,7 +371,7 @@ impl Step for Licenses {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "licenses", stage: "Identity", title: "Assign E7 licenses to personas",
-            why: "Most E7 features only light up for licensed users: Defender, Purview, Agent 365 and Copilot all check the signed-in user's license.",
+            why: "Most E7 features only light up for licensed users: Defender, Purview, Agent 365 and Copilot all check the signed-in user's license. When too few are free, the app can borrow them from the demo tenant's sample users you confirm, and Dehydrate gives them back.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/entra/identity/users/licensing-groups-assign",
             portal_url: Some("https://admin.microsoft.com/#/licenses"),
@@ -372,61 +380,89 @@ impl Step for Licenses {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        let sku = &ctx.lab.options.license_sku_id;
-        if sku.is_empty() {
+        if ctx.lab.options.license_sku_id.is_empty() {
             return Ok(Inspection::Done { evidence: "Licensing skipped by choice.".into() });
         }
-        let mut needed = Vec::new();
-        for persona in selected_personas(ctx) {
-            let Some(id) = ctx.output(&format!("user:{}", persona.alias))? else {
-                needed.push(format!("License {}", upn(ctx, persona)));
-                continue;
-            };
-            if !Self::holds(ctx, &id, sku).await? {
-                needed.push(format!("License {}", upn(ctx, persona)));
-            }
+        let plan = super::licenses::plan(ctx).await?;
+        if !plan.problem.is_empty() {
+            return Ok(Inspection::Blocked { reason: plan.problem });
         }
-        Ok(if needed.is_empty() {
-            Inspection::Done { evidence: "All personas hold the selected license.".into() }
-        } else {
-            Inspection::Needed { changes: needed }
-        })
+        if plan.need.is_empty() {
+            let billing = if ctx.lab.options.personas.iter().any(|a| super::licenses::NO_LICENSE.contains(&a.as_str())) { " Lab Billing Admin needs none." } else { "" };
+            return Ok(Inspection::Done { evidence: format!("All personas hold the selected license.{billing}") });
+        }
+        let mut changes = vec![];
+        if plan.short > 0 {
+            if !plan.confirmed {
+                return Ok(Inspection::Blocked { reason: super::licenses::shortage(&plan) });
+            }
+            changes.extend(super::licenses::borrow_lines(&plan));
+        }
+        changes.extend(plan.need.iter().map(|upn| format!("License {upn}")));
+        Ok(Inspection::Needed { changes })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let sku = &ctx.lab.options.license_sku_id;
-        let mut count = 0;
-        let mut held = 0;
-        // One persona at a time, and only those still without the license:
-        // a run that stopped part-way picks up where it was.
-        for persona in selected_personas(ctx) {
+        use super::licenses::{self, Lender};
+        let sku = ctx.lab.options.license_sku_id.clone();
+        let mut name: Option<String> = None;
+        let (mut count, mut held, mut borrowed) = (0, 0, 0);
+        // The sample users you confirmed, read on the first shortage only.
+        let mut lenders: Option<std::collections::VecDeque<Lender>> = None;
+        // One persona at a time, in the order they need it, and only those
+        // still without the license: a run that stopped part-way picks up
+        // where it was.
+        for persona in licenses::personas_needing(&ctx.lab.options) {
+            let upn = upn(ctx, persona);
             let id = ctx.require_output(&format!("user:{}", persona.alias))?;
-            if Self::holds(ctx, &id, sku).await? {
-                count += 1;
+            if Self::holds(ctx, &id, &sku).await? {
                 held += 1;
                 continue;
             }
             let body = json!({ "addLicenses": [{ "skuId": sku, "disabledPlans": [] }], "removeLicenses": [] });
-            if let Err(e) = call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(body), &upn(ctx, persona)).await {
-                let e = e.to_string();
-                // Microsoft answers 400 with "does not have any available licenses".
-                return Err(if e.contains("available licenses") || e.contains("CountViolation") {
-                    format!(
-                        "No free license left for {} ({count} persona(s) licensed so far). {} Free up or buy licenses in the Microsoft 365 admin center, or pick fewer personas in Lab options, then choose Continue hydrating.",
-                        upn(ctx, persona),
-                        super::summarize_error(&e)
-                    )
-                } else {
-                    e
-                });
+            // After a borrow, the freed seat can take a moment to count.
+            let mut waited = licenses::SEAT_WAITS.len();
+            loop {
+                let e = match call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(body.clone()), &upn).await {
+                    Ok(_) => break,
+                    Err(e) => e.to_string(),
+                };
+                let license = Self::name(ctx, &sku, &mut name).await;
+                if !licenses::no_free_seat(&e) {
+                    return Err(licenses::assign_error(&upn, &license, &e));
+                }
+                if waited < licenses::SEAT_WAITS.len() {
+                    super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(licenses::SEAT_WAITS[waited])).await?;
+                    waited += 1;
+                    continue;
+                }
+                if lenders.is_none() {
+                    let confirmed = &ctx.lab.options.license_lenders;
+                    let found = if confirmed.is_empty() { vec![] } else { licenses::lenders(ctx, &sku).await? };
+                    lenders = Some(found.into_iter().filter(|l| confirmed.contains(&l.id)).collect());
+                }
+                let Some(lender) = lenders.as_mut().and_then(|l| l.pop_front()) else {
+                    return Err(format!(
+                        "No free {license} license for {upn} ({count} persona(s) licensed so far), and no sample user you confirmed is left to borrow one from. On Hydrate, choose Re-check, then Borrow licenses to see who could lend one; or untick personas in Lab options; or free licenses in the Microsoft 365 admin center. Then choose Continue hydrating."
+                    ));
+                };
+                licenses::borrow(ctx, &lender, &sku, &license).await?;
+                borrowed += 1;
+                waited = 0;
             }
             count += 1;
         }
-        // No journal entry: licenses return to the pool when the user is deleted.
-        Ok(match held {
-            0 => format!("Assigned licenses to {count} persona(s)."),
-            _ => format!("Assigned licenses to {} persona(s); {held} already held it.", count - held),
-        })
+        // Personas' licenses return to the pool when the users are deleted;
+        // borrowed ones are on the record, and Dehydrate gives them back.
+        let mut message = format!("Assigned licenses to {count} persona(s)");
+        if borrowed > 0 {
+            message.push_str(&format!(", borrowing {borrowed} from sample users (Dehydrate gives them back)"));
+        }
+        if held > 0 {
+            message.push_str(&format!("; {held} already held it"));
+        }
+        message.push('.');
+        Ok(message)
     }
 }
 
