@@ -77,7 +77,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
     let state = AppState::new()?;
     crate::engine::activity::set_sink(Box::new(|_lab, step_id, message| println!("LOG {step_id}: {message}")));
     let lab = args.value("lab").map(str::to_owned);
-    let lab_id = || lab.clone().ok_or_else(|| "Missing --lab.".to_string());
+    let lab_id = || lab.clone().ok_or_else(|| super::MISSING_LAB.to_string());
     if let Some(action) = scenario {
         let id = lab_id()?;
         if !state.profiles.get(&id)?.options.is_some_and(|o| o.perception_scenarios) {

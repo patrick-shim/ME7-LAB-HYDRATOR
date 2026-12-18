@@ -75,6 +75,8 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     if let Some(previous) = state.setup_cancel.lock().await.replace(cancel.clone()) {
         previous.cancel();
     }
+    // The Connect page shows the setup also when the command line started it.
+    let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": true }));
     let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &cancel, |step| {
         // Past the sign-in nothing listens for Cancel: say so instead of ignoring it.
         if step == bootstrap::SIGNED_IN {
@@ -82,10 +84,14 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
                 slot.take();
             }
         }
+        // In the lab's activity log too: the command line prints it while the
+        // window waits, and Save diagnostics keeps it.
+        activitylog::note(&lab_id, "", &format!("Set up this tenant: {step}"));
         let _ = app.emit("setup-progress", step);
     })
     .await;
     state.setup_cancel.lock().await.take();
+    let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": false }));
     let result = result?;
     // As after a sign-in: the lab as it is saved now, not as it was before the wait.
     state.profiles.update(&lab_id, |profile| {

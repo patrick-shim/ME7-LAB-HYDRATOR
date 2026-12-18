@@ -17,7 +17,7 @@ pub(crate) mod status;
 
 use app::{check_for_updates, current_operation, save_diagnostics, update_status};
 use dehydrate::{dehydrate_lab, dehydrate_preview, tenant_wide_preview};
-use labs::forget_lab;
+use labs::{forget_lab, setup_tenant};
 use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
 use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
@@ -39,7 +39,7 @@ fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
 /// its buttons, so the window shows it as if clicked.
 pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args: Value) -> Result<Value, String> {
     let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_owned);
-    let lab = || text("lab").ok_or_else(|| "Missing --lab.".to_string());
+    let lab = || text("lab").ok_or_else(|| crate::cli::MISSING_LAB.to_string());
     let step = || text("step").ok_or_else(|| "Missing --step.".to_string());
     let state = || app.state::<AppState>();
     match command.as_str() {
@@ -49,6 +49,11 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "update-status" => value(Ok(update_status())),
         "session" => value(get_session(state()).await),
         "sign-in" => value(sign_in(lab()?, app.clone(), state()).await),
+        // Connect > Set up this tenant again: never under a running operation.
+        "setup" => {
+            crate::state::ensure_idle(&state())?;
+            value(setup_tenant(lab()?, app.clone(), state()).await)
+        }
         "plan" => {
             let plan = plan_lab(lab()?, app.clone(), state()).await?;
             // The command line prints the CHANGES lines a run here prints.

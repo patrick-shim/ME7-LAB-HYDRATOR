@@ -49,9 +49,23 @@ pub fn main(args: Vec<String>) -> i32 {
     match runtime.block_on(run(parsed)) {
         Ok(()) => 0,
         Err(error) => {
+            let error = if error == MISSING_LAB { missing_lab(&crate::profiles::ProfileStore::new(&crate::profiles::data_dir())) } else { error };
             eprintln!("ERROR: {error}");
             exit_code(&error)
         }
+    }
+}
+
+/// What a command that needs a lab says without --lab, here or in the window.
+pub(crate) const MISSING_LAB: &str = "Missing --lab.";
+
+/// Missing --lab, with the labs on this computer to choose from.
+pub(super) fn missing_lab(profiles: &crate::profiles::ProfileStore) -> String {
+    let labs: Vec<String> = profiles.load().unwrap_or_default().iter().map(|p| format!("{} ({})", p.lab_id, p.tenant)).collect();
+    if labs.is_empty() {
+        format!("{MISSING_LAB} There is no lab on this computer yet: add one with add-lab --tenant <tenant>.")
+    } else {
+        format!("{MISSING_LAB} Labs on this computer: {}. Add --lab <id>.", labs.join(", "))
     }
 }
 

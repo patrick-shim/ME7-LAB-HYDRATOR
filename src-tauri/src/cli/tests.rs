@@ -59,6 +59,21 @@ fn waiting_for_you_has_its_own_exit_code() {
 }
 
 #[test]
+fn a_missing_lab_names_the_labs_to_choose_from() {
+    let dir = std::env::temp_dir().join(format!("e7lab-missing-lab-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = crate::profiles::ProfileStore::new(&dir);
+    let none = super::missing_lab(&store);
+    assert!(none.starts_with("Missing --lab.") && none.contains("add-lab --tenant"), "{none}");
+    let profile = store.for_tenant("contoso.onmicrosoft.com").unwrap();
+    let id = store.upsert(profile).unwrap().lab_id;
+    let some = super::missing_lab(&store);
+    assert!(some.contains(&format!("{id} (contoso.onmicrosoft.com)")) && some.ends_with("Add --lab <id>."), "{some}");
+    assert_eq!(exit_code(&some), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn mistakes_are_named_before_anything_signs_in() {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let check = |a: &[&str]| check_usage(&parse_args(&v(a)).unwrap());

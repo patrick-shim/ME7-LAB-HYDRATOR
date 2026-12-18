@@ -34,6 +34,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("operation", "What runs in the app now"),
     ("session", "Who is signed in"),
     ("sign-in", "Sign in (opens your browser)"),
+    ("setup", "Connect > Set up this tenant again (a Global Administrator signs in in the browser)"),
     ("plan", "Re-check every step (the Hydrate page's Re-check)"),
     ("cost", "What a Hydrate run would start billing each month"),
     ("hydrate", "Hydrate / Continue / Try again"),

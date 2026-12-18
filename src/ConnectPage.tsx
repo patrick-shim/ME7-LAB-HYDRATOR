@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
 import { labLabel } from "./lab-view";
+import { useEvent } from "./events";
 import { Icon, desktop, errorText, type IconName } from "./ui";
 import type { BrandName } from "./brand/icons";
 import { T, t, tx } from "./i18n";
@@ -61,6 +62,14 @@ export function ConnectPage({ lab, session, log, notice, onLab, onSession, onNot
   const [subs, setSubs] = useState<Subscription[]>([]);
   const [subsWarning, setSubsWarning] = useState<string | null>(null);
   const [roleWarning, setRoleWarning] = useState<string | null>(null);
+
+  // Set up this tenant again started from the command line: the page shows it
+  // as if its button was clicked, with the sign-in wait and Cancel.
+  useEvent<{ labId: string; running: boolean }>("setup-running", useCallback(event => {
+    if (event.labId !== lab.labId) return;
+    if (event.running) { setBusy("setup"); setSetupFrom(Date.now()); setAgain(false); }
+    else setBusy(current => current === "setup" ? null : current);
+  }, [lab.labId]));
 
   async function setup() {
     setBusy("setup"); setSetupFrom(Date.now()); setAgain(false);

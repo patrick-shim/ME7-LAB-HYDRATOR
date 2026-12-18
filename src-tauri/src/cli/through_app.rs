@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 pub(super) fn app_command(args: &Args) -> Option<&'static str> {
     Some(match args.command.as_str() {
         "plan" => "plan",
+        // Set up this tenant again; --id (a registration that already exists) is stored here.
+        "setup" if args.value("id").is_none() => "setup",
         // With --only or --step the window runs just those steps.
         "hydrate" | "retry" => "hydrate",
         "confirm" | "check" => "check",
