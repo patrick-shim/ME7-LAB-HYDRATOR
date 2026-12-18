@@ -413,7 +413,7 @@ jobs:
           mac="The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized."
           [ "$APPLE_READY" = "true" ] && mac="The Mac app is signed with an Apple Developer ID and notarized by Apple."
           signing="$win $mac"
-          macnote='**macOS:** open the disk image and drag the app onto Applications. Then, because the app is not notarized, run `xattr -cr "/Applications/E7 Lab Hydrator.app"` in Terminal and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line.'
+          macnote='**macOS:** open the disk image and drag the app onto Applications. Then, because the app is not notarized, run `xattr -cr "/Applications/E7 Lab Hydrator.app"` in Terminal and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line. Or install with one Terminal line, with no xattr step: `curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash`.'
           [ "$APPLE_READY" = "true" ] && macnote='**macOS:** open the disk image and drag the app onto Applications, then open it.'
           cat > notes.md <<NOTES
           ## Download
@@ -427,10 +427,10 @@ jobs:
 
           $signing
 
-          - **Windows:** if SmartScreen says "Windows protected your PC", choose **More info → Run anyway**.
+          - **Windows:** in Edge's downloads choose **Keep → Keep anyway**; when Windows says "Windows protected your PC", choose **More info → Run anyway**. Without those buttons, a policy on the PC blocks unsigned apps: see the install guide.
           - $macnote
           - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). Turn it off under **Updates** in the sidebar, or \`cli update --auto off\`.
-          - Tenant setup runs in PowerShell: Windows PowerShell on Windows, PowerShell 7 on a Mac (the app's **Get this computer ready** window installs it with **Fix everything**). The two PowerShell modules are optional; the Windows installer adds them where the PowerShell Gallery is reachable.
+          - PowerShell is optional: tenant setup and the lab do not use it. The app uses it only to read the Purview settings itself; the Windows installer adds PowerShell 7 and two modules where it can, and **This computer** in the app adds them later.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
 
