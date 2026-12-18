@@ -149,6 +149,28 @@ fn app_url(ctx: &StepCtx<'_>) -> String {
     format!("{}?{APP_API}", app_base(ctx))
 }
 
+/// The other lab that still runs the shared Juice Shop app, if any: the lab
+/// its tag names, while that lab's resource group is there or this computer
+/// has its Juice Shop step done. A lab that is gone left it to be taken over.
+async fn live_owner(ctx: &StepCtx<'_>, app: &Value) -> Result<Option<String>, String> {
+    let owner = text(app, "/tags/e7lab");
+    if owner.is_empty() || owner == ctx.lab.lab_id || !owner.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Ok(None);
+    }
+    for other in &ctx.lab.other_labs {
+        if other.lab_id == owner && ctx.journal.step_state(&owner, "juice-shop")? == super::journal::StepState::Done {
+            return Ok(Some(owner));
+        }
+    }
+    let group = format!("{ARM}/subscriptions/{}/resourcegroups/rg-e7lab-{owner}?{RG_API}", ctx.lab.subscription_id);
+    Ok(ctx.api.get_opt(&group).await?.filter(|g| text(g, "/properties/provisioningState") != "Deleting").map(|_| owner))
+}
+
+/// Why this lab cannot take the shared Juice Shop app.
+fn in_use_by(owner: &str) -> String {
+    format!("Juice Shop {APP_NAME} is still used by lab {owner}, and one Juice Shop serves one lab. Dehydrate lab {owner} first, or turn Juice Shop off in this lab's options.")
+}
+
 fn certificates_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.App/managedEnvironments/{HOME_ENV}/managedCertificates", home_rg_url(ctx))
 }
@@ -612,7 +634,7 @@ async fn home(ctx: &StepCtx<'_>) -> Result<(Value, bool, Option<String>), String
     let made = existing.is_none();
     let env = match existing {
         Some(env) if state(&env) == "Succeeded" => env,
-        Some(env) if state(&env) == "Deleting" => {
+        Some(env) if super::mcp::deleting(&env) => {
             return Err(format!("Your Juice Shop home {HOME_ENV} is being deleted. Choose Continue hydrating in a few minutes: the app then makes a new home."));
         }
         existing => {
@@ -713,7 +735,7 @@ impl Step for JuiceShop {
                 "Create your Juice Shop home {HOME_ENV} in resource group {HOME_RG} ({}): Dehydrate keeps it, free while empty, so Juice Shop comes back at the same address and your DNS records keep working",
                 ctx.lab.options.region
             )),
-            Some(e) if state(e) == "Deleting" => changes.push(format!("Wait for the Juice Shop home {HOME_ENV} to finish deleting, then make a new one (Juice Shop then gets a new address)")),
+            Some(e) if super::mcp::deleting(e) => changes.push(format!("Wait for the Juice Shop home {HOME_ENV} to finish deleting, then make a new one (Juice Shop then gets a new address)")),
             Some(e) if state(e) != "Succeeded" => changes.push(super::mcp::finish_or_again(&format!("Juice Shop home {HOME_ENV}"), e)),
             Some(_) if app.is_none() => changes.push(format!("Use your Juice Shop home {HOME_ENV} from earlier: Juice Shop comes back at the same address, so your DNS records keep working")),
             Some(_) => {}
@@ -726,6 +748,9 @@ impl Step for JuiceShop {
                 changes.push(format!("Update Juice Shop {APP_NAME} to version {VERSION}"));
             }
             Some(app) if state(app) == "Succeeded" && text(app, "/tags/e7lab") != ctx.lab.lab_id => {
+                if let Some(owner) = live_owner(ctx, app).await? {
+                    return Ok(Inspection::Blocked { reason: in_use_by(&owner) });
+                }
                 changes.push(format!("Take over Juice Shop {APP_NAME}, left by an earlier lab, for this lab"));
             }
             Some(app) if state(app) == "Succeeded" && !text(app, "/properties/configuration/ingress/fqdn").is_empty() => {
@@ -751,6 +776,11 @@ impl Step for JuiceShop {
 
         let url = app_url(ctx);
         let existing = ctx.api.get_opt(&url).await?;
+        if let Some(app) = &existing {
+            if let Some(owner) = live_owner(ctx, app).await? {
+                return Err(in_use_by(&owner));
+            }
+        }
         let current = existing.as_ref().is_some_and(|app| {
             state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == IMAGE && text(app, "/tags/e7lab") == id
         });

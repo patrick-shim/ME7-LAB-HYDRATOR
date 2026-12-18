@@ -3770,6 +3770,47 @@ fn juice_lab() -> LabContext {
 const HOME_ENV_URL: &str = "resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home";
 const HOME_APP_URL: &str = "resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-shop";
 
+/// The shared Juice Shop app of a lab that is still there is not taken
+/// over: that lab would lose its address, host name and certificate.
+#[tokio::test]
+async fn juice_shop_is_not_taken_from_a_lab_that_still_uses_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = juice_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
+    let theirs = json!({"tags": {"e7lab": "xyz789"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::IMAGE}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
+    let env = json!({"id": "/env", "location": "eastus2", "properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, HOME_ENV_URL, 200, env.clone())
+        .expect(Method::Get, HOME_APP_URL, 200, theirs.clone())
+        .expect(Method::Get, "resourcegroups/rg-e7lab-xyz789?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    match super::juice::JuiceShop.inspect(&ctx).await.unwrap() {
+        Inspection::Blocked { reason } => assert!(reason.contains("still used by lab xyz789") && reason.contains("Dehydrate lab xyz789 first"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    // A lab whose group is gone left it behind: it is taken over.
+    api.expect(Method::Get, HOME_ENV_URL, 200, env)
+        .expect(Method::Get, HOME_APP_URL, 200, theirs);
+    match super::juice::JuiceShop.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes.iter().any(|c| c.starts_with("Take over Juice Shop")), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Juice Shop's home stays while another lab's Juice Shop runs in it, even
+/// when Dehydrate here was asked to remove it.
+#[tokio::test]
+async fn the_juice_home_stays_while_another_labs_juice_shop_runs_in_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", super::juice::HOME_STEP, &Change::Created { label: "Juice Shop home".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.set_step("xyz789", "juice-shop", StepState::Done, "").unwrap();
+    let mut ctx = juice_lab();
+    ctx.other_labs = vec![crate::engine::OtherLab { lab_id: "xyz789".into(), subscription_id: SUB.into() }];
+    let report = dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "managedEnvironments").is_empty(), "{report:?}");
+    assert!(report.residuals.iter().any(|r| r.reason.contains("xyz789")), "{report:?}");
+}
+
 fn running_app(lab_id: &str) -> serde_json::Value {
     json!({ "location": "Korea Central", "tags": { "e7lab": lab_id }, "properties": {
         "provisioningState": "Succeeded",

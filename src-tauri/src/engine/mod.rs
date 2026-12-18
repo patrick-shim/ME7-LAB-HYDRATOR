@@ -1363,12 +1363,14 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     // A setting of one Azure subscription (a Defender plan, a role on it)
     // is shared only by a lab that builds in that subscription.
     let subscription = subscription_of(entry);
+    // Juice Shop's home serves the lab whose Juice Shop runs in it.
+    let step = if entry.step_id == juice::HOME_STEP { "juice-shop" } else { entry.step_id.as_str() };
     for other in &lab.other_labs {
         let same_place = match (&subscription, other.subscription_id.as_str()) {
             (Some(sub), theirs) if !theirs.is_empty() => sub.eq_ignore_ascii_case(theirs),
             _ => true,
         };
-        if same_place && journal.step_state(&other.lab_id, &entry.step_id)? == StepState::Done {
+        if same_place && journal.step_state(&other.lab_id, step)? == StepState::Done {
             return Ok(Some(other.lab_id.clone()));
         }
     }

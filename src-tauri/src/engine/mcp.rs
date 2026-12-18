@@ -336,12 +336,26 @@ pub fn mcp_endpoint(gateway: &Value, tool_server: &Value) -> Option<String> {
 }
 
 /// Polls an ARM resource until it is ready.
+/// Azure is deleting it, or will shortly: Container Apps marks an
+/// environment ScheduledForDelete before Deleting.
+pub(super) fn deleting(resource: &Value) -> bool {
+    matches!(state(resource).as_str(), "Deleting" | "ScheduledForDelete")
+}
+
 pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> Result<Value, String> {
     let polls = minutes * 6;
     for attempt in 0..polls {
-        let current = ctx.api.get(url).await?;
+        let current = match ctx.api.get_opt(url).await? {
+            Some(current) => current,
+            // Gone while waiting: Azure was deleting it (Container Apps first
+            // marks an environment ScheduledForDelete).
+            None => return Err(format!("{what} was deleted by Azure while the app waited for it. Choose Continue hydrating in a few minutes: the app then makes it again.")),
+        };
         match state(&current).as_str() {
             "Succeeded" | "Active" => return Ok(current),
+            "Deleting" | "ScheduledForDelete" => {
+                return Err(format!("{what} is being deleted. Choose Continue hydrating in a few minutes: the app then makes it again."));
+            }
             "Failed" | "Canceled" => {
                 // Only a reason Azure gave is known not to clear by itself.
                 return Err(match failure_reason(ctx, url, &current).await {
