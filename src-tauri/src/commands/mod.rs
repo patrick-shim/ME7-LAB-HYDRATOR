@@ -1,0 +1,134 @@
+//! The window's actions (Tauri commands), one file per area. `run` registers
+//! each one by its path here, and the window invokes it by its function name.
+//! The open app answers the command line's requests through the same
+//! functions (`control_command`).
+
+pub(crate) mod app;
+pub(crate) mod dehydrate;
+pub(crate) mod labs;
+pub(crate) mod leftovers;
+pub(crate) mod options;
+pub(crate) mod preferences;
+pub(crate) mod runs;
+pub(crate) mod save_cost;
+pub(crate) mod scenarios;
+pub(crate) mod session;
+pub(crate) mod status;
+
+use app::{check_for_updates, current_operation, save_diagnostics, update_status};
+use dehydrate::{dehydrate_lab, dehydrate_preview, tenant_wide_preview};
+use labs::forget_lab;
+use leftovers::sweep_lab;
+use options::{license_plan, list_license_skus, scan_readiness};
+use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
+use save_cost::{billable_preview, remove_billable};
+use scenarios::{agent_chat, perception_cost, scenario_run};
+use session::{get_session, sign_in, sign_out, stop_operation};
+use status::{issue_access_pass, lab_status, vm_access, vm_power};
+use crate::{control, engine, secretclip};
+use crate::state::AppState;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tauri::Manager;
+
+fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
+    result.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
+}
+
+/// Runs one command-line request in the open app, through the same code as
+/// its buttons, so the window shows it as if clicked.
+pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args: Value) -> Result<Value, String> {
+    let text = |name: &str| args.get(name).and_then(Value::as_str).map(str::to_owned);
+    let lab = || text("lab").ok_or_else(|| "Missing --lab.".to_string());
+    let step = || text("step").ok_or_else(|| "Missing --step.".to_string());
+    let state = || app.state::<AppState>();
+    match command.as_str() {
+        "ping" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id() })),
+        "operation" => value(Ok(current_operation(state()))),
+        "update" => value(check_for_updates(app.clone()).await),
+        "update-status" => value(Ok(update_status())),
+        "session" => value(get_session(state()).await),
+        "sign-in" => value(sign_in(lab()?, app.clone(), state()).await),
+        "plan" => {
+            let plan = plan_lab(lab()?, app.clone(), state()).await?;
+            // The command line prints the CHANGES lines a run here prints.
+            if args.get("changes").and_then(Value::as_bool) == Some(true) {
+                let changes = engine::change_summary(&plan);
+                Ok(json!({ "plan": plan, "changes": changes }))
+            } else {
+                value(Ok(plan))
+            }
+        }
+        "cost" => {
+            let plan = plan_lab(lab()?, app.clone(), state()).await?;
+            Ok(json!(engine::remaining_cost(&plan, &[]).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
+        }
+        "hydrate" => {
+            // The cost gate lives here too, not only in the window and the command line.
+            if args.get("yes").and_then(Value::as_bool) != Some(true) {
+                let plan = plan_lab(lab()?, app.clone(), state()).await?;
+                let costed = engine::remaining_cost(&plan, &[]);
+                if !costed.is_empty() {
+                    let total: u32 = costed.iter().map(|(_, usd)| usd).sum();
+                    return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
+                }
+            }
+            let only: Vec<String> = args.get("only").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+            if only.is_empty() {
+                value(hydrate_lab(lab()?, None, app.clone(), state()).await)
+            } else {
+                value(hydrate_only(lab()?, only, app.clone(), state()).await)
+            }
+        }
+        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, state()).await),
+        "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
+        "status" => value(lab_status(lab()?, state())),
+        "access-pass" => {
+            let pass = issue_access_pass(lab()?, text("alias").ok_or("Missing --alias.")?, state()).await?;
+            if args.get("copy").and_then(Value::as_bool) == Some(true) {
+                // Copied here and cleared after a minute: the pass never goes back to the command line.
+                secretclip::copy_then_clear(pass)?;
+                Ok(json!({ "copied": true, "clearedAfterSeconds": secretclip::CLEAR_AFTER.as_secs() }))
+            } else {
+                value(Ok(pass))
+            }
+        }
+        "vm" => value(vm_power(lab()?, text("action").ok_or("Missing --action start|deallocate.")?, state()).await),
+        "vm-access" => value(vm_access(lab()?, state()).await),
+        "billable" => value(billable_preview(lab()?, state()).await),
+        "remove-billable" | "dehydrate" if args.get("yes").and_then(Value::as_bool) != Some(true) => {
+            Err("This deletes lab resources. Pass --yes.".into())
+        }
+        "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
+        "scenario-signals" => value(scenario_run(lab()?, "signals".into(), app.clone(), state()).await),
+        "scenario-reset" => value(scenario_run(lab()?, "reset".into(), app.clone(), state()).await),
+        "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
+        "tenant-wide" => value(tenant_wide_preview(lab()?, state()).await),
+        "dehydrate" => {
+            // The caller must have chosen for every tenant-wide change: never undone or kept silently.
+            let undo: Vec<String> = serde_json::from_value(args.get("undo").cloned().ok_or("Choose what to do with the tenant-wide changes (undo).")?)
+                .map_err(|_| "undo must be a list of step ids.".to_string())?;
+            value(dehydrate_lab(lab()?, Some(undo), app.clone(), state()).await)
+        }
+        "diagnostics" => value(save_diagnostics(text("lab").unwrap_or_default(), state())),
+        "sweep" => {
+            let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+            if remove && args.get("yes").and_then(Value::as_bool) != Some(true) {
+                return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
+            }
+            sweep_lab(lab()?, remove, Some(remove), app.clone(), state()).await
+        }
+        "licenses" => value(list_license_skus(lab()?, state()).await),
+        "license-plan" => value(license_plan(lab()?, None, state()).await),
+        "readiness" => value(scan_readiness(text("subscription"), state()).await),
+        "forget-lab" => value(forget_lab(lab()?, state()).await),
+        "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
+        "perception-cost" => value(perception_cost(lab()?, state()).await),
+        "sign-out" => value(sign_out(app.clone(), state()).await),
+        "stop" => value(stop_operation(lab()?)),
+        other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+#[cfg(test)]
+mod tests;

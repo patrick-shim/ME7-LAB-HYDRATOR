@@ -1,0 +1,117 @@
+//! Labs on this computer: the list, adding and forgetting one, the tenant
+//! setup, a lab's own client ID, and copying an access pass.
+
+use crate::{activitylog, auth, bootstrap, cli, engine, lablock, secretclip};
+use crate::auth::AuthConfig;
+use crate::profiles::LabProfile;
+use crate::state::{ensure_idle, running_operation, AppState};
+use std::sync::atomic::Ordering;
+use tauri::{Emitter, State};
+use tokio_util::sync::CancellationToken;
+
+#[tauri::command]
+pub(crate) fn list_labs(state: State<'_, AppState>) -> Result<Vec<LabProfile>, String> {
+    state.profiles.load()
+}
+
+/// Start (or reopen) the lab for a tenant the user typed.
+#[tauri::command]
+pub(crate) fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let checked = AuthConfig { tenant: tenant.clone(), client_id: "12345678-1234-4321-9876-123456789abc".into() }.validate()?;
+    let profile = state.profiles.for_tenant(&checked.tenant)?;
+    state.profiles.upsert(profile)
+}
+
+/// Forgets a lab on this computer: its saved settings and any remembered
+/// sign-in. Nothing in the tenant changes. Refused only while the lab runs.
+#[tauri::command]
+pub(crate) async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    if let Some(running) = running_operation(&state).filter(|op| op.lab_id == lab_id) {
+        return Err(format!("{} is still running. Stop it or wait for it to finish, then forget the lab.", running.label));
+    }
+    let _lock = lablock::acquire(&lab_id, &format!("Forgetting lab {lab_id} on this computer"))?;
+    forget_here(&state, &lab_id).await
+}
+
+/// The lab's record of what it built stays on this computer: adding the
+/// tenant again and signing in continues the same lab (`continue_tenant_lab`),
+/// and its Dehydrate then removes everything as before. So forgetting never
+/// loses track of anything that costs money; it says what stays.
+pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let left = engine::dehydrate_preview(&state.journal, lab_id)?.len();
+    if left > 0 {
+        // Adding the tenant again brings this lab back, even when the tenant
+        // holds no lab group to continue it from (a run that stopped early).
+        state.profiles.keep_forgotten(&profile)?;
+    }
+    let usd = engine::billable_preview(&state.journal, lab_id, &engine::steps::catalog(), 0)?.monthly_usd;
+    let _ = cli::forget_refresh(lab_id);
+    {
+        let mut session = state.session.lock().await;
+        if session.as_ref().is_some_and(|s| s.lab_id == lab_id) {
+            state.generation.fetch_add(1, Ordering::SeqCst);
+            *session = None;
+        }
+    }
+    state.profiles.remove(lab_id)?;
+    let message = if left == 0 {
+        format!("Forgot lab {lab_id} on this computer. Nothing in the tenant changed.")
+    } else {
+        format!(
+            "Forgot lab {lab_id} on this computer. Nothing in the tenant changed: the {left} change(s) the lab made stay there{}. To remove them, add the tenant again and sign in (this computer continues lab {lab_id}), then Dehydrate.",
+            if usd > 0 { format!(", about US${usd} a month in Azure") } else { String::new() }
+        )
+    };
+    activitylog::write(lab_id, "note", "", &message);
+    Ok(message)
+}
+
+#[tauri::command]
+pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let profile = state.profiles.get(&lab_id)?;
+    let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
+    let cancel = CancellationToken::new();
+    if let Some(previous) = state.setup_cancel.lock().await.replace(cancel.clone()) {
+        previous.cancel();
+    }
+    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &cancel, |step| {
+        // Past the sign-in nothing listens for Cancel: say so instead of ignoring it.
+        if step == bootstrap::SIGNED_IN {
+            if let Ok(mut slot) = state.setup_cancel.try_lock() {
+                slot.take();
+            }
+        }
+        let _ = app.emit("setup-progress", step);
+    })
+    .await;
+    state.setup_cancel.lock().await.take();
+    let result = result?;
+    // As after a sign-in: the lab as it is saved now, not as it was before the wait.
+    state.profiles.update(&lab_id, |profile| {
+        profile.client_id = result.app_id;
+        if !result.tenant_id.is_empty() {
+            profile.tenant_id = result.tenant_id;
+        }
+        if !result.tenant_name.is_empty() {
+            profile.tenant_name = result.tenant_name;
+        }
+    })
+}
+
+/// Copies a Temporary Access Pass and clears it from the clipboard after a
+/// minute, even while the window is in the background.
+#[tauri::command]
+pub(crate) fn copy_secret(value: String) -> Result<(), String> {
+    secretclip::copy_then_clear(value)
+}
+
+/// Optional, user-supplied client ID for tenants that already have a registration.
+#[tauri::command]
+pub(crate) fn set_client_id(lab_id: String, client_id: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    ensure_idle(&state)?;
+    let mut profile = state.profiles.get(&lab_id)?;
+    let checked = AuthConfig { tenant: profile.tenant.clone(), client_id }.validate()?;
+    profile.client_id = checked.client_id;
+    state.profiles.upsert(profile)
+}

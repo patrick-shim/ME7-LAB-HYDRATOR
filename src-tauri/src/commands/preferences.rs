@@ -1,0 +1,88 @@
+//! Help links, the Edge profile a lab signs in with, and the window's
+//! language.
+
+use crate::{browser, profiles};
+use crate::profiles::LabProfile;
+use crate::state::AppState;
+use tauri::State;
+use url::Url;
+
+pub(super) fn validate_external_url(value: &str) -> Result<Url, String> {
+    const HOSTS: &[&str] = &[
+        "learn.microsoft.com", "portal.azure.com", "entra.microsoft.com",
+        "intune.microsoft.com", "admin.microsoft.com", "security.microsoft.com",
+        "purview.microsoft.com", "ai.azure.com", "aifoundry.microsoft.com",
+        "myaccount.microsoft.com", "windows.cloud.microsoft", "admin.cloud.microsoft", "aka.ms", "ai.gateway.azure.com",
+        "m365.cloud.microsoft", "teams.microsoft.com",
+    ];
+    let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
+    // The app's own release page, for downloading the newest version by hand.
+    let own_releases = url.host_str() == Some("github.com") && url.path().starts_with("/patrick-shim/ME7-LAB-HYDRATOR/releases");
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
+        || url.port_or_known_default() != Some(443)
+        || !(own_releases || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
+        return Err("Only approved Microsoft HTTPS help and admin portals can be opened.".into());
+    }
+    Ok(url)
+}
+
+/// Edge profiles on this computer, the choice this lab uses (None = default
+/// browser, "inprivate" = an Edge InPrivate window) and whether Edge is installed.
+#[tauri::command]
+pub(crate) fn browser_profiles(lab_id: String, state: State<'_, AppState>) -> Result<(Vec<browser::EdgeProfile>, Option<String>, bool), String> {
+    state.profiles.get(&lab_id)?;
+    Ok((browser::edge_profiles(), browser::current(), browser::edge_installed()))
+}
+
+/// Pick the Edge profile for a lab's sign-ins and portal pages ("default" =
+/// system browser, "inprivate" = an Edge InPrivate window).
+#[tauri::command]
+pub(crate) fn set_browser_profile(lab_id: String, directory: String, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    let mut profile = state.profiles.get(&lab_id)?;
+    profile.browser_profile = Some(directory);
+    state.profiles.upsert(profile)
+}
+
+/// The languages of the window (the command line stays in English).
+pub(crate) const UI_LANGUAGES: [&str; 3] = ["en", "ko", "ja"];
+
+fn ui_language_file() -> std::path::PathBuf {
+    profiles::data_dir().join("ui-language")
+}
+
+/// The window's language as last chosen in the window, on the command line or
+/// in the Windows installer; None until one of them chose (the window then
+/// follows the computer's language).
+pub(crate) fn saved_ui_language() -> Option<String> {
+    let text = std::fs::read_to_string(ui_language_file()).ok()?;
+    let lang = text.trim().trim_start_matches('\u{feff}').to_ascii_lowercase();
+    UI_LANGUAGES.contains(&lang.as_str()).then_some(lang)
+}
+
+pub(crate) fn save_ui_language(lang: &str) -> Result<(), String> {
+    let lang = lang.trim().to_ascii_lowercase();
+    if !UI_LANGUAGES.contains(&lang.as_str()) {
+        return Err(format!("Unknown language '{lang}': choose en, ko or ja."));
+    }
+    let file = ui_language_file();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not save the language in {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&file, &lang).map_err(|e| format!("Could not save the language in {}: {e}", file.display()))
+}
+
+#[tauri::command]
+pub(crate) fn ui_language() -> Option<String> {
+    saved_ui_language()
+}
+
+#[tauri::command]
+pub(crate) fn set_ui_language(lang: String) -> Result<(), String> {
+    save_ui_language(&lang)
+}
+
+#[tauri::command]
+pub(crate) fn open_external(url: String) -> Result<(), String> {
+    let url = validate_external_url(&url)?;
+    browser::open(url.as_str())
+}

@@ -1,0 +1,96 @@
+//! Perception scenarios: the scenario view, sending the signals again or
+//! resetting, the chat and what the scenario costs.
+
+use super::options::initial_options;
+use super::runs::run_steps;
+use super::session::signed_in;
+use crate::{activitylog, engine};
+use crate::engine::journal::StepRecord;
+use crate::state::{engine_api, take_busy, AppState};
+use tauri::State;
+
+/// Perception scenarios: the playbooks and what the lab gives each one.
+/// Reads only what the app recorded, so it needs no sign-in.
+#[tauri::command]
+pub(crate) fn scenario_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::scenarios::ScenarioView, String> {
+    scenario_view_for(&state, &lab_id)
+}
+
+pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine::scenarios::ScenarioView, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let options = profile.options.clone().unwrap_or_else(initial_options);
+    engine::scenarios::view(&state.journal, lab_id, &profile.subscription_id, &options)
+}
+
+/// Perception scenarios > Send the signals again ("signals") or Reset the
+/// scenario ("reset"): runs that one step again, as Hydrate would.
+#[tauri::command]
+pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let step = scenario_step(&action)?;
+    if !state.profiles.get(&lab_id)?.options.is_some_and(|o| o.perception_scenarios) {
+        return Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into());
+    }
+    let label = if action == "reset" { format!("Resetting the Perception scenario of lab {lab_id}") } else { format!("Sending Perception signals for lab {lab_id}") };
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
+    scenario_prepare(&state.journal, &lab_id, &action)?;
+    activitylog::write(&lab_id, "decision", "", &format!("{label}."));
+    run_steps(&lab_id, &[step.to_owned()], &app, &state).await
+}
+
+/// The step a scenario action runs again.
+pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
+    match action {
+        "signals" => Ok(engine::scenarios::SIGNALS_STEP),
+        "reset" => Ok(engine::scenarios::CLOUD_STEP),
+        _ => Err("The action must be signals or reset.".into()),
+    }
+}
+
+/// Makes the step run again: new signals, or the resources set up wrong again.
+pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
+    match action {
+        "signals" => journal.delete_output(lab_id, engine::scenarios::SIGNALS_AT),
+        _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
+    }
+}
+
+/// Asks the lab's sample agent one thing (Lab overview > Try the agent).
+/// Without a conversation, starts one; pass the reply's back to go on.
+#[tauri::command]
+pub(crate) async fn agent_chat(lab_id: String, conversation: Option<String>, message: String, state: State<'_, AppState>) -> Result<engine::agentchat::AgentReply, String> {
+    agent_chat_for(&state, &lab_id, conversation.as_deref(), &message).await
+}
+
+pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation: Option<&str>, message: &str) -> Result<engine::agentchat::AgentReply, String> {
+    signed_in(state, lab_id).await?;
+    if state.journal.step_state(lab_id, "foundry-agent")? != engine::journal::StepState::Done {
+        return Err("The lab's sample agent is not built yet: Hydrate makes it (step 'Create a sample agent with its own Entra Agent ID').".into());
+    }
+    let api = engine_api(state, lab_id, false);
+    let reply = engine::agentchat::chat(&api, lab_id, conversation, message).await.map_err(String::from)?;
+    let tools: Vec<String> = reply.tools.iter().map(|t| if t.error.is_empty() { t.tool.clone() } else { format!("{} (failed)", t.tool) }).collect();
+    activitylog::write(
+        lab_id,
+        "info",
+        "",
+        &if tools.is_empty() {
+            format!("Try the agent: {} answered in conversation {}.", reply.agent, reply.conversation)
+        } else {
+            format!("Try the agent: {} answered in conversation {}, using {}.", reply.agent, reply.conversation, tools.join(", "))
+        },
+    );
+    Ok(reply)
+}
+
+/// Perception's cost this month, from Cost Management where it bills. Read only.
+#[tauri::command]
+pub(crate) async fn perception_cost(lab_id: String, state: State<'_, AppState>) -> Result<engine::perception_cost::PerceptionCost, String> {
+    perception_cost_for(&state, &lab_id).await
+}
+
+pub(crate) async fn perception_cost_for(state: &AppState, lab_id: &str) -> Result<engine::perception_cost::PerceptionCost, String> {
+    let info = signed_in(state, lab_id).await?;
+    let api = engine_api(state, lab_id, false);
+    let tenant = if info.default_domain.is_empty() { info.tenant_id } else { info.default_domain };
+    engine::perception_cost::perception_cost(&api, &tenant).await
+}

@@ -1,0 +1,313 @@
+//! Hydrate: the plan, the run, guided and portal steps, and the mark in the
+//! tenant that a computer runs the lab.
+
+use super::session::{ensure_write_access, signed_in, Purpose};
+use crate::{activitylog, api, engine, lablock, portal, tenantlab};
+use crate::api::Api;
+use crate::engine::{LabContext, PlannedStep, StepInfo, StepUpdate};
+use crate::engine::journal::StepRecord;
+use crate::state::{engine_api, running_operation, take_busy, AppState};
+use serde_json::json;
+use std::sync::Arc;
+use tauri::{Emitter, State};
+
+/// Before the app forgets a lab: read the tenant once more, and refuse while
+/// anything of the lab still bills or a place could not be read. Once the
+/// lab is forgotten, nothing on this PC would remind you of it.
+/// Before removing the tenant setup: refuses while anything of the lab still costs money.
+pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str) -> Result<(), String> {
+    let lab = lab_context(state, lab_id).await.map_err(|e| format!("Sign in to the lab first: before removing the tenant setup, the app checks that nothing of it still costs money ({e})."))?;
+    let api = engine_api(state, lab_id, false);
+    let findings = engine::sweep::still_billing(&lab, &api, &state.journal).await?;
+    activitylog::write(lab_id, "check", "", &format!("Billing check before removing the tenant setup: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
+    if !findings.leftovers.is_empty() {
+        let names: Vec<String> = findings.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
+        let (perception, rest): (Vec<_>, Vec<_>) = findings.leftovers.iter().partition(|l| l.kind.contains("Perception"));
+        // Whole sentences, so the window can translate them.
+        let mut how = vec![];
+        if !rest.is_empty() {
+            how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {}) before removing the tenant setup.", "dehydrate, or sweep --remove --yes"));
+        }
+        if !perception.is_empty() {
+            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings) before removing the tenant setup.".to_owned());
+        }
+        return Err(format!("Not done: still costs money: {}. {}", names.join("; "), how.join(" ")));
+    }
+    if !findings.unchecked.is_empty() {
+        return Err(format!("Not done: could not check {}. Try again when it can be read, before removing the tenant setup.", findings.unchecked.join("; ")));
+    }
+    Ok(())
+}
+
+pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabContext, String> {
+    let info = signed_in(state, lab_id).await?;
+    let profile = state.profiles.get(lab_id)?;
+    if profile.subscription_id.is_empty() {
+        return Err("Choose an Azure subscription first.".into());
+    }
+    let options = profile.options.clone().ok_or("Choose the lab options first.")?;
+    let other_labs = state
+        .profiles
+        .load()?
+        .into_iter()
+        .filter(|p| p.lab_id != profile.lab_id && !p.tenant_id.is_empty() && p.tenant_id == info.tenant_id)
+        .map(|p| engine::OtherLab { lab_id: p.lab_id, subscription_id: p.subscription_id })
+        .collect();
+    if info.default_domain.is_empty() {
+        return Err("Could not read the tenant's default domain. Sign in again.".into());
+    }
+    Ok(LabContext {
+        lab_id: profile.lab_id,
+        tenant_id: info.tenant_id,
+        default_domain: info.default_domain,
+        operator_id: info.user_id,
+        operator_upn: info.user_principal_name,
+        subscription_id: profile.subscription_id,
+        options,
+        other_labs,
+    })
+}
+
+#[tauri::command]
+pub(crate) fn step_catalog() -> Vec<StepInfo> {
+    engine::steps::catalog().iter().map(|s| s.info()).collect()
+}
+
+#[tauri::command]
+pub(crate) async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<PlannedStep>, String> {
+    let lab = lab_context(&state, &lab_id).await?;
+    // Read with the write token: inspections touch the same objects apply will.
+    let api = engine_api(&state, &lab_id, true);
+    engine::plan_with_progress(&lab, &api, &state.journal, &engine::steps::catalog(), |checked, total, title| {
+        let _ = app.emit("plan-progress", json!({ "labId": lab_id, "checked": checked, "total": total, "title": title }));
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    // The operator's decision, kept with the lab's log.
+    match cost_accepted_usd {
+        Some(usd) => activitylog::write(&lab_id, "decision", "", &format!("Hydrate started; monthly cost accepted in the window: about US${usd:.0}.")),
+        None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
+    }
+    run_steps(&lab_id, &[], &app, &state).await
+}
+
+/// Hydrate of just the chosen steps (hydrate --only, retry --step), in the window.
+pub(super) async fn hydrate_only(lab_id: String, only: Vec<String>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let catalog = engine::steps::catalog();
+    if let Some(unknown) = only.iter().find(|id| !catalog.iter().any(|s| s.info().id == id.as_str())) {
+        return Err(format!("Unknown step {unknown}."));
+    }
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    activitylog::write(&lab_id, "decision", "", &format!("Hydrate started for these steps only: {}.", only.join(", ")));
+    run_steps(&lab_id, &only, &app, &state).await
+}
+
+/// A Hydrate run of `selected` steps (all when empty), with the window's progress.
+pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::AppHandle, state: &State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let lab_id = lab_id.to_owned();
+    let app = app.clone();
+    let lab = lab_context(state, &lab_id).await?;
+    ensure_write_access(state, &app, &lab_id, Purpose::Hydrate).await?;
+    let mark = mark_run(state, &lab_id, "Hydrate").await?;
+    if let Err(stopped) = engine::stop::check(&lab_id, "the first step") {
+        engine::stop::clear(&lab_id);
+        mark.end().await;
+        return Err(stopped);
+    }
+    // Stop ends this run's waits too.
+    let api = engine_api(state, &lab_id, true).stoppable();
+    let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), selected, |update: StepUpdate| {
+        activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
+        let _ = app.emit("lab-progress", shown(update));
+    })
+    .await;
+    mark.end().await;
+    if let Err(e) = &result {
+        activitylog::write(&lab_id, "error", "", e);
+    }
+    let steps = state.journal.steps(&lab_id)?;
+    result.map(|_| steps)
+}
+
+#[tauri::command]
+pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, state: State<'_, AppState>) -> Result<bool, String> {
+    if let Some(running) = running_operation(&state) {
+        // The running operation re-checks this step itself.
+        return Err(format!("{} is running; it checks this step itself.", running.label));
+    }
+    let _lock = lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let catalog = engine::steps::catalog();
+    let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
+    let done = done.unwrap_or(false);
+    let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
+    // Every check and confirmation is in the lab's log, whoever asked for it.
+    let what = if done { "I've done it" } else if automatic == Some(true) { "Automatic check" } else { "Check now" };
+    let line = match &result {
+        Ok(true) => format!("{what}: done."),
+        Ok(false) => format!("{what}: not visible yet."),
+        Err(e) => format!("{what}: {e}"),
+    };
+    activitylog::write(&lab_id, "check", &step_id, &line);
+    result
+}
+
+/// Steps the app can finish in its own Defender window.
+const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal", "defender-urbac"];
+
+/// Runs a portal-only step in the app's own Defender window, then re-checks
+/// it through supported APIs and continues the step.
+#[tauri::command]
+pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    if !PORTAL_STEPS.contains(&step_id.as_str()) {
+        return Err("This step has no in-app portal action.".into());
+    }
+    let _busy = take_busy(&state, &app, &lab_id, "portal", "Working in the Microsoft Defender portal".into())?;
+    let lab = lab_context(&state, &lab_id).await?;
+    let api = engine_api(&state, &lab_id, true);
+    let action = if step_id == "defender-intune" {
+        portal::Action::IntuneConnection
+    } else if step_id == "defender-urbac" {
+        portal::Action::UnifiedRbac
+    } else {
+        let workspace_id = state.journal.output(&lab_id, "workspaceId")?.ok_or("Run the Sentinel step first.")?;
+        let record = api::Api::send(&api, api::Method::Get, &format!("{}{workspace_id}?api-version=2023-09-01", api::ARM), None)
+            .await
+            .map_err(|e| e.to_string())?;
+        portal::Action::ConnectWorkspace(portal::workspace_from_arm(&record.body).ok_or("Could not read the lab workspace.")?)
+    };
+    // The verified tenant id of the lab, never the typed tenant name: the portal must report this one.
+    let tenant = lab.tenant_id.clone();
+    if tenant.is_empty() {
+        return Err("The lab's tenant id is not known yet. Sign in again, then try again.".into());
+    }
+    let connected_workspace = match &action {
+        portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
+        portal::Action::IntuneConnection | portal::Action::UnifiedRbac => None,
+    };
+    let urbac = matches!(action, portal::Action::UnifiedRbac);
+    let outcome = match portal::run(&app, &tenant, action).await {
+        Ok(outcome) if outcome.ok => outcome,
+        Ok(outcome) => {
+            activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
+            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
+            return Err(format!("{NOT_CONFIRMED}{}", outcome.message));
+        }
+        Err(e) => {
+            // Name the button this step shows: self-attested steps have I've done
+            // it, the others Check now, both under Or do it yourself in the portal.
+            let e = if !e.ends_with(portal::UNSURE) {
+                e
+            } else if urbac {
+                format!("{e} If Defender shows it turned on, open Or do it yourself in the portal and choose I've done it; otherwise choose Do it for me to try again.")
+            } else {
+                format!("{e} To see, open Or do it yourself in the portal and choose Check now, or choose Do it for me to try again.")
+            };
+            activitylog::write(&lab_id, "portal", &step_id, &format!("Stopped: {e}"));
+            // Sign-in timeout or a closed window: the step is still the user's.
+            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &e);
+            let _ = app.emit("lab-progress", StepUpdate { step_id: step_id.clone(), state: engine::journal::StepState::WaitingForUser, message: e.clone() });
+            return Err(format!("{NOT_CONFIRMED}{e}"));
+        }
+    };
+    activitylog::write(&lab_id, "portal", &step_id, &outcome.message);
+    if !portal::same_tenant(&outcome.tenant, &lab.tenant_id) {
+        return Err("The Defender window's tenant changed during the action; nothing was recorded.".into());
+    }
+    if let Some(customer_id) = connected_workspace {
+        // The portal listed it as connected; keep that for the step's check.
+        state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
+    }
+    if urbac {
+        // The portal showed unified RBAC active; the step's check reads this.
+        // Recorded with the tenant it was seen in, so it never counts for another tenant.
+        state.journal.set_output(&lab_id, "defenderUrbacActive", &format!("{} {}", outcome.tenant, chrono::Local::now().format("%Y-%m-%d %H:%M")))?;
+        // Which workloads the portal showed active (Mde, Mdo, Mdi, Mda), for the Perception check.
+        state.journal.set_output(&lab_id, "defenderUrbacWorkloads", &outcome.active.join(","))?;
+    }
+    engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), std::slice::from_ref(&step_id), |update: StepUpdate| {
+        activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
+        let _ = app.emit("lab-progress", shown(update));
+    })
+    .await?;
+    portal_result(&state.journal, &lab_id, &step_id, outcome.message)
+}
+
+/// Starts the answer of a portal action that ran but left the step waiting
+/// for you: the command line exits 3 for it, the window shows it as your turn.
+/// Any other failure (a busy lab, no sign-in, a step without a portal action)
+/// comes without it.
+pub(crate) const NOT_CONFIRMED: &str = "Not confirmed yet: ";
+
+/// The portal did its part; the step decides whether it is done. A step still
+/// waiting for you is reported as such, never as a success.
+pub(super) fn portal_result(journal: &engine::journal::Journal, lab_id: &str, step_id: &str, portal_message: String) -> Result<String, String> {
+    match journal.step_state(lab_id, step_id)? {
+        engine::journal::StepState::Done => Ok(portal_message),
+        _ => Err(format!(
+            "{NOT_CONFIRMED}{}",
+            journal
+                .steps(lab_id)?
+                .into_iter()
+                .find(|s| s.step_id == step_id)
+                .map(|s| s.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "The portal change is not visible yet. Choose Check now in a few minutes.".into())
+        )),
+    }
+}
+
+/// A step update as the window shows it: a failure in one readable
+/// sentence with the next action (the activity log keeps Microsoft's words).
+fn shown(mut update: StepUpdate) -> StepUpdate {
+    if update.state == engine::journal::StepState::Failed {
+        update.message = engine::readable_message(&update.message);
+    }
+    update
+}
+
+/// The lab runs on this computer from now until `end`: marked in the tenant
+/// (see `tenantlab`), so another computer of the owner waits instead of
+/// working on the same lab. Refuses while another computer runs it.
+pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result<tenantlab::RunMark, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));
+    if op == "Hydrate" {
+        refuse_second_lab(state, api.as_ref(), lab_id, &profile.default_domain).await?;
+    }
+    let group = state.journal.output(lab_id, "groupId")?;
+    let mark = tenantlab::begin(api.clone(), &profile, group, op).await?;
+    // The grants on this computer's record that carry no mark of their own
+    // go on the lab's list in the tenant, so any computer can undo them.
+    match engine::ledger::remember(lab_id, api.as_ref(), &state.journal).await {
+        Ok(Some(note)) | Err(note) => activitylog::write(lab_id, "note", "", &note),
+        Ok(None) => {}
+    }
+    Ok(mark)
+}
+
+/// One tenant holds one lab. When the tenant's lab (the one its personas
+/// belong to, else the oldest lab group) is another one, a Hydrate here
+/// would build a second lab next to it (two labs cannot share the personas):
+/// refused, with the way on, as at sign-in (`continue_tenant_lab`). A tenant
+/// that cannot be read does not stop the run (the Personas step checks again).
+pub(crate) async fn refuse_second_lab(state: &AppState, api: &dyn Api, lab_id: &str, default_domain: &str) -> Result<(), String> {
+    let Ok(Some(owner)) = tenantlab::owner(api, default_domain).await else { return Ok(()) };
+    if owner.lab_id.eq_ignore_ascii_case(lab_id) {
+        return Ok(());
+    }
+    let other = owner.lab_id;
+    let last = if owner.last_machine.is_empty() { String::new() } else { format!(" Lab {other} last ran on the computer {}.", owner.last_machine) };
+    let remove = format!("If lab {other} is no longer used, remove it under Other labs in this tenant on the Dehydrate page (command line: other-labs --remove-lab {other} --yes), then hydrate again.");
+    let billing = state.journal.open_entries(lab_id)?.iter().any(|e| engine::BILLABLE_STEPS.contains(&e.step_id.as_str()));
+    Err(if billing {
+        format!("This tenant also has lab {other}, and lab {lab_id} here already has Azure resources.{last} Two labs cannot share the tenant's personas, so lab {lab_id} cannot be finished. To use lab {other}: Dehydrate lab {lab_id} here, then choose Sign in again on Connect (command line: sign-in), which continues lab {other}. {remove}")
+    } else {
+        format!("This tenant already has lab {other}, so hydrating lab {lab_id} would build a second lab that bills alongside it.{last} Choose Sign in again on Connect (command line: sign-in): this computer then continues lab {other}. {remove}")
+    })
+}

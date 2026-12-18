@@ -1,0 +1,271 @@
+//! Tests of the window's actions: licenses, portal steps, Dehydrate, other
+//! labs and leftovers, forgetting a lab, help links and lab options.
+
+use super::dehydrate::remove_unrecorded;
+use super::labs::forget_here;
+use super::leftovers::{hold_live_lab, remove_other};
+use super::options::{default_options, initial_options, license_rank, validate_options};
+use super::preferences::validate_external_url;
+use super::runs::portal_result;
+use crate::{engine, tenantlab, updater};
+use crate::api::{Api, Method};
+use crate::engine::{DehydrateReport, LabContext};
+use crate::engine::journal::Journal;
+use crate::profiles::ProfileStore;
+use crate::state::AppState;
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use tokio::sync::Mutex;
+
+#[test]
+fn e7_then_an_e5_suite_comes_before_an_agent_365_add_on() {
+    assert_eq!(license_rank("Microsoft_365_E7", true), 0);
+    assert_eq!(license_rank("SPE_E5", false), 1);
+    assert_eq!(license_rank("AGENT_365_ADDON", true), 2, "an add-on alone turns on no Defender, Intune or Purview");
+    assert_eq!(license_rank("IDENTITY_THREAT_PROTECTION", false), 3);
+    assert_eq!(license_rank("Microsoft_365_E5_Security", false), 3, "E5 Security is not the suite");
+}
+
+#[test]
+fn a_portal_step_still_waiting_is_not_reported_as_done() {
+    let journal = crate::engine::journal::Journal::in_memory().unwrap();
+    journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::WaitingForUser, "Turn on the switch in Defender.").unwrap();
+    assert_eq!(portal_result(&journal, "l1", "defender-intune", "was already on".into()).unwrap_err(), "Not confirmed yet: Turn on the switch in Defender.");
+    journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::Done, "").unwrap();
+    assert!(portal_result(&journal, "l1", "defender-intune", "on".into()).is_ok());
+}
+
+fn test_state() -> (AppState, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+    let state = AppState {
+        session: Arc::new(Mutex::new(None)),
+        auth_cancel: Mutex::new(None),
+        access_open: Default::default(),
+        setup_cancel: Mutex::new(None),
+        generation: AtomicU64::new(0),
+        client: reqwest::Client::new(),
+        profiles: ProfileStore::new(&dir),
+        journal: Journal::in_memory().unwrap(),
+        busy: std::sync::Mutex::new(None),
+    };
+    (state, dir)
+}
+
+#[tokio::test]
+async fn dehydrate_also_removes_the_labs_objects_made_on_another_computer_but_not_what_it_reported() {
+    use crate::api::FakeApi;
+    let lab = LabContext {
+        lab_id: "abc123".into(),
+        tenant_id: "t".into(),
+        default_domain: "contoso.onmicrosoft.com".into(),
+        operator_id: "op".into(),
+        operator_upn: "admin@contoso.onmicrosoft.com".into(),
+        subscription_id: String::new(),
+        options: initial_options(),
+        other_labs: vec![],
+    };
+    let journal = Journal::in_memory().unwrap();
+    // A user whose delete failed: still on the record, reported by Dehydrate already.
+    journal.record("abc123", "personas", &engine::journal::Change::Created { label: "User lab-user1".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u9".into(), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g5", "displayName": "LAB-E7-abc123", "description": engine::sweep::group_marker("abc123")}]}))
+        .expect(Method::Get, "/users/lab-user1@", 200, json!({"id": "u9", "employeeType": "E7 Lab abc123"}))
+        .expect(Method::Delete, "/groups/g5", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g5", 204, json!(null));
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    remove_unrecorded(&lab, &api, &journal, &mut report, |_| {}).await;
+    assert_eq!(report.removed, vec!["Entra group LAB-E7-abc123".to_string()], "{report:?}");
+    assert!(api.calls_matching(Method::Delete, "/users/u9").is_empty(), "never twice");
+    assert!(report.residuals.is_empty());
+
+    // A place Microsoft did not answer for may hold the lab's objects: never Clean.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/groups?$filter", 503, json!({"error": {"code": "ServiceUnavailable"}}));
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    remove_unrecorded(&lab, &api, &journal, &mut report, |_| {}).await;
+    let unsearched = report.residuals.iter().find(|r| r.label.starts_with(engine::UNCHECKED)).expect("the unsearched place is reported");
+    assert!(unsearched.label.contains("Entra groups") && unsearched.reason.contains("Dehydrate lab again"), "{unsearched:?}");
+    assert_eq!(engine::not_removed(&report), 1, "{report:?}");
+}
+
+fn contoso_lab() -> LabContext {
+    LabContext {
+        lab_id: "abc123".into(),
+        tenant_id: "t".into(),
+        default_domain: "contoso.onmicrosoft.com".into(),
+        operator_id: "op".into(),
+        operator_upn: "admin@contoso.onmicrosoft.com".into(),
+        subscription_id: "sub-1".into(),
+        options: initial_options(),
+        other_labs: vec![],
+    }
+}
+
+#[tokio::test]
+async fn other_labs_are_found_by_group_persona_and_resource_group_but_this_lab_is_not() {
+    use crate::api::FakeApi;
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/groups?$filter=startswith", 200, json!({"value": [
+            {"id": "g1", "displayName": "LAB-E7-abc123", "description": engine::sweep::group_marker("abc123")},
+            {"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")},
+            {"id": "g3", "displayName": "LAB-E7-fake11", "description": "someone else's group"}
+        ]}))
+        .expect(Method::Get, "deletedItems/microsoft.graph.user", 200, json!({"value": [{"id": "u7", "userPrincipalName": "x@contoso.onmicrosoft.com", "employeeType": "E7 Lab mac777"}]}))
+        .expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": [
+            {"name": "rg-e7lab-old999", "subscriptionId": "sub-2", "lab": "old999"},
+            {"name": "rg-e7lab-abc123", "subscriptionId": "sub-1", "lab": "abc123"}
+        ]}));
+    let found = tenantlab::others(&api, "abc123", "contoso.onmicrosoft.com").await;
+    let ids: Vec<&str> = found.labs.iter().map(|l| l.lab_id.as_str()).collect();
+    assert_eq!(ids, vec!["old999", "mac777"], "{found:?}");
+    let old = &found.labs[0];
+    assert_eq!(old.subscription_id, "sub-2");
+    assert!(old.seen.iter().any(|s| s.starts_with("lab group LAB-E7-old999")) && old.seen.iter().any(|s| s == "Azure resource group rg-e7lab-old999"), "{old:?}");
+    assert!(found.unchecked.is_empty(), "{:?}", found.unchecked);
+}
+
+#[tokio::test]
+async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_here() {
+    use crate::api::FakeApi;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    let api = Arc::new(FakeApi::lenient());
+    let dyn_api = || api.clone() as Arc<dyn Api>;
+    let saved = vec!["empty7".to_string()];
+    assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
+    // Saved here with nothing recorded yet (continued here, not hydrated): refused too.
+    assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "EMPTY7", |_| {}).await.unwrap_err().contains("saved on this computer"));
+    assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
+    // Forgotten here, its record kept: removed from that record, as Dehydrate does.
+    journal.record("gone77", "lab-group", &engine::journal::Change::Created { label: "Group LAB-E7-gone77".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gx".into(), purge_url: None }).unwrap();
+    // ...but never a record of another tenant: its objects would read as gone here.
+    let refused = remove_other(&lab, dyn_api(), &journal, &saved, Some("99999999-9999-9999-9999-999999999999"), "gone77", |_| {}).await.unwrap_err();
+    assert!(refused.contains("not in this tenant") && refused.contains("Nothing was removed"), "{refused}");
+    assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "gone77", |_| {}).await.is_err(), "tenant unknown");
+    assert_eq!(journal.open_entries("gone77").unwrap().len(), 1);
+    let forgotten = FakeApi::lenient();
+    forgotten.expect(Method::Delete, "/groups/gx", 204, json!(null));
+    let report = remove_other(&lab, Arc::new(forgotten), &journal, &saved, Some(&lab.tenant_id.to_ascii_uppercase()), "gone77", |_| {}).await.unwrap();
+    assert_eq!(report.removed, vec!["Group LAB-E7-gone77".to_string()], "{report:?}");
+    assert!(journal.open_entries("gone77").unwrap().is_empty());
+    assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
+
+    let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+    // Lab old999's record in the tenant (read twice by the lab list, then by the run mark).
+    let record = json!({"options": serde_json::to_string(&crate::initial_options()).unwrap(), "subscriptionId": "sub-9", "subscriptionName": "Lab sub"});
+    api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone())
+        .expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group.clone())
+        .expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group)
+        .expect(Method::Get, "/groups/g2/extensions/", 200, record.clone())
+        .expect(Method::Get, "/groups/g2/extensions/", 200, record.clone())
+        .expect(Method::Get, "/groups/g2/extensions/", 200, record)
+        // The run mark checks the group it found still exists.
+        .expect(Method::Get, "/groups/g2?$select=id", 200, json!({"id": "g2"}))
+        .expect(Method::Delete, "/groups/g2", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
+    let report = remove_other(&lab, dyn_api(), &journal, &saved, None, "old999", |_| {}).await.unwrap();
+    assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
+    assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
+    // Lab old999 was marked as running in the tenant while its objects went.
+    let marks = api.calls_matching(Method::Patch, "/groups/g2");
+    assert!(!marks.is_empty(), "run mark written");
+    // What lab old999's record says about its options and subscription is kept.
+    for body in marks.iter().flatten() {
+        assert_eq!(body["subscriptionId"], "sub-9", "{body}");
+        assert!(!body["options"].as_str().unwrap_or_default().is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn find_leftovers_never_deletes_a_continued_labs_live_objects() {
+    let (state, dir) = test_state();
+    let mut lab = state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap();
+    lab.continued_from = Some("DESKTOP-1".into());
+    let lab = state.profiles.upsert(lab).unwrap();
+    let leftover = |kind: &str| engine::sweep::Leftover { kind: kind.into(), name: "x".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g".into()), purge_url: None, billable: false, held: false };
+    let mut findings = engine::sweep::Findings { leftovers: vec![leftover("Entra group"), leftover("Intune policy")], ..Default::default() };
+    hold_live_lab(&state, &lab.lab_id, &mut findings).unwrap();
+    assert!(findings.leftovers.iter().all(|l| l.delete_url.is_none() && l.kind.contains("made for this lab on another computer")), "{:?}", findings.leftovers);
+    // Once this computer has built the lab group, what the record misses is a real leftover.
+    state.journal.record(&lab.lab_id, "lab-group", &engine::journal::Change::Created { label: "Group".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/g1".into(), purge_url: None }).unwrap();
+    let mut findings = engine::sweep::Findings { leftovers: vec![leftover("Intune policy")], ..Default::default() };
+    hold_live_lab(&state, &lab.lab_id, &mut findings).unwrap();
+    assert!(findings.leftovers[0].delete_url.is_some());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[tokio::test]
+async fn forget_always_works_keeps_the_record_and_says_what_stays_in_the_tenant() {
+    let (state, dir) = test_state();
+    let lab = state.profiles.upsert(state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap()).unwrap();
+    let empty = state.profiles.upsert(state.profiles.for_tenant("fabrikam.onmicrosoft.com").unwrap()).unwrap();
+    let change = engine::journal::Change::Created { label: "Resource group rg-e7lab-x".into(), delete_url: "https://management.azure.com/subscriptions/s/resourcegroups/rg-e7lab-x".into(), purge_url: None };
+    state.journal.record(&lab.lab_id, "resource-group", &change).unwrap();
+    // Not signed in, resources still recorded: forgetting still works.
+    let message = forget_here(&state, &lab.lab_id).await.unwrap();
+    assert!(message.contains("the 1 change(s) the lab made stay there"), "{message}");
+    assert!(message.contains(&format!("continues lab {}", lab.lab_id)), "{message}");
+    assert_eq!(state.profiles.load().unwrap().len(), 1);
+    assert_eq!(state.journal.open_entries(&lab.lab_id).unwrap().len(), 1, "the record stays, for when this computer continues the lab");
+    assert!(forget_here(&state, &empty.lab_id).await.unwrap().ends_with("Nothing in the tenant changed."));
+    assert!(state.profiles.load().unwrap().is_empty());
+    assert!(forget_here(&state, &lab.lab_id).await.is_err(), "already forgotten");
+    // Adding the tenant again continues the forgotten lab, as the message says.
+    assert_eq!(state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn help_links_cannot_launch_arbitrary_urls_or_commands() {
+    assert!(validate_external_url("https://learn.microsoft.com/en-us/graph/overview").is_ok());
+    assert!(validate_external_url("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/TenantOverview.ReactView").is_ok());
+    assert!(validate_external_url(updater::LATEST_PAGE).is_ok(), "the newest version can be downloaded by hand");
+    for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/",
+        "https://github.com/someone/else", "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/x", "http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest", "https://github.com.attacker.invalid/patrick-shim/ME7-LAB-HYDRATOR/releases"] {
+        assert!(validate_external_url(invalid).is_err(), "accepted {invalid}");
+    }
+}
+
+#[test]
+fn every_step_portal_and_learn_link_is_openable() {
+    for step in engine::steps::catalog() {
+        let info = step.info();
+        assert!(validate_external_url(info.learn_url).is_ok(), "{}", info.learn_url);
+        if let Some(portal) = info.portal_url {
+            assert!(validate_external_url(portal).is_ok(), "{portal}");
+        }
+    }
+}
+
+#[test]
+fn option_validation_rejects_injection_and_bad_values() {
+    let good = default_options(Some("Europe/Madrid".into()));
+    assert_eq!(good.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
+    assert!(validate_options(&good).is_ok());
+    let mut bad = good.clone();
+    bad.time_zone = String::new();
+    assert!(validate_options(&bad).is_err(), "a lab with a VM needs a zone for its shutdown");
+    bad.include_vm = false;
+    assert!(validate_options(&bad).is_ok(), "a lab without a VM does not");
+    let mut bad = good.clone();
+    bad.time_zone = "Korea\"; rm".into();
+    assert!(validate_options(&bad).is_err());
+    for time in ["2400", "1960", "19:0"] {
+        let mut bad = good.clone();
+        bad.shutdown_time = time.into();
+        assert!(validate_options(&bad).is_err(), "{time}");
+    }
+    let mut bad = good.clone();
+    bad.region = "eastus2/../x".into();
+    assert!(validate_options(&bad).is_err());
+    let mut bad = good.clone();
+    bad.vm_size = "Standard_D4s_v5'; drop".into();
+    assert!(validate_options(&bad).is_err());
+    let mut bad = good.clone();
+    bad.personas = vec!["global-admin".into()];
+    assert!(validate_options(&bad).is_err());
+    let mut bad = good;
+    bad.shutdown_time = "7pm".into();
+    assert!(validate_options(&bad).is_err());
+}

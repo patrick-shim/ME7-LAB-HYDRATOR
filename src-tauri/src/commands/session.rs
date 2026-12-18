@@ -1,0 +1,426 @@
+//! Signing in and out: the session, continuing the tenant's lab, cancelling a
+//! sign-in or stopping a run, and the access an operation asks for before it
+//! starts.
+
+use crate::{activitylog, auth, browser, cli, engine, lablock, portal, readiness, tenantlab};
+use crate::auth::{AuthConfig, Resource};
+use crate::models::SessionInfo;
+use crate::state::{engine_api, ensure_idle, AppState, ConnectedSession};
+use serde::Serialize;
+use serde_json::json;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tauri::{Emitter, State};
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ActiveSession {
+    lab_id: String,
+    info: SessionInfo,
+}
+
+#[tauri::command]
+pub(crate) async fn get_session(state: State<'_, AppState>) -> Result<Option<ActiveSession>, String> {
+    Ok(state
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .map(|s| ActiveSession { lab_id: s.lab_id.clone(), info: s.info.clone() }))
+}
+
+/// What sign-in found. `lab_id` is the lab this computer works on now: a
+/// different one when it continues the lab another computer made in this
+/// tenant (`notice` then says so).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SignedIn {
+    pub(crate) lab_id: String,
+    pub(crate) info: SessionInfo,
+    pub(crate) notice: Option<TenantLabNotice>,
+    /// Set when the account is not an active Global Administrator.
+    pub(crate) role_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TenantLabNotice {
+    /// The lab this computer had before signing in.
+    pub(crate) from_lab: String,
+    /// The tenant's lab.
+    pub(crate) tenant_lab: String,
+    /// True when this computer now continues the tenant's lab.
+    pub(crate) continued: bool,
+    pub(crate) message: String,
+}
+
+/// After sign-in. One tenant holds one lab, and any computer of its owner
+/// carries it on: when the tenant's lab (the one its personas belong to,
+/// else the oldest lab group) is not the lab saved on this computer, this
+/// computer continues the tenant's lab under its id, with the options and
+/// subscription the tenant recorded. What this computer had already changed
+/// under its own id stays on the record of the tenant's lab, so Dehydrate
+/// removes it too. Not when this computer's own lab has Azure resources
+/// that cost money: two labs would bill at once, so it says to dehydrate
+/// first. A tenant that cannot be read changes nothing.
+pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Result<Option<TenantLabNotice>, String> {
+    let profile = state.profiles.get(lab_id)?;
+    let api = engine_api(state, lab_id, false);
+    let owner = match tenantlab::owner(&api, &profile.default_domain).await {
+        Ok(owner) => owner,
+        Err(e) => {
+            activitylog::note(lab_id, "", &format!("Could not look for a lab another computer made in this tenant ({e}); going on with lab {lab_id}."));
+            return Ok(None);
+        }
+    };
+    let Some(owner) = owner.filter(|o| o.lab_id != lab_id) else { return Ok(None) };
+    let tenant_lab = owner.lab_id.clone();
+    let machine = if owner.last_machine.is_empty() { "another computer".to_owned() } else { format!("the computer {}", owner.last_machine) };
+    let open = state.journal.open_entries(lab_id)?;
+    if open.iter().any(|e| engine::BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        let message = format!(
+            "This tenant's lab is {tenant_lab}, last run on {machine}. This computer started its own lab {lab_id}, which has Azure resources that cost money, so it stays on lab {lab_id} for now. Dehydrate lab {lab_id} on this computer, then sign in again: this computer then continues lab {tenant_lab}."
+        );
+        activitylog::write(lab_id, "note", "", &message);
+        return Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: false, message }));
+    }
+    // Where the lab's Azure resources are: recorded with the lab, else found by their tag.
+    let subscription = if owner.subscription_id.is_empty() {
+        tenantlab::subscription_of(&api, &tenant_lab).await.unwrap_or_default()
+    } else {
+        (owner.subscription_id.clone(), owner.subscription_name.clone())
+    };
+    for entry in &open {
+        state.journal.transfer(entry.id, &tenant_lab)?;
+    }
+    state.journal.reset_lab(lab_id)?;
+    state
+        .profiles
+        .rekey(lab_id, &tenant_lab, owner.options.clone(), subscription, &owner.last_machine)?;
+    if let Some(session) = state.session.lock().await.as_mut().filter(|s| s.lab_id == lab_id) {
+        session.lab_id = tenant_lab.clone();
+    }
+    cli::move_refresh(lab_id, &tenant_lab);
+    // Whole sentences, so the window can show them in any language.
+    let mut message = if owner.options.is_some() {
+        format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it, with the same personas, group, Azure resources and lab options.")
+    } else {
+        format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it, with the same personas, group and Azure resources. Check the lab options before you hydrate.")
+    };
+    if !open.is_empty() {
+        message.push_str(&format!(" The {} change(s) this computer had made as lab {lab_id} are now on lab {tenant_lab}'s record, so Dehydrate removes them too.", open.len()));
+    }
+    activitylog::write(&tenant_lab, "note", "", &format!("Continued from {machine} (this computer had lab {lab_id}). {message}"));
+    Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: true, message }))
+}
+
+#[tauri::command]
+pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SignedIn, String> {
+    ensure_idle(&state)?;
+    let profile = state.profiles.get(&lab_id)?;
+    if profile.client_id.is_empty() {
+        return Err("Set up this tenant first.".into());
+    }
+    let config = AuthConfig { tenant: profile.tenant.clone(), client_id: profile.client_id.clone() }.validate()?;
+    let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = CancellationToken::new();
+    if let Some(previous) = state.auth_cancel.lock().await.replace(cancel.clone()) {
+        previous.cancel();
+    }
+    *state.session.lock().await = None;
+    let result: Result<(SessionInfo, Option<String>), String> = async {
+        let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
+            browser::open(url)
+        })
+        .await?;
+        let graph_token = authenticated.access_token(Resource::Graph).await?;
+        let info = readiness::get_profile(&state.client, &graph_token, authenticated.requested_tenant()).await?;
+        let warning = readiness::admin_role_warning(&state.client, &graph_token, &info).await;
+        state.ensure_current(generation)?;
+        if cancel.is_cancelled() {
+            return Err("Sign-in cancelled.".into());
+        }
+        let mut session = state.session.lock().await;
+        state.ensure_current(generation)?;
+        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone() });
+        Ok((info, warning))
+    }
+    .await;
+    if state.generation.load(Ordering::SeqCst) == generation {
+        state.auth_cancel.lock().await.take();
+    }
+    let (info, role_warning) = result?;
+    // The sign-in can take minutes: change the lab as it is saved now, so a
+    // Lab options change made meanwhile (on the command line) is kept.
+    state.profiles.update(&lab_id, |profile| {
+        profile.tenant_id = info.tenant_id.clone();
+        profile.tenant_name = info.tenant_name.clone();
+        profile.default_domain = info.default_domain.clone();
+    })?;
+    let notice = continue_tenant_lab(&state, &lab_id).await?;
+    let now = notice.as_ref().filter(|n| n.continued).map_or(lab_id, |n| n.tenant_lab.clone());
+    if let Some(notice) = &notice {
+        let _ = app.emit("lab-continued", notice);
+    }
+    Ok(SignedIn { lab_id: now, info, notice, role_warning })
+}
+
+/// Cancel on Connect while tenant setup waits for the browser sign-in.
+#[tauri::command]
+pub(crate) async fn cancel_setup(state: State<'_, AppState>) -> Result<(), String> {
+    match state.setup_cancel.lock().await.take() {
+        Some(cancel) => {
+            cancel.cancel();
+            Ok(())
+        }
+        None => Err("The sign-in has finished: the setup is changing the tenant now and finishes by itself.".into()),
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn cancel_sign_in(state: State<'_, AppState>) -> Result<(), String> {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+    if let Some(cancel) = state.auth_cancel.lock().await.take() {
+        cancel.cancel();
+    }
+    if let Ok(open) = state.access_open.lock() {
+        open.iter().for_each(|(_, c)| c.cancel());
+    }
+    *state.session.lock().await = None;
+    Ok(())
+}
+
+/// Stop: the run on this lab (here, in another window or on the command
+/// line) stops at its next step boundary or wait, never mid-change.
+#[tauri::command]
+pub(crate) fn stop_operation(lab_id: String) -> Result<String, String> {
+    if lablock::holder(&lab_id).is_none() {
+        return Err(format!("Nothing is running on lab {lab_id}."));
+    }
+    engine::stop::request(&lab_id)?;
+    activitylog::write(&lab_id, "decision", "", "Stop asked for; the run stops after the change under way.");
+    Ok("Stopping after the change under way. Continue hydrating picks up from there.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
+    portal::close(&app);
+    // Signing out forgets a sign-in remembered for the command line too
+    // (cli sign-in --remember), so nothing of it stays on this PC.
+    let lab = state.session.lock().await.as_ref().map(|s| s.lab_id.clone());
+    if let Some(lab) = lab {
+        cli::forget_refresh(&lab)?;
+        activitylog::write(&lab, "note", "", "Signed out; the remembered sign-in on this PC is forgotten.");
+    }
+    cancel_sign_in(state).await
+}
+
+pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionInfo, String> {
+    state
+        .session
+        .lock()
+        .await
+        .as_ref()
+        .filter(|s| s.lab_id == lab_id)
+        .map(|s| s.info.clone())
+        .ok_or_else(|| "Sign in to this lab's tenant first.".into())
+}
+
+/// What the tenant's lab app lacks of the permissions added in later
+/// versions, each with what it is for. Read from a Graph write token got
+/// silently (never a browser sign-in); empty when it cannot tell.
+pub(crate) async fn lab_app_gaps(state: &AppState) -> Vec<String> {
+    let mut guard = state.session.lock().await;
+    let Some(session) = guard.as_mut() else { return vec![] };
+    let token = match session.auth.cached(Resource::GraphWrite) {
+        Some(token) => token,
+        None => match session.auth.refresher() {
+            Ok(refresher) => match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
+                Ok(refreshed) => session.auth.store(Resource::GraphWrite, refreshed),
+                Err(_) => return vec![],
+            },
+            Err(_) => return vec![],
+        },
+    };
+    let wanted: Vec<&'static str> = auth::LATER_WRITE_SCOPES.iter().map(|(scope, _)| *scope).collect();
+    auth::missing_scopes(&token, &wanted)
+        .into_iter()
+        .map(|scope| {
+            let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _)| *s == scope).map(|(_, why)| *why).unwrap_or_default();
+            format!("The lab app in this tenant lacks {scope}: {why}. On Connect, choose Set up this tenant again as a Global Administrator, then choose Sign in again there.")
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub(crate) async fn lab_app_permission_gaps(lab_id: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    if signed_in(&state, &lab_id).await.is_err() {
+        return Ok(vec![]);
+    }
+    Ok(lab_app_gaps(&state).await)
+}
+
+/// Before an operation you started in the window: access to what it uses,
+/// with a browser sign-in where Microsoft asks for one (extra verification for
+/// Azure, a sign-in ended by policy, a write permission added later). A run
+/// itself never opens a sign-in (see `SessionTokens`).
+pub(super) async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle, lab_id: &str, purpose: Purpose) -> Result<(), String> {
+    let notify = |message: &str| {
+        activitylog::note(lab_id, "", message);
+        let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
+    };
+    let shown = |open: Option<&str>| {
+        let _ = app.emit("access-sign-in", json!({ "labId": lab_id, "name": open }));
+    };
+    let (resources, again): (&[Resource], &str) = match purpose {
+        // Graph write access is needed for every run; the others are tried so
+        // their verification happens now, not as a failed step later.
+        Purpose::Hydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange], "Continue hydrating picks up from here: choose it and sign in when the browser opens."),
+        Purpose::Dehydrate => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Dehydrate lab again and sign in when the browser opens."),
+        // Save cost and Other labs also remove the lab's Foundry agent.
+        Purpose::SaveCost => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Save cost again and sign in when the browser opens."),
+        Purpose::Leftovers => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove leftovers again and sign in when the browser opens."),
+        Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose to remove that lab's objects again and sign in when the browser opens."),
+    };
+    let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in at the top of the window to stop waiting.", shown: &shown };
+    for &resource in resources {
+        ensure_access(state, lab_id, resource, &notify, &ask).await?;
+    }
+    Ok(())
+}
+
+/// What an operation needs access for, and so which sign-ins it asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Hydrate,
+    Dehydrate,
+    SaveCost,
+    Leftovers,
+    OtherLab,
+}
+
+/// How `ensure_access` asks for a browser sign-in, and what it says after
+/// one that did not finish.
+pub(crate) struct Ask<'a> {
+    /// Open the browser when only a sign-in helps; else say how to open it.
+    pub(crate) browser: bool,
+    /// A cancelled sign-in is the person's own Stop of the run.
+    pub(crate) run: bool,
+    /// A sign-in that did not finish stops the operation, for every
+    /// resource; else only for Graph write access (the rest is noted, and
+    /// what needs it says so).
+    pub(crate) strict: bool,
+    /// What to do next, after a sign-in that did not finish.
+    pub(crate) again: &'a str,
+    /// How to stop waiting for the browser sign-in.
+    pub(crate) cancel: &'a str,
+    /// Told when a browser sign-in opens (its resource) and when it ends (None).
+    pub(crate) shown: &'a (dyn Fn(Option<&str>) + Sync),
+}
+
+/// One resource's access token, renewed silently and, when only a browser
+/// sign-in can fix a refusal, through one. The session lock is held only to
+/// read and to store: the sign-in runs without it, and Cancel sign-in, Stop,
+/// Cancel on Connect or signing out end it. A refusal a sign-in cannot fix
+/// is an error for Graph write access and a note for the rest (the steps
+/// that need it say what to do).
+pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Resource, notify: &(dyn Fn(&str) + Sync), ask: &Ask<'_>) -> Result<(), String> {
+    let generation = state.generation.load(Ordering::SeqCst);
+    let (refresher, browser) = {
+        let guard = state.session.lock().await;
+        let session = guard.as_ref().filter(|s| s.lab_id == lab_id).ok_or("Sign in to this lab's tenant first.")?;
+        if session.auth.cached(resource).is_some() {
+            return Ok(());
+        }
+        (session.auth.refresher()?, session.auth.browser_sign_in(resource))
+    };
+    let name = auth::resource_name(resource);
+    let refreshed = match refresher.refresh(resource, lab_id).await {
+        Ok(refreshed) => refreshed,
+        Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) && !ask.browser => {
+            return Err(format!("{name} asks for a browser sign-in (extra verification, or the sign-in ended).{reason} {}", ask.again));
+        }
+        Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) => {
+            // One browser sign-in per resource at a time. Its token sits in
+            // `access_open`, so Cancel sign-in and signing out end it.
+            let cancel = CancellationToken::new();
+            {
+                let mut open = state.access_open.lock().map_err(|_| "The app's sign-in state is unavailable.")?;
+                if open.iter().any(|(r, _)| *r == resource) {
+                    return Err(format!("A browser sign-in for {name} is already open. Finish it there first; {}", ask.cancel));
+                }
+                open.push((resource, cancel.clone()));
+            }
+            notify(&format!(
+                "Microsoft asks for a sign-in for {name}.{reason} A browser window opens: sign in there with the same account and finish any verification it asks for. The app waits up to 5 minutes; {}",
+                ask.cancel
+            ));
+            (ask.shown)(Some(name));
+            let stopped = async {
+                while !engine::stop::requested(lab_id) {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _ = stopped => {
+                    engine::stop::clear(lab_id);
+                    cancel.cancel();
+                    Err(String::new())
+                }
+                result = browser.run(cancel.clone()) => result,
+            };
+            if let Ok(mut open) = state.access_open.lock() {
+                open.retain(|(r, _)| *r != resource);
+            }
+            (ask.shown)(None);
+            match result {
+                Ok(refreshed) => refreshed,
+                Err(_) if cancel.is_cancelled() => {
+                    let message = if ask.run {
+                        format!("{} while the browser sign-in for {name} was open, so nothing was started and nothing in the tenant was changed. {}", engine::stop::STOPPED, ask.again)
+                    } else {
+                        format!("The browser sign-in for {name} was cancelled. {}", ask.again)
+                    };
+                    activitylog::note(lab_id, "", &message);
+                    return Err(message);
+                }
+                Err(error) => {
+                    let message = format!("{name} access needs a browser sign-in, and it did not finish: {error} Nothing in the tenant was changed. {}", ask.again);
+                    activitylog::note(lab_id, "", &message);
+                    if resource == Resource::GraphWrite || ask.strict {
+                        return Err(message);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        Err(e) if resource == Resource::GraphWrite => return Err(auth::user_message(&e, resource)),
+        Err(e) => {
+            // The steps that use it report it, with what to do.
+            activitylog::note(lab_id, "", &format!("{name} access is not available yet: {}", auth::user_message(&e, resource)));
+            return Ok(());
+        }
+    };
+    state.ensure_current(generation)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or("You were signed out. Sign in on Connect, then run it again.")?;
+    session.auth.store(resource, refreshed);
+    Ok(())
+}
+
+/// Cancel sign-in: ends the browser sign-in an operation waits for. The
+/// session stays; the operation stops before it changed anything.
+#[tauri::command]
+pub(crate) async fn cancel_access_sign_in(state: State<'_, AppState>) -> Result<(), String> {
+    let open: Vec<CancellationToken> = state.access_open.lock().map(|o| o.iter().map(|(_, c)| c.clone()).collect()).unwrap_or_default();
+    if open.is_empty() {
+        return Err("No browser sign-in is open: the run has gone on, or it already stopped.".into());
+    }
+    for cancel in open {
+        cancel.cancel();
+    }
+    Ok(())
+}

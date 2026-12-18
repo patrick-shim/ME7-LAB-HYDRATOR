@@ -1,0 +1,288 @@
+//! Dehydrate: what it undoes, the tenant-wide changes, the run itself, the
+//! check that nothing billable is left, and removing the tenant setup.
+
+use super::runs::{lab_context, mark_run, refuse_if_billing};
+use super::session::{cancel_sign_in, ensure_write_access, lab_app_gaps, signed_in, Purpose};
+use crate::{activitylog, bootstrap, cli, engine, lablock, portal};
+use crate::api::Api;
+use crate::engine::{DehydrateReport, LabContext};
+use crate::engine::journal::{Entry, Journal};
+use crate::profiles::LabProfile;
+use crate::state::{engine_api, ensure_idle, take_busy, AppState};
+use tauri::{Emitter, State};
+use tokio_util::sync::CancellationToken;
+
+/// After Dehydrate: what still carries this lab's name and marker but is
+/// not on this computer's record (made while another computer ran the lab,
+/// or left by an interrupted run) is removed too, the way Find leftovers
+/// removes it. What only the portal can remove is left to Find leftovers
+/// and the billing check.
+/// Dehydrate in order: the lab's recorded changes, then what carries its
+/// marker but is not on this computer's record, then your own admin roles
+/// and subscription Owner, which the deletes before may need.
+pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], progress: F) -> Result<DehydrateReport, String> {
+    let mut notify = progress;
+    let mut teardown = engine::Teardown::start(journal, &lab.lab_id)?;
+    teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Lab).await?;
+    if teardown.halted.is_none() {
+        remove_unrecorded(lab, api, journal, &mut teardown.report, progress).await;
+    }
+    teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Operator).await?;
+    teardown.finish(lab, api, journal).await
+}
+
+pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, mut notify: F) {
+    // A place that could not be searched may hold lab objects: the result is
+    // then not Clean, and the lab's record is kept for the next Dehydrate.
+    let unsearched = |source: &str, why: &str| engine::Residual {
+        label: format!("{}{source}", engine::UNCHECKED),
+        reason: format!("Not searched ({why}), so objects of this lab made on another computer or by an interrupted run may still be there. Dehydrate lab again."),
+        portal_url: None,
+    };
+    let findings = match engine::sweep::find(lab, api, journal).await {
+        Ok(findings) => findings,
+        Err(e) => {
+            notify(format!("Could not look for lab objects made on another computer: {e}"));
+            report.residuals.push(unsearched("lab objects made on another computer", &engine::readable_message(&e)));
+            return;
+        }
+    };
+    for unread in &findings.unchecked {
+        let (source, why) = unread.split_once(": ").unwrap_or((unread.as_str(), "no answer"));
+        report.residuals.push(unsearched(source, why));
+    }
+    // Still on the record (its undo or its purge failed): Dehydrate has
+    // reported it already, and the next Dehydrate retries it.
+    let recorded: std::collections::HashSet<String> = match journal.open_entries(&lab.lab_id) {
+        Ok(entries) => entries
+            .into_iter()
+            .flat_map(|e| match e.change {
+                engine::journal::Change::Created { delete_url, purge_url, .. } | engine::journal::Change::Pending { delete_url, purge_url, .. } => {
+                    std::iter::once(delete_url).chain(purge_url).map(|u| engine::sweep::key(&u)).collect::<Vec<_>>()
+                }
+                _ => vec![],
+            })
+            .collect(),
+        Err(_) => Default::default(),
+    };
+    // Look-alikes (the lab's name without its marker, say): never deleted
+    // unasked, but named so a Clean result does not hide them. What costs
+    // money is named by the billing check that follows.
+    for item in findings.leftovers.iter().filter(|l| l.delete_url.is_none() && !l.billable && !l.kind.contains("being deleted")) {
+        report.residuals.push(engine::Residual {
+            label: format!("Check in the portal: {}", item.name),
+            reason: format!("Left as is: {} It carries the lab's name, but the app cannot tell it is the lab's, so it is not deleted. Delete it in the portal if it is.", item.kind),
+            portal_url: None,
+        });
+    }
+    let removable: Vec<_> = findings.leftovers.into_iter().filter(|l| l.delete_url.as_deref().is_some_and(|u| !recorded.contains(&engine::sweep::key(u)))).collect();
+    if removable.is_empty() {
+        return;
+    }
+    notify(format!("Removing {} object(s) of this lab that are not on this computer's record (made on another computer or by an interrupted run)…", removable.len()));
+    let swept = engine::sweep::remove(api, &lab.lab_id, &removable, "Dehydrate lab again", &mut notify).await;
+    report.removed.extend(swept.removed);
+    for (label, reason) in swept.left {
+        report.residuals.push(engine::Residual { label, reason, portal_url: None });
+    }
+}
+
+#[tauri::command]
+pub(crate) fn dehydrate_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<Entry>, String> {
+    engine::dehydrate_preview(&state.journal, &lab_id)
+}
+
+/// You checked in Entra the grants Dehydrate could not check: it stops asking.
+#[tauri::command]
+pub(crate) fn grants_checked(lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_idle(&state)?;
+    state.journal.delete_output(&lab_id, engine::journal::GRANTS_TO_CHECK)?;
+    activitylog::write(&lab_id, "undo", "", "You checked the grants Dehydrate could not check: it no longer asks about them.");
+    Ok(())
+}
+
+/// Why the tenant setup cannot be removed yet; nothing when it can.
+#[tauri::command]
+pub(crate) fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    engine::setup_removal_blocker(&state.journal, &lab_id)
+}
+
+#[tauri::command]
+pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::Dehydrate).await?;
+    let api = engine_api(&state, &lab_id, true);
+    // Roles this lab gave on another computer: recorded here first. The
+    // preview records them too; one that appears only now was never offered,
+    // so Dehydrate stops and asks again instead of keeping it unasked.
+    let offered = engine::tenant_wide_entries(&state.journal, &lab_id)?;
+    let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
+    if let Some(e) = &unchecked {
+        activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
+    }
+    let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
+    let unasked = engine::unasked(&state.journal, &lab_id, &offered)?;
+    if !unasked.is_empty() {
+        return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.", unasked.join("; ")));
+    }
+    let keep = engine::kept_steps(&items, undo.as_deref());
+    activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
+    let mark = mark_run(&state, &lab_id, "Dehydrate").await?;
+    let progress = |message: String| {
+        activitylog::write(&lab_id, "undo", "", &message);
+        let _ = app.emit("dehydrate-progress", message);
+    };
+    for gap in lab_app_gaps(&state).await {
+        progress(gap);
+    }
+    let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
+    mark.end().await;
+    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    if let Some(e) = &unchecked {
+        report.residuals.push(engine::unchecked_grants(e));
+    }
+    nothing_billable_left(&lab, &api, &state.journal, &mut report, false).await;
+    state.journal.set_output(&lab_id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
+    Ok(report)
+}
+
+/// Refuses while the last Dehydrate left items it could not remove: the next
+/// one needs the app's access.
+pub(crate) fn refuse_if_not_clean(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    engine::not_clean(journal, lab_id)?.map_or(Ok(()), Err)
+}
+
+/// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
+/// `licenses_kept`: Save cost left the persona licenses by choice, so a
+/// licensed persona user is what you asked for, not a leftover.
+pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, licenses_kept: bool) {
+    let mut lines = vec![];
+    match engine::sweep::still_billing(lab, api, journal).await {
+        Ok(found) => {
+            for item in &found.leftovers {
+                let label = format!("{} {}", item.kind, item.name);
+                // Already listed by Dehydrate (Perception kept open while it bills).
+                if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
+                    continue;
+                }
+                // Kept by choice, or for another lab: already said, with why.
+                if report.residuals.iter().any(|r| r.label == item.name && r.reason.starts_with("Kept")) {
+                    continue;
+                }
+                if licenses_kept && item.kind.contains("holds a license") {
+                    report.residuals.push(engine::Residual {
+                        label,
+                        reason: "Kept: you chose to keep the persona licenses, and they still cost money. To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).".into(),
+                        portal_url: None,
+                    });
+                    continue;
+                }
+                // A persona on the lab's record is not a leftover (Leftovers skips
+                // it): only its license costs money, and Save cost takes it back.
+                let persona = item.kind.contains("holds a license")
+                    && item.delete_url.as_deref().is_some_and(|url| {
+                        engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
+                    });
+                let reason = if persona {
+                    "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
+                } else if item.kind == "Defender for Cloud plan" {
+                    "Still costs money for every resource it covers in the subscription. Choose Save cost or Dehydrate again: they put back the plan the subscription had before the lab."
+                } else if item.delete_url.is_some() {
+                    "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again."
+                } else {
+                    "Still costs money. Turn it off or delete it in the portal."
+                };
+                report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
+                lines.push(format!("Still costs money: {label}"));
+            }
+            for (label, reason) in &found.notes {
+                if !report.residuals.iter().any(|r| &r.label == label) {
+                    report.residuals.push(engine::Residual { label: label.clone(), reason: reason.clone(), portal_url: None });
+                }
+            }
+            for why in &found.unchecked {
+                report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Fix the access and check again.".into(), portal_url: None });
+                lines.push(format!("Could not check: {why}"));
+            }
+            if found.leftovers.is_empty() && found.unchecked.is_empty() && !report.residuals.iter().any(|r| r.reason.starts_with("Still costs money")) {
+                lines.push("Checked: nothing of this lab is left that costs money (deletions still in progress aside).".into());
+            }
+        }
+        Err(e) => {
+            report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({e})"), reason: "Could not check: the answer is incomplete. Check again.".into(), portal_url: None });
+            lines.push(format!("Could not check for anything still costing money: {e}"));
+        }
+    }
+    let line = lines.join(" | ");
+    activitylog::write(&lab.lab_id, "undo", "", &line);
+}
+
+/// The tenant-wide changes Dehydrate asks about (undo or leave each). When
+/// signed in, the roles this lab gave on another computer are recorded
+/// first, so they are offered too.
+#[tauri::command]
+pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::TenantWideItem>, String> {
+    if signed_in(&state, &lab_id).await.is_ok() {
+        if let Ok(lab) = lab_context(&state, &lab_id).await {
+            // The write token (refreshed silently, never a browser) also
+            // reads Perception's agents, as Dehydrate does, so what the
+            // preview offers is what Dehydrate finds.
+            let api = engine_api(&state, &lab_id, true);
+            if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
+                activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
+            }
+        }
+    }
+    engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())
+}
+
+/// Last step of a full teardown: delete the tenant's lab app registration.
+#[tauri::command]
+/// Returns why the app registration was left in place, or nothing when it was deleted.
+pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    ensure_idle(&state)?;
+    let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
+    if let Some(why) = engine::setup_removal_blocker(&state.journal, &lab_id)? {
+        return Err(why);
+    }
+    refuse_if_not_clean(&state.journal, &lab_id)?;
+    refuse_if_billing(&state, &lab_id).await?;
+    let profile = state.profiles.get(&lab_id)?;
+    let mut kept = String::new();
+    if !profile.client_id.is_empty() {
+        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| {
+            let _ = app.emit("setup-progress", step);
+        })
+        .await
+        // The setup's own words name setup buttons; this is the removal.
+        .map_err(|e| {
+            if e == bootstrap::SETUP_TIMED_OUT {
+                return "Removing the tenant setup timed out after 15 minutes. Choose Remove tenant setup and forget this lab again: it picks up what was already done.".to_owned();
+            }
+            e.replace("Tenant setup stopped", "Removing the tenant setup stopped")
+                .replace("Tenant setup finished", "Removing the tenant setup finished")
+                .replace("the Setup log", "the Cleanup log")
+                .replace("Choose Set up tenant again", "Choose Remove tenant setup and forget this lab again")
+                .replace("choose Set up tenant again", "choose Remove tenant setup and forget this lab again")
+        })?
+        .kept;
+    }
+    cancel_sign_in(state.clone()).await?;
+    let _ = cli::forget_refresh(&lab_id);
+    portal::close(&app);
+    drop_after_setup_removal(&state, &lab_id)?;
+    Ok(kept)
+}
+
+/// The lab leaves this computer with its tenant setup. Tenant-wide changes
+/// you kept stay on its record: the lab id is remembered as forgotten (its
+/// app registration, now deleted, cleared), so setting the tenant up again
+/// brings the lab, and those changes, back to Dehydrate's list.
+pub(crate) fn drop_after_setup_removal(state: &AppState, lab_id: &str) -> Result<(), String> {
+    if !state.journal.open_entries(lab_id)?.is_empty() {
+        let profile = state.profiles.get(lab_id)?;
+        state.profiles.keep_forgotten(&LabProfile { client_id: String::new(), ..profile })?;
+    }
+    state.profiles.remove(lab_id)
+}

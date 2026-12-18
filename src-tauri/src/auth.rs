@@ -259,7 +259,7 @@ impl AuthSession {
 
     /// Tokens are for Rust provider use only; do not return this value from IPC.
     /// Silent only: a refused renewal says what to do. A browser sign-in is
-    /// opened by the window before a run (`ensure_access` in lib.rs) and by
+    /// opened by the window before a run (`ensure_access` in commands/session.rs) and by
     /// the command line's sign-in, never here.
     pub async fn access_token(&mut self, resource: Resource) -> Result<String, String> {
         if let Some(value) = self.cached(resource) {

@@ -2142,7 +2142,8 @@ mod tests {
         let lib = include_str!("lib.rs");
         let start = lib.find("generate_handler![").expect("handler list") + "generate_handler![".len();
         let end = start + lib[start..].find(']').unwrap();
-        let actions: Vec<&str> = lib[start..end].split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        // Registered by their path under commands/; the window calls them by name.
+        let actions: Vec<&str> = lib[start..end].split(',').map(|s| s.rsplit("::").next().unwrap().trim()).filter(|s| !s.is_empty()).collect();
         assert!(actions.len() > 30);
         for action in &actions {
             assert!(PARITY.iter().any(|(a, _)| a == action), "The window action {action} has no command-line command: add one and a row to PARITY.");
