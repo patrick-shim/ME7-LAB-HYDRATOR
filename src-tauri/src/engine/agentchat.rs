@@ -54,15 +54,21 @@ pub struct AgentReply {
 }
 
 impl AgentReply {
-    /// The agent called the weather tool and it answered.
+    /// The agent called the weather tool and it answered with the weather:
+    /// the server ends every weather answer with Open-Meteo's credit, and
+    /// nothing else it says (a place it cannot find, Open-Meteo out of reach).
     pub fn weather_answered(&self) -> bool {
-        self.tools.iter().any(|t| t.tool.contains(super::mcp::TOOL) && t.error.is_empty() && !t.output.trim().is_empty())
+        self.tools.iter().any(|t| t.tool.contains(super::mcp::TOOL) && t.error.is_empty() && t.output.contains(super::mcp::WEATHER_CREDIT))
     }
 
     /// Why the weather tool did not answer, if the agent tried it or could not list it.
     pub fn weather_problem(&self) -> Option<String> {
-        if let Some(failed) = self.tools.iter().find(|t| t.tool.contains(super::mcp::TOOL) && !t.error.is_empty()) {
+        let calls = || self.tools.iter().filter(|t| t.tool.contains(super::mcp::TOOL));
+        if let Some(failed) = calls().find(|t| !t.error.is_empty()) {
             return Some(format!("the {} call failed: {}", failed.tool, failed.error));
+        }
+        if let Some(said) = calls().find(|t| !t.output.contains(super::mcp::WEATHER_CREDIT)) {
+            return Some(format!("the {} call answered without the weather: {}", said.tool, shorten(&said.output, 300)));
         }
         self.problems.first().cloned()
     }
@@ -334,7 +340,7 @@ mod tests {
             "status": "completed",
             "output": [
                 { "type": "mcp_list_tools", "server_label": "weather", "tools": [{ "name": "weather_get_current_weather" }] },
-                { "type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Redmond\"}", "output": "{\"temperature\": 7.1}", "error": null },
+                { "type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Redmond\"}", "output": "Redmond, Washington, United States at 2026-12-18T10:00 local time: overcast, 7.1 °C, humidity 88%, wind 9.4 km/h. Weather data by Open-Meteo.com (CC BY 4.0).", "error": null },
                 { "type": "message", "content": [{ "type": "output_text", "text": "It is 7 °C in Redmond (Open-Meteo)." }] }
             ]
         });
@@ -358,6 +364,21 @@ mod tests {
         let failed = json!({ "output": [{ "type": "mcp_call", "name": "weather_get_current_weather", "error": "403 Forbidden" }] });
         let reply = read_reply("abc123", "conv_1", &failed);
         assert!(reply.weather_problem().unwrap().contains("403 Forbidden"));
+    }
+
+    #[test]
+    fn a_weather_tool_that_could_not_reach_open_meteo_did_not_answer() {
+        // What 1.0.24's server said on Azure Linux, whose image did not trust
+        // Open-Meteo's certificate: an answer, but not the weather.
+        let unreached = format!("{}: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1006)>", super::super::mcp::UNREACHED);
+        let answer = json!({ "output": [
+            { "type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Seattle\"}", "output": unreached, "error": null },
+            { "type": "message", "content": [{ "type": "output_text", "text": "I couldn't retrieve the current weather for Seattle right now." }] }
+        ]});
+        let reply = read_reply("abc123", "conv_1", &answer);
+        assert!(!reply.weather_answered());
+        let problem = reply.weather_problem().unwrap();
+        assert!(problem.contains("answered without the weather") && problem.contains("CERTIFICATE_VERIFY_FAILED"), "{problem}");
     }
 
     #[tokio::test]

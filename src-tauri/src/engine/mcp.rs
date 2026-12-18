@@ -33,6 +33,11 @@ pub const IMAGE: &str = "mcr.microsoft.com/azurelinux/base/python:3.12";
 pub const TOOL_SERVER: &str = "weather";
 pub const NAMESPACE: &str = "weather";
 pub const TOOL: &str = "get_current_weather";
+/// Every weather answer of the server ends with this credit; its errors do not.
+pub const WEATHER_CREDIT: &str = "Weather data by Open-Meteo.com";
+/// What the server says when Open-Meteo could not be asked (its certificate,
+/// the network): the tool answered, but without the weather.
+pub const UNREACHED: &str = "Open-Meteo could not be reached";
 /// The tool's name at the gateway: `<namespace>_<tool>`.
 pub const GATEWAY_TOOL: &str = "weather_get_current_weather";
 /// Calls the gateway lets through to the weather server in each window of
@@ -53,6 +58,33 @@ pub const GATEWAY_REGIONS: &[&str] = &[
 ];
 
 const NOT_CHOSEN: &str = "Not chosen in Lab options.";
+
+/// A short fingerprint of the server (its source and image): a new server
+/// is written to a lab built earlier, and checked again.
+pub fn server_version() -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in SERVER_SOURCE.bytes().chain(IMAGE.bytes()) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")[..8].to_owned()
+}
+
+/// The container setting that names the server version it runs.
+const VERSION_SETTING: &str = "SERVER_VERSION";
+
+/// Whether a Container App runs this version's server (a server written
+/// before 1.0.25 has no version setting).
+pub fn runs_current_server(app: &Value) -> bool {
+    let container = app.pointer("/properties/template/containers/0").cloned().unwrap_or_default();
+    let version = container
+        .get("env")
+        .and_then(Value::as_array)
+        .and_then(|env| env.iter().find(|e| text(e, "/name") == VERSION_SETTING))
+        .map(|e| text(e, "/value"))
+        .unwrap_or_default();
+    text(&container, "/image") == IMAGE && version == server_version()
+}
 
 pub fn environment_name(lab_id: &str) -> String {
     format!("cae-e7lab-{lab_id}")
@@ -187,7 +219,7 @@ pub fn app_body(lab_id: &str, region: &str, environment_id: &str, key: &str) -> 
                     "name": "weather",
                     "image": IMAGE,
                     "command": ["python3", "-c", SERVER_SOURCE],
-                    "env": [{ "name": "MCP_KEY", "secretRef": "mcp-key" }, { "name": "PORT", "value": "8080" }],
+                    "env": [{ "name": "MCP_KEY", "secretRef": "mcp-key" }, { "name": "PORT", "value": "8080" }, { "name": VERSION_SETTING, "value": server_version() }],
                     "resources": { "cpu": 0.25, "memory": "0.5Gi" }
                 }],
                 "scale": { "minReplicas": 0, "maxReplicas": 1 }
@@ -497,6 +529,9 @@ impl Step for McpServer {
         }
         let name = app_name(&ctx.lab.lab_id);
         Ok(match ctx.get_opt_registered(&app_url(ctx)).await? {
+            Some(app) if state(&app) == "Succeeded" && !runs_current_server(&app) => Inspection::Needed {
+                changes: vec![format!("Update weather MCP server {name} to this version's server (same address and key, so the gateway keeps working)")],
+            },
             Some(app) if state(&app) == "Succeeded" && !text(&app, "/properties/configuration/ingress/fqdn").is_empty() => Inspection::Done {
                 evidence: format!("Weather MCP server {name} runs at https://{}/mcp.", text(&app, "/properties/configuration/ingress/fqdn")),
             },
@@ -539,9 +574,14 @@ impl Step for McpServer {
 
         let url = app_url(ctx);
         let app = match ctx.api.get_opt(&url).await? {
-            Some(app) if state(&app) == "Succeeded" => app,
+            Some(app) if state(&app) == "Succeeded" && runs_current_server(&app) => app,
             existing => {
-                if needs_put(existing.as_ref()) {
+                // Missing, failed, or running an earlier version's server: write it.
+                let outdated = existing.as_ref().is_some_and(|a| state(a) == "Succeeded");
+                if outdated {
+                    ctx.note(format!("Updating weather MCP server {} to this version's server…", app_name(&id)));
+                }
+                if needs_put(existing.as_ref()) || outdated {
                     let entry = if existing.is_none() && !ctx.recorded(&url)? {
                         Some(ctx.record_first(&Change::Created { label: format!("Weather MCP server {}", app_name(&id)), delete_url: url.clone(), purge_url: None })?)
                     } else {
@@ -897,9 +937,10 @@ const CHECK_KEY: &str = "mcpWeatherCheck";
 /// About six minutes in all: a new role on the gateway takes a few minutes to work.
 const CHECK_TRIES: u32 = 7;
 
-/// What the check was run against: a new gateway address or agent identity checks again.
+/// What the check was run against: a new gateway address, agent identity or
+/// server checks again.
 fn check_mark(endpoint: &str, identity: &str) -> String {
-    format!("{endpoint}|{identity}")
+    format!("{endpoint}|{identity}|{}", server_version())
 }
 
 /// Asks the agent about the weather once, through its own endpoint, to prove
@@ -928,13 +969,32 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
             }
         }
         if attempt < CHECK_TRIES {
-            ctx.note(format!("Weather check not passed yet: {last}. A new role on the gateway takes a few minutes to work; asking again in a minute."));
+            ctx.note(format!("Weather check not passed yet: {last}. {} Asking again in a minute.", check_wait(&last)));
             super::stop::pause(lab, super::POLL * 6).await?;
         }
     }
     Err(format!(
-        "The weather tool is set up, but the weather check did not pass: {last}. The agent's AI Gateway Tools User role can take up to 30 minutes to work. Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview."
+        "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview.",
+        check_hint(&last)
     ))
+}
+
+/// While the check waits: what is most likely still settling.
+fn check_wait(problem: &str) -> &'static str {
+    if problem.contains(UNREACHED) {
+        "The weather server could not reach Open-Meteo; that is often brief."
+    } else {
+        "A new role on the gateway takes a few minutes to work."
+    }
+}
+
+/// After the last try: what to look at.
+fn check_hint(problem: &str) -> &'static str {
+    if problem.contains(UNREACHED) {
+        "The agent and the gateway work, but the weather server could not reach Open-Meteo (api.open-meteo.com); its log in the Azure portal (Container App > Monitoring > Log stream) shows why."
+    } else {
+        "The agent's AI Gateway Tools User role can take up to 30 minutes to work."
+    }
 }
 
 // ------------------------------------------------------------ Agent 365
@@ -1005,6 +1065,23 @@ mod tests {
         assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k");
         assert_eq!(container["env"][0]["secretRef"], "mcp-key");
         assert!(SERVER_SOURCE.contains("x-e7lab-key") && SERVER_SOURCE.contains(TOOL));
+        // Answers carry the credit the weather check looks for; failures say they could not reach Open-Meteo.
+        assert!(SERVER_SOURCE.contains(&format!("\"source\": \"{WEATHER_CREDIT} (CC BY 4.0)\"")));
+        assert!(SERVER_SOURCE.contains(&format!("f\"{UNREACHED}: {{error}}\"")));
+        // The image trusts only Microsoft's and DigiCert's roots: Open-Meteo's needs the public list.
+        assert!(SERVER_SOURCE.contains("context=TLS") && SERVER_SOURCE.contains("\"_vendor\", \"certifi\", \"cacert.pem\""));
+    }
+
+    #[test]
+    fn a_lab_built_earlier_gets_this_versions_server() {
+        assert!(runs_current_server(&app_body("abc123", "eastus2", "/env", "k")));
+        // What 1.0.24 wrote: the same image and settings, without the version.
+        let mut earlier = app_body("abc123", "eastus2", "/env", "k");
+        earlier["properties"]["template"]["containers"][0]["env"].as_array_mut().unwrap().truncate(2);
+        assert!(!runs_current_server(&earlier));
+        assert!(!runs_current_server(&json!({})));
+        assert_eq!(server_version().len(), 8);
+        assert!(check_mark("https://gw/mcp", "id").ends_with(&format!("|{}", server_version())), "a new server runs the weather check again");
     }
 
     #[test]

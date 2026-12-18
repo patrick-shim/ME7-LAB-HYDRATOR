@@ -2259,6 +2259,43 @@ async fn the_weather_server_is_recorded_then_created_and_its_address_kept() {
 }
 
 #[tokio::test]
+async fn a_weather_server_from_an_earlier_version_is_updated_and_keeps_its_key() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-server" };
+    let env_id = "/subscriptions/s/resourceGroups/rg-e7lab-abc123/providers/Microsoft.App/managedEnvironments/cae-e7lab-abc123";
+    // What 1.0.24 wrote: running, but without this version's server.
+    let mut earlier = super::mcp::app_body("abc123", "eastus2", env_id, "k1");
+    earlier["properties"]["template"]["containers"][0]["env"].as_array_mut().unwrap().truncate(2);
+    earlier["properties"]["provisioningState"] = json!("Succeeded");
+    earlier["properties"]["configuration"]["ingress"]["fqdn"] = json!("weather.example.io");
+    api.expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, earlier.clone());
+    let Inspection::Needed { changes } = super::mcp::McpServer.inspect(&ctx).await.unwrap() else { panic!("expected Needed") };
+    assert!(changes.len() == 1 && changes[0].contains("Update weather MCP server") && changes[0].contains("same address and key"), "{changes:?}");
+
+    let mut current = super::mcp::app_body("abc123", "eastus2", env_id, "k1");
+    current["properties"]["provisioningState"] = json!("Succeeded");
+    current["properties"]["configuration"]["ingress"]["fqdn"] = json!("weather.example.io");
+    api.expect(Method::Get, "providers/Microsoft.App?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"id": env_id, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, earlier)
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}))
+        .expect(Method::Put, "containerApps/e7lab-abc123-weather", 200, json!({}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, current.clone())
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}));
+    super::mcp::McpServer.apply(&ctx).await.unwrap();
+    let put = api.calls_matching(Method::Put, "containerApps/e7lab-abc123-weather");
+    let body = put[0].as_ref().unwrap();
+    assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k1", "the gateway's copy of the key stays valid");
+    assert!(super::mcp::runs_current_server(body));
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing new to remove: the server was already there");
+
+    api.expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, current);
+    assert!(matches!(super::mcp::McpServer.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+}
+
+#[tokio::test]
 async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry_resource() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
@@ -2423,7 +2460,7 @@ async fn the_agent_tool_reads_the_gateway_and_the_agents_identity_from_azure() {
 
 fn weather_answer() -> serde_json::Value {
     json!({"status": "completed", "output": [
-        {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{}", "output": "{\"temperature\": 7}"},
+        {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{}", "output": "Redmond, Washington, United States at 2026-12-18T10:00 local time: overcast, 7 °C, humidity 88%, wind 9 km/h. Weather data by Open-Meteo.com (CC BY 4.0)."},
         {"type": "message", "content": [{"type": "output_text", "text": "It is 7 °C in Redmond (Open-Meteo)."}]}
     ]})
 }
@@ -2462,6 +2499,28 @@ async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_re
     agent_tool_in_place(&api);
     let Inspection::Done { evidence } = super::mcp::McpAgentTool.inspect(&ctx).await.unwrap() else { panic!("checked") };
     assert!(evidence.contains("weather check passed"), "{evidence}");
+}
+
+#[tokio::test]
+async fn a_weather_server_that_cannot_reach_open_meteo_fails_the_check_and_says_where_to_look() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    // What the agent got from 1.0.24's server: an answer from the tool, but not the weather.
+    let unreached = json!({"output": [
+        {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Seattle\"}",
+         "output": "Open-Meteo could not be reached: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1006)>"},
+        {"type": "message", "content": [{"type": "output_text", "text": "I couldn't retrieve the current weather for Seattle right now."}]}
+    ]});
+    for _ in 0..7 {
+        api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, unreached.clone());
+    }
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("CERTIFICATE_VERIFY_FAILED") && error.contains("could not reach Open-Meteo") && error.contains("Log stream"), "{error}");
+    assert!(!error.contains("30 minutes"), "not a role that is still settling: {error}");
+    assert!(ctx.output("mcpWeatherCheck").unwrap().is_none(), "not passed");
 }
 
 #[tokio::test]
