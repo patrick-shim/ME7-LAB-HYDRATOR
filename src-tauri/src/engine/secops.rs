@@ -164,7 +164,7 @@ impl Step for DefenderPortalConnect {
         Ok(if xdr {
             Inspection::Done { evidence: XDR_EVIDENCE.into() }
         } else if let Some(when) = verified_when {
-            Inspection::Done { evidence: format!("Connected to the Defender portal (the XDR connector was seen on {when}; it is not listed on the workspace right now). Choose Do it for me to read the portal directly.") }
+            Inspection::Done { evidence: format!("Connected to the Defender portal (the XDR connector was seen on {when}; it is not listed on the workspace right now). To check, open the Defender portal > System > Settings > Microsoft Sentinel (command line: portal --step defender-portal).") }
         } else if seen.is_some() && seen == current {
             Inspection::Done { evidence: "The Defender portal lists the lab workspace as connected (checked in the app's Defender window).".into() }
         } else {
@@ -498,7 +498,7 @@ pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequis
         Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => Prerequisite {
             name: "Perception API readable",
             ok: None,
-            detail: "Not readable yet: run Tenant setup again so the app is granted Perception.Read.All, or Perception is not offered in this tenant yet.".into(),
+            detail: "Not readable yet: on Connect, choose Set up this tenant again so the app is granted Perception.Read.All, or Perception is not offered in this tenant yet.".into(),
         },
         Err(e) => Prerequisite { name: "Perception API readable", ok: None, detail: format!("Could not read it: {e}") },
     });

@@ -276,6 +276,8 @@ export interface Leftover {
   name: string;
   deleteUrl: string | null;
   billable: boolean;
+  /** Part of the live lab made on another computer: kept, never removed by hand. */
+  held?: boolean;
 }
 
 /** What Find or Remove leftovers returned. */

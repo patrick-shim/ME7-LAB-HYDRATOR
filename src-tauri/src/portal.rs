@@ -205,6 +205,10 @@ static WINDOW_TENANT: std::sync::Mutex<String> = std::sync::Mutex::new(String::n
 
 /// Close the Defender window (sign-out, removed setup, another tenant). It is
 /// private (no stored cookies), so its sign-in ends with it.
+/// How a Defender window error ends when the change may or may not have
+/// been made; run_in_portal adds what to do for that step.
+pub const UNSURE: &str = "so the app does not know whether the change was made.";
+
 pub fn close(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.destroy();
@@ -280,11 +284,11 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
             return Ok(outcome);
         }
         if app.get_webview_window(WINDOW).is_none() {
-            return Err("The Defender window was closed before it reported back. Choose Check now to see whether the change was made, or Do it for me to try again.".into());
+            return Err(format!("The Defender window was closed before it reported back, {UNSURE}"));
         }
         if tokio::time::Instant::now() > deadline {
             let _ = window.hide();
-            return Err("The Defender portal did not answer in five minutes. Choose Check now to see whether the change was made, or Do it for me to try again.".into());
+            return Err(format!("The Defender portal did not answer in five minutes, {UNSURE}"));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

@@ -909,7 +909,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
 
       <section className="panel form-panel">
         <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>Personas</h2></div>
-        <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona for 8 hours without a password. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.</p>
+        <p className="panel-copy">A Temporary Access Pass lets you sign in as a persona without a password, for up to 8 hours, or less (and for one sign-in) when the tenant's Temporary Access Pass policy says so. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.</p>
         {pass && <div className="tap-box" role="status"><div><span>Access pass for {pass.alias}</span><code>{pass.value}</code></div>
           <button className="button small" onClick={() => { void copySecret(pass.value).then(setCopied); }}><Icon name={copied ? "check" : "copy"} size={13} />{copied ? "Copied" : "Copy"}</button><button className="button ghost small" onClick={() => setPass(null)}>Hide</button></div>}
         <div className="persona-cards">
@@ -1063,7 +1063,8 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
     {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
       <strong>{residual.label}</strong> <span>{residual.reason}</span>
       {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>Open portal <Icon name="external" size={12} /></button>}
-      {residual.label.startsWith(UNCHECKED) && (grantsChecked
+      {/* Only the grants row: a place that was not searched needs another Dehydrate, not your word. */}
+      {residual.label.startsWith(`${UNCHECKED}grants`) && (grantsChecked
         ? <span className="field-hint">Noted: the next Dehydrate no longer asks about these.</span>
         : <button className="button small" disabled={!!busy || !!operation} onClick={() => invoke("grants_checked", { labId: lab.labId }).then(() => setGrantsChecked(true), onError)}><Icon name="check" size={12} />I've checked these</button>)}
     </li>)}</ul>}
@@ -1111,7 +1112,7 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
       <div className="panel-title"><Icon name="search" size={19} /><h2>Leftovers</h2></div>
       <p className="panel-copy">Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you confirm.</p>
       {sweep && sweep.leftovers.length === 0 && sweep.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>Nothing left over.</strong></div></div>}
-      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{item.kind}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">costs money</span>}{!item.deleteUrl && <span className="field-hint">remove it in the portal</span>}</li>)}</ul>}
+      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{item.kind}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">costs money</span>}{!item.deleteUrl && !item.held && <span className="field-hint">remove it in the portal</span>}</li>)}</ul>}
       {sweep && sweep.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>Not checked, so this list may be incomplete:</strong><ul>{sweep.unchecked.map((item, index) => <li key={index}>{item}</li>)}</ul></div></div>}
       {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{removed.removed.length} removed, {removed.left.length} could not be removed:</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><strong>{name}</strong>: {reason}</li>)}</ul></div></div>}
       {removed && removed.left.length === 0 && removed.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div>Removed {removed.removed.length} leftover(s).</div></div>}

@@ -83,6 +83,10 @@ describe("run status", () => {
     expect(status.step?.info.id).toBe("b");
     expect(runHeadline(status)).toBe("Blocked: b");
     expect(runStatus(blocked, { c: "done" }, null).step?.info.id).toBe("b");
+    expect(status.canContinue).toBe(true);
+    // Another computer's lab holds the tenant: building the rest would make a second lab.
+    blocked[1].inspection = { status: "blocked", reason: "lab-user1@contoso.com belongs to lab abc123, which another computer made in this tenant. Choose Sign in again on Connect." };
+    expect(runStatus(blocked, {}, null)).toMatchObject({ kind: "blocked", canContinue: false });
   });
 
   it("offers to build other steps while a portal step waits for you", () => {
@@ -196,7 +200,14 @@ describe("operation outcome", () => {
 
   it("names a failed step first", () => {
     const notice = operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "Quota" }], { ok: false, error: "x" }, id => id.toUpperCase());
-    expect(notice.text).toBe("Hydrating stopped at VM: Quota");
+    expect(notice.text).toBe("Hydrating finished, but VM failed: Quota");
+    // The run went on: every failed step is named, not only the first.
+    const two = operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "Quota" }, { stepId: "foundry", state: "failed", message: "403" }], { ok: false, error: "2 steps failed" }, id => id.toUpperCase());
+    expect(two).toMatchObject({ tone: "error", items: ["VM: Quota", "FOUNDRY: 403"] });
+    expect(two.text).toContain("2 steps failed");
+    // A lost network stopped the run there: its own words say so.
+    const lost = operationOutcome("Hydrating", [{ stepId: "vm", state: "failed", message: "x" }], { ok: false, error: "The network or your sign-in was lost at 'VM', so nothing after it was tried." });
+    expect(lost.text).toBe("Hydrating stopped: The network or your sign-in was lost at 'VM', so nothing after it was tried.");
   });
 
   it("warns about what a cleanup left in place", () => {
@@ -205,6 +216,11 @@ describe("operation outcome", () => {
     expect(notice).toMatchObject({ tone: "warning", items: ["Group: in use", "Role"] });
     expect(notice.text).toContain("2 items were left");
     expect(notificationTitle(notice.tone)).not.toBe("Finished");
+    // Licenses kept on purpose are what the user asked for, not a leftover.
+    const kept = { removed: ["rg"], residuals: [{ label: "License of lab-user1", reason: "Kept: you chose to keep the persona licenses.", portalUrl: null }] };
+    const fine = operationOutcome("Removing billable resources", [], { ok: true, value: kept });
+    expect(fine.tone).toBe("done");
+    expect(fine.items).toEqual(["License of lab-user1: Kept: you chose to keep the persona licenses."]);
   });
 
   it("finishes cleanly or asks for the user from the steps", () => {

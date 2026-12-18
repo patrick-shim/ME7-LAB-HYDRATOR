@@ -165,6 +165,6 @@ When nothing is left, **Remove the tenant setup** (the last section of the Dehyd
 | The app names a proxy auto-configuration (PAC) script | The app cannot use a PAC script. Set the `HTTPS_PROXY` environment variable to the proxy's address (IT can tell you which), then start the app again |
 | Sign-in: redirect URI mismatch | The registration needs Mobile and desktop redirect `http://localhost` only. Rerun tenant setup. |
 | Step blocked: "Missing lab value" | An earlier step has not finished. Choose **Continue hydrating**. |
-| Step blocked: object exists but not created by this lab | Rename or remove the existing object, or forget this lab and start a new one (new lab ID). |
+| Step blocked: object exists but not created by this lab | Rename or remove the existing object, or for a persona, deselect it in Lab options. Forgetting the lab does not help: adding the tenant again continues the same lab, and persona names do not include the lab ID. |
 | Azure step fails with authorization error | You need Owner (or Contributor + User Access Administrator) on the subscription. |
 | Guided step does not verify | Portal changes can take a few minutes to appear in Graph. Wait, then verify again. |

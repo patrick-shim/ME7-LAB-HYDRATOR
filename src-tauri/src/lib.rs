@@ -294,6 +294,7 @@ pub(crate) fn hold_live_lab(state: &AppState, lab_id: &str, findings: &mut engin
     for item in findings.leftovers.iter_mut().filter(|l| l.delete_url.is_some()) {
         item.delete_url = None;
         item.purge_url = None;
+        item.held = true;
         item.kind = format!("{} (made for this lab on another computer: Hydrate here to take it over, or Dehydrate to remove the whole lab)", item.kind);
     }
     Ok(())
@@ -377,7 +378,18 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
         let ctx = LabContext { other_labs: others, ..ctx };
         let report = dehydrate_everything(&ctx, api.as_ref(), journal, &keep, notify).await;
         mark.end().await;
-        let report = report?;
+        let mut report = report?;
+        // Dehydrate's words, said for this action: nothing was chosen here,
+        // and its retry is this button, not a Dehydrate this lab has no more.
+        let again = format!("Remove lab {other}'s objects again");
+        for residual in &mut report.residuals {
+            residual.reason = residual
+                .reason
+                .replace("Kept: you chose to leave it.", "Kept: tenant-wide settings stay when a lab is removed from Other labs.")
+                .replace("You can undo it later from Dehydrate.", &format!("To undo it, add this tenant again under Labs (lab {other} comes back with it) and Dehydrate it."))
+                .replace("Dehydrate lab again", &again)
+                .replace("Dehydrate again", &again);
+        }
         notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
         return Ok(report);
     }
@@ -395,8 +407,14 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     for (label, reason) in swept.left {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
     }
+    // A place the search could not read: that lab's objects may still be there.
     for why in findings.unchecked {
-        report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Check again.".into(), portal_url: None });
+        let (source, error) = why.split_once(": ").unwrap_or((why.as_str(), "no answer"));
+        report.residuals.push(engine::Residual {
+            label: format!("{}{source}", engine::UNCHECKED),
+            reason: format!("Not searched ({error}), so objects of lab {other} may still be there. Choose Remove lab {other}'s objects again."),
+            portal_url: None,
+        });
     }
     for r in &report.residuals {
         notify(format!("Not removed: {}: {}", r.label, r.reason));
@@ -1368,6 +1386,15 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
             return Err(format!("{NOT_CONFIRMED}{}", outcome.message));
         }
         Err(e) => {
+            // Name the button this step shows: self-attested steps have I've done
+            // it, the others Check now, both under Or do it yourself in the portal.
+            let e = if !e.ends_with(portal::UNSURE) {
+                e
+            } else if urbac {
+                format!("{e} If Defender shows it turned on, open Or do it yourself in the portal and choose I've done it; otherwise choose Do it for me to try again.")
+            } else {
+                format!("{e} To see, open Or do it yourself in the portal and choose Check now, or choose Do it for me to try again.")
+            };
             activitylog::write(&lab_id, "portal", &step_id, &format!("Stopped: {e}"));
             // Sign-in timeout or a closed window: the step is still the user's.
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &e);
@@ -1532,6 +1559,9 @@ fn shown(mut update: StepUpdate) -> StepUpdate {
 pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result<tenantlab::RunMark, String> {
     let profile = state.profiles.get(lab_id)?;
     let api: Arc<dyn Api> = Arc::new(engine_api(state, lab_id, true));
+    if op == "Hydrate" {
+        refuse_second_lab(api.as_ref(), lab_id, &profile.default_domain).await?;
+    }
     let group = state.journal.output(lab_id, "groupId")?;
     let mark = tenantlab::begin(api.clone(), &profile, group, op).await?;
     // The grants on this computer's record that carry no mark of their own
@@ -1541,6 +1571,21 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
         Ok(None) => {}
     }
     Ok(mark)
+}
+
+/// One tenant holds one lab. When the tenant's lab (the one its personas
+/// belong to, else the oldest lab group) is another one, a Hydrate here
+/// would build a second lab that bills alongside it: refused, with the way
+/// to continue that lab instead. A tenant that cannot be read does not stop
+/// the run (the Personas step checks again).
+pub(crate) async fn refuse_second_lab(api: &dyn Api, lab_id: &str, default_domain: &str) -> Result<(), String> {
+    match tenantlab::owner(api, default_domain).await {
+        Ok(Some(owner)) if !owner.lab_id.eq_ignore_ascii_case(lab_id) => Err(format!(
+            "This tenant already has lab {other}, made on another computer, so hydrating lab {lab_id} would build a second lab that bills at the same time. To continue lab {other} here, choose Sign in again on Connect (command line: sign-in). If lab {other} is no longer used, remove it under Other labs in this tenant on the Dehydrate page (command line: other-labs --remove-lab {other} --yes), then hydrate.",
+            other = owner.lab_id
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// After Dehydrate: what still carries this lab's name and marker but is
@@ -1705,7 +1750,19 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                     });
                     continue;
                 }
-                let reason = if item.delete_url.is_some() { "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again." } else { "Still costs money. Turn it off or delete it in the portal." };
+                // A persona on the lab's record is not a leftover (Leftovers skips
+                // it): only its license costs money, and Save cost takes it back.
+                let persona = item.kind.contains("holds a license")
+                    && item.delete_url.as_deref().is_some_and(|url| {
+                        engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
+                    });
+                let reason = if persona {
+                    "Still costs money: it still holds the lab's license. Choose Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
+                } else if item.delete_url.is_some() {
+                    "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again."
+                } else {
+                    "Still costs money. Turn it off or delete it in the portal."
+                };
                 report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
                 lines.push(format!("Still costs money: {label}"));
             }
@@ -1840,8 +1897,20 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
     cancel_sign_in(state.clone()).await?;
     let _ = cli::forget_refresh(&lab_id);
     portal::close(&app);
-    state.profiles.remove(&lab_id)?;
+    drop_after_setup_removal(&state, &lab_id)?;
     Ok(kept)
+}
+
+/// The lab leaves this computer with its tenant setup. Tenant-wide changes
+/// you kept stay on its record: the lab id is remembered as forgotten (its
+/// app registration, now deleted, cleared), so setting the tenant up again
+/// brings the lab, and those changes, back to Dehydrate's list.
+pub(crate) fn drop_after_setup_removal(state: &AppState, lab_id: &str) -> Result<(), String> {
+    if !state.journal.open_entries(lab_id)?.is_empty() {
+        let profile = state.profiles.get(lab_id)?;
+        state.profiles.keep_forgotten(&LabProfile { client_id: String::new(), ..profile })?;
+    }
+    state.profiles.remove(lab_id)
 }
 
 // ------------------------------------------------------------ links
@@ -2216,6 +2285,11 @@ pub fn run() {
                     std::thread::spawn(move || close_during_run(app, op));
                 }
             }
+            // The hidden Defender window would keep the app running with no
+            // window at all: it goes with the main window.
+            if let tauri::WindowEvent::Destroyed = event {
+                portal::close(window.app_handle());
+            }
         })
         .setup(|app| {
             let handle = app.handle().clone();
@@ -2436,7 +2510,7 @@ mod tests {
         let mut lab = state.profiles.for_tenant("contoso.onmicrosoft.com").unwrap();
         lab.continued_from = Some("DESKTOP-1".into());
         let lab = state.profiles.upsert(lab).unwrap();
-        let leftover = |kind: &str| engine::sweep::Leftover { kind: kind.into(), name: "x".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g".into()), purge_url: None, billable: false };
+        let leftover = |kind: &str| engine::sweep::Leftover { kind: kind.into(), name: "x".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g".into()), purge_url: None, billable: false, held: false };
         let mut findings = engine::sweep::Findings { leftovers: vec![leftover("Entra group"), leftover("Intune policy")], ..Default::default() };
         hold_live_lab(&state, &lab.lab_id, &mut findings).unwrap();
         assert!(findings.leftovers.iter().all(|l| l.delete_url.is_none() && l.kind.contains("made for this lab on another computer")), "{:?}", findings.leftovers);

@@ -1599,7 +1599,7 @@ async fn run(mut args: Args) -> Result<(), String> {
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.
-            state.profiles.remove(&id)?;
+            crate::drop_after_setup_removal(&state, &id)?;
             if kept.is_empty() {
                 println!("Tenant setup removed.");
             } else {

@@ -1815,9 +1815,9 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
         .expect(Method::Delete, "devices/e1", 403, json!({"error": {"message": "Insufficient privileges"}}))
         .expect(Method::Get, "devices/e1", 200, json!({"id": "e1"}));
     let items = vec![
-        super::sweep::Leftover { kind: "Azure resource group".into(), name: "rg-e7lab-abc123".into(), delete_url: Some(rg.into()), purge_url: None, billable: true },
-        super::sweep::Leftover { kind: "Entra group".into(), name: "LAB-E7-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g1".into()), purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/g1".into()), billable: false },
-        super::sweep::Leftover { kind: "Entra device".into(), name: "e7lab-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/devices/e1".into()), purge_url: None, billable: false },
+        super::sweep::Leftover { kind: "Azure resource group".into(), name: "rg-e7lab-abc123".into(), delete_url: Some(rg.into()), purge_url: None, billable: true, held: false },
+        super::sweep::Leftover { kind: "Entra group".into(), name: "LAB-E7-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/groups/g1".into()), purge_url: Some("https://graph.microsoft.com/v1.0/directory/deletedItems/g1".into()), billable: false, held: false },
+        super::sweep::Leftover { kind: "Entra device".into(), name: "e7lab-abc123".into(), delete_url: Some("https://graph.microsoft.com/v1.0/devices/e1".into()), purge_url: None, billable: false, held: false },
     ];
     let report = super::sweep::remove(&api, &items, "Remove leftovers again", |_| {}).await;
     assert_eq!(report.removed.len(), 2, "{report:?}");
@@ -3427,7 +3427,7 @@ async fn a_lost_network_stops_dehydrate_and_save_cost_after_one_failed_delete() 
 async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
     let leftovers: Vec<super::sweep::Leftover> = ["a", "b", "c"]
         .iter()
-        .map(|n| super::sweep::Leftover { kind: "Group".into(), name: format!("LAB-E7-{n}"), delete_url: Some(format!("https://graph.microsoft.com/v1.0/groups/{n}")), purge_url: None, billable: false })
+        .map(|n| super::sweep::Leftover { kind: "Group".into(), name: format!("LAB-E7-{n}"), delete_url: Some(format!("https://graph.microsoft.com/v1.0/groups/{n}")), purge_url: None, billable: false, held: false })
         .collect();
     let api = Offline { calls: Default::default() };
     let report = super::sweep::remove(&api, &leftovers, "Remove leftovers again", |_| {}).await;

@@ -1,3 +1,4 @@
+import { residualKind } from "./cleanup";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "dehydrate";
@@ -213,7 +214,10 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   const ownBlock = statuses.find(item => item.status === "blocked" && !isDependencyBlock(item.step));
   const todo = statuses.find(item => item.status === "todo");
   // The run builds what it can and leaves the blocked step (and what needs it) for later.
-  if (ownBlock) return { ...base, kind: "blocked", step: ownBlock.step, canContinue: !!todo };
+  // A tenant that already holds another computer's lab: building the rest
+  // would make a second lab that bills too, so the way on is Sign in again.
+  const otherLab = statuses.some(item => item.step.inspection.status === "blocked" && /which another computer made in this tenant/.test(item.step.inspection.reason));
+  if (ownBlock) return { ...base, kind: "blocked", step: ownBlock.step, canContinue: !!todo && !otherLab };
   // Only blocked steps left: say what blocks them instead of offering to continue.
   if (!todo) return { ...base, kind: "blocked", step: find("blocked") };
   return { ...base, kind: "ready", step: todo.step };
@@ -234,7 +238,8 @@ export function runHeadline(run: RunStatus, operationLabel: string | null = null
     case "running": return title || operationLabel || "Working";
     case "microsoft": return about("Waiting on Microsoft");
     case "turn": return about("Your turn");
-    case "failed": return title ? `Stopped at: ${title}` : "Stopped";
+    // A run goes on past a failed step (to the steps that do not need it); only a closed app stops it there.
+    case "failed": return !title ? "A step failed" : run.step?.message === INTERRUPTED_MESSAGE ? `Stopped at: ${title}` : `Failed: ${title}`;
     case "done": return "Your lab is ready";
   }
 }
@@ -275,8 +280,14 @@ function isReport(value: unknown): value is DehydrateReport {
 
 /** How an operation ended: from a failed step, then from the command's own result, then from the steps. */
 export function operationOutcome(label: string, steps: StepUpdate[], result: CommandResult | null, name: (stepId: string) => string = id => id, own = true): EndNotice {
-  const failed = steps.find(item => item.state === "failed");
-  if (failed) return { tone: "error", text: `${label} stopped at ${name(failed.stepId)}: ${failed.message}`, items: [] };
+  // The run went on past failed steps, unless the network or the sign-in was lost.
+  const failures = steps.filter(item => item.state === "failed");
+  if (failures.length > 0) {
+    const lost = !!result && !result.ok && /^The network or your sign-in was lost/.test(result.error);
+    if (lost && result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
+    if (failures.length === 1) return { tone: "error", text: `${label} finished, but ${name(failures[0].stepId)} failed: ${failures[0].message}`, items: [] };
+    return { tone: "error", text: `${label} finished, but ${failures.length} steps failed. The steps that do not need them were built:`, items: failures.map(item => `${name(item.stepId)}: ${item.message}`) };
+  }
   // The user's own Stop is not a failure.
   if (result && !result.ok && /^Stopped at your request/.test(result.error)) {
     const next = /Continue hydrating/.test(result.error) ? "Continue hydrating picks up from there." : "Nothing in the tenant was changed.";
@@ -291,12 +302,15 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
   if (result && !result.ok && result.error.startsWith("Not confirmed yet: ")) return { tone: "turn", text: `${label}: not confirmed yet. ${result.error.slice("Not confirmed yet: ".length)}`, items: [] };
   if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
   if (result && isReport(result.value) && result.value.residuals.length > 0) {
-    const count = result.value.residuals.length;
-    return {
-      tone: "warning",
-      text: `${label} finished, but ${count} ${count === 1 ? "item was" : "items were"} left in place:`,
-      items: result.value.residuals.map(residual => residual.reason ? `${residual.label}: ${residual.reason}` : residual.label),
-    };
+    const residuals = result.value.residuals;
+    // What you chose to keep, notes and portal-only reminders are not left
+    // behind by mistake: the verdict below the banner calls them fine too.
+    const open = residuals.filter(residual => !["kept", "note", "portal"].includes(residualKind(residual)));
+    const line = (residual: { label: string; reason: string }) => residual.reason ? `${residual.label}: ${residual.reason}` : residual.label;
+    if (open.length > 0) {
+      return { tone: "warning", text: `${label} finished, but ${open.length} ${open.length === 1 ? "item was" : "items were"} left in place:`, items: open.map(line) };
+    }
+    return { tone: "done", text: `${label} finished. Kept or left for you, as listed below:`, items: residuals.map(line) };
   }
   const waiting = steps.find(item => item.state === "waiting_for_user");
   if (waiting) return { tone: "turn", text: `${label} needs you: ${name(waiting.stepId)}`, items: [] };

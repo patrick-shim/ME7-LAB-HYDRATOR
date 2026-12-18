@@ -27,6 +27,9 @@ pub struct Leftover {
     pub purge_url: Option<String>,
     /// Whether it can cost money while it exists.
     pub billable: bool,
+    /// Part of the live lab made on another computer: kept, not a leftover
+    /// to remove by hand (Hydrate takes it over, Dehydrate removes it).
+    pub held: bool,
 }
 
 /// What a search found, and the places it could not look.
@@ -179,6 +182,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                             delete_url: (ours && !deleting).then(|| format!("{ARM}{}?api-version=2021-04-01", s(row, "id"))),
                             purge_url: None,
                             billable: !deleting,
+                            held: false,
                         });
                     } else if !groups.contains(&s(row, "resourceGroup").to_ascii_lowercase()) {
                         // Outside a lab group: listed, removed in the portal (each type has its own API version).
@@ -188,6 +192,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                             delete_url: None,
                             purge_url: None,
                             billable: !deleting,
+                            held: false,
                         });
                     }
                 }
@@ -215,6 +220,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                 delete_url: own.then(|| format!("{ARM}{path}?api-version=2024-10-01")),
                 purge_url: None,
                 billable: false,
+                held: false,
             });
         }
     }
@@ -223,7 +229,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     // workspace: named for the lab, outside any resource group.
     let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{id}?api-version=2017-04-01");
     if read(api.get_opt(&diagnostics).await, "Entra diagnostic settings", &mut unchecked).is_some() {
-        add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false });
+        add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false, held: false });
     }
 
     // Entra: the lab group, the lab's users (and deleted ones still holding
@@ -242,6 +248,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             delete_url: ours.then(|| format!("{GRAPH}/v1.0/groups/{gid}")),
             purge_url: ours.then(|| format!("{GRAPH}/v1.0/directory/deletedItems/{gid}")),
             billable: false,
+            held: false,
         });
     }
     for persona in super::steps::PERSONAS {
@@ -258,6 +265,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                     delete_url: Some(format!("{GRAPH}/v1.0/users/{uid}")),
                     purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{uid}")),
                     billable: licensed,
+                    held: false,
                 });
             }
         }
@@ -276,6 +284,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             delete_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{}", s(user, "id"))),
             purge_url: None,
             billable: false,
+            held: false,
         });
     }
 
@@ -289,6 +298,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             delete_url: Some(format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(x, "id"))),
             purge_url: None,
             billable: false,
+            held: false,
         });
     }
     let policies = read(api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await, "Intune policies", &mut unchecked);
@@ -299,6 +309,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             delete_url: Some(format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id"))),
             purge_url: None,
             billable: false,
+            held: false,
         });
     }
     // While the lab's group or VM is recorded, the device records are the
@@ -333,6 +344,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                     delete_url: Some(format!("{GRAPH}/beta/deviceManagement/managedDevices/{}", s(&d, "id"))),
                     purge_url: None,
                     billable: false,
+                    held: false,
                 });
             }
         }
@@ -343,6 +355,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                 delete_url: Some(format!("{GRAPH}/v1.0/devices/{}", s(&d, "id"))),
                 purge_url: None,
                 billable: false,
+                held: false,
             });
         }
     }
@@ -377,6 +390,7 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
                     delete_url: None,
                     purge_url: None,
                     billable: true,
+                    held: false,
                 });
             } else {
                 notes.push((
