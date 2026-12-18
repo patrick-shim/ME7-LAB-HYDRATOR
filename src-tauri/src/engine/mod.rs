@@ -1142,6 +1142,7 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     let mut halted = None;
+    let mut pending = vec![];
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
         if still_used_by(lab, journal, &entry)?.is_some() {
             continue;
@@ -1152,12 +1153,16 @@ where
         }
         let label = entry.change.label().to_owned();
         notify(format!("Removing {label}…"));
-        let outcome = undo(api, Some(&lab.lab_id), &entry.change).await;
+        let outcome = undo(api, Some(&lab.lab_id), &entry.change, true).await;
         note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
         match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
                 report.removed.push(label);
+            }
+            Ok(UndoOutcome::Deleting(url)) => {
+                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
+                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
             }
             Ok(UndoOutcome::Drifted(reason)) => {
                 journal.mark_undone(entry.id)?;
@@ -1183,6 +1188,7 @@ where
             }
         }
     }
+    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, "Choose Save cost again in 15 minutes to confirm it is gone.").await?;
     if let Some(why) = &halted {
         crate::activitylog::note(&lab.lab_id, "", &format!("Save cost stopped: {why}."));
         report.residuals.push(not_tried(why, "Choose Save cost again"));
@@ -1604,6 +1610,7 @@ impl Teardown {
         // Records added before this lab (found by the DNS step, so not on its
         // record) still need removing once the Juice Shop home goes.
         let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
+        let mut pending = vec![];
         for entry in order {
         if let Some(why) = halt_reason(&lab.lab_id, None) {
             report.residuals.push(not_tried(&why, "Dehydrate lab again"));
@@ -1685,7 +1692,7 @@ impl Teardown {
                 }
                 Err(e) => Err(format!("Could not check whether Perception still bills: {e}")),
             },
-            _ => undo(api, Some(&lab.lab_id), &entry.change).await,
+            _ => undo(api, Some(&lab.lab_id), &entry.change, true).await,
         };
         note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
         match outcome {
@@ -1712,6 +1719,10 @@ impl Teardown {
                 journal.mark_undone(entry.id)?;
                 report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
             }
+            Ok(UndoOutcome::Deleting(url)) => {
+                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
+                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
+            }
             // Kept open, so Dehydrate retries it after Set up this tenant again.
             Err(e) if device_delete_refused(&e) => report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) }),
             Err(e) => {
@@ -1727,6 +1738,15 @@ impl Teardown {
                 }
             }
         }
+        }
+        // Slow Azure deletes ran on meanwhile: wait for them together.
+        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, "Choose Dehydrate lab again in 15 minutes to confirm it is gone.").await? {
+            if item.step_id == juice::HOME_STEP && !dns_on_record {
+                if let Some(host) = juice::host_name(&lab.options) {
+                    let label = format!("DNS records for {host}");
+                    report.residuals.push(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
+                }
+            }
         }
         Ok(())
     }
@@ -1790,6 +1810,8 @@ enum UndoOutcome {
     Removed,
     Drifted(String),
     Manual(String, String),
+    /// Azure accepted the delete and is still at it: checked again at the end.
+    Deleting(String),
 }
 
 fn target_ids(value: &serde_json::Value) -> Vec<String> {
@@ -1902,20 +1924,93 @@ async fn wait_until_gone(api: &dyn Api, url: &str, polls: u32, step: Duration) -
     for _ in 0..polls {
         match api.get_opt(url).await? {
             None => return Ok(()),
-            Some(body) => deleting = body.pointer("/properties/provisioningState").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("Deleting")),
+            Some(body) => deleting = is_deleting(&body),
         }
         tokio::time::sleep(step).await;
     }
     let name = url.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or("the resource");
     if deleting {
         // Not a failure: Azure is still at it, and costs stop as it goes.
-        return Err(format!("{STILL_DELETING} Azure is still deleting {name}; large resource groups can take half an hour. Choose Dehydrate lab again in 15 minutes to confirm it is gone."));
+        // Each sentence its own text, so the window can show it in any language.
+        let why = format!("Azure is still deleting {name}; large resource groups can take half an hour.");
+        return Err(format!("{STILL_DELETING} {why} {}", "Choose Dehydrate lab again in 15 minutes to confirm it is gone."));
     }
     Err(format!("Azure accepted the delete but {name} still exists. Check it in the Azure portal, then choose Dehydrate lab again."))
 }
 
 /// Starts the reason of an item Azure is still deleting.
 pub const STILL_DELETING: &str = "Still being deleted:";
+
+/// Azure is removing it: "Deleting", or "ScheduledForDelete" as a Container
+/// Apps environment says for its first minutes.
+fn is_deleting(body: &Value) -> bool {
+    body.pointer("/properties/provisioningState").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("Deleting") || s.eq_ignore_ascii_case("ScheduledForDelete"))
+}
+
+/// Resources no later delete waits on, and that take long to go: a resource
+/// group, a Container Apps environment (seen taking over 15 minutes) and an
+/// API Management service. Their delete runs on while the rest goes, and all
+/// of them are checked together at the end, instead of 15 minutes each.
+fn can_wait_at_end(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or_default().to_ascii_lowercase();
+    is_resource_group(url) || (path.matches("/providers/").count() == 1 && (path.contains("/microsoft.app/managedenvironments/") || path.contains("/microsoft.apimanagement/service/")))
+}
+
+/// An Azure delete still running, checked again at the end of the pass.
+struct PendingDelete {
+    entry_id: i64,
+    step_id: String,
+    label: String,
+    url: String,
+}
+
+/// Up to 25 minutes, for all the deletes still running together.
+const PENDING_POLLS: u32 = 150;
+
+/// Waits for the Azure deletes still running, all together. Each one gone is
+/// removed; each one still there stays on the record, reported as still being
+/// deleted (not a failure: costs stop as Azure goes). Returns the ones gone.
+async fn settle_deletes<F>(lab_id: &str, api: &dyn Api, journal: &Journal, mut pending: Vec<PendingDelete>, report: &mut DehydrateReport, notify: &mut F, again_later: &str) -> Result<Vec<PendingDelete>, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut gone = vec![];
+    for poll in 0..PENDING_POLLS {
+        if pending.is_empty() || halt_reason(lab_id, None).is_some() {
+            break;
+        }
+        let mut still = vec![];
+        for item in pending {
+            match api.get_opt(&item.url).await {
+                Ok(None) => {
+                    journal.mark_undone(item.entry_id)?;
+                    report.removed.push(item.label.clone());
+                    gone.push(item);
+                }
+                // Still there, or a read that failed: asked again next time.
+                Ok(Some(_)) | Err(_) => still.push(item),
+            }
+        }
+        pending = still;
+        if pending.is_empty() {
+            break;
+        }
+        if poll % 6 == 0 {
+            let names: Vec<&str> = pending.iter().map(|p| p.label.as_str()).collect();
+            notify(format!("Waiting for Azure to finish deleting {} (this can take up to 25 minutes)…", names.join(", ")));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    for item in pending {
+        crate::activitylog::write(lab_id, "warn", &item.step_id, &format!("{} is still being deleted by Azure.", item.label));
+        report.residuals.push(Residual {
+            label: item.label,
+            reason: format!("{STILL_DELETING} {} {again_later}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes."),
+            portal_url: None,
+        });
+    }
+    Ok(gone)
+}
 
 #[cfg(test)]
 const POLL: Duration = Duration::from_millis(1);
@@ -1980,7 +2075,7 @@ async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, 
 pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
     let change = Change::Created { label: String::new(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) };
     // The leftover search lists only objects that carry the lab's marker.
-    undo(api, None, &change).await.map(|_| ())
+    undo(api, None, &change, false).await.map(|_| ())
 }
 
 /// Remembers which undos failed, so the leftover search and the billing
@@ -1994,7 +2089,9 @@ fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: bool) -> Re
     }
 }
 
-async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<UndoOutcome, String> {
+/// `at_end`: a slow Azure delete may come back as [`UndoOutcome::Deleting`],
+/// for the caller to check again at the end, instead of waiting 15 minutes.
+async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at_end: bool) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
             // 404: already deleted (by the other computer, the leftover search
@@ -2079,8 +2176,17 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
             }
             if is_arm_resource(delete_url) {
                 // ARM accepts the delete (202) and removes it in the
-                // background; only a 404 proves it is gone. 15 minutes.
-                wait_until_gone(api, delete_url, 90, POLL).await?;
+                // background; only a 404 proves it is gone. 15 minutes, or
+                // a minute and then on with the rest when it can wait.
+                if at_end && purge_url.is_none() && can_wait_at_end(delete_url) {
+                    match wait_until_gone(api, delete_url, 6, POLL).await {
+                        Ok(()) => {}
+                        Err(e) if e.starts_with(STILL_DELETING) => return Ok(UndoOutcome::Deleting(delete_url.clone())),
+                        Err(_) => wait_until_gone(api, delete_url, 84, POLL).await?,
+                    }
+                } else {
+                    wait_until_gone(api, delete_url, 90, POLL).await?;
+                }
             }
             if let Some(purge) = purge_url {
                 // The recycle bin can lag a few seconds behind the delete.
@@ -2190,7 +2296,7 @@ async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change) -> Result<Und
                         return Ok(UndoOutcome::Drifted(format!("Left as is: a user named like {label} exists, but it does not carry this lab's marker, so it is not the lab's.")));
                     }
                 }
-                Box::pin(undo(api, owner, &created)).await?;
+                Box::pin(undo(api, owner, &created, false)).await?;
             }
             Ok(UndoOutcome::Removed)
         }

@@ -393,6 +393,15 @@ pub(crate) const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to 
 const ROLE_PROPAGATING: &str = "Waiting for your Foundry User role to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
 /// Checks every POLL (10 s) for up to 30 minutes.
 const ROLE_POLLS: u32 = 180;
+/// A new project reaches the agent service within a minute or two: wait up to 5 minutes.
+const PROJECT_WAITS: u32 = 30;
+
+fn project_not_ready_message(ctx: &StepCtx<'_>) -> String {
+    format!(
+        "The new Foundry project {} is not ready for agents yet: Foundry can take a few minutes to make a new project known to its agent service. Choose Continue hydrating in a few minutes.",
+        project_name(&ctx.lab.lab_id)
+    )
+}
 
 /// 401 means the token lacks the Foundry consent; 403 means the Foundry User
 /// role on the project has not reached the data plane yet.
@@ -494,6 +503,7 @@ impl Step for FoundryAgent {
             // show that the role works yet: a 403 on creating it waits for the
             // role like a 403 on reading does.
             let polls = ROLE_POLLS;
+            let mut project_waits = 0;
             for poll in 0..polls {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,
@@ -501,6 +511,16 @@ impl Step for FoundryAgent {
                     Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
                     Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                     Err(e) if host_not_ready(&e) => return Err(host_not_ready_message(ctx)),
+                    // A project made seconds ago can answer "Project not found"
+                    // to the agent service for a minute or two: wait for it.
+                    Err(ApiError::NotFound(m)) => {
+                        project_waits += 1;
+                        if project_waits > PROJECT_WAITS || poll + 1 >= polls {
+                            return Err(format!("{} {} {m}", project_not_ready_message(ctx), "Foundry still answers:"));
+                        }
+                        ctx.note(format!("Waiting for Foundry's agent service to see the new project {}…", project_name(&ctx.lab.lab_id)));
+                        super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
+                    }
                     Err(ApiError::Permission(_)) if poll + 1 < polls => {
                         ctx.note(ROLE_PROPAGATING);
                         super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;

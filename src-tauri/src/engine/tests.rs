@@ -821,7 +821,7 @@ async fn a_role_someone_else_gave_after_the_labs_ended_is_left_as_is() {
     let api = FakeApi::new();
     api.expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'u1'%20and%20roleDefinitionId%20eq%20'r1'", 200, json!({"value": [{"id": "s2", "createdUsing": "req-it"}]}))
         .expect(Method::Get, "roleAssignmentScheduleRequests/req-it", 200, json!({"id": "req-it", "justification": "Given by IT"}));
-    match super::undo(&api, Some("abc123"), &change).await {
+    match super::undo(&api, Some("abc123"), &change, false).await {
         Ok(super::UndoOutcome::Drifted(reason)) => assert!(reason.starts_with("Left as is"), "{reason}"),
         other => panic!("expected Left as is, got {:?}", other.map(|_| ())),
     }
@@ -831,12 +831,12 @@ async fn a_role_someone_else_gave_after_the_labs_ended_is_left_as_is() {
     api.expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": [{"id": "s3", "createdUsing": "req-old"}]}))
         .expect(Method::Get, "roleAssignmentScheduleRequests/req-old", 404, json!({"error": {"code": "NotFound"}}))
         .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "rm1"}));
-    assert!(matches!(super::undo(&api, Some("abc123"), &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
     // A role no longer held is simply gone.
     let api = FakeApi::new();
     api.expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
         .expect(Method::Post, "roleAssignmentScheduleRequests", 400, json!({"error": {"code": "RoleAssignmentDoesNotExist"}}));
-    assert!(matches!(super::undo(&api, Some("abc123"), &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
 }
 
 #[tokio::test]
@@ -1326,11 +1326,11 @@ async fn a_refused_delete_of_an_object_already_gone_is_not_a_leftover() {
     let change = Change::Created { label: "Entra device e7lab-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/devices/d1".into(), purge_url: None };
     api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
     api.expect(Method::Get, "/devices/d1", 404, json!({}));
-    assert!(matches!(super::undo(&api, None, &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, None, &change, false).await, Ok(super::UndoOutcome::Removed)));
     // Still there: the refusal is reported.
     api.expect(Method::Delete, "/devices/d1", 403, json!({"error": {"code": "Authorization_RequestDenied"}}));
     api.expect(Method::Get, "/devices/d1", 200, json!({"id": "d1"}));
-    assert!(super::undo(&api, None, &change).await.is_err());
+    assert!(super::undo(&api, None, &change, false).await.is_err());
 }
 
 #[test]
@@ -1853,7 +1853,7 @@ async fn a_setting_already_back_at_its_old_value_counts_as_restored() {
         compare_keys: vec!["state".into()],
     };
     api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "disabled"}));
-    assert!(matches!(super::undo(&api, None, &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, None, &change, false).await, Ok(super::UndoOutcome::Removed)));
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
 }
 
@@ -1862,7 +1862,7 @@ async fn a_refused_reference_delete_is_never_taken_as_removed() {
     let api = FakeApi::new();
     let change = Change::Created { label: "Lab group in the Intune enrollment scope".into(), delete_url: "https://graph.microsoft.com/beta/policies/mobileDeviceManagementPolicies/0000000a-0000-0000-c000-000000000000/includedGroups/g1/$ref".into(), purge_url: None };
     api.expect(Method::Delete, "includedGroups/g1/$ref", 403, json!({"error": {"code": "Forbidden"}}));
-    assert!(super::undo(&api, None, &change).await.is_err());
+    assert!(super::undo(&api, None, &change, false).await.is_err());
     assert_eq!(api.remaining(), 0);
 }
 
@@ -2876,7 +2876,7 @@ async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
     let change = Change::Created { label: "User x".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u7".into(), purge_url: None };
     api.expect(Method::Delete, "/v1.0/users/u7", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
         .expect(Method::Get, "users/u7?$select=employeeType", 200, json!({"id": "u7", "employeeType": "E7 Lab zzz999"}));
-    let error = super::undo(&api, Some("abc123"), &change).await.unwrap_err();
+    let error = super::undo(&api, Some("abc123"), &change, false).await.unwrap_err();
     assert!(error.contains("carries another marker"), "{error}");
     assert!(api.calls_matching(Method::Get, "roleAssignments").is_empty());
     assert!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").is_empty());
@@ -2888,7 +2888,7 @@ async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
         .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'u7'", 200, json!({"value": [{"id": "ra1", "roleDefinitionId": "role-secadmin", "directoryScopeId": "/"}]}))
         .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "req1"}))
         .expect(Method::Delete, "/v1.0/users/u7", 204, json!(null));
-    assert!(matches!(super::undo(&api, Some("abc123"), &change).await, Ok(super::UndoOutcome::Removed)));
+    assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
 }
 
 #[test]
@@ -3354,10 +3354,12 @@ async fn a_resource_group_azure_is_still_deleting_is_not_a_failure() {
     let journal = Journal::in_memory().unwrap();
     lab_group_rg_entry(&journal);
     api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null));
-    for _ in 0..90 {
+    // A minute after the delete, then up to 25 minutes at the end of the pass.
+    for _ in 0..(6 + 150) {
         api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Deleting"}}));
     }
     let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.remaining(), 0);
     let line = report.residuals.iter().find(|r| r.label.contains("rg-e7lab-abc123")).expect("a line for the group");
     assert!(line.reason.starts_with(super::STILL_DELETING) && line.reason.contains("Dehydrate lab again"), "{line:?}");
     assert_eq!(super::not_removed(&report), 1, "Remove tenant setup waits until it is gone");
@@ -4329,4 +4331,84 @@ async fn a_lab_user_whose_sign_in_is_off_is_named_but_not_changed() {
     let Inspection::Done { evidence } = steps::Personas.inspect(&ctx).await.unwrap() else { panic!("not done") };
     assert!(evidence.contains("Sign-in is turned off for lab-user1@contoso.onmicrosoft.com"), "{evidence}");
     assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+}
+
+#[tokio::test]
+async fn creating_the_foundry_agent_waits_for_a_new_project_to_reach_the_agent_service() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        // Seen live: the project was made seconds before and the agent service did not know it yet.
+        .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
+        .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
+        .expect(Method::Post, "agents?", 201, json!({"name": "e7lab-abc123-helpdesk"}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 3, "the create is sent again until the project is known");
+    assert!(message.contains("helpdesk identity"), "{message}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded once");
+}
+
+#[tokio::test]
+async fn a_foundry_project_that_never_reaches_the_agent_service_says_to_continue_later() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}));
+    for _ in 0..40 {
+        api.expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}));
+    }
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let error = FoundryAgent.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("not ready for agents yet") && error.contains("Continue hydrating"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 31, "about five minutes of tries, then a clear message");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing recorded when nothing was made");
+}
+
+#[tokio::test]
+async fn slow_azure_deletes_run_on_while_the_rest_goes_and_are_checked_together_at_the_end() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    lab_group_rg_entry(&journal);
+    let env = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123/providers/Microsoft.App/managedEnvironments/cae-e7lab-abc123?api-version=2024-03-01";
+    journal.record("abc123", "mcp-server", &Change::Created { label: "Container Apps environment cae-e7lab-abc123".into(), delete_url: env.into(), purge_url: None }).unwrap();
+    // Seen live: an environment says "ScheduledForDelete" for many minutes.
+    api.expect(Method::Delete, "managedEnvironments/cae-e7lab-abc123", 202, json!(null));
+    for _ in 0..6 {
+        api.expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"properties": {"provisioningState": "ScheduledForDelete"}}));
+    }
+    // The group's delete starts without waiting for the environment.
+    api.expect(Method::Delete, "resourceGroups/rg-e7lab-abc123?", 202, json!(null));
+    for _ in 0..6 {
+        api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Deleting"}}));
+    }
+    // At the end: both checked on each round until they are gone.
+    api.expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"properties": {"provisioningState": "ScheduledForDelete"}}))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Deleting"}}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 404, json!(null))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", 404, json!(null));
+    let mut said = vec![];
+    let report = dehydrate(&lab(), &api, &journal, &[], |m| said.push(m)).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+    assert!(report.residuals.is_empty(), "{:?}", report.residuals);
+    assert_eq!(report.removed.len(), 2, "{:?}", report.removed);
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    assert!(said.iter().any(|m| m.contains("Waiting for Azure to finish deleting")), "{said:?}");
+}
+
+#[tokio::test]
+async fn an_azure_resource_scheduled_for_delete_counts_as_still_being_deleted() {
+    let api = FakeApi::new();
+    let env = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/e7lab-home?api-version=2024-03-01";
+    api.expect(Method::Delete, "managedEnvironments/e7lab-home", 202, json!(null));
+    for _ in 0..90 {
+        api.expect(Method::Get, "managedEnvironments/e7lab-home", 200, json!({"properties": {"provisioningState": "ScheduledForDelete"}}));
+    }
+    // The leftover search waits the whole way, as before.
+    let error = super::remove_object(&api, env, None).await.unwrap_err();
+    assert!(error.starts_with(super::STILL_DELETING), "{error}");
 }
