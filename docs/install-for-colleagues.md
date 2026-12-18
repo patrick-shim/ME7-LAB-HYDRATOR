@@ -16,7 +16,7 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
 2. Edge and Windows each warn about the download once, because the installer is not code-signed yet (signing through SignPath Foundation is on its way). Follow [First run on Windows](#first-run-on-windows) below: **Keep → Keep anyway** in Edge, then **More info → Run anyway** in Windows. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
-3. Click through the installer. It installs the app for your user only, and nothing that is missing on the PC stops it part-way. Then it gets your PC ready, so you don't install anything else:
+3. Click through the installer. Its first screen asks for a language: English, 한국어 (Korean) or 日本語 (Japanese). The installer's pages and the app's window use the one you pick; you can change the window's language later with the language list at the bottom of the app's sidebar. The installer installs the app for your user only, and nothing that is missing on the PC stops it part-way. Then it gets your PC ready, so you don't install anything else:
    - The **Microsoft Edge WebView2** runtime, which draws the app's window, if your PC lacks it (rare on Windows 11). It is the only one the app needs. Microsoft's WebView2 installer comes inside the setup; if it cannot add the runtime, the last page says how to get it and does not start the app.
    - **PowerShell 7** (optional), the latest long-term release, if it is missing or older than 7.2. Windows asks for administrator approval for this one step, once; if you decline, the app uses the Windows PowerShell that comes with Windows. The app uses PowerShell only to read the Purview settings itself.
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
@@ -95,6 +95,8 @@ Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
 
 ## First run (about 10 minutes, plus waiting time for the VM)
+
+The steps below name the app's buttons in English. In Korean or Japanese the window shows them translated; the quick start in [한국어](quick-start.ko.md) or [日本語](quick-start.ja.md) gives both.
 
 1. **Labs**: type your lab tenant's domain, for example `contoso-lab.onmicrosoft.com`, and choose **Add lab**.
 2. **Connect**: on a shared or work computer, first choose **Edge InPrivate window** under **Open sign-ins and portals in**, so every sign-in starts clean with the lab account. Then **Set up tenant**: a Microsoft sign-in opens in the browser you chose, and the progress shows in the app (no PowerShell window opens). Sign in as the lab tenant's Global Administrator and accept. Setup needs no PowerShell module, so it works even where your organisation blocks the PowerShell Gallery. This happens once per tenant.

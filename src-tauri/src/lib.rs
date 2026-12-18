@@ -649,8 +649,12 @@ pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Resul
         session.lab_id = tenant_lab.clone();
     }
     cli::move_refresh(lab_id, &tenant_lab);
-    let mut message = format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it: the same personas, group and Azure resources");
-    message.push_str(if owner.options.is_some() { ", with the lab options saved with it." } else { ". Check the lab options before you hydrate." });
+    // Whole sentences, so the window can show them in any language.
+    let mut message = if owner.options.is_some() {
+        format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it, with the same personas, group, Azure resources and lab options.")
+    } else {
+        format!("This tenant already has lab {tenant_lab}, last run on {machine}. This computer continues it, with the same personas, group and Azure resources. Check the lab options before you hydrate.")
+    };
     if !open.is_empty() {
         message.push_str(&format!(" The {} change(s) this computer had made as lab {lab_id} are now on lab {tenant_lab}'s record, so Dehydrate removes them too.", open.len()));
     }
@@ -1291,10 +1295,10 @@ pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str, action: &s
         let (perception, rest): (Vec<_>, Vec<_>) = findings.leftovers.iter().partition(|l| l.kind.contains("Perception"));
         let mut how = vec![];
         if !rest.is_empty() {
-            how.push("Remove it with Dehydrate lab or Remove leftovers (command line: dehydrate, or sweep --remove --yes)");
+            how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {})", "dehydrate, or sweep --remove --yes"));
         }
         if !perception.is_empty() {
-            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings)");
+            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings)".to_owned());
         }
         return Err(format!("Not done: still costs money: {}. {} before {action}.", names.join("; "), how.join(". ")));
     }
@@ -1681,13 +1685,13 @@ pub(crate) async fn refuse_second_lab(state: &AppState, api: &dyn Api, lab_id: &
         return Ok(());
     }
     let other = owner.lab_id;
-    let machine = if owner.last_machine.is_empty() { String::new() } else { format!(", last run on {}", owner.last_machine) };
+    let last = if owner.last_machine.is_empty() { String::new() } else { format!(" Lab {other} last ran on the computer {}.", owner.last_machine) };
     let remove = format!("If lab {other} is no longer used, remove it under Other labs in this tenant on the Dehydrate page (command line: other-labs --remove-lab {other} --yes), then hydrate again.");
     let billing = state.journal.open_entries(lab_id)?.iter().any(|e| engine::BILLABLE_STEPS.contains(&e.step_id.as_str()));
     Err(if billing {
-        format!("This tenant also has lab {other}{machine}, and lab {lab_id} here already has Azure resources. Two labs cannot share the tenant's personas, so lab {lab_id} cannot be finished. To use lab {other}: Dehydrate lab {lab_id} here, then choose Sign in again on Connect (command line: sign-in), which continues lab {other}. {remove}")
+        format!("This tenant also has lab {other}, and lab {lab_id} here already has Azure resources.{last} Two labs cannot share the tenant's personas, so lab {lab_id} cannot be finished. To use lab {other}: Dehydrate lab {lab_id} here, then choose Sign in again on Connect (command line: sign-in), which continues lab {other}. {remove}")
     } else {
-        format!("This tenant already has lab {other}{machine}, so hydrating lab {lab_id} would build a second lab that bills alongside it. Choose Sign in again on Connect (command line: sign-in): this computer then continues lab {other}. {remove}")
+        format!("This tenant already has lab {other}, so hydrating lab {lab_id} would build a second lab that bills alongside it.{last} Choose Sign in again on Connect (command line: sign-in): this computer then continues lab {other}. {remove}")
     })
 }
 

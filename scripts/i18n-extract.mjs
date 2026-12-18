@@ -26,6 +26,8 @@ const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 
 /** Rust files whose text never reaches the window. */
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
+/** Short words the engine puts into its sentences, too short to look like text. */
+const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks"]);
 
 function walk(dir, ext) {
   return readdirSync(dir).flatMap(name => {
@@ -145,7 +147,7 @@ export function engineTemplates() {
     if (tests >= 0) source = source.slice(0, tests);
     for (const { text } of rustStrings(source)) {
       const t = template(text.trim());
-      if (t && t.length > 2 && isProse(t)) found.add(t);
+      if (t && t.length > 2 && (isProse(t) || VALUES.has(t))) found.add(t);
     }
   }
   for (const t of ps1Templates(readFileSync(PS1, "utf8"))) found.add(t);
