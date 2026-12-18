@@ -109,8 +109,45 @@ pub fn selected_personas<'a>(ctx: &StepCtx<'a>) -> Vec<&'static Persona> {
         .collect()
 }
 
+/// Output: the domain the lab's personas were made in. The tenant's default
+/// domain can change later (a custom domain made the default): the personas
+/// keep their names, so the lab keeps finding them under the old one.
+pub const PERSONA_DOMAIN: &str = "personaDomain";
+
+/// The domain of the lab's personas: the one they were made in, else the
+/// tenant's default domain.
+pub fn persona_domain(outputs_domain: Option<String>, default_domain: &str) -> String {
+    outputs_domain.filter(|d| !d.is_empty()).unwrap_or_else(|| default_domain.to_owned())
+}
+
 pub fn upn(ctx: &StepCtx<'_>, persona: &Persona) -> String {
-    format!("{}@{}", persona.alias, ctx.lab.default_domain)
+    format!("{}@{}", persona.alias, persona_domain(ctx.output(PERSONA_DOMAIN).ok().flatten(), &ctx.lab.default_domain))
+}
+
+/// Keeps the domain of the personas the lab has. A lab from before the
+/// domain was kept reads it from its first persona. With no persona left,
+/// new ones are made in today's default domain.
+async fn keep_persona_domain(ctx: &StepCtx<'_>) -> Result<(), String> {
+    let mut ids = Vec::new();
+    for persona in PERSONAS {
+        if let Some(id) = ctx.output(&format!("user:{}", persona.alias))? {
+            ids.push(id);
+        }
+    }
+    if !ids.is_empty() && ctx.output(PERSONA_DOMAIN)?.is_some() {
+        return Ok(());
+    }
+    for id in ids {
+        if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=userPrincipalName")).await? {
+            if let Some((_, domain)) = s(&user, "userPrincipalName").split_once('@') {
+                return ctx.set_output(PERSONA_DOMAIN, domain);
+            }
+        }
+    }
+    match ctx.lab.default_domain.as_str() {
+        "" => Ok(()),
+        domain => ctx.set_output(PERSONA_DOMAIN, domain),
+    }
 }
 
 fn enc(value: &str) -> String {
@@ -307,6 +344,7 @@ impl Step for Personas {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let group_id = ctx.require_output("groupId")?;
+        keep_persona_domain(ctx).await?;
         let org = find_one(ctx.api, &format!("{GRAPH}/v1.0/organization?$select=countryLetterCode")).await?;
         let usage_location = org.map(|o| s(&o, "countryLetterCode")).filter(|c| c.len() == 2).unwrap_or_else(|| "US".into());
         let mut created = 0;
@@ -358,6 +396,10 @@ impl Step for Personas {
             created += 1;
         }
         Ok(format!("Created {created} persona(s) in {}.", ctx.lab.group_name()))
+    }
+
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        keep_persona_domain(ctx).await
     }
 }
 

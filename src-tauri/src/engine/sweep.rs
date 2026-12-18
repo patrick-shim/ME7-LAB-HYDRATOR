@@ -262,8 +262,13 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             held: false,
         });
     }
-    for persona in super::steps::PERSONAS {
-        let upn = format!("{}@{}", persona.alias, lab.default_domain);
+    // The lab's personas keep the domain they were made in, which may no
+    // longer be the tenant's default.
+    let kept = journal.output(id, super::steps::PERSONA_DOMAIN)?;
+    let mut domains = vec![lab.default_domain.clone()];
+    domains.extend(kept.filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(&lab.default_domain)));
+    let upns: Vec<String> = super::steps::PERSONAS.iter().flat_map(|p| domains.iter().map(|d| format!("{}@{d}", p.alias)).collect::<Vec<_>>()).collect();
+    for upn in upns {
         let user = read(api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,userPrincipalName,employeeType,assignedLicenses")).await, &format!("Entra user {upn}"), &mut unchecked);
         if let Some(user) = user {
             // Only users this lab marked as its own: never anyone else's account with the same name.

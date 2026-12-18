@@ -1608,12 +1608,14 @@ struct LabStatus {
 fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<LabStatus, String> {
     let profile = state.profiles.get(&lab_id)?;
     let outputs = state.journal.outputs(&lab_id)?;
+    let kept = outputs.iter().find(|(k, _)| k == engine::steps::PERSONA_DOMAIN).map(|(_, v)| v.clone());
+    let domain = engine::steps::persona_domain(kept, &profile.default_domain);
     let personas = engine::steps::PERSONAS
         .iter()
         .filter(|p| profile.options.as_ref().is_none_or(|o| o.personas.iter().any(|a| a == p.alias)))
         .map(|p| PersonaStatus {
             alias: p.alias.into(),
-            upn: format!("{}@{}", p.alias, profile.default_domain),
+            upn: format!("{}@{domain}", p.alias),
             display_name: p.display_name.into(),
             purpose: p.purpose.into(),
             created: outputs.iter().any(|(k, _)| k == &format!("user:{}", p.alias)),

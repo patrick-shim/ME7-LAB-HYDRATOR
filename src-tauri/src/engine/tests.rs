@@ -2281,6 +2281,39 @@ async fn personas_of_this_lab_are_continued_and_another_labs_personas_name_that_
 }
 
 #[tokio::test]
+async fn personas_keep_their_domain_when_the_tenants_default_domain_changes() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "user:lab-user1", "u1").unwrap();
+    let mut moved = lab();
+    moved.default_domain = "lab.example.com".into();
+    let ctx = StepCtx { lab: &moved, api: &api, journal: &journal, step_id: "personas" };
+    // A lab from before the domain was kept reads it from its persona.
+    api.expect(Method::Get, "/users/u1?$select=userPrincipalName", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com"}))
+        .expect(Method::Get, "/organization", 200, json!({"value": [{"countryLetterCode": "KR"}]}))
+        .expect(Method::Get, "/users/lab-user1%40contoso.onmicrosoft.com", 200, json!({"id": "u1", "employeeType": "E7 Lab abc123"}))
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users").len(), 0, "no second user in the new domain");
+    assert_eq!(journal.output("abc123", "personaDomain").unwrap().as_deref(), Some("contoso.onmicrosoft.com"));
+    assert_eq!(super::steps::upn(&ctx, &super::steps::PERSONAS[6]), "lab-user1@contoso.onmicrosoft.com");
+    // With no persona left, new ones are made in today's default domain.
+    let fresh = Journal::in_memory().unwrap();
+    fresh.set_output("abc123", "personaDomain", "contoso.onmicrosoft.com").unwrap();
+    fresh.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &moved, api: &api, journal: &fresh, step_id: "personas" };
+    api.expect(Method::Get, "/organization", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40lab.example.com", 404, json!({}))
+        .expect(Method::Post, "/v1.0/users", 201, json!({"id": "u9"}))
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(fresh.output("abc123", "personaDomain").unwrap().as_deref(), Some("lab.example.com"));
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users")[0].as_ref().unwrap()["userPrincipalName"], "lab-user1@lab.example.com");
+}
+
+#[tokio::test]
 async fn a_tagged_resource_group_not_on_this_computers_record_is_continued() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
