@@ -59,7 +59,7 @@ export function optionProblems(options: LabOptions): string[] {
   if (!/^[a-z0-9]+$/.test(options.region)) problems.push("Region must be an Azure region name such as eastus2.");
   if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push("VM size must look like Standard_D4s_v5.");
   if (!/^([01]\d|2[0-3])[0-5]\d$/.test(options.shutdownTime)) problems.push("Shutdown time must be HHMM, for example 1900.");
-  if (!options.timeZone.trim()) problems.push("Choose a time zone for the shutdown schedule.");
+  if (options.includeVm && !options.timeZone.trim()) problems.push("Choose a time zone for the shutdown schedule.");
   if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push("Budget must be between US$10 and US$5,000 a month.");
   if (!options.personas.length) problems.push("Pick at least one persona.");
   problems.push(...juiceProblems(options));
@@ -287,6 +287,8 @@ export function operationOutcome(label: string, steps: StepUpdate[], result: Com
     const why = result.error.replace(/^Stopped because another computer ran this lab[^:]*: /, "");
     return { tone: "turn", text: `${label} stopped. ${why}`, items: [] };
   }
+  // A portal action ran, but the step still waits for you: your turn, not a failure.
+  if (result && !result.ok && result.error.startsWith("Not confirmed yet: ")) return { tone: "turn", text: `${label}: not confirmed yet. ${result.error.slice("Not confirmed yet: ".length)}`, items: [] };
   if (result && !result.ok) return { tone: "error", text: `${label} stopped: ${result.error}`, items: [] };
   if (result && isReport(result.value) && result.value.residuals.length > 0) {
     const count = result.value.residuals.length;

@@ -60,11 +60,19 @@ where
         // Error output tells a policy refusal from a script that ran and failed.
         let stderr = child.stderr.take().expect("piped stderr");
         let errors = tokio::spawn(async move {
+            // Bytes, not text: a refusal printed before the script sets UTF-8
+            // comes in the console's code page. Read to the end, past the cap.
             let mut text = String::new();
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match reader.read_until(b'\n', &mut raw).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
                 if text.len() < 16_000 {
-                    text.push_str(&line);
+                    text.push_str(String::from_utf8_lossy(&raw).trim_end());
                     text.push('\n');
                 }
             }
@@ -99,7 +107,7 @@ where
         let errors = if finished.is_ok() { errors.await.unwrap_or_default() } else { String::new() };
         outcome = match finished {
             Err(_) => Err("The computer check took longer than 20 minutes (a slow network can cause this). Choose Check again.".into()),
-            Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the app's PowerShell scripts (tenant setup and module installs)")),
+            Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the app's PowerShell scripts (tenant setup and module installs)", crate::bootstrap::USE_AN_APP_REGISTRATION)),
             Ok(_) => result.ok_or_else(|| "The computer check did not finish: PowerShell gave no answer (security software sometimes blocks it). Choose Check again. If it keeps failing, ask your IT team to allow PowerShell to run.".to_owned()),
         };
         break;

@@ -185,10 +185,19 @@ where
             Err(_) => continue,
         };
         let stderr = child.stderr.take().expect("piped stderr");
-        let mut lines = BufReader::new(stderr).lines();
+        let mut stderr = BufReader::new(stderr);
         let mut errors = Vec::new();
         let reader = async {
-            while let Ok(Some(line)) = lines.next_line().await {
+            // Bytes, not text: a refusal printed before the script sets UTF-8
+            // comes in the console's code page.
+            let mut raw = Vec::new();
+            loop {
+                raw.clear();
+                match stderr.read_until(b'\n', &mut raw).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let line = String::from_utf8_lossy(&raw).trim_end().to_owned();
                 if let Some(step) = line.trim().strip_prefix(STEP_PREFIX) {
                     progress(step.trim().to_owned());
                 } else if !strip_ansi(&line).trim().is_empty() {
@@ -210,7 +219,7 @@ where
         }
         let detail = failure_detail(&errors);
         last_error = if script_policy_block(&errors.join("\n")) {
-            script_policy_message("tenant setup")
+            script_policy_message("tenant setup", USE_AN_APP_REGISTRATION)
         } else if detail.trim().is_empty() {
             "Tenant setup stopped before it finished, without saying why. Choose Set up tenant again. If it stops again, open This computer in the sidebar and check that PowerShell shows Ready.".to_owned()
         } else {
@@ -222,6 +231,35 @@ where
     Err(last_error)
 }
 
+/// Whether the shell tenant setup starts first runs a script file the way
+/// tenant setup does: Some(true) runs, Some(false) refused by a policy, None
+/// when no shell started or the answer says neither.
+pub async fn scripts_allowed() -> Option<bool> {
+    let dir = std::env::temp_dir().join(format!("e7lab-probe-{}", uuid::Uuid::new_v4().simple()));
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    let script = dir.join("probe.ps1");
+    tokio::fs::write(&script, "Write-Output 'E7LAB-PROBE-OK'\n").await.ok()?;
+    let mut answer = None;
+    for shell in shells() {
+        let mut command = Command::new(&shell);
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).stdin(Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), command.output()).await else { continue };
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        answer = if stdout.contains("E7LAB-PROBE-OK") {
+            Some(true)
+        } else if script_policy_block(&String::from_utf8_lossy(&output.stderr)) {
+            Some(false)
+        } else {
+            None
+        };
+        break;
+    }
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    answer
+}
+
 /// Start of the message for a PC whose PowerShell policy refuses the app's
 /// scripts (AllSigned, or Constrained Language mode under WDAC or AppLocker).
 pub const SCRIPT_POLICY: &str = "Your organisation's PowerShell policy blocks the app's scripts on this PC";
@@ -229,16 +267,22 @@ pub const SCRIPT_POLICY: &str = "Your organisation's PowerShell policy blocks th
 /// Whether PowerShell's error output says a policy refused the script.
 pub fn script_policy_block(stderr: &str) -> bool {
     let text = stderr.to_ascii_lowercase();
+    // English sentences, then PowerShell's error ids, which stay in English
+    // on every Windows language.
     ["is not digitally signed", "running scripts is disabled", "pssecurityexception", "language mode", "cannot invoke method. method invocation is supported only on core types"]
         .iter()
         .any(|p| text.contains(p))
+        || text.lines().any(|l| l.contains("fullyqualifiederrorid") && l.contains("unauthorizedaccess"))
+        || ["methodinvocationnotsupportedinconstrainedlanguage", "propertysetternotsupportedinconstrainedlanguage"].iter().any(|id| text.contains(id))
 }
 
-/// What to do where the policy blocks the scripts, for `what` (tenant setup, the computer check, ...).
-pub fn script_policy_message(what: &str) -> String {
-    format!(
-        "{SCRIPT_POLICY} (AllSigned, or Constrained Language mode from WDAC or AppLocker), so {what} cannot run here. Use a PC without this policy, or ask an admin for an app registration and enter its ID on Connect (Advanced: use an app registration an admin already made)."
-    )
+/// The way around the policy for tenant setup and module installs.
+pub const USE_AN_APP_REGISTRATION: &str = "Use a PC without this policy, or ask an admin for an app registration and enter its ID on Connect (Advanced: use an app registration an admin already made).";
+
+/// What to do where the policy blocks the scripts, for `what` (tenant setup,
+/// the Purview check, ...), with `instead`: the way around it for that task.
+pub fn script_policy_message(what: &str, instead: &str) -> String {
+    format!("{SCRIPT_POLICY} (AllSigned, or Constrained Language mode from WDAC or AppLocker), so {what} cannot run here. {instead}")
 }
 
 #[cfg(test)]
@@ -250,7 +294,14 @@ mod tests {
         assert!(script_policy_block("File C:\\x\\prereqs.ps1 cannot be loaded. The file is not digitally signed. ... PSSecurityException"));
         assert!(script_policy_block("Cannot invoke method. Method invocation is supported only on core types in this language mode."));
         assert!(!script_policy_block("Connect-MgGraph: AADSTS50076"));
-        assert!(script_policy_message("tenant setup").contains("Advanced: use an app registration an admin already made"));
+        // Localized Windows: the sentence is in the console's language, the ids are not.
+        let localized = format!("{}\n    + CategoryInfo          : SecurityError: (:) [], ParentContainsErrorRecordException\n    + FullyQualifiedErrorId : UnauthorizedAccess", String::from_utf8_lossy(&[0x83, 0x58, 0x83, 0x4e, 0x83, 0x8a, 0x83, 0x76, 0x83, 0x67]));
+        assert!(script_policy_block(&localized));
+        assert!(script_policy_block("+ FullyQualifiedErrorId : MethodInvocationNotSupportedInConstrainedLanguage"));
+        assert!(!script_policy_block("+ FullyQualifiedErrorId : CommandNotFoundException"));
+        assert!(script_policy_message("tenant setup", USE_AN_APP_REGISTRATION).contains("Advanced: use an app registration an admin already made"));
+        let purview = script_policy_message("the Purview check", crate::purview::POLICY_INSTEAD);
+        assert!(purview.contains("I've done it") && !purview.contains("app registration"));
     }
 
     /// No console program the app starts may open a window over it (an empty

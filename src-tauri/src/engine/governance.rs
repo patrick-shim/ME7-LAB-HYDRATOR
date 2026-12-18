@@ -141,10 +141,16 @@ impl Step for PurviewDspm {
                 return Ok(Inspection::Needed { changes: missing });
             }
             None => {
-                if let Ok(body) = &read {
-                    if let Some(why) = read_problem(body) {
-                        ctx.note(format!("The app could not read Purview itself: {why}"));
+                match &read {
+                    Ok(body) => {
+                        if let Some(why) = read_problem(body) {
+                            ctx.note(format!("The app could not read Purview itself: {why}"));
+                        }
                     }
+                    // A PowerShell policy on this PC: say so, or the step
+                    // looks like an ordinary portal step with no reason.
+                    Err(crate::api::ApiError::Failed(why)) if why.starts_with(crate::bootstrap::SCRIPT_POLICY) => ctx.note(why.clone()),
+                    Err(_) => {}
                 }
             }
         }

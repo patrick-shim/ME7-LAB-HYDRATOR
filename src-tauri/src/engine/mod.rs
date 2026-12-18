@@ -1277,7 +1277,7 @@ pub fn only_kept_left(journal: &Journal, lab_id: &str) -> Result<bool, String> {
 /// Why the tenant setup cannot be removed yet, or None when it can.
 pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
     if only_kept_left(journal, lab_id)? {
-        return Ok(None);
+        return not_clean(journal, lab_id);
     }
     let open = journal.open_entries(lab_id)?;
     if open.iter().all(is_tenant_wide) {
@@ -1285,6 +1285,15 @@ pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<S
         return Ok(Some("Perception pay-as-you-go is still on for this lab. Turn it off in the Defender portal (Perception > Settings), choose Dehydrate lab again so the app sees it is off, then remove the tenant setup.".into()));
     }
     Ok(Some("Dehydrate the lab first: this computer still records objects of the lab that are not removed yet.".into()))
+}
+
+/// Why the tenant setup must stay: the last Dehydrate left items it could
+/// not remove, and removing the setup takes away the access that needs.
+pub fn not_clean(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
+    Ok(match journal.output(lab_id, NOT_REMOVED_KEY)?.and_then(|n| n.parse::<usize>().ok()) {
+        Some(n) if n > 0 => Some(format!("The last Dehydrate was not clean: {n} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs.")),
+        _ => None,
+    })
 }
 
 /// A change to a tenant setting (or your own roles) rather than an object

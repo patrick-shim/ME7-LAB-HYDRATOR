@@ -233,7 +233,10 @@ where
     let _release = Release;
 
     if let Some(only) = only {
-        let known = starting_items().into_iter().map(|item| item.id).chain(["webview2".to_owned()]).collect::<Vec<_>>();
+        // Rows added by a check (PowerShell scripts allowed) can be checked again too.
+        let mut known = starting_items().into_iter().map(|item| item.id).chain(["webview2".to_owned(), "scripts".to_owned()]).collect::<Vec<_>>();
+        known.extend(last().into_iter().flat_map(|r| r.items.into_iter().map(|i| i.id)));
+        known.dedup();
         if !known.iter().any(|id| id == only) {
             return Err(format!("Unknown item {only}. Items: {}.", known.join(", ")));
         }
@@ -246,7 +249,8 @@ where
         (Some(_), Some(report)) => report.items,
         _ => starting_items(),
     };
-    let redo = |id: &str| only.is_none_or(|only| only == id || (only.starts_with("module:") && id.starts_with("module:")));
+    // The scripts row is the same PowerShell run as the module rows.
+    let redo = |id: &str| only.is_none_or(|only| only == id || ((only.starts_with("module:") || only == "scripts") && (id.starts_with("module:") || id == "scripts")));
     for item in items.iter_mut().filter(|item| redo(&item.id)) {
         item.state = State::Checking;
         item.detail.clear();
@@ -260,7 +264,7 @@ where
 
     let targets: Vec<Endpoint> = ENDPOINTS.iter().copied().filter(|(id, ..)| redo(id)).collect();
     reach(client, &mut run, targets).await;
-    if redo("powershell") || only.is_some_and(|only| only.starts_with("module:")) {
+    if redo("powershell") || only.is_some_and(|only| only.starts_with("module:") || only == "scripts") {
         powershell_and_modules(client, &mut run, repair).await;
     }
 
@@ -366,6 +370,13 @@ pub fn proxy_hint() -> &'static str {
     }
 }
 
+/// Whether a version such as "7.1.3" or "7.4.6" is at least major.minor.
+fn version_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version.trim().split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
+    let (a, b) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    (a, b) >= (major, minor)
+}
+
 /// The PowerShell 7 this computer has: (path, version).
 async fn find_pwsh() -> Option<(String, String)> {
     for shell in crate::bootstrap::shells() {
@@ -390,8 +401,15 @@ async fn find_pwsh() -> Option<(String, String)> {
 async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>, repair: bool) {
     let mac = cfg!(target_os = "macos");
     let mut pwsh = find_pwsh().await;
+    // A Mac with PowerShell older than 7.2: Fix everything installs the current one over it.
+    if mac && repair && pwsh.as_ref().is_some_and(|(_, version)| !version_at_least(version, 7, 2)) {
+        pwsh = None;
+    }
     match (&pwsh, mac) {
-        (Some((_, version)), _) => run.set("powershell", State::Ready, format!("Version {version}")),
+        (Some((_, version)), _) if version_at_least(version, 7, 2) => run.set("powershell", State::Ready, format!("Version {version}")),
+        (Some((_, version)), true) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it from Microsoft; macOS asks for your password.")),
+        // Windows: the script updates it (with the Windows administrator prompt).
+        (Some((_, version)), false) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it (Windows asks for approval).")),
         (None, true) if repair => {
             if let Err(reason) = install_pwsh_mac(client, run).await {
                 run.set("powershell", State::Failed, reason);
@@ -426,7 +444,8 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
         // install it, unless this is only a check.
         // A PowerShell 7 that is there is used as it is: never upgraded behind
         // an administrator prompt.
-        let skip_powershell = mac || attempt > 1 || pwsh.is_some();
+        let current = pwsh.as_ref().is_some_and(|(_, version)| version_at_least(version, 7, 2));
+        let skip_powershell = mac || attempt > 1 || current;
         let result = crate::prereqs::run(!repair, skip_powershell, |line| {
             if let Some(mut item) = parse_item(&line, !repair) {
                 if item.id == "powershell" && mac {
@@ -452,6 +471,17 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 }
                 if run.state("powershell") == Some(State::Checking) {
                     run.set("powershell", State::Failed, reason.clone());
+                }
+                // Windows PowerShell is refused, but tenant setup runs in
+                // PowerShell 7, whose policy may differ: ask that one.
+                if reason.starts_with(crate::bootstrap::SCRIPT_POLICY) && cfg!(windows) && pwsh.is_some() && crate::bootstrap::scripts_allowed().await == Some(true) {
+                    for module in MODULES {
+                        run.set(&format!("module:{module}"), State::Failed, "Windows PowerShell's policy refuses the app's module check on this PC. Tenant setup runs in PowerShell 7, which runs the app's scripts here, so it is not affected; only the optional Purview read that needs this module may be.");
+                    }
+                    if run.items.iter().any(|item| item.id == "scripts") {
+                        run.set("scripts", State::Ready, "Allowed in PowerShell 7, which tenant setup uses");
+                    }
+                    break;
                 }
                 // Tenant setup runs the same kind of script: not ready here.
                 if reason.starts_with(crate::bootstrap::SCRIPT_POLICY) {
@@ -663,6 +693,16 @@ pub fn summary(report: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn powershell_older_than_7_2_is_not_current() {
+        assert!(super::version_at_least("7.4.6", 7, 2));
+        assert!(super::version_at_least("7.2.0", 7, 2));
+        assert!(super::version_at_least("7.10.1", 7, 2));
+        assert!(!super::version_at_least("7.1.3", 7, 2));
+        assert!(!super::version_at_least("7.0.0-preview.1", 7, 2));
+        assert!(!super::version_at_least("", 7, 2));
+    }
+
     use super::*;
 
     #[test]

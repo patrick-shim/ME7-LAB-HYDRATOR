@@ -32,6 +32,9 @@ describe("lab view", () => {
   it("explains invalid options", () => {
     expect(optionProblems(options)).toEqual([]);
     expect(optionProblems({ ...options, region: "East US", shutdownTime: "2560", budgetUsd: 5, personas: [] })).toHaveLength(4);
+    // The zone schedules the VM's shutdown: needed only with a VM.
+    expect(optionProblems({ ...options, timeZone: "" })).toEqual(["Choose a time zone for the shutdown schedule."]);
+    expect(optionProblems({ ...options, timeZone: "", includeVm: false })).toEqual([]);
   });
 });
 
@@ -177,6 +180,12 @@ describe("operation outcome", () => {
     expect(notice.text).toContain("Continue hydrating picks up");
     const dehydrate = operationOutcome("Dehydrating lab x", [], { ok: false, error: "Stopped at your request while the browser sign-in for Azure was open, so nothing was started and nothing in the tenant was changed. Choose Dehydrate lab again and sign in when the browser opens." });
     expect(dehydrate.text).toBe("Dehydrating lab x stopped, as you asked. Nothing in the tenant was changed.");
+  });
+
+  it("shows a portal action the step did not confirm as your turn", () => {
+    const notice = operationOutcome("Working in the Microsoft Defender portal", [], { ok: false, error: "Not confirmed yet: Turn on the switch in Defender." });
+    expect(notice.tone).toBe("turn");
+    expect(notice.text).toBe("Working in the Microsoft Defender portal: not confirmed yet. Turn on the switch in Defender.");
   });
 
   it("says another computer ran the lab, with what to do", () => {

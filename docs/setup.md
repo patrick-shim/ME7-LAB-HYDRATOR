@@ -36,7 +36,7 @@ Right after sign-in the app checks your admin roles. When the account holds neit
 
 ## 4. Options
 
-Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, or has too few free cores for it, the app picks the first 4 vCPU / 16 GiB size that fits, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present, shutdown at 19:00 in your computer's time zone when the app recognises it (otherwise Korea Standard Time; the command line, which sets no time zone, uses Korea Standard Time until the window's Options page has saved the lab's options), US$300 monthly budget alert, VM included, single-session desktop, Claude Desktop and OpenClaw on the VM on, MCP server behind Azure AI Gateway off. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
+Defaults: `eastus2`, `Standard_D4s_v5` (if the subscription cannot use it in the region, or has too few free cores for it, the app picks the first 4 vCPU / 16 GiB size that fits, for example `Standard_D4s_v3`), all eight personas, the tenant's E7 (or Agent 365) license if present (the command line picks it too, with the sign-in saved by `cli sign-in --remember`; without one it assigns no license and says so), shutdown at 19:00 in your computer's time zone (when the app does not recognise the zone, Lab options asks you to choose one, and the command line asks for `--time-zone`), US$300 monthly budget alert, VM included, single-session desktop, Claude Desktop and OpenClaw on the VM on, MCP server behind Azure AI Gateway off. The time zone is a Windows time-zone ID (for example `Pacific Standard Time`).
 
 ## 5. Hydrate
 

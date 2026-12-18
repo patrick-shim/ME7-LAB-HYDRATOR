@@ -14,6 +14,10 @@ pub const SCRIPT: &str = include_str!("../templates/purview-read.ps1");
 pub const TIMEOUT_SECS: u64 = 240;
 const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECS);
 
+/// The way around a script policy for the Purview step: its portal
+/// instructions, which need no script on this PC.
+pub const POLICY_INSTEAD: &str = "Turn on the two DSPM for AI policies in the Purview portal yourself (the step lists them), then choose I've done it.";
+
 /// A tenant domain: letters, digits, dots and hyphens only.
 pub(crate) fn valid_org(org: &str) -> bool {
     !org.is_empty() && org.len() < 254 && org.contains('.') && org.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
@@ -60,7 +64,7 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             Ok(Err(_)) => Err(ApiError::Failed("The Purview check could not run.".into())),
             Ok(Ok(output)) => match parse(&String::from_utf8_lossy(&output.stdout)) {
                 Some(body) => Ok(ApiResponse { status: 200, body }),
-                None if crate::bootstrap::script_policy_block(&String::from_utf8_lossy(&output.stderr)) => Err(ApiError::Failed(crate::bootstrap::script_policy_message("the Purview check"))),
+                None if crate::bootstrap::script_policy_block(&String::from_utf8_lossy(&output.stderr)) => Err(ApiError::Failed(crate::bootstrap::script_policy_message("the Purview check", POLICY_INSTEAD))),
                 None => Err(ApiError::Failed("The Purview check gave no result.".into())),
             },
         };

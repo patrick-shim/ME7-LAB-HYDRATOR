@@ -241,7 +241,11 @@ function Get-LatestMsi {
         return Get-LatestMsiFromApi
     }
     $tag = [string](@($meta.LTSReleaseTag)[0])
-    if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') { throw "unexpected PowerShell release tag '$tag'" }
+    if ($tag -notmatch '^v(\d+\.\d+\.\d+)$') {
+        # A changed file, or a proxy page answered with 200 instead of the JSON.
+        Say "The PowerShell release metadata has no usable release tag ('$tag'); trying the GitHub release list."
+        return Get-LatestMsiFromApi
+    }
     $version = $Matches[1]
     $name = "PowerShell-$version-win-$arch.msi"
     $sha = ''
@@ -346,8 +350,9 @@ function Install-PowerShell7 {
             Get-LatestMsi
         }
     } catch { $latest = $null; Say "Could not look up the latest PowerShell 7: $($_.Exception.Message)" }
-    if ($have -and (-not $latest -or $have -ge $latest.Version)) {
-        if ($latest) { Say "PowerShell is up to date (latest with a Windows installer: $($latest.Version))." }
+    # Older than 7.2 without a version to compare: winget updates it.
+    if ($have -and $latest -and $have -ge $latest.Version) {
+        Say "PowerShell is up to date (latest with a Windows installer: $($latest.Version))."
         return
     }
     try {
@@ -506,6 +511,7 @@ try {
         if ($CheckOnly) { Say "PowerShell $($Result.powershell) found." }
         $note = if ($Result.details['powershell']) { " (update not installed: $($Result.details['powershell']))" } else { '' }
         if ($script:PwshInstalled) { Set-Step 'powershell' 'installed' "Installed - $($Result.powershell)" }
+        elseif ($version -and $version -lt [version]'7.2') { Set-Step 'powershell' 'failed' "Version $($Result.powershell) is older than 7.2, which the app needs$note. Run the installer again, or: winget install --id Microsoft.PowerShell --source winget" }
         else { Set-Step 'powershell' 'present' "Already there - $($Result.powershell)$note" }
         Install-Modules $pwsh 'PowerShell 7'
     } else {

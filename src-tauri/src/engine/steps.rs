@@ -1660,7 +1660,7 @@ impl SessionHost {
         }
         let usages = Self::usages(ctx).await?;
         pick_vm_size_within(&ctx.lab.options.vm_size, &skus, &usages).is_none().then(|| format!(
-            "The subscription has too few free cores in {region} for {} or any similar 4-core size the app tries, so Azure would refuse the VM. Choose a smaller size in Lab options > VM size, another region in Lab options, or ask Azure for more cores: Azure portal > Quotas > Compute.",
+            "The subscription has too few free cores in {region} for {} or any similar 4-core size the app tries, so Azure would refuse the VM. Choose a smaller size in Lab options > VM size (on the command line: options --vm-size Standard_D2s_v5), another region in Lab options, or ask Azure for more cores: Azure portal > Quotas > Compute.",
             ctx.lab.options.vm_size
         ))
     }
@@ -2283,10 +2283,10 @@ pub(crate) fn deployment_next_step(code: &str, message: &str, ctx: &StepCtx<'_>)
     let region = &ctx.lab.options.region;
     match code {
         "AllocationFailed" | "ZonalAllocationFailed" | "OverconstrainedAllocationRequest" | "SkuNotAvailable" => format!(
-            "Azure has no capacity for {size} in {region} right now. Choose another size in Lab options > VM size, or try again later with Continue hydrating."
+            "Azure has no capacity for {size} in {region} right now. Choose another size in Lab options > VM size (on the command line: options --vm-size <size>), or try again later with Continue hydrating."
         ),
         "QuotaExceeded" | "OperationNotAllowed" if message.to_ascii_lowercase().contains("quota") => format!(
-            "The subscription's core quota in {region} is used up for {size}. Choose a smaller size in Lab options > VM size, free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
+            "The subscription's core quota in {region} is used up for {size}. Choose a smaller size in Lab options > VM size (on the command line: options --vm-size Standard_D2s_v5), free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
         ),
         "RequestDisallowedByPolicy" => "An Azure Policy on the subscription refuses it: ask the subscription owner for an exemption for the lab resource group, then choose Continue hydrating.".into(),
         "VMExtensionProvisioningError" | "VMAgentStatusCommunicationError" => {

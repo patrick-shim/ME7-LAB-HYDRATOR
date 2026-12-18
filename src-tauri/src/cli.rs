@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "since", "alias", "action", "undo-tenant-wide", "remove-lab"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -273,7 +273,7 @@ fn app_command(args: &Args) -> Option<&'static str> {
 
 /// Commands that only the open app can run (they need its Defender window
 /// or simply are its buttons).
-const APP_ONLY: &[&str] = &["portal", "check", "session", "licenses", "readiness"];
+const APP_ONLY: &[&str] = &["portal", "check", "session", "readiness"];
 
 /// Every action of the app window (its commands, as lib.rs registers them)
 /// and the command-line command that does the same. A test fails the build
@@ -302,7 +302,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("list_license_skus", "licenses"),
     ("persona_catalog", "personas"),
     ("default_options", "options"),
-    ("save_options", "options --personas/--license/--no-vm/--budget/--region/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token"),
+    ("time_zones", "time-zones"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -402,6 +403,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         "undo": undo,
         // access-pass --copy: the window copies the pass and never returns it.
         "copy": args.flag("copy"),
+        "changes": command == "plan",
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -451,11 +453,20 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         print(&result?);
         return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
     }
-    let value = match result {
-        // The portal did its part but the step is not done: as when it runs here.
-        Err(e) if command == "portal" && !e.starts_with("Not confirmed yet:") => return Err(format!("Not confirmed yet: {e}")),
-        other => other?,
-    };
+    let value = result?;
+    // The same lines as a run here (an older window answers with the plan alone).
+    if let (true, Some(changes)) = (command == "plan", value.get("changes").and_then(Value::as_array)) {
+        print(&value["plan"]);
+        for line in changes {
+            println!("{}", line.as_str().unwrap_or_default());
+        }
+        return Ok(());
+    }
+    if let (true, Some(message)) = (command == "forget-lab", value.as_str()) {
+        println!("FORGOTTEN {}", lab.as_deref().unwrap_or_default());
+        println!("NOTE {message}");
+        return Ok(());
+    }
     if command == "check" && value == Value::Bool(false) {
         let step = args.value("step").unwrap_or_default();
         let message = lab
@@ -1008,9 +1019,34 @@ async fn run(mut args: Args) -> Result<(), String> {
         "options" => {
             let id = lab_id()?;
             let mut profile = state.profiles.get(&id)?;
-            let mut options = profile.options.clone().unwrap_or_else(crate::initial_options);
+            let new_lab = profile.options.is_none();
+            let mut options = profile.options.clone().unwrap_or_else(|| crate::new_lab_options(None));
             if args.flag("no-vm") {
                 options.include_vm = false;
+            }
+            match args.value("vm") {
+                Some("on") => options.include_vm = true,
+                Some("off") => options.include_vm = false,
+                Some(_) => return Err("--vm must be on or off.".into()),
+                None => {}
+            }
+            if let Some(size) = args.value("vm-size") {
+                options.vm_size = size.trim().to_owned();
+            }
+            if let Some(time) = args.value("shutdown") {
+                // 1900 or 19:00.
+                options.shutdown_time = time.trim().replace(':', "");
+            }
+            if let Some(zone) = args.value("time-zone") {
+                let local = crate::timezone::local();
+                options.time_zone = match crate::timezone::known(zone) {
+                    Some(id) => id.to_owned(),
+                    None if local.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(zone.trim())) => local.unwrap_or_default(),
+                    None => return Err(format!("Unknown time zone {zone}. Run time-zones for the IDs, for example --time-zone \"Pacific Standard Time\".")),
+                };
+            }
+            if options.include_vm && options.time_zone.is_empty() {
+                return Err("The app could not tell this computer's time zone. Add --time-zone with the zone for the VM's daily shutdown (run time-zones for the IDs).".into());
             }
             if let Some(p) = args.value("personas") {
                 options.personas = p.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
@@ -1058,9 +1094,37 @@ async fn run(mut args: Args) -> Result<(), String> {
             if let Some(t) = args.value("juice-token") {
                 options.juice_token = t.trim().to_owned();
             }
+            // A new lab gets the license the window would pick: the tenant's
+            // E7 (or Agent 365) license, read with the remembered sign-in.
+            let mut license_note = None;
+            if new_lab && args.value("license").is_none() {
+                let skus = match resume(&state, &id).await {
+                    Ok(()) => {
+                        let list = crate::license_skus(&state, &id).await;
+                        save_rotated(&state, &id).await?;
+                        list
+                    }
+                    Err(e) => Err(e),
+                };
+                match skus.as_ref().map(|list| list.iter().find(|sku| sku.recommended)) {
+                    Ok(Some(sku)) => {
+                        options.license_sku_id = sku.sku_id.clone();
+                        license_note = Some(format!("Lab users get {} ({} free). --license none assigns no license.", sku.sku_part_number, sku.available));
+                    }
+                    Ok(None) => license_note = Some("The tenant has no E7 or Agent 365 license, so no license is assigned. Run licenses, then options --license <skuId> to choose one.".into()),
+                    Err(e) => license_note = Some(format!("No license is assigned: the app could not read the tenant's licenses ({e}). Run licenses, then options --license <skuId>.")),
+                }
+            }
             crate::validate_options(&options)?;
+            let zone = (options.time_zone.clone(), options.shutdown_time.clone(), options.include_vm);
             profile.options = Some(options);
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+            if let Some(note) = license_note {
+                println!("NOTE {note}");
+            }
+            if new_lab && zone.2 && args.value("time-zone").is_none() {
+                println!("NOTE The VM switches itself off every day at {}:{} {}. Change it with --shutdown HHMM and --time-zone <ID>.", &zone.1[..2], &zone.1[2..], zone.0);
+            }
         }
         "plan" => {
             let id = lab_id()?;
@@ -1369,6 +1433,18 @@ async fn run(mut args: Args) -> Result<(), String> {
             print_queries(args.value("step"), vms.as_ref())?;
         }
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
+        // The Windows IDs --time-zone takes, as the window's Time zone list shows them.
+        "time-zones" => {
+            for zone in crate::timezone::list() {
+                println!("ZONE {:<34} {}", zone.id, zone.label);
+            }
+        }
+        "licenses" => {
+            let id = lab_id()?;
+            let list = crate::license_skus(&state, &id).await?;
+            save_rotated(&state, &id).await?;
+            print(&serde_json::to_value(list).unwrap_or_default());
+        }
         "open" => crate::open_external(args.require("url")?.to_owned())?,
         "diagnostics" => {
             let id = lab_id()?;
@@ -1490,9 +1566,21 @@ async fn run(mut args: Args) -> Result<(), String> {
         }
         "remove-setup" if args.flag("check-only") => {
             let id = lab_id()?;
-            match engine::setup_removal_blocker(&state.journal, &id)? {
-                Some(why) => println!("NOT YET: {why}"),
-                None => println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept. Run remove-setup to remove the tenant setup."),
+            if let Some(why) = engine::setup_removal_blocker(&state.journal, &id)? {
+                println!("NOT YET: {why}");
+                return Ok(());
+            }
+            // What still bills is read from Azure, with the remembered sign-in.
+            if load_refresh(&id).is_none() {
+                println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept. remove-setup also checks that nothing of the lab still bills.");
+                return Ok(());
+            }
+            resume(&state, &id).await?;
+            let billing = crate::refuse_if_billing(&state, &id, "removing the tenant setup").await;
+            save_rotated(&state, &id).await?;
+            match billing {
+                Err(why) => println!("NOT YET: {why}"),
+                Ok(()) => println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept, and nothing of it still bills. Run remove-setup to remove the tenant setup."),
             }
         }
         "remove-setup" => {
@@ -1530,11 +1618,11 @@ pub(crate) const COMMANDS: &[&str] = &[
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "licenses", "log",
     "open", "operation", "options", "other-labs", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
-    "subscriptions", "sweep", "tenant-wide", "update", "vm", "vm-access",
+    "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];
 
 fn usage() {
-    eprintln!("Every app action has a command (all but labs/add-lab/steps/personas take --lab <id>):");
+    eprintln!("Every app action has a command (all but labs/add-lab/steps/personas/time-zones take --lab <id>):");
     for (action, command) in PARITY {
         eprintln!("  {command:<70} {}", action.replace('_', " "));
     }
@@ -1549,6 +1637,10 @@ fn check_usage(args: &Args) -> Result<(), String> {
         return Err(format!("Unknown command {}.", args.command));
     }
     for key in ["only", "step"] {
+        // prereqs --only takes a row of the computer check, which names an unknown one itself.
+        if key == "only" && args.command == "prereqs" {
+            continue;
+        }
         if let Some(list) = args.value(key) {
             let ids = step_list(list);
             if ids.is_empty() {
@@ -1637,7 +1729,7 @@ fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> R
 fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+        "labs" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
     )
 }
 
@@ -1728,6 +1820,7 @@ mod tests {
         assert!(check(&["hydrate", "--lab", "abc123", "--only", " , "]).unwrap_err().starts_with("Missing --only"));
         assert_eq!(super::step_list("sentinel, gsa-client,"), ["sentinel", "gsa-client"]);
         assert!(check(&["save-cost", "--lab", "abc123", "--yes"]).is_ok());
+        assert!(check(&["prereqs", "--only", "module:ExchangeOnlineManagement"]).is_ok(), "a computer check row, not a step");
         assert_eq!(super::main(v(&["--help"])), 0);
         assert_eq!(super::main(v(&["helpp"])), 2);
         // Every command the code answers is known, and every known one is answered.
@@ -1857,6 +1950,31 @@ mod tests {
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    /// Every option the guides name can be parsed, so a documented option
+    /// never answers "Unknown option".
+    #[test]
+    fn every_documented_option_is_accepted() {
+        let auto = parse_args(&v(&["update", "--auto", "off"])).unwrap();
+        assert_eq!(auto.value("auto"), Some("off"));
+        let options = parse_args(&v(&["options", "--lab", "abc123", "--vm", "on", "--vm-size", "Standard_D2s_v5", "--shutdown", "18:30", "--time-zone", "Romance Standard Time"])).unwrap();
+        assert_eq!((options.value("vm"), options.value("time-zone")), (Some("on"), Some("Romance Standard Time")));
+        let guides = [include_str!("../../docs/cli.md"), include_str!("../../docs/support.md"), include_str!("../../README.md")];
+        for guide in guides {
+            for (index, _) in guide.match_indices("--") {
+                // Only `--name` as a word: not a table rule (|---|) or a dash inside a word.
+                if guide[..index].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '-') {
+                    continue;
+                }
+                let name: String = guide[index + 2..].chars().take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+                // `cli --help` is the one option of its own the guides name.
+                if name.is_empty() || name.starts_with('-') || name == "help" {
+                    continue;
+                }
+                assert!(VALUE_OPTIONS.contains(&name.as_str()) || FLAG_OPTIONS.contains(&name.as_str()), "a guide names --{name}, which the command line does not accept");
+            }
+        }
     }
 
     #[test]

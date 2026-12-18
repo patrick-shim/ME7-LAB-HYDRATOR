@@ -594,34 +594,8 @@ function PowerShellNote() {
 
 // ------------------------------------------------------------------ options
 
-/** Windows time zone IDs (what the Azure shutdown schedule takes), with the matching IANA zone for the default. */
-const TIME_ZONES: [windows: string, label: string, iana: string][] = [
-  ["Hawaiian Standard Time", "(UTC-10:00) Hawaii", "Pacific/Honolulu"],
-  ["Alaskan Standard Time", "(UTC-09:00) Alaska", "America/Anchorage"],
-  ["Pacific Standard Time", "(UTC-08:00) Pacific Time (US and Canada)", "America/Los_Angeles"],
-  ["Mountain Standard Time", "(UTC-07:00) Mountain Time (US and Canada)", "America/Denver"],
-  ["Central Standard Time", "(UTC-06:00) Central Time (US and Canada)", "America/Chicago"],
-  ["Eastern Standard Time", "(UTC-05:00) Eastern Time (US and Canada)", "America/New_York"],
-  ["E. South America Standard Time", "(UTC-03:00) Brasilia", "America/Sao_Paulo"],
-  ["UTC", "(UTC) Coordinated Universal Time", "UTC"],
-  ["GMT Standard Time", "(UTC+00:00) Dublin, Lisbon, London", "Europe/London"],
-  ["W. Europe Standard Time", "(UTC+01:00) Amsterdam, Berlin, Rome, Stockholm", "Europe/Berlin"],
-  ["Romance Standard Time", "(UTC+01:00) Brussels, Copenhagen, Madrid, Paris", "Europe/Paris"],
-  ["Central European Standard Time", "(UTC+01:00) Sarajevo, Warsaw, Zagreb", "Europe/Warsaw"],
-  ["FLE Standard Time", "(UTC+02:00) Helsinki, Kyiv, Riga, Vilnius", "Europe/Helsinki"],
-  ["Israel Standard Time", "(UTC+02:00) Jerusalem", "Asia/Jerusalem"],
-  ["Arabian Standard Time", "(UTC+04:00) Abu Dhabi, Muscat", "Asia/Dubai"],
-  ["India Standard Time", "(UTC+05:30) Chennai, Kolkata, Mumbai, New Delhi", "Asia/Kolkata"],
-  ["SE Asia Standard Time", "(UTC+07:00) Bangkok, Hanoi, Jakarta", "Asia/Bangkok"],
-  ["China Standard Time", "(UTC+08:00) Beijing, Chongqing, Hong Kong", "Asia/Shanghai"],
-  ["Singapore Standard Time", "(UTC+08:00) Kuala Lumpur, Singapore", "Asia/Singapore"],
-  ["Taipei Standard Time", "(UTC+08:00) Taipei", "Asia/Taipei"],
-  ["W. Australia Standard Time", "(UTC+08:00) Perth", "Australia/Perth"],
-  ["Korea Standard Time", "(UTC+09:00) Seoul", "Asia/Seoul"],
-  ["Tokyo Standard Time", "(UTC+09:00) Osaka, Sapporo, Tokyo", "Asia/Tokyo"],
-  ["AUS Eastern Standard Time", "(UTC+10:00) Canberra, Melbourne, Sydney", "Australia/Sydney"],
-  ["New Zealand Standard Time", "(UTC+12:00) Auckland, Wellington", "Pacific/Auckland"],
-];
+/** A Windows time zone ID (what the Azure shutdown schedule takes) and its label, from the app (timezone.rs). */
+type TimeZoneChoice = { id: string; label: string };
 /** Friendly names of the licenses a lab usually uses, by part number. */
 const LICENSE_NAMES: Record<string, string> = {
   SPE_E7: "Microsoft 365 E7", Microsoft_365_E7: "Microsoft 365 E7", SPE_E5: "Microsoft 365 E5", SPE_E3: "Microsoft 365 E3",
@@ -638,11 +612,9 @@ const MCP_CALL_LIMIT = 20;
 const JUICE_MONTHLY_USD = 12;
 const JUICE_BUSY_MONTHLY_USD = 40;
 
-function localWindowsZone(): string | null {
-  try {
-    const iana = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return TIME_ZONES.find(([, , zone]) => zone === iana)?.[0] ?? null;
-  } catch { return null; }
+/** The IANA zone this computer reports, which the app maps to a Windows ID for a new lab. */
+function browserZone(): string | null {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? null; } catch { return null; }
 }
 
 function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
@@ -650,18 +622,21 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
   const [skus, setSkus] = useState<LicenseSku[] | null>(null);
   const [skuError, setSkuError] = useState<string | null>(null);
   const [personas, setPersonas] = useState<PersonaInfo[]>([]);
+  const [zones, setZones] = useState<TimeZoneChoice[]>([]);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     invoke<PersonaInfo[]>("persona_catalog").then(setPersonas).catch(onError);
-    if (!lab.options) invoke<LabOptions>("default_options").then(defaults => {
-      const zone = localWindowsZone();
-      setOptions(zone ? { ...defaults, timeZone: zone } : defaults);
-    }).catch(onError);
+    invoke<TimeZoneChoice[]>("time_zones").then(setZones).catch(onError);
+    // A new lab starts in this computer's time zone; an empty zone (not in
+    // the list) makes the user choose one before saving.
+    if (!lab.options) invoke<LabOptions>("default_options", { browserZone: browserZone() }).then(setOptions).catch(onError);
     invoke<LicenseSku[]>("list_license_skus", { labId: lab.labId }).then(list => {
       setSkus(list);
+      // Only a new lab gets the recommended license: saved options keep
+      // their choice, Don't assign licenses included.
       const pick = list.find(item => item.recommended);
-      if (pick) setOptions(previous => previous && !previous.licenseSkuId ? { ...previous, licenseSkuId: pick.skuId } : previous);
+      if (pick && !lab.options) setOptions(previous => previous && !previous.licenseSkuId ? { ...previous, licenseSkuId: pick.skuId } : previous);
     }).catch(value => { setSkus([]); setSkuError(String(value)); });
   }, [lab.labId, lab.options, onError]);
 
@@ -669,7 +644,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
   const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });
   const problems = optionProblems(options);
   const shutdown = /^\d{4}$/.test(options.shutdownTime) ? `${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` : "";
-  const knownZone = TIME_ZONES.some(([id]) => id === options.timeZone);
+  const knownZone = zones.some(zone => zone.id === options.timeZone);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -722,7 +697,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
           <span className="field-hint">The VM switches itself off at this time every day to save money. Start it again from Lab overview &gt; Start the VM.</span></label>
         <label className="field">Time zone<select value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm}>
           {!knownZone && <option value={options.timeZone}>{options.timeZone || "Choose a time zone"}</option>}
-          {TIME_ZONES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {zones.map(zone => <option key={zone.id} value={zone.id}>{zone.label}</option>)}
         </select></label>
       </div>
     </section>

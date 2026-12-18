@@ -17,6 +17,7 @@ mod prereqs;
 mod purview;
 mod readiness;
 mod secretclip;
+mod timezone;
 mod updater;
 
 use api::{Api, ApiError, Audience, HttpApi, Method, TokenSource, GRAPH};
@@ -1021,17 +1022,23 @@ async fn select_subscription(lab_id: String, subscription_id: String, app: tauri
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct LicenseSku {
-    sku_id: String,
-    sku_part_number: String,
-    available: i64,
-    recommended: bool,
+pub(crate) struct LicenseSku {
+    pub(crate) sku_id: String,
+    pub(crate) sku_part_number: String,
+    pub(crate) available: i64,
+    pub(crate) recommended: bool,
 }
 
 #[tauri::command]
 async fn list_license_skus(lab_id: String, state: State<'_, AppState>) -> Result<Vec<LicenseSku>, String> {
-    signed_in(&state, &lab_id).await?;
-    let api = engine_api(&state, &lab_id, false);
+    license_skus(&state, &lab_id).await
+}
+
+/// The tenant's enabled licenses, recommended (E7 or Agent 365) first, then
+/// by free seats. The window's license list and `cli licenses` show it.
+pub(crate) async fn license_skus(state: &AppState, lab_id: &str) -> Result<Vec<LicenseSku>, String> {
+    signed_in(state, lab_id).await?;
+    let api = engine_api(state, lab_id, false);
     let skus = api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,servicePlans")).await?;
     let mut result: Vec<LicenseSku> = skus
         .iter()
@@ -1078,9 +1085,23 @@ fn persona_catalog() -> Vec<PersonaInfo> {
         .collect()
 }
 
+/// The options a new lab starts with: the defaults, with the shutdown in
+/// this computer's time zone. `browser_zone` is the IANA zone the window
+/// reports; Windows' own zone is used when the list has no match for it.
+/// Empty when neither is known, so the user picks one before saving.
+pub(crate) fn new_lab_options(browser_zone: Option<&str>) -> LabOptions {
+    let zone = browser_zone.and_then(timezone::from_iana).map(str::to_owned).or_else(timezone::local).unwrap_or_default();
+    LabOptions { time_zone: zone, ..initial_options() }
+}
+
 #[tauri::command]
-fn default_options() -> LabOptions {
-    initial_options()
+fn default_options(browser_zone: Option<String>) -> LabOptions {
+    new_lab_options(browser_zone.as_deref())
+}
+
+#[tauri::command]
+fn time_zones() -> Vec<timezone::TimeZone> {
+    timezone::list()
 }
 
 pub(crate) fn initial_options() -> LabOptions {
@@ -1090,7 +1111,8 @@ pub(crate) fn initial_options() -> LabOptions {
         license_sku_id: String::new(),
         personas: engine::steps::PERSONAS.iter().map(|p| p.alias.to_owned()).collect(),
         shutdown_time: "1900".into(),
-        time_zone: "Korea Standard Time".into(),
+        // Replaced by the computer's own zone for a new lab (new_lab_options).
+        time_zone: "UTC".into(),
         budget_usd: 300,
         include_vm: true,
         // New labs get the desktop that runs every ME7 feature, the GSA client included.
@@ -1116,8 +1138,17 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
     if !options.license_sku_id.is_empty() {
         uuid::Uuid::parse_str(&options.license_sku_id).map_err(|_| "Pick a license from the list.")?;
     }
-    if options.shutdown_time.len() != 4 || !options.shutdown_time.chars().all(|c| c.is_ascii_digit()) {
+    let clock = options.shutdown_time.as_bytes();
+    let shutdown_ok = clock.len() == 4 && clock.iter().all(u8::is_ascii_digit) && &options.shutdown_time[..2] < "24" && clock[2] < b'6';
+    if !shutdown_ok {
         return Err("Shutdown time must be HHMM, for example 1900.".into());
+    }
+    // The zone only schedules the VM's shutdown.
+    if options.include_vm && options.time_zone.trim().is_empty() {
+        return Err("Choose a time zone for the shutdown schedule.".into());
+    }
+    if !options.time_zone.is_empty() && !timezone::plausible(&options.time_zone) {
+        return Err(format!("{} is not a Windows time zone ID such as Pacific Standard Time.", options.time_zone));
     }
     if options.personas.is_empty() {
         return Err("Pick at least one persona.".into());
@@ -1334,14 +1365,14 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
         Ok(outcome) => {
             activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
-            return Err(outcome.message);
+            return Err(format!("{NOT_CONFIRMED}{}", outcome.message));
         }
         Err(e) => {
             activitylog::write(&lab_id, "portal", &step_id, &format!("Stopped: {e}"));
             // Sign-in timeout or a closed window: the step is still the user's.
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &e);
             let _ = app.emit("lab-progress", StepUpdate { step_id: step_id.clone(), state: engine::journal::StepState::WaitingForUser, message: e.clone() });
-            return Err(e);
+            return Err(format!("{NOT_CONFIRMED}{e}"));
         }
     };
     activitylog::write(&lab_id, "portal", &step_id, &outcome.message);
@@ -1367,18 +1398,27 @@ async fn run_in_portal(lab_id: String, step_id: String, app: tauri::AppHandle, s
     portal_result(&state.journal, &lab_id, &step_id, outcome.message)
 }
 
+/// Starts the answer of a portal action that ran but left the step waiting
+/// for you: the command line exits 3 for it, the window shows it as your turn.
+/// Any other failure (a busy lab, no sign-in, a step without a portal action)
+/// comes without it.
+pub(crate) const NOT_CONFIRMED: &str = "Not confirmed yet: ";
+
 /// The portal did its part; the step decides whether it is done. A step still
 /// waiting for you is reported as such, never as a success.
 fn portal_result(journal: &engine::journal::Journal, lab_id: &str, step_id: &str, portal_message: String) -> Result<String, String> {
     match journal.step_state(lab_id, step_id)? {
         engine::journal::StepState::Done => Ok(portal_message),
-        _ => Err(journal
-            .steps(lab_id)?
-            .into_iter()
-            .find(|s| s.step_id == step_id)
-            .map(|s| s.message)
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "The portal change is not visible yet. Choose Check now in a few minutes.".into())),
+        _ => Err(format!(
+            "{NOT_CONFIRMED}{}",
+            journal
+                .steps(lab_id)?
+                .into_iter()
+                .find(|s| s.step_id == step_id)
+                .map(|s| s.message)
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| "The portal change is not visible yet. Choose Check now in a few minutes.".into())
+        )),
     }
 }
 
@@ -1641,10 +1681,7 @@ async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::Ap
 /// Refuses while the last Dehydrate left items it could not remove: the next
 /// one needs the app's access.
 pub(crate) fn refuse_if_not_clean(journal: &Journal, lab_id: &str) -> Result<(), String> {
-    match journal.output(lab_id, engine::NOT_REMOVED_KEY)?.and_then(|n| n.parse::<usize>().ok()) {
-        Some(n) if n > 0 => Err(format!("The last Dehydrate was not clean: {n} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs.")),
-        _ => Ok(()),
-    }
+    engine::not_clean(journal, lab_id)?.map_or(Ok(()), Err)
 }
 
 /// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
@@ -1918,7 +1955,16 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "update-status" => value(Ok(update_status())),
         "session" => value(get_session(state()).await),
         "sign-in" => value(sign_in(lab()?, app.clone(), state()).await),
-        "plan" => value(plan_lab(lab()?, app.clone(), state()).await),
+        "plan" => {
+            let plan = plan_lab(lab()?, app.clone(), state()).await?;
+            // The command line prints the CHANGES lines a run here prints.
+            if args.get("changes").and_then(Value::as_bool) == Some(true) {
+                let changes = engine::change_summary(&plan);
+                Ok(json!({ "plan": plan, "changes": changes }))
+            } else {
+                value(Ok(plan))
+            }
+        }
         "cost" => {
             let plan = plan_lab(lab()?, app.clone(), state()).await?;
             Ok(json!(engine::remaining_cost(&plan, &[]).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
@@ -2195,7 +2241,7 @@ pub fn run() {
             vm_access,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, cancel_access_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
-            list_license_skus, persona_catalog, default_options, save_options, scan_readiness,
+            list_license_skus, persona_catalog, default_options, time_zones, save_options, scan_readiness,
             step_catalog, plan_lab, hydrate_lab, verify_guided, run_in_portal, lab_status,
             issue_access_pass, vm_power, dehydrate_preview, dehydrate_lab, billable_preview, remove_billable, remove_tenant_setup, setup_removal_blocker, grants_checked,
             open_external, stop_operation,
@@ -2236,7 +2282,7 @@ mod tests {
     fn a_portal_step_still_waiting_is_not_reported_as_done() {
         let journal = crate::engine::journal::Journal::in_memory().unwrap();
         journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::WaitingForUser, "Turn on the switch in Defender.").unwrap();
-        assert_eq!(super::portal_result(&journal, "l1", "defender-intune", "was already on".into()).unwrap_err(), "Turn on the switch in Defender.");
+        assert_eq!(super::portal_result(&journal, "l1", "defender-intune", "was already on".into()).unwrap_err(), "Not confirmed yet: Turn on the switch in Defender.");
         journal.set_step("l1", "defender-intune", crate::engine::journal::StepState::Done, "").unwrap();
         assert!(super::portal_result(&journal, "l1", "defender-intune", "on".into()).is_ok());
     }
@@ -2447,8 +2493,22 @@ mod tests {
 
     #[test]
     fn option_validation_rejects_injection_and_bad_values() {
-        let good = default_options();
+        let good = default_options(Some("Europe/Madrid".into()));
+        assert_eq!(good.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
         assert!(validate_options(&good).is_ok());
+        let mut bad = good.clone();
+        bad.time_zone = String::new();
+        assert!(validate_options(&bad).is_err(), "a lab with a VM needs a zone for its shutdown");
+        bad.include_vm = false;
+        assert!(validate_options(&bad).is_ok(), "a lab without a VM does not");
+        let mut bad = good.clone();
+        bad.time_zone = "Korea\"; rm".into();
+        assert!(validate_options(&bad).is_err());
+        for time in ["2400", "1960", "19:0"] {
+            let mut bad = good.clone();
+            bad.shutdown_time = time.into();
+            assert!(validate_options(&bad).is_err(), "{time}");
+        }
         let mut bad = good.clone();
         bad.region = "eastus2/../x".into();
         assert!(validate_options(&bad).is_err());
