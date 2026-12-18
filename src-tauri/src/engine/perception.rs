@@ -25,6 +25,10 @@ pub const AZ_READER: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
 pub const AZ_KEY_VAULT_READER: &str = "21090545-7ca7-4776-b22c-e363652d74d2";
 pub const AZ_LOG_ANALYTICS_READER: &str = "73c42c96-874c-492b-b04d-ab87d138a893";
 pub const AZ_SECURITY_READER: &str = "39bc4728-0917-49c7-9d2c-d95423bc2eb4";
+/// Azure built-in role Microsoft Sentinel Reader: the Attack Investigation
+/// Agent reads Sentinel data with it on workspaces that unified RBAC does not
+/// cover (the lab's workspace).
+pub const AZ_SENTINEL_READER: &str = "8d289c81-5878-46d4-8554-54e1e3d8b5cb";
 
 /// The name of an Azure role the app grants Perception's agents.
 pub fn azure_role_name(role: &str) -> Option<&'static str> {
@@ -33,6 +37,7 @@ pub fn azure_role_name(role: &str) -> Option<&'static str> {
         AZ_KEY_VAULT_READER => Some("Key Vault Reader"),
         AZ_LOG_ANALYTICS_READER => Some("Log Analytics Reader"),
         AZ_SECURITY_READER => Some("Security Reader"),
+        AZ_SENTINEL_READER => Some("Microsoft Sentinel Reader"),
         _ => None,
     }
 }
@@ -49,7 +54,11 @@ pub const RECON_GRAPH_PERMISSIONS: &[&str] = &[
     "AuditLog.Read.All",
 ];
 
-/// Perception's agents, as their Entra agent identities are named.
+/// Perception's agents, as their Entra agent identities are named. Microsoft
+/// Learn (December 2026) lists Recon, Triage, Threat Intelligence, Attack
+/// Investigation, Detection Authoring, Posture Prioritization and Identity
+/// Risk Reduction, plus the Web App Pen Test and Web App Risk Reduction
+/// agents; "Risk Reduction Agent" is an earlier name, still recognised.
 pub const PERCEPTION_AGENTS: &[&str] = &[
     "Triage Agent",
     "Attack Investigation Agent",
@@ -92,6 +101,8 @@ pub enum Grant {
     Directory { role: &'static str, name: &'static str },
     /// An Azure role on the lab subscription.
     Azure { role: &'static str, name: &'static str },
+    /// An Azure role on the lab's Log Analytics (Sentinel) workspace.
+    Workspace { role: &'static str, name: &'static str },
 }
 
 impl Grant {
@@ -100,6 +111,7 @@ impl Grant {
             Grant::GraphPermission(p) => format!("Microsoft Graph {p}"),
             Grant::Directory { name, .. } => format!("Entra {name}"),
             Grant::Azure { name, .. } => format!("Azure {name} on the lab subscription"),
+            Grant::Workspace { name, .. } => format!("Azure {name} on the lab's Sentinel workspace"),
         }
     }
 }
@@ -119,8 +131,16 @@ pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
             .collect(),
         // "must be granted to the agent identity itself"
         "Risk Reduction Agent" => vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })],
-        // App governance alerts; granted to the agentic user.
-        "Attack Investigation Agent" => vec![(Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })],
+        // On its agentic user: Security Reader for app governance alerts, and
+        // Microsoft Sentinel Reader on workspaces that unified RBAC does not
+        // cover, such as the lab's (Microsoft Learn, Attack Investigation Agent).
+        "Attack Investigation Agent" => vec![
+            (Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+            (Holder::User, Grant::Workspace { role: AZ_SENTINEL_READER, name: "Microsoft Sentinel Reader" }),
+        ],
+        // "Protect web app": Reader on each subscription with web apps to
+        // inspect (the lab's Juice Shop), on the agent's identity.
+        "Web App Risk Reduction Agent" => vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" })],
         _ => Vec::new(),
     }
 }
@@ -302,6 +322,16 @@ fn azure_grant_url(ctx: &StepCtx<'_>, id: &str, role: &str) -> String {
     )
 }
 
+/// The lab's Log Analytics workspace, where the Sentinel grant goes; None
+/// before the workspace step has run.
+fn workspace_scope(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    Ok(ctx.output("workspaceId")?.filter(|id| id.starts_with("/subscriptions/")))
+}
+
+fn workspace_grant_url(scope: &str, ctx: &StepCtx<'_>, id: &str, role: &str) -> String {
+    format!("{ARM}{scope}/providers/Microsoft.Authorization/roleAssignments/{}?api-version=2022-04-01", super::steps::role_assignment_name(&ctx.lab.lab_id, id, role))
+}
+
 /// Microsoft Graph's service principal id and its app role ids by name, read once.
 type GraphApp = Option<(String, Vec<(String, String)>)>;
 
@@ -322,7 +352,7 @@ pub async fn missing_grants(ctx: &StepCtx<'_>, agents: &[Agent], graph: &mut Gra
                 Holder::Identity => Some(agent.identity.id.clone()),
                 Holder::User => agent.user.as_ref().map(|u| u.id.clone()),
             }) else {
-                ctx.note(format!("{} has no agent user yet, so its Security Reader role waits until it has one.", agent.agent));
+                ctx.note(format!("{} has no agent user yet, so the access for its agent user waits until it has one.", agent.agent));
                 continue;
             };
             let mut app_roles: Option<Vec<Value>> = None;
@@ -377,6 +407,22 @@ pub async fn missing_grants(ctx: &StepCtx<'_>, agents: &[Agent], graph: &mut Gra
                         }
                         listed.iter().any(|a| covers(a, role, &subscription_scope(ctx)))
                     }
+                    Grant::Workspace { role, .. } => {
+                        // Waits for the lab's workspace.
+                        let Some(scope) = workspace_scope(ctx)? else { continue };
+                        if azure.is_none() {
+                            azure = Some(
+                                ctx.api
+                                    .list(&format!(
+                                        "{ARM}{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'{id}'",
+                                        subscription_scope(ctx)
+                                    ))
+                                    .await
+                                    .map_err(|e| format!("Could not read the Azure roles of {}: {e}", agent.agent))?,
+                            );
+                        }
+                        azure.as_ref().expect("read above").iter().any(|a| covers(a, role, &scope))
+                    }
                 };
                 if !has {
                     missing.push(Missing { agent: agent.agent, holder_id: id.clone(), holder, grant: grant.clone() });
@@ -429,18 +475,32 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
                 }
             }
         }
-        Grant::Azure { role, .. } => {
-            let scope = subscription_scope(ctx);
-            let url = azure_grant_url(ctx, id, role);
+        Grant::Azure { role, .. } | Grant::Workspace { role, .. } => {
+            let (scope, url) = match &missing.grant {
+                Grant::Workspace { .. } => {
+                    let scope = workspace_scope(ctx)?.ok_or("The lab's Log Analytics workspace is not made yet. Choose Continue hydrating.")?;
+                    let url = workspace_grant_url(&scope, ctx, id, role);
+                    (scope, url)
+                }
+                _ => (subscription_scope(ctx), azure_grant_url(ctx, id, role)),
+            };
             let entry = ctx.record_first(&Change::Created { label: label.clone(), delete_url: url.clone(), purge_url: None })?;
             // Microsoft's own script grants these as a service principal;
             // newer API versions also know the agent's own principal type.
+            // An agent user is a user; without a type Azure works it out.
+            let kinds: &[&str] = match missing.holder {
+                Holder::Identity => &["ServicePrincipal", "AgentServicePrincipal"],
+                Holder::User => &["User", ""],
+            };
             let mut last = None;
-            for kind in ["ServicePrincipal", "AgentServicePrincipal"] {
-                let body = json!({ "properties": {
+            for kind in kinds {
+                let mut body = json!({ "properties": {
                     "roleDefinitionId": format!("{scope}/providers/Microsoft.Authorization/roleDefinitions/{role}"),
-                    "principalId": id, "principalType": kind
+                    "principalId": id
                 }});
+                if !kind.is_empty() {
+                    body["properties"]["principalType"] = json!(kind);
+                }
                 match ctx.api.call(Method::Put, &url, Some(body)).await {
                     Ok(_) => return Ok(()),
                     Err(e) if e.to_string().to_ascii_lowercase().contains("principaltype") => last = Some(e),
@@ -450,7 +510,7 @@ async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Re
                     }
                 }
             }
-            let e = last.expect("both principal types tried");
+            let e = last.expect("every principal type tried");
             ctx.abandon(entry, &e)?;
             Err(grant_error(&label, true, e))
         }
@@ -754,7 +814,16 @@ mod tests {
         assert_eq!(grants.iter().filter(|(_, g)| matches!(g, Grant::GraphPermission(_))).count(), 8);
         assert_eq!(grants.iter().filter(|(_, g)| matches!(g, Grant::Azure { .. })).count(), 4);
         assert!(grants.iter().all(|(h, _)| *h == Holder::Identity));
-        assert_eq!(extra_grants("Attack Investigation Agent"), vec![(Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })]);
+        assert_eq!(
+            extra_grants("Attack Investigation Agent"),
+            vec![
+                (Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+                (Holder::User, Grant::Workspace { role: AZ_SENTINEL_READER, name: "Microsoft Sentinel Reader" }),
+            ],
+            "Microsoft Learn: Security Reader for app governance alerts, Sentinel Reader on workspaces outside unified RBAC"
+        );
+        assert_eq!(extra_grants("Web App Risk Reduction Agent"), vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" })], "Reader on the subscription with the web app");
+        assert_eq!(azure_role_name(AZ_SENTINEL_READER), Some("Microsoft Sentinel Reader"));
         assert_eq!(extra_grants("Risk Reduction Agent"), vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })]);
         assert!(extra_grants("Triage Agent").is_empty());
         // Only read permissions, never a write.

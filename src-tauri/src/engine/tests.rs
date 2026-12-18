@@ -3486,3 +3486,146 @@ async fn the_desktop_card_reads_a_vm_being_deleted_and_a_vm_shut_down_inside_win
         .expect(Method::Get, "sessionHosts/", 200, json!({"properties": {"status": "Unavailable"}}));
     assert_eq!(steps::desktop_access(&api, &lab(), "e7lab-abc123").await.unwrap().power, "stopped", "still allocated, still billing");
 }
+
+fn juice_lab() -> LabContext {
+    let mut lab = lab();
+    lab.options.juice_shop = true;
+    lab
+}
+
+const HOME_ENV_URL: &str = "resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home";
+const HOME_APP_URL: &str = "resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-shop";
+
+fn running_app(lab_id: &str) -> serde_json::Value {
+    json!({ "location": "Korea Central", "tags": { "e7lab": lab_id }, "properties": {
+        "provisioningState": "Succeeded",
+        "configuration": { "ingress": { "fqdn": "e7lab-juice-shop.happy-sky.koreacentral.azurecontainerapps.io" } },
+        "template": { "containers": [{ "image": super::juice::IMAGE }] }
+    } })
+}
+
+/// The first Hydrate makes the home outside the lab, runs Juice Shop under
+/// its fixed name, and records the home so Dehydrate keeps it unless asked.
+#[tokio::test]
+async fn juice_shop_gets_a_home_outside_the_lab_that_dehydrate_keeps_by_default() {
+    use super::juice::{JuiceShop, HOME_STEP};
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let env = json!({ "id": "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home", "location": "Korea Central", "properties": { "provisioningState": "Succeeded" } });
+    api.expect(Method::Get, "providers/Microsoft.App?", 200, json!({ "registrationState": "Registered" }))
+        .expect(Method::Put, "resourceGroups/rg-e7lab-shared?", 201, json!({}))
+        .expect(Method::Get, HOME_ENV_URL, 404, json!(null))
+        .expect(Method::Put, HOME_ENV_URL, 201, json!({}))
+        .expect(Method::Get, HOME_ENV_URL, 200, env)
+        .expect(Method::Get, HOME_APP_URL, 404, json!(null))
+        .expect(Method::Put, HOME_APP_URL, 201, json!({}))
+        .expect(Method::Get, HOME_APP_URL, 200, running_app("abc123"))
+        .expect(Method::Patch, "rg-e7lab-shared/providers/Microsoft.Resources/tags/default", 200, json!({}));
+    let lab = juice_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
+    let message = JuiceShop.apply(&ctx).await.unwrap();
+    assert!(message.contains("new Juice Shop home"), "{message}");
+
+    let rg = api.calls_matching(Method::Put, "resourceGroups/rg-e7lab-shared?")[0].clone().unwrap();
+    assert_eq!(rg["tags"]["e7lab-home"], "juice-shop");
+    assert!(rg["tags"].get("e7lab").is_none(), "not counted as a lab's leftover or as another lab");
+    let app = api.calls_matching(Method::Put, HOME_APP_URL)[0].clone().unwrap();
+    assert_eq!(app["location"], "Korea Central", "Juice Shop runs where its home is");
+    assert_eq!(app["tags"]["e7lab"], "abc123", "Juice Shop itself is the lab's");
+    assert_eq!(api.calls_matching(Method::Patch, "tags/default")[0].clone().unwrap()["properties"]["tags"]["e7lab-juice-address"], "e7lab-juice-shop.happy-sky.koreacentral.azurecontainerapps.io");
+
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| e.step_id == HOME_STEP && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(HOME_ENV_URL))));
+    assert!(entries.iter().any(|e| e.step_id == "juice-shop" && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(HOME_APP_URL))));
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    let home = items.iter().find(|i| i.step_id == HOME_STEP).expect("Dehydrate offers the home");
+    assert!(!home.default_undo && !home.billing, "kept unless you choose Remove; free while empty");
+    assert!(kept_steps(&items, None).contains(&HOME_STEP.to_owned()));
+}
+
+/// Dehydrate removes Juice Shop, keeps its home and says the DNS records stay.
+#[tokio::test]
+async fn dehydrate_removes_juice_shop_but_keeps_its_home_and_dns_records() {
+    use super::juice::{DNS_KEPT, HOME_KEPT, HOME_STEP};
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let base = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/";
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.record("abc123", "juice-shop", &Change::Created { label: "OWASP Juice Shop e7lab-juice-shop".into(), delete_url: format!("{base}{HOME_APP_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.record("abc123", "juice-dns", &Change::Manual { label: "DNS records for juice.contoso.com".into(), undo_hint: "x".into(), portal_url: "https://learn.microsoft.com".into() }).unwrap();
+    let report = dehydrate(&juice_lab(), &api, &journal, &[HOME_STEP.to_owned()], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, HOME_APP_URL).len(), 1, "Juice Shop itself goes");
+    assert!(api.calls_matching(Method::Delete, "managedEnvironments").is_empty(), "the home stays");
+    assert!(report.residuals.iter().any(|r| r.reason == HOME_KEPT), "{:?}", report.residuals);
+    assert!(report.residuals.iter().any(|r| r.reason == DNS_KEPT), "{:?}", report.residuals);
+    assert!(report.residuals.iter().all(|r| r.portal_url.is_none() || !r.label.starts_with("DNS records")), "no DNS to-do while the home stays");
+
+    // Remove chosen: the home goes too, and the DNS records are to remove.
+    let api = FakeApi::lenient();
+    let journal2 = Journal::in_memory().unwrap();
+    journal2.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal2.record("abc123", "juice-dns", &Change::Manual { label: "DNS records for juice.contoso.com".into(), undo_hint: "x".into(), portal_url: "https://learn.microsoft.com".into() }).unwrap();
+    let report = dehydrate(&juice_lab(), &api, &journal2, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, HOME_ENV_URL).len(), 1);
+    assert!(report.residuals.iter().any(|r| r.reason.contains("remove the CNAME") && r.reason.contains("juice.contoso.com")), "{:?}", report.residuals);
+}
+
+/// A lab from 1.0.20 to 1.0.22 ran Juice Shop in its own resource group: the
+/// first Hydrate after the update moves it to the home and says the address
+/// changes one last time.
+#[tokio::test]
+async fn juice_shop_moves_out_of_the_lab_resource_group_once() {
+    use super::juice::JuiceShop;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let old_app = "rg-e7lab-abc123/providers/Microsoft.App/containerApps/e7lab-abc123-juice";
+    let old_env = "rg-e7lab-abc123/providers/Microsoft.App/managedEnvironments/cae-e7lab-abc123-juice";
+    let base = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/resourcegroups/";
+    journal.record("abc123", "juice-shop", &Change::Created { label: "old".into(), delete_url: format!("{base}{old_app}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    let env = json!({ "id": "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home", "location": "eastus2", "properties": { "provisioningState": "Succeeded" } });
+    api.expect(Method::Get, "providers/Microsoft.App?", 200, json!({ "registrationState": "Registered" }))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-shared?", 200, json!({ "tags": { "e7lab-home": "juice-shop" }, "properties": { "provisioningState": "Succeeded" } }))
+        .expect(Method::Get, HOME_ENV_URL, 200, env)
+        .expect(Method::Get, HOME_APP_URL, 404, json!(null))
+        .expect(Method::Put, HOME_APP_URL, 201, json!({}))
+        .expect(Method::Get, HOME_APP_URL, 200, running_app("abc123"))
+        .expect(Method::Get, old_app, 200, json!({ "properties": { "provisioningState": "Succeeded" } }))
+        .expect(Method::Delete, old_app, 202, json!(null))
+        .expect(Method::Delete, old_env, 202, json!(null))
+        .expect(Method::Patch, "tags/default", 200, json!({}));
+    let lab = juice_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
+    let message = JuiceShop.apply(&ctx).await.unwrap();
+    assert!(message.contains("changed one last time"), "{message}");
+    assert!(api.calls_matching(Method::Put, "managedEnvironments").is_empty(), "the home from earlier is used as it is");
+    assert_eq!(api.calls_matching(Method::Delete, old_env).len(), 1, "the old environment goes after its app");
+    assert!(!journal.open_entries("abc123").unwrap().iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(old_app))), "the old record is closed");
+    assert!(super::juice::where_it_runs(false, false, None, "a").contains("Found your Juice Shop home"));
+    assert!(super::juice::where_it_runs(true, false, Some("old.example"), "new.example").contains("address changed from old.example"));
+}
+
+/// The Attack Investigation Agent reads the lab's Sentinel workspace, which
+/// unified RBAC does not cover: its agent user gets Microsoft Sentinel Reader
+/// there, as a user, recorded as the lab's own (it goes with the workspace).
+#[tokio::test]
+async fn attack_investigation_gets_sentinel_reader_on_the_lab_workspace() {
+    use super::perception::{PerceptionAgents, AZ_SENTINEL_READER, ENTRA_SECURITY_READER};
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let workspace = "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-e7lab-abc123/providers/Microsoft.OperationalInsights/workspaces/law-e7lab-abc123";
+    journal.set_output("abc123", "workspaceId", workspace).unwrap();
+    api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "id-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [{"id": "u-ai", "displayName": "Attack Investigation Agent", "accountEnabled": true, "identityParentId": "id-ai"}]}))
+        .expect(Method::Get, "roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'u-ai'", 200, json!({"value": [{"roleDefinitionId": ENTRA_SECURITY_READER}]}))
+        .expect(Method::Get, "Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'u-ai'", 200, json!({"value": []}))
+        .expect(Method::Put, "law-e7lab-abc123/providers/Microsoft.Authorization/roleAssignments/", 201, json!({}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-agents" };
+    PerceptionAgents.apply(&ctx).await.unwrap();
+    let put = api.calls_matching(Method::Put, "law-e7lab-abc123/providers/Microsoft.Authorization/roleAssignments/");
+    assert_eq!(put.len(), 1);
+    let body = put[0].clone().unwrap();
+    assert_eq!(body["properties"]["principalType"], "User");
+    assert!(body["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(AZ_SENTINEL_READER));
+    let entry = journal.open_entries("abc123").unwrap().into_iter().find(|e| e.change.label().contains("Sentinel Reader")).expect("recorded");
+    assert!(!is_tenant_wide(&entry), "the lab's own: it goes with the workspace, not a tenant-wide choice");
+}

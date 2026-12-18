@@ -1305,7 +1305,13 @@ pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
     match &entry.change {
         // Perception's agents serve the whole tenant: their Graph permissions
         // and roles are offered as Undo or Leave like any tenant setting.
+        // The Sentinel grant on the lab's own workspace is the lab's: it goes
+        // with the workspace.
+        Change::Created { delete_url, .. } if entry.step_id == "perception-agents" && delete_url.contains("/Microsoft.OperationalInsights/workspaces/") => false,
         Change::Created { .. } | Change::Pending { .. } if entry.step_id == "perception-agents" => true,
+        // Juice Shop's home outlives the lab, so its address stays the same:
+        // offered as Remove or Keep for next time, kept unless you choose.
+        Change::Created { .. } if entry.step_id == juice::HOME_STEP => true,
         Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
         Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
         // The operator's subscription Owner serves every lab in that subscription.
@@ -1344,6 +1350,7 @@ fn affects(step_id: &str) -> (&'static str, bool) {
         "gsa-profiles" => ("Microsoft and Internet traffic forwarding: the traffic of every user who runs the Global Secure Access client.", false),
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
         "purview-dspm" => ("Purview DSPM for AI policies: capture of every user's AI interactions.", false),
+        "juice-home" => ("The Container Apps environment Juice Shop runs in, outside the lab. Kept, Juice Shop comes back at the same address on your next Hydrate, so your DNS records keep working. It costs nothing while empty; Azure removes it by itself after 90 days empty. Remove it if you are done with Juice Shop: the next one gets a new address.", false),
         "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
         _ => ("A tenant setting other work may rely on.", false),
     }
@@ -1358,7 +1365,11 @@ pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Ste
             continue;
         }
         let (affects, billing) = affects(&entry.step_id);
-        let title = catalog.iter().map(|s| s.info()).find(|i| i.id == entry.step_id).map(|i| i.title.to_owned()).unwrap_or_else(|| entry.step_id.clone());
+        let title = if entry.step_id == juice::HOME_STEP {
+            "Juice Shop home (keeps Juice Shop's address)".to_owned()
+        } else {
+            catalog.iter().map(|s| s.info()).find(|i| i.id == entry.step_id).map(|i| i.title.to_owned()).unwrap_or_else(|| entry.step_id.clone())
+        };
         items.push(TenantWideItem { step_id: entry.step_id.clone(), title, affects: affects.into(), billing, default_undo: billing, changes: vec![entry.change.label().to_owned()] });
     }
     Ok(items)
@@ -1599,7 +1610,12 @@ impl Teardown {
                 continue;
             }
             // Left open, so it can still be undone later from Dehydrate.
-            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(&entry.step_id).0), portal_url: None });
+            let reason = if entry.step_id == juice::HOME_STEP {
+                juice::HOME_KEPT.to_owned()
+            } else {
+                format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(&entry.step_id).0)
+            };
+            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason, portal_url: None });
             continue;
         }
         let label = entry.change.label().to_owned();
@@ -1615,6 +1631,15 @@ impl Teardown {
             },
             // Labs recorded before 0.3.21 carry an older wording.
             (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
+            // Juice Shop's DNS records keep working while its home stays.
+            (Change::Manual { label, portal_url, .. }, "juice-dns") => {
+                let home_kept = keep.iter().any(|s| s == juice::HOME_STEP) && journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == juice::HOME_STEP);
+                Ok(if home_kept {
+                    UndoOutcome::Drifted(juice::DNS_KEPT.into())
+                } else {
+                    UndoOutcome::Manual(juice::dns_remove_hint(label), portal_url.clone())
+                })
+            }
             // Perception bills until it is turned off in the portal: the entry
             // stays open (a reminder) while pay-as-you-go is still enabled.
             (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing_state(api).await {

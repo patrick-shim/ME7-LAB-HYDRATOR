@@ -718,8 +718,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="security" icon="shield" /><h2>Pen test web app (OWASP Juice Shop)</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => set("juiceShop", event.target.checked)} />Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent</label>
-      <p className="panel-copy">Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment in the lab resource group, always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Leave this off unless you will run Perception's pen test.</p>
-      <p className="panel-copy"><strong>Cost: about US${JUICE_MONTHLY_USD} a month while quiet, up to about US${JUICE_BUSY_MONTHLY_USD} if it is busy all month. Remove it with Dehydrate or Save cost when you stop.</strong></p>
+      <p className="panel-copy">Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment, the Juice Shop home (resource group rg-e7lab-shared, outside the lab), always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home, free while empty, so the next Hydrate brings it back at the same address and your DNS records keep working. Leave this off unless you will run Perception's pen test.</p>
+      <p className="panel-copy"><strong>Cost: about US${JUICE_MONTHLY_USD} a month while quiet, up to about US${JUICE_BUSY_MONTHLY_USD} if it is busy all month. Remove it with Dehydrate or Save cost when you stop; the empty home costs nothing.</strong></p>
       {options.juiceShop && <div className="notice turn"><Icon name="warning" size={17} /><div>Juice Shop is open to the internet and vulnerable on purpose. Test only this lab's copy, and only with tools you are allowed to use; proving that you own the domain does not replace that permission.</div></div>}
       <div className="field-row">
         <label className="field">Your domain<input value={options.juiceDomain ?? ""} onChange={event => set("juiceDomain", event.target.value.trim().toLowerCase())} placeholder="contoso.com" spellCheck={false} disabled={!options.juiceShop} />
@@ -729,7 +729,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       </div>
       <label className="field">Perception token (optional)<input value={options.juiceToken ?? ""} onChange={event => set("juiceToken", event.target.value.trim())} placeholder="Paste it now or later on the Hydrate page" spellCheck={false} autoComplete="off" disabled={!options.juiceShop} />
         <span className="field-hint">Perception shows it when you add the host name under Approved targets. The app then checks that your _msft-verify TXT record holds it.</span></label>
-      <span className="field-hint">In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. Dehydrate removes Juice Shop and its certificate, and lists the DNS records for you to remove.</span>
+      <span className="field-hint">In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. You add the records once: Dehydrate removes Juice Shop and keeps its home and certificate, so they keep working next time. If you choose Remove for the home in Dehydrate, it lists the records for you to remove.</span>
     </section>
 
     <section className="panel form-panel">
@@ -1090,14 +1090,14 @@ function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOper
           {entry.change.kind === "manual" && <span>{entry.change.undo_hint}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
       </details>}
       {tenantWide.length > 0 && <div className="tenant-wide">
-        <div className="mini-head">Tenant-wide changes can affect more than the lab. Choose for each.</div>
+        <div className="mini-head">These changes reach beyond the lab, or are kept for next time. Choose for each.</div>
         {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
           <legend><strong>{item.title}</strong>{item.billing && <span className="badge state-failed">Costs money</span>}</legend>
           <p>{item.affects}</p>
-          {item.changes.length > 0 && <details className="undo-list"><summary>What Undo removes ({item.changes.length})</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{change}</li>)}</ul></details>}
+          {item.changes.length > 0 && <details className="undo-list"><summary>What {item.stepId === "juice-home" ? "Remove" : "Undo"} removes ({item.changes.length})</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{change}</li>)}</ul></details>}
           <div className="segmented">
-            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />Undo</label>
-            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? "Remind me to turn it off" : "Leave as is"}</label>
+            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />{item.stepId === "juice-home" ? "Remove" : "Undo"}</label>
+            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? "Remind me to turn it off" : item.stepId === "juice-home" ? "Keep for next time" : "Leave as is"}</label>
           </div>
         </fieldset>)}
       </div>}

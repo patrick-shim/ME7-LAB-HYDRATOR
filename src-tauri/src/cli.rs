@@ -393,7 +393,7 @@ fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]) -> Result
     for item in items {
         tenant_wide_line(item);
     }
-    Err("These changes affect the whole tenant. Choose: --undo-tenant-wide <step,step> (undo those, keep the rest), --keep-all or --undo-all.".into())
+    Err("These changes reach beyond the lab, or (juice-home) are kept for next time. Choose: --undo-tenant-wide <step,step> (undo or remove those, keep the rest), --keep-all or --undo-all.".into())
 }
 
 /// One tenant-wide change, with what Undo would remove.

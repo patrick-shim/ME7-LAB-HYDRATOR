@@ -255,7 +255,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             let (kind, url, held) = match grant {
                 Grant::GraphPermission(_) => ("a:", format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments"), &mut app_roles),
                 Grant::Directory { .. } => ("d:", format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{holder_id}'"), &mut directory),
-                Grant::Azure { .. } => continue,
+                Grant::Azure { .. } | Grant::Workspace { .. } => continue,
             };
             if !agent_keys.iter().any(|k| k.starts_with(kind)) {
                 continue;
@@ -281,7 +281,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
                     (assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
                 }
                 Grant::Directory { role, .. } => (assignments.iter().filter(|a| s(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
-                Grant::Azure { .. } => continue,
+                Grant::Azure { .. } | Grant::Workspace { .. } => continue,
             };
             for a in wanted {
                 let id = s(a, "id");
