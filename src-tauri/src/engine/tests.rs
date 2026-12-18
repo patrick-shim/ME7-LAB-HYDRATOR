@@ -2948,10 +2948,10 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     let keys: Vec<String> = journal.open_entries("abc123").unwrap().iter().filter_map(super::ledger::key_of).collect();
     assert_eq!(keys, vec!["o:role-sec:me1", "a:ara1", "d:dra1"]);
 
-    // First time: no list yet, so it is made.
+    // First time (or a rebuilt group): no list yet, so it is made, with no
+    // change tried first on a list that is not there (a 404 in the log).
     let api = FakeApi::new();
     api.expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 404, json!({"error": {"code": "Request_ResourceNotFound"}}))
-        .expect(Method::Patch, "groups/g1/extensions/com.e7labhydrator.grants", 404, json!({"error": {"code": "Request_ResourceNotFound"}}))
         .expect(Method::Post, "groups/g1/extensions", 201, json!({}));
     assert_eq!(super::ledger::remember("abc123", &api, &journal).await.unwrap(), None);
     let made = api.calls_matching(Method::Post, "groups/g1/extensions")[0].clone().unwrap();

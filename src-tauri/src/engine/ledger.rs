@@ -68,8 +68,13 @@ async fn group(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<Option<
 }
 
 async fn read(api: &dyn Api, group: &str) -> Result<Vec<String>, String> {
+    Ok(read_list(api, group).await?.unwrap_or_default())
+}
+
+/// The list, or nothing when the group has no list yet (a new or rebuilt group).
+async fn read_list(api: &dyn Api, group: &str) -> Result<Option<Vec<String>>, String> {
     let found = api.get_opt(&extension_url(group)).await.map_err(|e| format!("Could not read the lab's list of grants: {e}"))?;
-    Ok(found.map(|e| s(&e, "made").split_whitespace().map(str::to_owned).collect()).unwrap_or_default())
+    Ok(found.map(|e| s(&e, "made").split_whitespace().map(str::to_owned).collect()))
 }
 
 /// The keys that fit in one extension, in order, and how many did not.
@@ -102,7 +107,9 @@ pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<
         return Ok(None);
     }
     let Some(group) = group(lab_id, api, journal).await? else { return Ok(None) };
-    let listed = read(api, &group).await?;
+    let existing = read_list(api, &group).await?;
+    let exists = existing.is_some();
+    let listed = existing.unwrap_or_default();
     let mut list: Vec<String> = Vec::new();
     for key in mine.iter().chain(listed.iter()) {
         if !list.contains(key) {
@@ -114,9 +121,12 @@ pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<
     }
     let (made, dropped) = fit(&list);
     let body = json!({ "@odata.type": "microsoft.graph.openTypeExtension", "extensionName": EXTENSION, "made": made });
-    match api.call(Method::Patch, &extension_url(&group), Some(body.clone())).await {
+    let create = format!("{GRAPH}/v1.0/groups/{group}/extensions");
+    // A rebuilt group has no list yet: make it, rather than change one that is not there.
+    let result = if exists { api.call(Method::Patch, &extension_url(&group), Some(body.clone())).await } else { api.call(Method::Post, &create, Some(body.clone())).await };
+    match result {
         Ok(_) => Ok(()),
-        Err(ApiError::NotFound(_)) => api.call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group}/extensions"), Some(body)).await.map(|_| ()).map_err(|e| e.to_string()),
+        Err(ApiError::NotFound(_)) if exists => api.call(Method::Post, &create, Some(body)).await.map(|_| ()).map_err(|e| e.to_string()),
         Err(e) => Err(e.to_string()),
     }
     .map_err(|e| format!("Could not keep the lab's list of grants in the tenant: {e}"))?;
