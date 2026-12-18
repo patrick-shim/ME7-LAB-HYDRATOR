@@ -537,12 +537,23 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
     if !cfg!(target_os = "macos") {
         let version = result["powershell"].as_str().unwrap_or("");
         match version {
-            "" | "missing" => run.set("powershell", if check_only { State::Missing } else { State::Failed }, details["powershell"].as_str().unwrap_or("Not installed. The app uses Windows PowerShell meanwhile.")),
+            // Optional on Windows: the app uses Windows PowerShell instead.
+            "" | "missing" => run.set(
+                "powershell",
+                if check_only { State::Missing } else { State::Failed },
+                match details["powershell"].as_str() {
+                    Some(why) => format!("Not installed (optional): {why}. The app uses Windows PowerShell, which is built into Windows."),
+                    None => "Not installed (optional). The app uses Windows PowerShell, which is built into Windows; Fix everything adds PowerShell 7 (Windows asks for approval).".to_owned(),
+                },
+            ),
             // The script could not update an old one (no approval, no winget).
             version if !version_at_least(version, 7, 2) => run.set(
                 "powershell",
                 if check_only { State::Missing } else { State::Failed },
-                details["powershell"].as_str().map(str::to_owned).unwrap_or_else(|| format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it (Windows asks for approval).")),
+                match details["powershell"].as_str() {
+                    Some(why) => format!("Version {version} is older than 7.2, so the app uses Windows PowerShell instead (optional; it could not be updated: {why})."),
+                    None => format!("Version {version} is older than 7.2, so the app uses Windows PowerShell instead. Optional: Fix everything updates it (Windows asks for approval)."),
+                },
             ),
             version => run.set("powershell", State::Ready, format!("Version {version}")),
         }
@@ -553,7 +564,8 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
         let (state, detail) = match result["modules"][module].as_str().unwrap_or("") {
             "present" => (State::Ready, version.unwrap_or_else(|| "Installed".into())),
             "installed" => (State::Ready, version.map(|v| format!("{v} installed")).unwrap_or_else(|| "Installed now".into())),
-            "missing" => (State::Missing, format!("Not installed. Fix everything installs it for your user account. {}", module_purpose(module))),
+            // Absent, or a version this PowerShell cannot use (the script says which).
+            "missing" => (State::Missing, details[module].as_str().map(str::to_owned).unwrap_or_else(|| format!("Not installed. Fix everything installs it for your user account. {}", module_purpose(module)))),
             // The organisation blocks the PowerShell Gallery: nothing to retry
             // and nothing wrong with this computer.
             _ if details[module].as_str().is_some_and(|d| d.contains("blocks the PowerShell Gallery")) => {

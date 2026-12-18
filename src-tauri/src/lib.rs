@@ -2314,6 +2314,11 @@ pub fn run() {
             // The version in the title bar, so it is never a guess which one runs.
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title(&format!("E7 Lab Hydrator {}", env!("CARGO_PKG_VERSION")));
+                // Owner of the PowerShell 7 approval prompt (Fix everything).
+                #[cfg(windows)]
+                if let Ok(hwnd) = window.hwnd() {
+                    prereqs::OWNER_WINDOW.store(hwnd.0 as isize, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             updater::on_start(app.handle().clone());
             Ok(())
@@ -2339,7 +2344,14 @@ pub fn run() {
     let app = match built {
         Ok(app) => app,
         Err(e) => {
-            startup_error(&format!("The window could not be created: {e}"));
+            // On Windows the usual cause is a missing WebView2 runtime (for
+            // example Windows 10 LTSC, or a PC where IT never approved it).
+            let hint = if cfg!(windows) {
+                "\n\nThe app's window needs the Microsoft Edge WebView2 Runtime. If this PC does not have it, install \"Microsoft Edge WebView2 Runtime\" from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. Then start E7 Lab Hydrator again."
+            } else {
+                ""
+            };
+            startup_error(&format!("The window could not be created: {e}{hint}"));
             std::process::exit(1);
         }
     };

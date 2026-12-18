@@ -12,6 +12,25 @@ use tokio::process::Command;
 pub const SCRIPT: &str = include_str!("../installer/prereqs.ps1");
 const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
+/// The app window's handle (Windows), set when the window opens. The
+/// script's administrator prompt for PowerShell 7 is owned by it, so the
+/// prompt comes to the front instead of waiting as a flashing taskbar button.
+pub static OWNER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Lets the next window (the administrator prompt) come to the front: only
+/// the app in the foreground can hand that on.
+#[cfg(windows)]
+fn allow_prompt_to_front() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn AllowSetForegroundWindow(process: u32) -> i32;
+    }
+    // SAFETY: plain Win32 call; ASFW_ANY is (DWORD)-1.
+    unsafe {
+        AllowSetForegroundWindow(u32::MAX);
+    }
+}
+
 /// The script's result line.
 pub(crate) fn parse(stdout: &str) -> Option<Value> {
     stdout.lines().rev().find_map(|line| line.trim().strip_prefix("E7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
@@ -37,10 +56,17 @@ where
     let script = dir.join("prereqs.ps1");
     tokio::fs::write(&script, SCRIPT).await.map_err(|_| "Could not write the PowerShell check script.")?;
     let mut outcome = Err(if cfg!(windows) {
-        "Windows PowerShell was not found.".to_owned()
+        "Windows PowerShell did not start.".to_owned()
     } else {
         format!("PowerShell 7 is not installed. {} In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package; macOS asks for an administrator's name and password). Or download the Apple silicon package (osx-arm64.pkg) from {} and open it, or with Homebrew run: brew install powershell. Then run this again.", crate::computer::PWSH_PURPOSE, crate::computer::PWSH_DOWNLOAD_PAGE)
     });
+    // Set while the last word from PowerShell 7's install was "approve".
+    let mut waiting_for_approval = false;
+    #[cfg(windows)]
+    if !check_only {
+        allow_prompt_to_front();
+    }
+    let mut spawn_error = None;
     for shell in shells() {
         let mut command = Command::new(&shell);
         command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
@@ -51,11 +77,21 @@ where
             command.arg("-SkipPowerShell");
         }
         command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        let owner = OWNER_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
+        if owner != 0 {
+            command.env("E7LAB_OWNER_HWND", owner.to_string());
+        }
         // The window's computer check runs this on every start: no console
         // window may flash up.
         #[cfg(windows)]
         command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
-        let Ok(mut child) = command.spawn() else { continue };
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                spawn_error = Some(e);
+                continue;
+            }
+        };
         let stdout = child.stdout.take().expect("piped stdout");
         // Error output tells a policy refusal from a script that ran and failed.
         let stderr = child.stderr.take().expect("piped stderr");
@@ -95,6 +131,9 @@ where
                 if line.starts_with("E7LAB-RESULT:") {
                     result = parse(line);
                 } else if !line.is_empty() {
+                    if line.contains("\"id\":\"powershell\"") {
+                        waiting_for_approval = line.contains("Approve the Windows prompt");
+                    }
                     progress(line.to_owned());
                 }
             }
@@ -106,22 +145,31 @@ where
         .await;
         let errors = if finished.is_ok() { errors.await.unwrap_or_default() } else { String::new() };
         outcome = match finished {
+            Err(_) if waiting_for_approval => Err("The Windows approval prompt for PowerShell 7 was not answered (look for a flashing shield on the taskbar). PowerShell 7 is optional: choose Fix everything to ask again, or carry on without it.".into()),
             Err(_) => Err("The computer check took longer than 20 minutes (a slow network can cause this). Choose Check again.".into()),
-            Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the app's PowerShell scripts (tenant setup and module installs)", crate::bootstrap::USE_AN_APP_REGISTRATION)),
+            Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the check of the optional PowerShell extras", crate::bootstrap::OPTIONAL_ONLY)),
             Ok(_) => result.ok_or_else(|| "The computer check did not finish: PowerShell gave no answer (security software sometimes blocks it). Choose Check again. If it keeps failing, ask your IT team to allow PowerShell to run.".to_owned()),
         };
         break;
     }
     let _ = tokio::fs::remove_dir_all(&dir).await;
+    // On Windows, PowerShell that cannot start is never "not found": it is
+    // always in Windows, so a policy (AppLocker or Application Control) blocks it.
+    if let (Err(_), Some(e)) = (&outcome, spawn_error) {
+        if cfg!(windows) {
+            outcome = Err(crate::bootstrap::spawn_refusal(&e));
+        }
+    }
     outcome
 }
 
-/// One line for a person: what is ready and what is not. On Windows the app
-/// also runs tenant setup in the Windows PowerShell built into Windows, so
-/// nothing here is required there; a Mac needs PowerShell 7.
+/// One line for a person: what is ready and what is not. Tenant setup runs
+/// inside the app, so PowerShell 7 and the modules are optional extras on
+/// every platform: only WebView2 (on Windows) and a finished check decide
+/// readiness.
 pub(crate) fn summary(result: &Value, windows: bool) -> (bool, String) {
     let powershell = result["powershell"].as_str().unwrap_or("");
-    let mut ready = windows || powershell != "missing";
+    let mut ready = true;
     let mut parts = vec![format!("PowerShell 7: {}", if powershell.is_empty() { "not checked" } else { powershell })];
     // The window needs WebView2 on Windows.
     if windows {
@@ -186,8 +234,8 @@ mod tests {
         assert_eq!(summary(&blocked, true), (true, "PowerShell 7: 7.6.11; A: failed (optional)".to_owned()), "a blocked Gallery does not make the PC not ready");
         assert!(!summary(&serde_json::json!({"powershell": "7.6.11"}), true).0, "no result for the modules: the check did not finish");
         let no_pwsh = serde_json::json!({"powershell": "missing", "modules": {"A": "present"}});
-        assert!(summary(&no_pwsh, true).0, "Windows PowerShell runs setup on Windows");
-        assert!(!summary(&no_pwsh, false).0, "a Mac needs PowerShell 7");
+        assert!(summary(&no_pwsh, true).0, "PowerShell 7 is optional on Windows");
+        assert!(summary(&no_pwsh, false).0, "PowerShell 7 is optional on a Mac too: tenant setup runs in the app");
         let no_webview = serde_json::json!({"powershell": "", "webview2": "missing", "modules": {}});
         assert!(!summary(&no_webview, true).0, "the window cannot open without WebView2");
     }
@@ -212,7 +260,7 @@ mod tests {
         for module in ["Microsoft.Graph.Authentication", "ExchangeOnlineManagement"] {
             assert!(matches!(result["modules"][module].as_str(), Some("present" | "missing")), "{text}");
         }
-        assert!(!text.contains(" installed.") || text.contains("already installed"), "a check installs nothing: {text}");
+        assert!(!text.contains("\"state\":\"installed\"") && !text.contains("\"state\":\"installing\""), "a check installs nothing: {text}");
     }
 
     /// One Windows installer for both chips, built from the two per-chip

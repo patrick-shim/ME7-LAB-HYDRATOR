@@ -180,10 +180,20 @@ pub async fn scripts_allowed() -> Option<bool> {
         } else {
             None
         };
-        break;
+        // A PowerShell 7 that starts but dies at once (a damaged install)
+        // says neither: Windows PowerShell gets its turn.
+        if answer.is_some() {
+            break;
+        }
     }
     let _ = tokio::fs::remove_dir_all(&dir).await;
     answer
+}
+
+/// Windows: PowerShell is part of Windows, so one that cannot start at all
+/// is blocked by a policy (AppLocker or Application Control), never missing.
+pub fn spawn_refusal(error: &std::io::Error) -> String {
+    format!("Your organisation blocks PowerShell on this PC (Windows would not start it: {error}). Only the optional extras need it: tenant setup and the lab do not, and you confirm the Purview step yourself.")
 }
 
 /// Start of the message for a PC whose PowerShell policy refuses the app's
@@ -202,8 +212,9 @@ pub fn script_policy_block(stderr: &str) -> bool {
         || ["methodinvocationnotsupportedinconstrainedlanguage", "propertysetternotsupportedinconstrainedlanguage"].iter().any(|id| text.contains(id))
 }
 
-/// The way around the policy for tenant setup and module installs.
-pub const USE_AN_APP_REGISTRATION: &str = "Use a PC without this policy, or ask an admin for an app registration and enter its ID on Connect (Advanced: use an app registration an admin already made).";
+/// The way around the policy for the optional PowerShell extras: none is
+/// needed, since tenant setup runs inside the app.
+pub const OPTIONAL_ONLY: &str = "Only the optional extras need PowerShell: tenant setup and the lab do not, and you confirm the Purview step yourself.";
 
 /// What to do where the policy blocks the scripts, for `what` (tenant setup,
 /// the Purview check, ...), with `instead`: the way around it for that task.
@@ -227,7 +238,7 @@ mod tests {
         assert!(!script_policy_block("+ FullyQualifiedErrorId : CommandNotFoundException"));
         // An ordinary access-denied error on a file is not a policy.
         assert!(!script_policy_block("+ FullyQualifiedErrorId : GetContentWriterUnauthorizedAccessError,Microsoft.PowerShell.Commands.SetContentCommand"));
-        assert!(script_policy_message("tenant setup", USE_AN_APP_REGISTRATION).contains("Advanced: use an app registration an admin already made"));
+        assert!(script_policy_message("the optional PowerShell extras", OPTIONAL_ONLY).contains("tenant setup and the lab do not"));
         let purview = script_policy_message("the Purview check", crate::purview::POLICY_INSTEAD);
         assert!(purview.contains("I've done it") && !purview.contains("app registration"));
     }
@@ -237,7 +248,7 @@ mod tests {
     /// update installer) and macOS-only tools are the only exceptions.
     #[test]
     fn every_console_program_starts_without_a_window() {
-        let windowed = ["Command::new(&edge)", "Command::new(\"open\")", "Command::new(&path).args([\"/P\"", "Command::new(\"osascript\")", "Command::new(\"/usr/", "Command::new(\"scutil\")", "Command::new(\"ps\")"];
+        let windowed = ["Command::new(&edge)", "Command::new(\"open\")", "Command::new(&path).args([\"/P\"", "Command::new(\"osascript\")", "Command::new(\"/usr/", "Command::new(\"scutil\")", "Command::new(\"ps\")", "Command::new(\"/bin/"];
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut files = vec![];
         let mut dirs = vec![src];
@@ -323,7 +334,7 @@ mod tests {
         assert!(prereqs.contains("Write-Status 'done'"), "the page knows when the script ends");
         assert!(prereqs.contains("Invoke-Retry") && prereqs.contains("$Tries = 3"));
         assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
-        assert!(prereqs.contains("Import-Module -Name '$Name'"), "a module counts only when it loads");
+        assert!(prereqs.contains("Import-Module -Name `$ok[0].Path -ErrorAction Stop"), "a module counts only when it loads");
         assert!(prereqs.contains("E7LAB-ITEM: "), "the app's ready check reads the same states");
         // The modules are optional, and a blocked PowerShell Gallery is said
         // plainly, without tries that cannot work and without a red failure.
@@ -333,7 +344,7 @@ mod tests {
         for state in ["optional", "blocked"] {
             assert!(page.contains(&format!("${{OrIf}} $1 == \"{state}\"")) || page.contains(&format!("${{ElseIf}} $1 == \"{state}\"")), "{state}");
         }
-        assert!(page.contains("Your PC is ready. Your organisation blocks the PowerShell Gallery."));
+        assert!(page.contains("\"Your PC is ready.\"") && page.contains("Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         for image in ["sidebarImage", "headerImage"] {
             let path = conf["bundle"]["windows"]["nsis"][image].as_str().unwrap();

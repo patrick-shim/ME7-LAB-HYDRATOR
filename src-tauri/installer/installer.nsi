@@ -223,7 +223,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
 !define MUI_WELCOMEPAGE_TITLE "Welcome to ${PRODUCTNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it checks PowerShell 7 and two optional Microsoft PowerShell modules, and installs what is missing. Tenant setup works without them.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCTNAME} for your user account. The app itself needs no administrator rights.$\r$\n$\r$\nThen it gets your PC ready: the WebView2 runtime the app's window uses (Windows 11 already has it), and the optional extras PowerShell 7 and two Microsoft modules. Nothing optional can stop the install.$\r$\n$\r$\nFrom then on the app keeps itself up to date."
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -253,7 +253,10 @@ Function SkipReinstallPage
 FunctionEnd
 
 ; 5. Choose install directory page
+; E7 Lab Hydrator: a folder this setup cannot write to (it runs as you), or
+; one OneDrive syncs, is refused with what to choose instead (E7CheckDir).
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE E7CheckDir
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -270,6 +273,8 @@ FunctionEnd
 
 ; E7 Lab Hydrator: 7b. Getting your PC ready (prereqs-page.nsh): PowerShell 7,
 ; the modules and WebView2, checked and installed live, with Retry.
+!include "${TAURIDIR}\installer\webview2-check.nsh"
+!include "${TAURIDIR}\installer\install-log.nsh"
 !include "${TAURIDIR}\installer\prereqs-page.nsh"
 Page custom E7PrereqsPageCreate E7PrereqsPageLeave
 
@@ -283,10 +288,16 @@ Page custom E7PrereqsPageCreate E7PrereqsPageLeave
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
+; E7 Lab Hydrator: off unless ticked. The Start menu entry is enough, and a
+; Desktop that OneDrive syncs would carry the shortcut to other PCs.
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+; E7 Lab Hydrator: without WebView2 the app's window cannot open, so the
+; page says what to do instead of starting it.
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW E7FinishShow
 ; Allow hooks to `!undef` or redefine the finish page defines above
 !ifmacrodef NSIS_HOOK_PREFINISHPAGE
   !insertmacro NSIS_HOOK_PREFINISHPAGE
@@ -296,6 +307,7 @@ Page custom E7PrereqsPageCreate E7PrereqsPageLeave
 Function RunMainBinary
   nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
 FunctionEnd
+
 
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
@@ -338,6 +350,23 @@ Function .onInit
   ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
+  ${EndIf}
+
+  ; E7 Lab Hydrator: one setup at a time. While Windows Security checks a new
+  ; download nothing shows for a while, and a second double-click would start
+  ; a second setup (two copies, two administrator prompts). An unattended one
+  ; (or the app's own update) waits up to 5 minutes for the other instead.
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "E7LabHydratorSetup") p .r0 ?e'
+  Pop $1
+  ${If} $1 = 183
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      System::Call 'kernel32::WaitForSingleObject(p r0, i 300000) i .r2'
+    ${Else}
+      MessageBox MB_OK|MB_ICONINFORMATION "${PRODUCTNAME} setup is already running. Look for its window on the taskbar and finish it there."
+      SetErrorLevel 7
+      Abort
+    ${EndIf}
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
@@ -405,8 +434,9 @@ Function .onInit
 FunctionEnd
 
 ; Sections run in the order they are declared,
-; so this has to stay above `Section Install`
-!include "webview2.nsh"
+; so this has to stay above `Section Install`. E7 Lab Hydrator: our own copy,
+; which never stops the install over WebView2 (see the file).
+!include "${TAURIDIR}\installer\webview2-e7.nsh"
 
 ; Size of the installation in KB and the amount of files and directories
 ; it contains, only the size is used but `${GetSize}` needs all three
@@ -461,6 +491,10 @@ Var InstalledDirCount
 
 Section Install
   SetOutPath $INSTDIR
+  ${E7Log} "Setup ${VERSION} (${ARCH}) started. Folder: $INSTDIR. Command line: $CMDLINE"
+  ${If} $E7WebView2Failed = 1
+    ${E7Log} "WebView2 is missing and could not be installed (installer result: $Webview2InstallExitCode$Webview2DownloadResult). The files install anyway."
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
     !insertmacro NSIS_HOOK_PREINSTALL
@@ -555,10 +589,17 @@ Section Install
   !insertmacro MUI_STARTMENU_WRITE_END
 
   ; Create desktop shortcut for silent and passive installers
-  ; because finish page will be skipped
+  ; because finish page will be skipped. E7 Lab Hydrator: not on a Desktop
+  ; that OneDrive syncs (it would show up, broken, on the person's other PCs).
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
-    Call CreateOrUpdateDesktopShortcut
+    Call E7DesktopOnOneDrive
+    ${If} $R9 = 1
+    ${AndIf} $UpdateMode <> 1
+      DetailPrint "No desktop shortcut: the Desktop is in OneDrive. The app is in the Start menu."
+    ${Else}
+      Call CreateOrUpdateDesktopShortcut
+    ${EndIf}
   ${EndIf}
 
   ; PowerShell 7 and the optional PowerShell modules, installed
@@ -586,6 +627,7 @@ Section Install
       DetailPrint "Unattended install: PowerShell 7 itself is not installed here (it needs an administrator prompt)."
       nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -SkipPowerShell'
       Pop $R7
+      ${E7Log} "Prerequisites check (unattended) ended: $R7. Details: prerequisites.log"
     ${Else}
       ; An install someone watches runs it on the next page, live, with Retry.
       DetailPrint "PowerShell 7 and the modules are checked on the next page."
@@ -596,6 +638,10 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  ${E7Log} "Files installed."
+  ; An install someone watches: its details list too (the page is still open).
+  Call E7LogDetails
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -605,6 +651,14 @@ SectionEnd
 ; Arguments passed with the `/ARGS` flag,
 ; forwarded to the app when it is started by the installer
 Var LaunchArgs
+
+; A failed install (for example a lab run held the app, or antivirus stopped a
+; file) leaves its reason in install.log for support.
+Function .onInstFailed
+  GetErrorLevel $0
+  ${E7Log} "Setup ${VERSION} did not finish (exit code $0)."
+  Call E7LogDetails
+FunctionEnd
 
 Function .onInstSuccess
   ; Check for `/R` flag only in silent and passive installers because
@@ -844,4 +898,95 @@ Function SkipIfPassive
 FunctionEnd
 Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
+FunctionEnd
+
+; E7 Lab Hydrator: $R9 = 1 when the Desktop is in a OneDrive folder.
+Function E7DesktopOnOneDrive
+  StrCpy $R9 0
+  ${StrCase} $R8 "$DESKTOP" "L"
+  ${StrLoc} $R7 "$R8" "\onedrive" ">"
+  ${If} $R7 != ""
+    StrCpy $R9 1
+  ${EndIf}
+FunctionEnd
+
+; E7 Lab Hydrator: $R9 = 1 when $INSTDIR is the folder $R8 or inside it.
+Function E7IsUnder
+  StrCpy $R9 0
+  ${If} $R8 != ""
+    StrLen $R7 "$R8\"
+    StrCpy $R6 "$INSTDIR\" $R7
+    ${If} $R6 == "$R8\"
+      StrCpy $R9 1
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; E7 Lab Hydrator: leave check of the folder page. This setup runs as the
+; person (no administrator), and the app updates itself in place, so the
+; folder must be one they can write to and one OneDrive does not sync.
+Function E7CheckDir
+  StrCpy $R5 ""
+  StrCpy $R8 "$PROGRAMFILES"
+  Call E7IsUnder
+  ${If} $R9 = 1
+    StrCpy $R5 "admin"
+  ${EndIf}
+  StrCpy $R8 "$PROGRAMFILES64"
+  Call E7IsUnder
+  ${If} $R9 = 1
+    StrCpy $R5 "admin"
+  ${EndIf}
+  StrCpy $R8 "$WINDIR"
+  Call E7IsUnder
+  ${If} $R9 = 1
+    StrCpy $R5 "admin"
+  ${EndIf}
+  ${If} $R5 == ""
+    ${StrCase} $R8 "$INSTDIR\" "L"
+    ${StrLoc} $R7 "$R8" "\onedrive" ">"
+    ${If} $R7 != ""
+      StrCpy $R5 "onedrive"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == ""
+    ; Can this account write there? A test file, then gone again.
+    StrCpy $R4 0
+    ${IfNot} ${FileExists} "$INSTDIR\*.*"
+      StrCpy $R4 1
+      ClearErrors
+      CreateDirectory "$INSTDIR"
+    ${EndIf}
+    ClearErrors
+    FileOpen $R3 "$INSTDIR\e7-write-test.tmp" w
+    ${If} ${Errors}
+      StrCpy $R5 "write"
+    ${Else}
+      FileClose $R3
+      Delete "$INSTDIR\e7-write-test.tmp"
+    ${EndIf}
+    ${If} $R4 = 1
+      RMDir "$INSTDIR"
+    ${EndIf}
+  ${EndIf}
+  ${If} $R5 == "admin"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "This folder needs an administrator, and this setup runs as you.$\r$\n$\r$\nChoose a folder in your own user profile. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best: the app updates itself there without administrator rights."
+    Abort
+  ${ElseIf} $R5 == "onedrive"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "This folder is in OneDrive, which syncs it and can take the app's files off this PC.$\r$\n$\r$\nChoose a folder outside OneDrive. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best."
+    Abort
+  ${ElseIf} $R5 == "write"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "Windows does not let your account save files in this folder.$\r$\n$\r$\nChoose another folder. The suggested folder ($LOCALAPPDATA\${PRODUCTNAME}) is best."
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; E7 Lab Hydrator: the finish page when WebView2 is still missing.
+Function E7FinishShow
+  !insertmacro E7_WEBVIEW2_VERSION
+  ${If} $0 == ""
+    SendMessage $mui.FinishPage.Run ${BM_SETCHECK} 0 0
+    EnableWindow $mui.FinishPage.Run 0
+    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:${PRODUCTNAME} ${VERSION} is installed, but its window cannot open yet: this PC has no Microsoft Edge WebView2 Runtime.$\r$\n$\r$\nInstall $\"Microsoft Edge WebView2 Runtime$\" from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. Then start ${PRODUCTNAME} from the Start menu."
+  ${EndIf}
 FunctionEnd
