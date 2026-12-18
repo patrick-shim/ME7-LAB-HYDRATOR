@@ -1,0 +1,231 @@
+import { cleanupVerdict, residualKind, UNCHECKED } from "./cleanup";
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { ActivityLog } from "./HydratePage";
+import type { CommandResult } from "./lab-view";
+import { Icon, desktop, openLink, readableDate } from "./ui";
+import { DEHYDRATE_TAGLINE } from "./copy/taglines";
+import { T, mark, sentences, t, tx } from "./i18n";
+import type { BillablePreview, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
+import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
+
+/** How a cleanup report line reads: a billing verdict, something kept on purpose, or a note. */
+export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, reportKind, onRemoved, onError, onGo }: {
+  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: "dehydrate" | "remove-billable" | null;
+  runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  onRemoved: (kept: string) => void; onError: (value: unknown) => void; onGo: () => void;
+}) {
+  const [entries, setEntries] = useState<JournalEntry[] | null>(null);
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState<"dehydrate" | "remove" | "billable" | null>(null);
+  const [billable, setBillable] = useState<BillablePreview | null>(null);
+  const [removeLicenses, setRemoveLicenses] = useState(true);
+  const [confirmBillable, setConfirmBillable] = useState(false);
+  const [logFrom, setLogFrom] = useState<number | null>(null);
+  const [tenantWide, setTenantWide] = useState<TenantWideItem[]>([]);
+  const [sweep, setSweep] = useState<SweepResult | null>(null);
+  const [removed, setRemoved] = useState<SweepResult["report"] | null>(null);
+  const [sweeping, setSweeping] = useState<"find" | "remove" | null>(null);
+  const [confirmSweep, setConfirmSweep] = useState(false);
+  const [confirmSetup, setConfirmSetup] = useState("");
+  const [grantsChecked, setGrantsChecked] = useState(false);
+  useEffect(() => setGrantsChecked(false), [report]);
+  // Why the tenant setup cannot be removed yet (null: it can; undefined: not read yet).
+  const [removalBlocker, setRemovalBlocker] = useState<string | null | undefined>(undefined);
+
+  async function findLeftovers() {
+    setSweeping("find"); setRemoved(null);
+    try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
+    setSweeping(null);
+  }
+  async function removeLeftovers() {
+    setSweeping("remove"); setConfirmSweep(false); setLogFrom(Date.now());
+    const result = await runOperation(lab.labId, "sweep", () => invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: true, confirmed: true }));
+    if (result.ok) setRemoved((result.value as SweepResult).report ?? null);
+    try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
+    setSweeping(null);
+  }
+  const [undo, setUndo] = useState<Record<string, boolean>>({});
+  const [others, setOthers] = useState<OtherLabs | null>(null);
+  const [lookingForOthers, setLookingForOthers] = useState(false);
+  const [confirmOther, setConfirmOther] = useState<Record<string, string>>({});
+  const [otherResult, setOtherResult] = useState<{ labId: string; report: DehydrateReport } | null>(null);
+  async function findOtherLabs() {
+    setLookingForOthers(true);
+    try { setOthers(await invoke<OtherLabs>("find_other_labs", { labId: lab.labId })); } catch (value) { onError(value); }
+    setLookingForOthers(false);
+  }
+  async function removeOtherLab(otherLabId: string) {
+    setLogFrom(Date.now()); setOtherResult(null);
+    const result = await runOperation(lab.labId, "sweep", () => invoke<DehydrateReport>("remove_other_lab", { labId: lab.labId, otherLabId, confirmed: true }));
+    if (result.ok) setOtherResult({ labId: otherLabId, report: result.value as DehydrateReport });
+    setConfirmOther(previous => ({ ...previous, [otherLabId]: "" }));
+    await findOtherLabs();
+  }
+  // Permissions added in later versions that this tenant's lab app lacks.
+  const [gaps, setGaps] = useState<string[]>([]);
+  useEffect(() => {
+    if (!signedIn) { setGaps([]); return; }
+    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId }).then(setGaps).catch(() => setGaps([]));
+  }, [lab.labId, signedIn]);
+
+  const load = useCallback(() => Promise.all([
+    invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(setBillable),
+    // The tenant-wide list first records the grants this lab gave on another
+    // computer, so the recorded changes are read after it.
+    invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
+      setTenantWide(items);
+      setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
+    }, onError).then(() => invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId })).then(setEntries),
+    invoke<string | null>("setup_removal_blocker", { labId: lab.labId }).then(setRemovalBlocker),
+  ]).catch(onError), [lab.labId, onError]);
+  useEffect(() => { load(); }, [load]);
+
+  async function dehydrate() {
+    setBusy("dehydrate"); setLogFrom(Date.now());
+    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId) }));
+    setBusy(null); setConfirm("");
+    await load();
+  }
+
+  async function removeBillable() {
+    setBusy("billable"); setLogFrom(Date.now());
+    await runOperation(lab.labId, "remove-billable", () => invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses }));
+    setBusy(null); setConfirmBillable(false);
+    await load();
+  }
+
+  async function removeSetup() {
+    setBusy("remove"); setLogFrom(Date.now());
+    // A registration left in place (another admin's, or co-owned) is named once the lab is gone.
+    try { onRemoved(await invoke<string>("remove_tenant_setup", { labId: lab.labId })); } catch (value) { onError(value); } finally { setBusy(null); }
+  }
+
+  const locked = !signedIn || !!busy || !!operation;
+  const lockReason = !signedIn ? t("Sign in first.") : operation ? t("{operation} is running.", { operation: tx(operation.label) }) : undefined;
+  const verdict = report ? cleanupVerdict(report, reportKind) : null;
+  const stillBilling = !!report && report.residuals.some(item => residualKind(item) === "bad");
+  const unchecked = !!report && report.residuals.some(item => residualKind(item) === "unknown");
+  // Removing the setup takes away the access a retry needs.
+  const notClean = !!report && report.residuals.some(item => residualKind(item) === "failed" || residualKind(item) === "pending");
+  const otherVerdict = otherResult ? cleanupVerdict(otherResult.report, null) : null;
+  // Only tenant-wide changes you chose to keep are left on the record.
+  const keptOnly = !!entries && entries.length > 0 && removalBlocker === null;
+  const perceptionOnly = !!removalBlocker && removalBlocker.startsWith("Perception");
+  const kinds = { created: mark("Delete"), patched: mark("Restore setting"), role_assigned: mark("Remove role"), manual: mark("You undo in portal") } as const;
+  const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
+  return <>
+    <Heading kicker={t("Dehydrate lab {lab}", { lab: lab.labId })} title={t(DEHYDRATE_TAGLINE)} text={t("Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten.")} />
+    <p className="panel-copy chooser"><T text="Done with the lab: {dehydrate}. Pausing it to stop the monthly charges: {save}. Something left from an interrupted run: {leftovers}." dehydrate={<strong>{t("Dehydrate lab")}</strong>} save={<strong>{t("Save cost")}</strong>} leftovers={<strong>{t("Leftovers")}</strong>} /></p>
+    {!signedIn && <NeedSignIn onGo={onGo} />}
+    {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="warning" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={onGo}>{t("Open Connect")}</button></div></div>)}
+    {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div><T text="Another lab is busy: {operation}. Cleanup here waits until it ends." operation={<strong>{tx(operation.label)}</strong>} /></div></div>}
+
+    {verdict && <section className={`verdict ${verdict.tone}`} role="status">
+      <Icon name={verdict.tone === "bad" ? "warning" : verdict.tone === "unknown" ? "help" : "check"} size={22} />
+      <div><strong>{verdict.headline}</strong>
+        <span>{verdict.detail}</span></div>
+    </section>}
+    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
+      <strong>{tx(residual.label)}</strong> <span>{tx(residual.reason)}</span>
+      {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>{t("Open portal")} <Icon name="external" size={12} /></button>}
+      {/* Only the grants row: a place that was not searched needs another Dehydrate, not your word. */}
+      {residual.label.startsWith(`${UNCHECKED}grants`) && (grantsChecked
+        ? <span className="field-hint">{t("Noted: the next Dehydrate no longer asks about these.")}</span>
+        : <button className="button small" disabled={!!busy || !!operation} onClick={() => invoke("grants_checked", { labId: lab.labId }).then(() => setGrantsChecked(true), onError)}><Icon name="check" size={12} />{t("I've checked these")}</button>)}
+    </li>)}</ul>}
+
+    {lines.length > 0 && <ActivityLog lines={lines} live={!!busy || !!sweeping} title={t("Cleanup log")} />}
+
+    {billable && (billable.items.length > 0 || billable.licensedPersonas > 0) && <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="cost-management" icon="billing" /><h2>{t("Save cost: remove billable resources only")}</h2></div>
+      <p className="panel-copy">{t("Deletes what costs money every month and keeps the tenant set up: users, the lab group, roles, policies, the Defender and Intune connections and unified RBAC stay. If you billed Perception pay-as-you-go to the lab resource group, as the guide suggests, that billing ends with the group, and Perception cannot run agents until you set billing up again after the next Hydrate. Hydrate again later to rebuild the deleted parts.")}</p>
+      <div className="mini-head"><T text="Will be deleted, saving about {amount}" amount={<strong>{t("US${amount} a month", { amount: billable.monthlyUsd })}</strong>} /></div>
+      <ul className="change-list">{billable.items.map((item, index) => <li key={index}>{tx(item.label)}{item.monthlyUsd > 0 && <span className="cost-tag">{t("about US${amount} a month", { amount: item.monthlyUsd })}</span>}</li>)}</ul>
+      {billable.licensedPersonas > 0 && <label className="check-field"><input type="checkbox" checked={removeLicenses} onChange={event => setRemoveLicenses(event.target.checked)} />{t("Also take the license back from {count} persona(s); the users stay", { count: billable.licensedPersonas })}</label>}
+      <label className="check-field"><input type="checkbox" checked={confirmBillable} onChange={event => setConfirmBillable(event.target.checked)} />{t("I understand the VM, its disks and the Log Analytics data are deleted")}</label>
+      <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? t("Removing…") : t("Remove billable resources")}</button></div>
+    </section>}
+
+    {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">
+      <div className="panel-title"><Icon name="undo" size={19} /><h2>{keptOnly ? t("Tenant-wide changes you kept") : entries.length > 0 ? t("Dehydrate this lab") : t("Dehydrate again")}</h2></div>
+      {keptOnly
+        ? <p className="panel-copy">{t("The lab's own objects are gone. What is left are tenant-wide changes you chose to keep, and they stay as they are. To turn any of them back, choose Undo for it below and Dehydrate lab again. Otherwise you can remove the tenant setup further down.")}</p>
+        : entries.length > 0
+        ? <p className="panel-copy">{t("Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Licenses the lab borrowed from sample users go back to them. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.")}</p>
+        : <p className="panel-copy">{t("This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Other tenant settings changed on another computer are undone from that computer's Dehydrate.")}</p>}
+      {entries.length > 0 && <details className="undo-list"><summary>{t("See all {count} recorded changes", { count: entries.length })}</summary>
+        {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{t(kinds[entry.change.kind])}</span><strong>{tx(entry.change.label)}</strong>
+          {entry.change.kind === "manual" && <span>{tx(entry.change.undo_hint)}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
+      </details>}
+      {tenantWide.length > 0 && <div className="tenant-wide">
+        <div className="mini-head">{t("These changes reach beyond the lab, or are kept for next time. Choose for each.")}</div>
+        {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
+          <legend><strong>{tx(item.title)}</strong>{item.billing && <span className="badge state-failed">{t("Costs money")}</span>}</legend>
+          <p>{tx(item.affects)}</p>
+          {item.changes.length > 0 && <details className="undo-list"><summary>{item.stepId === "juice-home" ? t("What Remove removes ({count})", { count: item.changes.length }) : t("What Undo removes ({count})", { count: item.changes.length })}</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{tx(change)}</li>)}</ul></details>}
+          <div className="segmented">
+            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />{item.stepId === "juice-home" ? t("Remove") : t("Undo")}</label>
+            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? t("Remind me to turn it off") : item.stepId === "juice-home" ? t("Keep for next time") : t("Leave as is")}</label>
+          </div>
+        </fieldset>)}
+      </div>}
+      <label className="field"><T text="Type the lab ID {id} to confirm" id={<code>{lab.labId}</code>} /><input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
+      <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={locked || confirm !== lab.labId} title={lockReason}><Icon name={busy === "dehydrate" ? "refresh" : "undo"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? t("Dehydrating…") : t("Dehydrate lab")}</button></div>
+    </section>}
+
+    <section className="panel form-panel">
+      <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Leftovers")}</h2></div>
+      <p className="panel-copy">{t("Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you confirm.")}</p>
+      {sweep && sweep.leftovers.length === 0 && sweep.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("Nothing left over.")}</strong></div></div>}
+      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{tx(item.kind)}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">{t("costs money")}</span>}{!item.deleteUrl && !item.held && <span className="field-hint">{t("remove it in the portal")}</span>}</li>)}</ul>}
+      {sweep && sweep.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>{t("Not checked, so this list may be incomplete:")}</strong><ul>{sweep.unchecked.map((item, index) => <li key={index}>{tx(item)}</li>)}</ul></div></div>}
+      {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{t("{removed} removed, {left} could not be removed:", { removed: removed.removed.length, left: removed.left.length })}</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><strong>{name}</strong>: {tx(reason)}</li>)}</ul></div></div>}
+      {removed && removed.left.length === 0 && removed.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div>{t("Removed {count} leftover(s).", { count: removed.removed.length })}</div></div>}
+      <div className="form-actions">
+        <button className="button" onClick={findLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation} title={lockReason}><Icon name={sweeping === "find" ? "refresh" : "search"} size={15} spin={sweeping === "find"} />{sweeping === "find" ? t("Looking…") : sweep ? t("Look again") : t("Find leftovers")}</button>
+        {sweep && sweep.leftovers.some(item => item.deleteUrl) && (confirmSweep
+          ? <><span className="field-hint">{t("Delete {count} item(s) listed above? This cannot be undone.", { count: sweep.leftovers.filter(item => item.deleteUrl).length })}</span>
+            <button className="button primary danger" onClick={removeLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name="trash" size={15} />{t("Delete them")}</button>
+            <button className="button ghost" onClick={() => setConfirmSweep(false)}>{t("Cancel")}</button></>
+          : <button className="button danger" onClick={() => setConfirmSweep(true)} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name={sweeping === "remove" ? "refresh" : "trash"} size={15} spin={sweeping === "remove"} />{t("Remove leftovers")}</button>)}
+      </div>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Other labs in this tenant")}</h2></div>
+      <p className="panel-copy">{t("Labs this app made earlier, or that another computer started, found by their lab group, their personas and their tagged Azure resource groups. Removing one deletes what carries its marker, the way Leftovers does for this lab. Tenant settings that lab changed are not undone here; a lab saved on this computer is removed with its own Dehydrate instead.")}</p>
+      {others && others.labs.length === 0 && others.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("No other labs: this is the only one in the tenant.")}</strong></div></div>}
+      {others && others.labs.map(other => <div key={other.labId} className="panel-copy">
+        <div className="mini-head"><T text="Lab {lab}" lab={<strong>{other.labId}</strong>} /></div>
+        <ul className="change-list">{other.seen.map((seen, index) => <li key={index}>{tx(seen)}</li>)}</ul>
+        {other.running
+          ? <div className="notice turn"><Icon name="warning" size={17} /><div>{sentences(t("In use, so it cannot be removed now."), tx(other.running))}</div></div>
+          : <>
+            <label className="field"><T text="Type {id} to remove this lab's objects" id={<code>{other.labId}</code>} /><input value={confirmOther[other.labId] ?? ""} onChange={event => setConfirmOther(previous => ({ ...previous, [other.labId]: event.target.value }))} spellCheck={false} autoComplete="off" /></label>
+            <div className="form-actions"><button className="button danger" onClick={() => removeOtherLab(other.labId)} disabled={locked || (confirmOther[other.labId] ?? "").trim() !== other.labId} title={lockReason}><Icon name="trash" size={15} />{t("Remove lab {lab}'s objects", { lab: other.labId })}</button></div>
+          </>}
+      </div>)}
+      {otherResult && otherVerdict && <section className={`verdict ${otherVerdict.tone} slim`} role="status">
+        <Icon name={otherVerdict.tone === "bad" ? "warning" : otherVerdict.tone === "unknown" ? "help" : "check"} size={18} />
+        <div><strong>{t("Lab {lab}: {verdict}", { lab: otherResult.labId, verdict: otherVerdict.tone === "ok" ? t("Clean: its objects are removed.") : otherVerdict.headline })}</strong><span>{t("{count} item(s) removed.", { count: otherResult.report.removed.length })}</span></div>
+      </section>}
+      {otherResult && otherResult.report.residuals.length > 0 && <ul className="residuals">{otherResult.report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
+        <strong>{tx(residual.label)}</strong> <span>{tx(residual.reason)}</span>
+      </li>)}</ul>}
+      {others && others.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>{t("Not checked, so this list may be incomplete:")}</strong><ul>{others.unchecked.map((item, index) => <li key={index}>{tx(item)}</li>)}</ul></div></div>}
+      <div className="form-actions"><button className="button" onClick={findOtherLabs} disabled={locked || lookingForOthers} title={lockReason}><Icon name={lookingForOthers ? "refresh" : "search"} size={15} spin={lookingForOthers} />{lookingForOthers ? t("Looking…") : others ? t("Look again") : t("Look for other labs")}</button></div>
+    </section>
+
+    {entries && (entries.length === 0 || keptOnly || perceptionOnly) && <section className="panel form-panel">
+      <div className="panel-title"><Icon name="trash" size={19} /><h2>{t("Remove the tenant setup")}</h2></div>
+      <p className="panel-copy">{sentences(keptOnly
+        ? t("Nothing of this lab is left apart from the tenant-wide changes you kept. Those stay in the tenant, and stay on this computer's record: they come back to this list if you set the tenant up again for this lab.")
+        : t("This computer has no recorded changes of this lab left."), t("Once Dehydrate ends Clean, finish a full teardown by removing the small sign-in app (the app registration) this tool created in the tenant. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant."))}</p>
+      {perceptionOnly && <div className="notice turn"><Icon name="warning" size={17} /><div>{tx(removalBlocker)}</div></div>}
+      {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.")}</div></div>}
+      <label className="field"><T text="Type {word} to confirm" word={<code>remove</code>} /><input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
+      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button></div>
+    </section>}
+  </>;
+}

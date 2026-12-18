@@ -1,0 +1,19 @@
+/** Parts every page uses: its heading, the sign-in notice and a product icon chip. */
+
+import type { ReactNode } from "react";
+import { Icon, type IconName } from "../ui";
+import { BrandIcon, type BrandName } from "../brand/icons";
+import { T, t } from "../i18n";
+
+export function Heading({ kicker, title, text, children }: { kicker: string; title: string; text: string; children?: ReactNode }) {
+  return <div className="page-heading"><div><div className="kicker">{kicker}</div><h1>{title}</h1><p>{text}</p></div>{children}</div>;
+}
+
+export function NeedSignIn({ onGo }: { onGo?: () => void }) {
+  return <div className="notice turn"><Icon name="key" size={17} /><div><T text="Sign in on the {page} page to continue. Each app start needs a sign-in." page={<strong>{t("Connect")}</strong>} />
+    {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</div></div>;
+}
+
+export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
+  return <span className="brand-chip">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name={icon} size={20} />}</span>;
+}
