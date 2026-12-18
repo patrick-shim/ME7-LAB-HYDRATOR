@@ -1,0 +1,76 @@
+//! The help text: every action of the app window and the command that does
+//! the same.
+
+/// Every action of the app window (its commands, as lib.rs registers them)
+/// and the command-line command that does the same. A test fails the build
+/// when the window gains an action without a command here.
+pub(crate) const PARITY: &[(&str, &str)] = &[
+    ("browser_profiles", "browser-profile"),
+    ("set_browser_profile", "browser-profile --browser-profile <name>"),
+    ("vm_access", "vm-access"),
+    ("agent_chat", "agent-chat --message <text> [--conversation <id>]"),
+    ("perception_cost", "perception-cost"),
+    ("scenario_view", "scenarios"),
+    ("scenario_run", "scenario-signals (or scenario-reset)"),
+    ("get_session", "session"),
+    ("current_operation", "operation"),
+    ("save_diagnostics", "diagnostics"),
+    ("tenant_wide_preview", "tenant-wide"),
+    ("sweep_lab", "sweep [--remove --yes]"),
+    ("list_labs", "labs"),
+    ("ui_language", "language"),
+    ("set_ui_language", "language --set en|ko|ja"),
+    ("start_lab", "add-lab --tenant <domain>"),
+    ("forget_lab", "forget-lab"),
+    ("setup_tenant", "setup"),
+    ("set_client_id", "setup --id <app id>"),
+    ("sign_in", "sign-in"),
+    ("cancel_sign_in", "sign-in (Ctrl+C cancels)"),
+    ("cancel_access_sign_in", "sign-in (Ctrl+C stops waiting for a browser sign-in)"),
+    ("cancel_setup", "setup (Ctrl+C cancels)"),
+    ("sign_out", "forget-sign-in"),
+    ("list_subscriptions", "subscriptions"),
+    ("select_subscription", "subscription --id <subscription>"),
+    ("list_license_skus", "licenses"),
+    ("license_plan", "licenses --lenders"),
+    ("persona_catalog", "personas"),
+    ("default_options", "options"),
+    ("time_zones", "time-zones"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--borrow/--scenarios"),
+    ("scan_readiness", "readiness"),
+    ("step_catalog", "steps"),
+    ("plan_lab", "plan"),
+    ("hydrate_lab", "hydrate --yes"),
+    ("verify_guided", "check --step <step>"),
+    ("run_in_portal", "portal --step <step>"),
+    ("lab_status", "status"),
+    ("issue_access_pass", "access-pass --alias <persona>"),
+    ("copy_secret", "access-pass --alias <persona> --copy"),
+    ("vm_power", "vm --action start|deallocate"),
+    ("dehydrate_preview", "dehydrate-preview"),
+    ("dehydrate_lab", "dehydrate --yes"),
+    ("lab_app_permission_gaps", "permissions"),
+    ("find_other_labs", "other-labs"),
+    ("remove_other_lab", "other-labs --remove-lab <id> --yes"),
+    ("billable_preview", "billable"),
+    ("remove_billable", "save-cost --yes [--keep-licenses]"),
+    ("remove_tenant_setup", "remove-setup"),
+    ("setup_removal_blocker", "remove-setup --check-only"),
+    ("grants_checked", "grants-checked"),
+    ("open_external", "open --url <Microsoft page>"),
+    ("stop_operation", "stop"),
+    ("update_status", "update --check-only"),
+    ("check_for_updates", "update"),
+    ("set_auto_update", "update --auto on|off"),
+    ("computer_check", "prereqs [--check-only] [--only <item>]"),
+    ("computer_status", "prereqs --check-only"),
+];
+
+pub(super) fn usage() {
+    eprintln!("Every app action has a command (all but labs/language/add-lab/steps/personas/time-zones take --lab <id>):");
+    for (action, command) in PARITY {
+        eprintln!("  {command:<70} {}", action.replace('_', " "));
+    }
+    eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
+    eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
+}

@@ -1,0 +1,77 @@
+//! Headless mode for end-to-end testing: `e7-lab-hydrator cli <command> ...`.
+//!
+//! `sign-in --remember` keeps the refresh token in the system keychain (Windows Credential Manager, macOS Keychain)
+//! (target "E7LabHydrator", user "refresh:<lab>") so later commands run without
+//! a browser. `forget-sign-in` deletes it. Tokens are never printed.
+
+mod args;
+mod help;
+mod output;
+mod run;
+mod sign_in;
+mod through_app;
+mod until_ready;
+mod updates;
+
+// What the app and the engine's tests use of the command line.
+pub(crate) use sign_in::{forget_refresh, move_refresh};
+#[cfg(test)]
+pub(crate) use output::headlines;
+#[cfg(test)]
+pub(crate) use until_ready::is_refusal;
+
+use args::{check_usage, parse_args};
+use help::usage;
+use run::run;
+
+/// Entry point for `e7-lab-hydrator cli ...`. Returns the process exit code.
+pub fn main(args: Vec<String>) -> i32 {
+    if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h" | "/?")) {
+        usage();
+        return 0;
+    }
+    let parsed = match parse_args(&args).and_then(|parsed| check_usage(&parsed).map(|()| parsed)) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("ERROR: {error}");
+            usage();
+            return 2;
+        }
+    };
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(_) => {
+            eprintln!("ERROR: could not start the async runtime.");
+            return 1;
+        }
+    };
+    crate::install_panic_log();
+    match runtime.block_on(run(parsed)) {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("ERROR: {error}");
+            exit_code(&error)
+        }
+    }
+}
+
+/// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
+/// check not visible yet, built steps waiting on an earlier one, a pre-flight
+/// stop).
+pub(super) fn exit_code(error: &str) -> i32 {
+    if error.starts_with("Unknown command ") || error.starts_with("Missing --") || error.starts_with("Unknown step ") || error.starts_with("Unknown item ") {
+        2
+    } else if error.starts_with("Waiting for you on:")
+        || error.starts_with("Not confirmed yet:")
+        || error.contains("are not built yet (waiting on an earlier step")
+        // The pre-flight found what only you can fix: your turn, not a failure.
+        || error.starts_with(crate::engine::preflight::STOP)
+    {
+        3
+    } else {
+        1
+    }
+}
+
+#[cfg(test)]
+mod tests;
