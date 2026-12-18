@@ -273,15 +273,17 @@ export function ps1Text() {
 if (process.argv[1] && relative(process.argv[1], fileURLToPath(import.meta.url)) === "") {
   const next = JSON.stringify(extract(), null, 1) + "\n";
   if (process.argv.includes("--check")) {
+    // A Windows checkout may turn line endings into CRLF; the text is what counts.
+    const lf = text => text.replace(/\r\n/g, "\n");
     let current = "";
     try { current = readFileSync(OUT, "utf8"); } catch { /* missing */ }
-    if (current !== next) {
+    if (lf(current) !== next) {
       console.error("src/i18n/en.json is out of date: run node scripts/i18n-extract.mjs");
       process.exit(1);
     }
     let text = "";
     try { text = readFileSync(PS1_TEXT, "utf8"); } catch { /* missing */ }
-    if (text !== ps1Text()) {
+    if (lf(text) !== ps1Text()) {
       console.error("src-tauri/installer/prereqs-text.json is out of date: run node scripts/i18n-extract.mjs");
       process.exit(1);
     }
