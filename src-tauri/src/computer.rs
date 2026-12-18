@@ -100,19 +100,25 @@ fn needed(id: &str) -> bool {
     !(id == "powershell" || id == "scripts" || id.starts_with("module:"))
 }
 
-/// What PowerShell 7 is for, said on its row.
-pub const PWSH_PURPOSE: &str = "Optional: the app uses it only to check the Purview settings itself; without it you confirm that step. Tenant setup and the lab do not need it.";
+/// What PowerShell 7 is for, said on its row. Windows has Windows PowerShell
+/// for the Purview read; a Mac has no other PowerShell.
+pub const PWSH_PURPOSE: &str = if cfg!(target_os = "macos") {
+    "Optional: the app uses it only to check the Purview settings itself; without it you confirm that step. Tenant setup and the lab do not need it."
+} else {
+    "Optional: the app reads the Purview settings with Windows PowerShell, built into Windows, when PowerShell 7 is not here. Tenant setup and the lab do not need it."
+};
 
 /// What a missing module costs.
 fn module_purpose(module: &str) -> &'static str {
     match module {
-        "ExchangeOnlineManagement" => "Optional: lets the app check the Purview audit log and policies itself; without it you confirm that step.",
+        "ExchangeOnlineManagement" => "Optional: the app reads the Purview settings with or without it.",
         _ => "Optional: only for running tenant setup by hand, outside the app.",
     }
 }
 
-/// Addresses the app talks to. Any HTTP answer counts: it shows the way
-/// through is open (sign-in and permissions are checked later, by the app).
+/// Addresses the app talks to. Each must give the answer that service gives
+/// (see `answered`): a proxy's or firewall's page in its place is a failure,
+/// not a way through. Sign-in and permissions are checked later, by the app.
 pub const ENDPOINTS: &[Endpoint] = &[
     ("net:signin", "Microsoft sign-in", "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration", true),
     ("net:graph", "Microsoft Graph", "https://graph.microsoft.com/v1.0/$metadata", true),
@@ -251,8 +257,11 @@ where
         (Some(_), Some(report)) => report.items,
         _ => starting_items(),
     };
-    // The scripts row is the same PowerShell run as the module rows.
-    let redo = |id: &str| only.is_none_or(|only| only == id || ((only.starts_with("module:") || only == "scripts") && (id.starts_with("module:") || id == "scripts")));
+    // The scripts and WebView2 rows come from the same PowerShell run as the module rows.
+    let script_row = |id: &str| id.starts_with("module:") || id == "scripts" || id == "webview2";
+    let redo = |id: &str| only.is_none_or(|only| only == id || (script_row(only) && script_row(id)));
+    // What each row said before, for a row this run leaves unanswered.
+    let before: Vec<(String, State, String)> = items.iter().filter(|item| redo(&item.id)).map(|item| (item.id.clone(), item.state, item.detail.clone())).collect();
     for item in items.iter_mut().filter(|item| redo(&item.id)) {
         item.state = State::Checking;
         item.detail.clear();
@@ -273,8 +282,18 @@ where
     }
     let targets: Vec<Endpoint> = ENDPOINTS.iter().copied().filter(|(id, ..)| redo(id)).collect();
     reach(client, &mut run, targets).await;
-    if redo("powershell") || only.is_some_and(|only| only.starts_with("module:") || only == "scripts") {
-        powershell_and_modules(client, &mut run, repair).await;
+    if redo("powershell") || only.is_some_and(script_row) {
+        powershell_and_modules(client, &mut run, repair, only).await;
+    }
+    // A row nothing answered never spins for ever: it goes back to what it
+    // said before, or says that it was not checked.
+    for (id, state, detail) in before {
+        if run.state(&id) == Some(State::Checking) {
+            match state {
+                State::Checking | State::Installing | State::Verifying => run.set(&id, State::Failed, "This check did not get an answer for it. Choose Check again."),
+                state => run.set(&id, state, detail),
+            }
+        }
     }
 
     let ready = run.items.iter().all(|item| !item.needed || item.state == State::Ready);
@@ -300,14 +319,13 @@ async fn reach<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'
             run.attempt(id, attempt);
             run.set(id, State::Checking, if attempt == 1 { "Connecting...".to_owned() } else { format!("Trying again ({attempt} of {TRIES})...") });
         }
-        let answers = futures_util::future::join_all(pending.iter().map(|(_, _, url, _)| probe(client, url))).await;
+        let answers = futures_util::future::join_all(pending.iter().map(|(id, _, url, _)| async move { probe(client, url).await.and_then(|answer| answered(id, url, &answer).map(|()| answer.status)) })).await;
         let mut again = Vec::new();
         for (endpoint, answer) in pending.into_iter().zip(answers) {
             let (id, label, url, _) = endpoint;
             match answer {
                 Ok(status) => {
-                    let host = reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
-                    run.line(format!("{label}: {host} answered (HTTP {status})."));
+                    run.line(format!("{label}: {} answered (HTTP {status}).", host_of(url)));
                     run.set(id, State::Ready, match id {
                         "net:gallery" => "Reachable (for module installs)",
                         "net:github" => "Reachable (for app updates)",
@@ -329,9 +347,76 @@ async fn reach<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'
     }
 }
 
-/// Any HTTP answer: the way through is open.
-async fn probe(client: &reqwest::Client, url: &str) -> Result<u16, String> {
-    client.get(url).timeout(Duration::from_secs(15)).send().await.map(|response| response.status().as_u16()).map_err(|e| network_reason(&e))
+/// What an address gave back: its status, whether it carries a Microsoft
+/// service's request id, and the start of its body.
+#[derive(Debug, Default)]
+pub(crate) struct Answer {
+    pub status: u16,
+    pub request_id: bool,
+    pub body: String,
+}
+
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// One address, following up to four redirects (the app's client follows
+/// none), reading at most the first 16 KB of the answer.
+async fn probe(client: &reqwest::Client, url: &str) -> Result<Answer, String> {
+    let mut at = reqwest::Url::parse(url).map_err(|_| format!("{url} is not an address."))?;
+    for _ in 0..5 {
+        let mut response = client.get(at.clone()).timeout(Duration::from_secs(15)).send().await.map_err(|e| network_reason(&e))?;
+        let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            if let Some(next) = response.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).and_then(|l| at.join(l).ok()) {
+                at = next;
+                continue;
+            }
+        }
+        let request_id = ["request-id", "x-ms-request-id"].iter().any(|h| response.headers().contains_key(*h));
+        let mut body = Vec::new();
+        while body.len() < 16 * 1024 {
+            match tokio::time::timeout(Duration::from_secs(15), response.chunk()).await {
+                Ok(Ok(Some(chunk))) => body.extend_from_slice(&chunk),
+                _ => break,
+            }
+        }
+        return Ok(Answer { status, request_id, body: String::from_utf8_lossy(&body).into_owned() });
+    }
+    Err(format!("{} sent the app from one address to another too many times. A proxy may be redirecting it.", host_of(url)))
+}
+
+/// Whether the answer is the service's own, not a page a proxy or firewall
+/// put in its place: the error says what came back and what to ask IT for.
+pub(crate) fn answered(id: &str, url: &str, answer: &Answer) -> Result<(), String> {
+    let json = || serde_json::from_str::<serde_json::Value>(answer.body.trim()).ok();
+    let ok = answer.status == 200
+        && match id {
+            "net:signin" => json().and_then(|j| j["issuer"].as_str().map(|i| i.starts_with("https://login.microsoftonline.com/"))).unwrap_or(false),
+            "net:graph" => answer.request_id || answer.body.contains("edmx:Edmx"),
+            "net:azure" => json().is_some_and(|j| j.is_object()),
+            "net:github" => json().is_some_and(|j| j["version"].is_string()),
+            _ => !looks_like_page(&answer.body),
+        };
+    if ok {
+        return Ok(());
+    }
+    let host = host_of(url);
+    let who = if id == "net:github" { "GitHub" } else { "Microsoft" };
+    Err(match answer.status {
+        407 => format!("This network's proxy asks for a sign-in, which the app cannot give. Ask IT to let {host} through without one."),
+        404 if id == "net:github" => "GitHub answered, but the app's update file was not found (HTTP 404). The app works; only its updates are affected.".to_owned(),
+        status => format!(
+            "Something on this network (a proxy or firewall) answered instead of {who} (HTTP {status}{}). Ask IT to allow {host}.",
+            if looks_like_page(&answer.body) { ", a web page" } else { "" }
+        ),
+    })
+}
+
+/// An HTML page, where a service answers with JSON or XML.
+fn looks_like_page(body: &str) -> bool {
+    let start = body.trim_start().chars().take(200).collect::<String>().to_ascii_lowercase();
+    start.starts_with("<!doctype html") || start.starts_with("<html") || start.contains("<head")
 }
 
 fn network_reason(e: &reqwest::Error) -> String {
@@ -425,7 +510,10 @@ async fn find_pwsh() -> Option<(String, String)> {
     None
 }
 
-async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>, repair: bool) {
+/// `only`: the row whose own button started this run. On Windows PowerShell
+/// 7 is optional and its install asks for administrator approval, so only
+/// its own row's button installs it, never Fix everything or another row.
+async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>, repair: bool, only: Option<&str>) {
     let mac = cfg!(target_os = "macos");
     let mut pwsh = find_pwsh().await;
     // A Mac with PowerShell older than 7.2: Fix everything installs the current one over it.
@@ -436,7 +524,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
         (Some((_, version)), _) if version_at_least(version, 7, 2) => run.set("powershell", State::Ready, format!("Version {version}")),
         (Some((_, version)), true) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2. {PWSH_PURPOSE} Fix everything updates it from Microsoft; macOS asks for an administrator's name and password.")),
         // Windows: the script updates it (with the Windows administrator prompt).
-        (Some((_, version)), false) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2. {PWSH_PURPOSE} Fix everything updates it (Windows asks for approval).")),
+        (Some((_, version)), false) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2. {PWSH_PURPOSE} Install on this row updates it (Windows asks for administrator approval).")),
         (None, true) if repair => {
             if let Err(reason) = install_pwsh_mac(client, run).await {
                 run.set("powershell", State::Failed, reason);
@@ -473,7 +561,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
         // A PowerShell 7 that is there is used as it is: never upgraded behind
         // an administrator prompt.
         let current = pwsh.as_ref().is_some_and(|(_, version)| version_at_least(version, 7, 2));
-        let skip_powershell = mac || attempt > 1 || current;
+        let skip_powershell = mac || attempt > 1 || current || only != Some("powershell");
         let result = crate::prereqs::run(!repair, skip_powershell, |line| {
             if let Some(mut item) = parse_item(&line, !repair) {
                 if item.id == "powershell" && mac {
@@ -491,7 +579,8 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 if run.items.iter().any(|item| item.id == "scripts") {
                     run.set("scripts", State::Ready, "Allowed");
                 }
-                settle(run, &result, !repair)
+                // Not asked for here, so not a failure: still there to add.
+                settle(run, &result, !repair, skip_powershell)
             }
             Err(reason) => {
                 for module in MODULES {
@@ -532,27 +621,30 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
 }
 
 /// Final states from the script's E7LAB-RESULT line.
-fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Value, check_only: bool) {
+/// `pwsh_not_asked`: this run did not try to install PowerShell 7, so its
+/// absence is still something to add, not a failure.
+fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Value, check_only: bool, pwsh_not_asked: bool) {
     let details = &result["details"];
+    let pwsh_state = if check_only || pwsh_not_asked { State::Missing } else { State::Failed };
     if !cfg!(target_os = "macos") {
         let version = result["powershell"].as_str().unwrap_or("");
         match version {
             // Optional on Windows: the app uses Windows PowerShell instead.
             "" | "missing" => run.set(
                 "powershell",
-                if check_only { State::Missing } else { State::Failed },
+                pwsh_state,
                 match details["powershell"].as_str() {
                     Some(why) => format!("Not installed (optional): {why}. The app uses Windows PowerShell, which is built into Windows."),
-                    None => "Not installed (optional). The app uses Windows PowerShell, which is built into Windows; Fix everything adds PowerShell 7 (Windows asks for approval).".to_owned(),
+                    None => "Not installed (optional). The app uses Windows PowerShell, which is built into Windows. To add PowerShell 7, choose Install on this row (Windows asks for administrator approval).".to_owned(),
                 },
             ),
             // The script could not update an old one (no approval, no winget).
             version if !version_at_least(version, 7, 2) => run.set(
                 "powershell",
-                if check_only { State::Missing } else { State::Failed },
+                pwsh_state,
                 match details["powershell"].as_str() {
                     Some(why) => format!("Version {version} is older than 7.2, so the app uses Windows PowerShell instead (optional; it could not be updated: {why})."),
-                    None => format!("Version {version} is older than 7.2, so the app uses Windows PowerShell instead. Optional: Fix everything updates it (Windows asks for approval)."),
+                    None => format!("Version {version} is older than 7.2, so the app uses Windows PowerShell instead. Optional: Install on this row updates it (Windows asks for administrator approval)."),
                 },
             ),
             version => run.set("powershell", State::Ready, format!("Version {version}")),
@@ -571,7 +663,16 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
             _ if details[module].as_str().is_some_and(|d| d.contains("blocks the PowerShell Gallery")) => {
                 (State::Skipped, format!("Your organisation blocks the PowerShell Gallery. {}", module_purpose(module)))
             }
-            _ => (State::Failed, format!("{} {} {GALLERY_HINT}", details[module].as_str().unwrap_or("Could not be installed. See the log below."), module_purpose(module))),
+            _ => {
+                let why = details[module].as_str().unwrap_or("Could not be installed. See the log below.");
+                let feed = ["gallery", "feed", "download", "repository", "no match was found", "unable to resolve", "nuget", "did not answer"].iter().any(|w| why.to_ascii_lowercase().contains(w));
+                let why = if why.contains("Access to the path") && why.contains("denied") {
+                    "Windows refused to save the module to your Documents folder (often Controlled folder access in Windows Security).".to_owned()
+                } else {
+                    why.to_owned()
+                };
+                (State::Failed, format!("{why} {}{}", module_purpose(module), if feed { format!(" {GALLERY_HINT}") } else { String::new() }))
+            }
         };
         run.set(&id, state, detail);
     }
@@ -799,6 +900,35 @@ pub fn summary(report: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::{answered, Answer};
+
+    fn answer(status: u16, request_id: bool, body: &str) -> Answer {
+        Answer { status, request_id, body: body.to_owned() }
+    }
+
+    #[test]
+    fn a_proxy_page_in_place_of_microsoft_is_not_a_way_through() {
+        let signin = "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration";
+        assert!(answered("net:signin", signin, &answer(200, false, r#"{"issuer":"https://login.microsoftonline.com/{tenantid}/v2.0","jwks_uri":"x"}"#)).is_ok());
+        let blocked = answered("net:signin", signin, &answer(403, false, "<!DOCTYPE html><html><head><title>Access denied</title></head></html>")).unwrap_err();
+        assert_eq!(blocked, "Something on this network (a proxy or firewall) answered instead of Microsoft (HTTP 403, a web page). Ask IT to allow login.microsoftonline.com.");
+        // A 200 block page is caught too.
+        assert!(answered("net:signin", signin, &answer(200, false, "<html><head></head><body>Blocked by policy</body></html>")).is_err());
+        let graph = "https://graph.microsoft.com/v1.0/$metadata";
+        assert!(answered("net:graph", graph, &answer(200, true, "<?xml version=\"1.0\"?>")).is_ok());
+        assert!(answered("net:graph", graph, &answer(200, false, "<?xml version=\"1.0\"?><edmx:Edmx Version=\"4.0\">")).is_ok());
+        assert!(answered("net:graph", graph, &answer(200, false, "<html><head></head></html>")).is_err());
+        let azure = "https://management.azure.com/metadata/endpoints?api-version=2022-09-01";
+        assert!(answered("net:azure", azure, &answer(200, false, r#"{"authentication":{}}"#)).is_ok());
+        assert!(answered("net:azure", azure, &answer(407, false, "")).unwrap_err().starts_with("This network's proxy asks for a sign-in"));
+        let github = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/latest.json";
+        assert!(answered("net:github", github, &answer(200, false, r#"{"version":"1.0.22","platforms":{}}"#)).is_ok());
+        assert!(answered("net:github", github, &answer(404, false, "Not Found")).unwrap_err().contains("update file was not found"));
+        let gallery = "https://www.powershellgallery.com/api/v2";
+        assert!(answered("net:gallery", gallery, &answer(200, false, "<?xml version=\"1.0\" encoding=\"utf-8\"?><service>")).is_ok());
+        assert!(answered("net:gallery", gallery, &answer(200, false, "<!doctype html><html>")).is_err());
+    }
+
     #[test]
     fn powershell_older_than_7_2_is_not_current() {
         assert!(super::version_at_least("7.4.6", 7, 2));
@@ -887,7 +1017,7 @@ mod tests {
             "versions": {"Microsoft.Graph.Authentication": "2.25.0"},
             "details": {"ExchangeOnlineManagement": "The PowerShell Gallery did not answer."}
         });
-        settle(&mut run, &result, false);
+        settle(&mut run, &result, false, false);
         let graph = run.items.iter().find(|i| i.id == "module:Microsoft.Graph.Authentication").unwrap();
         assert_eq!((graph.state, graph.detail.as_str()), (State::Ready, "Version 2.25.0"));
         let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
@@ -905,13 +1035,28 @@ mod tests {
                 "ExchangeOnlineManagement": "Your organisation blocks the PowerShell Gallery. Optional: the app works without it."
             }
         });
-        settle(&mut run, &blocked, false);
+        settle(&mut run, &blocked, false, false);
         let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
         assert_eq!(exo.state, State::Skipped, "a blocked Gallery is not retried: {}", exo.detail);
         assert!(exo.detail.contains("Purview"), "{}", exo.detail);
         assert!(!run.items.iter().any(|i| i.id == "webview2"), "no WebView2 row unless the script reports one");
         assert!(ENDPOINTS.iter().any(|(id, _, _, needed)| *id == "net:github" && !needed), "updates are not needed to set up a tenant");
         assert!(ENDPOINTS.iter().filter(|(_, _, _, needed)| *needed).count() == 3);
+        // Windows: Fix everything leaves optional PowerShell 7 out, so its absence stays something to add.
+        if !cfg!(target_os = "macos") {
+            let absent = serde_json::json!({"powershell": "missing", "modules": {}});
+            settle(&mut run, &absent, false, true);
+            let pwsh = run.items.iter().find(|i| i.id == "powershell").unwrap();
+            assert_eq!(pwsh.state, State::Missing);
+            assert!(pwsh.detail.contains("choose Install on this row"), "{}", pwsh.detail);
+            settle(&mut run, &absent, false, false);
+            assert_eq!(run.items.iter().find(|i| i.id == "powershell").unwrap().state, State::Failed);
+        }
+        // The feed hint is for feed and download failures only.
+        let denied = serde_json::json!({"powershell": "7.4.6", "modules": {"ExchangeOnlineManagement": "failed"}, "details": {"ExchangeOnlineManagement": "Access to the path is denied."}});
+        settle(&mut run, &denied, false, false);
+        let exo = run.items.iter().find(|i| i.id == "module:ExchangeOnlineManagement").unwrap();
+        assert!(!exo.detail.contains("package feed"), "{}", exo.detail);
     }
 
     #[test]

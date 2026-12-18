@@ -4,7 +4,11 @@ param([string]$Script, [string]$Mode = 'direct')
 # here) and then reads through the services directly.
 $global:Calls = [System.Collections.Generic.List[string]]::new()
 $global:Mode = $Mode
-function global:Get-Module { if ($args -contains 'ExchangeOnlineManagement') { return $null } }
+function global:Get-Module {
+    if ($args -notcontains 'ExchangeOnlineManagement') { return }
+    # An old module that cannot sign in with a token: as good as none.
+    if ($global:Mode -eq 'old') { return [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.5.0'; Path = 'old.psd1' } }
+}
 function global:Import-Module { throw 'the module is not installed' }
 function global:Get-PackageProvider { [pscustomobject]@{ Name = 'NuGet'; Version = [version]'2.8.5.208' } }
 function global:Install-PackageProvider { throw 'the NuGet provider is already there' }
@@ -17,7 +21,7 @@ function global:Get-PSRepository {
 function global:Register-PSRepository { $global:Calls.Add('REGISTER'); $global:Registered = $true }
 function global:Install-Module {
     [CmdletBinding()]
-    param([string]$Name, [string]$Scope, [string]$Repository, [switch]$Force, [switch]$AllowClobber)
+    param([string]$Name, [string]$Scope, [string]$Repository, [string]$MinimumVersion, [string]$MaximumVersion, [switch]$Force, [switch]$AllowClobber)
     $global:Calls.Add("INSTALL $Repository")
     if ($Repository -eq 'PSGallery') { throw "Package '$Name' failed to download." }
     throw "No match was found for the specified search criteria and module name '$Name'."

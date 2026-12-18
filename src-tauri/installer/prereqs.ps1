@@ -755,7 +755,7 @@ try {
             Set-Step 'powershell' 'optional' 'Does not start (optional)' 'PowerShell 7 is on this PC but does not start. It is optional: the app uses Windows PowerShell. To repair it, reinstall it from Company Portal or ask IT.' '1'
         } elseif ($CheckOnly) {
             Say 'PowerShell 7 is not installed; the app uses Windows PowerShell.'
-            Set-Step 'powershell' 'optional' 'Not on this PC (optional)' 'PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. Fix everything adds PowerShell 7 (Windows asks for approval).'
+            Set-Step 'powershell' 'optional' 'Not on this PC (optional)' 'PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app''s computer check (Windows asks for administrator approval).'
         } elseif ($SkipPowerShell) {
             Set-Step 'powershell' 'skipped' 'Not installed (unattended install)' 'An unattended install does not install PowerShell 7, because it needs an approval prompt. It is optional: the app uses Windows PowerShell.'
         } else {

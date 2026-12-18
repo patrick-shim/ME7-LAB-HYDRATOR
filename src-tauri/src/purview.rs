@@ -59,16 +59,24 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
         command.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
         let child = command.spawn();
         let Ok(child) = child else { continue };
+        // A shell that gave no result (it could not start, or its policy
+        // refused the script) is not the last word: the read changes nothing,
+        // so the next shell (Windows PowerShell after PowerShell 7) tries it.
         result = match tokio::time::timeout(TIMEOUT, child.wait_with_output()).await {
-            Err(_) => Err(ApiError::Failed("The Purview check took longer than four minutes.".into())),
+            Err(_) => {
+                result = Err(ApiError::Failed("The Purview check took longer than four minutes.".into()));
+                break;
+            }
             Ok(Err(_)) => Err(ApiError::Failed("The Purview check could not run.".into())),
             Ok(Ok(output)) => match parse(&String::from_utf8_lossy(&output.stdout)) {
-                Some(body) => Ok(ApiResponse { status: 200, body }),
+                Some(body) => {
+                    result = Ok(ApiResponse { status: 200, body });
+                    break;
+                }
                 None if crate::bootstrap::script_policy_block(&String::from_utf8_lossy(&output.stderr)) => Err(ApiError::Failed(crate::bootstrap::script_policy_message("the Purview check", POLICY_INSTEAD))),
                 None => Err(ApiError::Failed("The Purview check gave no result.".into())),
             },
         };
-        break;
     }
     let _ = std::fs::remove_dir_all(&dir);
     result
@@ -120,7 +128,10 @@ mod tests {
         std::fs::write(&script, SCRIPT).unwrap();
         std::fs::write(&mock, include_str!("testdata/purview-mock.ps1")).unwrap();
         let run = |shell: &str, mode: &str| {
+            // Each run keeps its own once-a-day install mark.
+            let state = dir.join(format!("state-{mode}"));
             let out = std::process::Command::new(shell)
+                .env("E7LAB_STATE_DIR", &state)
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&mock)
                 .arg("-Script")
@@ -146,6 +157,17 @@ mod tests {
             let bare = run(shell, "nofeed");
             assert!(!bare.contains("CALL: REGISTER") && !bare.contains("CALL: INSTALL"), "{shell}: a feed the company removed is never added back: {bare}");
             assert_eq!(parse(&bare).map(|b| b["via"].clone()), Some(Value::from("direct")), "{shell}: read without the module: {bare}");
+
+            // An install was tried in the last day: this read goes straight to the direct calls.
+            let again = run(shell, "direct");
+            assert!(!again.contains("CALL: INSTALL"), "{shell}: an install is tried at most once a day: {again}");
+            assert_eq!(parse(&again).map(|b| b["moduleInstallSkipped"].is_string()), Some(true), "{shell}: {again}");
+            let _ = std::fs::remove_dir_all(dir.join("state-direct"));
+
+            // A module too old to sign in with a token counts as none: a newer one is looked for.
+            let old = run(shell, "old");
+            assert!(old.contains("CALL: INSTALL company-feed"), "{shell}: {old}");
+            assert_eq!(parse(&old).map(|b| b["via"].clone()), Some(Value::from("direct")), "{shell}: {old}");
 
             let refused = parse(&run(shell, "refused")).unwrap();
             assert_eq!(refused["auditError"], "Get-AdminAuditLogConfig was refused: The user isn't assigned to any management roles.", "{shell}");

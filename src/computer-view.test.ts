@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockers, extras, headline, mergeItem, progress, settledLine, sidebarStatus, warnings } from "./computer-view";
+import { blockers, extras, fixAll, headline, mergeItem, progress, rowAction, settledLine, sidebarStatus, warnings } from "./computer-view";
 import type { ComputerItem } from "./types";
 
 const row = (id: string, state: ComputerItem["state"], needed = true, detail = ""): ComputerItem => ({ id, label: id, state, detail, attempt: 1, of: 3, needed });
@@ -17,6 +17,19 @@ describe("computer check view", () => {
     expect(blockers(items)).toEqual([]);
     expect(extras(items).map(item => item.id)).toEqual(["powershell"]);
     expect(sidebarStatus(items, false).text).toBe("Ready");
+  });
+
+  it("leaves optional PowerShell 7 out of Fix everything on Windows, where it needs approval", () => {
+    const items = [row("powershell", "missing", false), row("module:ExchangeOnlineManagement", "missing", false), row("module:Microsoft.Graph.Authentication", "skipped", false, "Your organisation blocks the PowerShell Gallery."), row("net:graph", "ready")];
+    expect(fixAll(items, false).map(item => item.id)).toEqual(["module:ExchangeOnlineManagement"]);
+    expect(fixAll(items, true).map(item => item.id)).toEqual(["powershell", "module:ExchangeOnlineManagement"]);
+    // A row the organisation blocks offers nothing to fix.
+    expect(fixAll([row("module:x", "skipped", false), row("net:graph", "ready")], false)).toEqual([]);
+    expect(rowAction(items[0], false)).toBe("Install (asks for approval)");
+    expect(rowAction(items[0], true)).toBe("Install");
+    expect(rowAction(items[2], false)).toBeNull();
+    expect(rowAction(row("net:github", "failed", false), false)).toBe("Try again");
+    expect(rowAction(row("net:github", "missing", false), false)).toBeNull();
   });
 
   it("counts settled rows and ignores skipped ones", () => {

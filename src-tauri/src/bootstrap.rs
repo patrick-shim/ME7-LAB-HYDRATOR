@@ -302,10 +302,19 @@ mod tests {
     fn the_installer_installs_every_module_the_scripts_use() {
         let prereqs = include_str!("../installer/prereqs.ps1");
         for script in [SCRIPT, include_str!("../templates/purview-read.ps1")] {
-            for line in script.lines().filter(|l| l.trim_start().starts_with("Import-Module")) {
-                let module = line.split_whitespace().nth(1).expect("module name");
+            // A module imported by name, or found by name and imported by its path.
+            let names = script.lines().filter_map(|l| {
+                let words: Vec<&str> = l.split_whitespace().collect();
+                let at = words.iter().position(|w| *w == "Import-Module").map(|i| i + 1).or_else(|| words.windows(2).position(|w| w[0].ends_with("Get-Module") && w[1] == "-ListAvailable").map(|i| i + 2))?;
+                let at = if words.get(at) == Some(&"-Name") { at + 1 } else { at };
+                words.get(at).map(|name| name.trim_end_matches(')')).filter(|name| !name.starts_with('$') && !name.is_empty()).map(str::to_owned)
+            });
+            let mut seen = 0;
+            for module in names {
+                seen += 1;
                 assert!(prereqs.contains(&format!("'{module}'")), "prereqs.ps1 does not install {module}");
             }
+            assert!(seen > 0 || !script.contains("Import-Module"), "no module name found in a script that imports one");
         }
     }
 

@@ -32,6 +32,23 @@ export function extras(items: ComputerItem[]): ComputerItem[] {
   return items.filter(item => !item.needed && !isNetwork(item) && item.id !== "location" && (item.state === "missing" || item.state === "failed"));
 }
 
+/**
+ * What Fix everything adds: needed rows that are missing or failed, and the
+ * optional extras, except PowerShell 7 on Windows: optional there, and its
+ * install asks for administrator approval, so only its own row's Install
+ * button adds it.
+ */
+export function fixAll(items: ComputerItem[], mac: boolean): ComputerItem[] {
+  return [...blockers(items).filter(item => !isNetwork(item)), ...extras(items).filter(item => mac || item.id !== "powershell")];
+}
+
+/** The button a row offers: Install for optional software not there yet, Try again after a failure. */
+export function rowAction(item: ComputerItem, mac: boolean): string | null {
+  if (item.state === "failed") return "Try again";
+  if (item.state !== "missing" || item.needed || isNetwork(item) || item.id === "location") return null;
+  return item.id === "powershell" && !mac ? "Install (asks for approval)" : "Install";
+}
+
 /** Rows the app works without but which are not right (for example updates). */
 export function warnings(items: ComputerItem[]): ComputerItem[] {
   return items.filter(item => !item.needed && item.state === "failed");

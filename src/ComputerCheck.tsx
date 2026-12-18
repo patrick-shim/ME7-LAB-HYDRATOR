@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import { ActivityLog } from "./HydratePage";
 import { Icon, desktop, errorText, type IconName } from "./ui";
-import { blockers, extras, headline, isNetwork, isWorking, mergeItem, progress, settledLine, sidebarStatus } from "./computer-view";
+import { blockers, fixAll, headline, isNetwork, isWorking, mergeItem, progress, rowAction, settledLine, sidebarStatus } from "./computer-view";
 import type { ComputerItem, ComputerReport, LogLine } from "./types";
 
 type Running = "check" | "repair" | null;
@@ -68,8 +68,9 @@ export function ComputerStatusButton({ items, running, onOpen }: { items: Comput
   </button>;
 }
 
-function Row({ item, busy, running, onRetry }: { item: ComputerItem; busy: boolean; running: boolean; onRetry: (id: string) => void }) {
+function Row({ item, busy, running, mac, onRetry }: { item: ComputerItem; busy: boolean; running: boolean; mac: boolean; onRetry: (id: string) => void }) {
   const working = isWorking(item);
+  const action = rowAction(item, mac);
   const tone = item.state === "failed" && !item.needed ? "warn" : item.state;
   return <li className={`computer-row ${tone}`} aria-busy={working}>
     <span className="computer-glyph" aria-hidden="true"><Icon name={TONE_ICON[item.state]} size={17} spin={item.state === "checking"} /></span>
@@ -79,7 +80,7 @@ function Row({ item, busy, running, onRetry }: { item: ComputerItem; busy: boole
     </span>
     <span className="computer-side">
       {working && item.attempt > 1 && <span className="chip">Try {item.attempt} of {item.of}</span>}
-      {item.state === "failed" && !running && <button className="button small ghost" onClick={() => onRetry(item.id)} disabled={busy}><Icon name="refresh" size={13} />Try again</button>}
+      {action && !running && <button className="button small ghost" onClick={() => onRetry(item.id)} disabled={busy}><Icon name={item.state === "failed" ? "refresh" : "plus"} size={13} />{action}</button>}
     </span>
   </li>;
 }
@@ -103,7 +104,7 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
   const skipped = items.filter(item => item.state === "skipped" && item.id !== "powershell");
   const ready = !running && items.length > 0 && needs.length === 0;
   const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
-  const fixable = needs.length > 0 || skipped.length > 0 || extras(items).length > 0;
+  const fixable = fixAll(items, mac).length > 0;
   const pwshMissing = items.some(item => item.id === "powershell" && (item.state === "missing" || item.state === "failed"));
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
@@ -113,25 +114,27 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
     catch (value) { setSaved(String(value)); }
     finally { setSaving(false); }
   };
-  return <dialog ref={dialog} className="cost-dialog computer-dialog" aria-labelledby="computer-title" onCancel={event => { event.preventDefault(); if (!running) onClose(); }}>
+  return <dialog ref={dialog} className="cost-dialog computer-dialog" aria-labelledby="computer-title" onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="cost-head">
       <span className={`cost-icon computer-head ${ready ? "ok" : running ? "work" : needs.length ? "turn" : ""}`}><Icon name={ready ? "check" : running ? "refresh" : "device"} size={20} spin={!!running} /></span>
       <div><h2 id="computer-title">Get this computer ready</h2>
-        <p className="computer-headline">The app needs to reach Microsoft (the network rows). PowerShell 7 and its modules are optional: they let the app check the Purview settings itself. Fix everything adds only what is missing on this computer and changes nothing in your tenant; rows marked optional can stay missing.</p>
+        <p className="computer-headline">{mac
+          ? "The app needs to reach Microsoft (the network rows). PowerShell 7 and its modules are optional: they let the app check the Purview settings itself. Fix everything adds only what is missing on this Mac and changes nothing in your tenant; rows marked optional can stay missing."
+          : "The app needs to reach Microsoft (the network rows). PowerShell 7 and the two modules are optional extras: Windows PowerShell, built into Windows, does what the app needs. Fix everything adds what is missing on this PC and changes nothing in your tenant; rows marked optional can stay missing."}</p>
         <p className="computer-headline" role="status">{headline(items, running)}</p></div>
     </div>
     <div className={`computer-bar ${running ? "live" : ""} ${ready ? "done" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={running ? percent : 100} aria-label="Check progress">
       <span style={{ width: `${running ? Math.max(percent, 6) : items.length ? 100 : 0}%` }} />
     </div>
     <h3 className="computer-group">Software</h3>
-    <ul className="computer-rows">{software.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}
-      {skipped.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}
+    <ul className="computer-rows">{software.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
+      {skipped.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
       {!items.length && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>Starting the check</strong><small>PowerShell 7, the Microsoft modules and the network.</small></span></li>}
     </ul>
     {network.length > 0 && <><h3 className="computer-group">Network</h3>
-      <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} onRetry={id => onRun(true, id)} />)}</ul></>}
+      <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}</ul></>}
     {mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for an administrator's name and password to install it.</p>}
-    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />Windows asks for administrator approval to install PowerShell 7.</p>}
+    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />PowerShell 7 is optional on Windows, so Fix everything leaves it out. Its own Install button adds it; Windows then asks for administrator approval (if no prompt appears, look for a flashing shield on the taskbar).</p>}
     {saved && <p className="computer-note" role="status">{saved}</p>}
     {busy && fixable && <p className="computer-note">{busy} is running. Fixing waits until it ends, so nothing changes under it.</p>}
     <ActivityLog lines={log} live={!!running} title="Check log" />
@@ -143,6 +146,7 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
         ? <button className="button primary" onClick={() => onRun(true)} disabled={!!running || !!busy}><Icon name="rocket" size={14} />{running === "repair" ? "Fixing…" : "Fix everything"}</button>
         : <button className="button primary" onClick={onClose} disabled={!!running}>{ready ? "Done" : "Close"}</button>}
       {fixable && <button className="button ghost" onClick={onClose} disabled={!!running}>Later</button>}
+      {running && <button className="button ghost" onClick={onClose} title="The check carries on; This computer in the sidebar shows how it is going">Hide</button>}
     </div>
   </dialog>;
 }
