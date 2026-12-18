@@ -338,7 +338,8 @@ fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
 fn app_command(args: &Args) -> Option<&'static str> {
     Some(match args.command.as_str() {
         "plan" => "plan",
-        "hydrate" | "retry" if args.value("only").is_none() && args.value("step").is_none() => "hydrate",
+        // With --only or --step the window runs just those steps.
+        "hydrate" | "retry" => "hydrate",
         "confirm" | "check" => "check",
         "portal" => "portal",
         "access-pass" => "access-pass",
@@ -489,8 +490,11 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     if matches!(command, "remove-billable") && !args.flag("yes") {
         return Err("Save cost deletes the lab's billable resources. Pass --yes.".into());
     }
+    // hydrate --only a,b and retry --step a: the window runs just those steps.
+    let only: Vec<String> = if command == "hydrate" { args.value("only").or(args.value("step")).map(step_list).unwrap_or_default() } else { vec![] };
     let request = json!({
         "lab": lab,
+        "only": only,
         "step": args.value("step"),
         "alias": args.value("alias"),
         "action": args.value("action"),
@@ -548,7 +552,7 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         // Only rows this run wrote: a run refused before it started (busy,
         // another computer, sign-in) has no steps of its own.
         steps.retain(|s| chrono::DateTime::parse_from_rfc3339(&s.updated_at).is_ok_and(|t| t >= started));
-        let yours = turns(&steps, &[], !args.flag(SUMMARY_LATER));
+        let yours = turns(&steps, &only, !args.flag(SUMMARY_LATER));
         print(&result?);
         return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
     }
@@ -2139,7 +2143,8 @@ mod tests {
     #[test]
     fn button_names_reach_the_same_commands() {
         let args = parse_args(&v(&["retry", "--lab", "abc123", "--step", "gsa-client"])).unwrap();
-        assert_eq!(app_command(&args), None, "a single-step retry runs here, not as a full app run");
+        assert_eq!(app_command(&args), Some("hydrate"), "a single-step retry runs in the open window too, just that step");
+        assert_eq!(app_command(&parse_args(&v(&["hydrate", "--lab", "abc123", "--yes", "--only", "scenario-cloud,scenario-signals"])).unwrap()), Some("hydrate"));
         assert_eq!(app_command(&parse_args(&v(&["retry", "--lab", "abc123"])).unwrap()), Some("hydrate"));
         assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
         assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));

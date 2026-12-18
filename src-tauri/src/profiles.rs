@@ -86,6 +86,15 @@ impl ProfileStore {
         Ok(profile)
     }
 
+    /// Changes the saved lab as it is now: for a write after a long wait (a
+    /// browser sign-in), so a change made meanwhile, such as a Lab options
+    /// change from the command line, is kept.
+    pub fn update(&self, lab_id: &str, change: impl FnOnce(&mut LabProfile)) -> Result<LabProfile, String> {
+        let mut profile = self.get(lab_id)?;
+        change(&mut profile);
+        self.upsert(profile)
+    }
+
     pub fn remove(&self, lab_id: &str) -> Result<(), String> {
         let mut labs = self.load()?;
         labs.retain(|l| l.lab_id != lab_id);
@@ -212,6 +221,15 @@ mod tests {
         store.upsert(lab.clone()).unwrap();
         assert_eq!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
         assert_ne!(store.for_tenant("fabrikam.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        // A sign-in that ends after Lab options changed elsewhere keeps that change.
+        let mut options = crate::initial_options();
+        options.perception_scenarios = true;
+        let mut changed = store.get(&lab.lab_id).unwrap();
+        changed.options = Some(options);
+        store.upsert(changed).unwrap();
+        let signed_in = store.update(&lab.lab_id, |p| p.default_domain = "contoso.onmicrosoft.com".into()).unwrap();
+        assert!(signed_in.options.is_some_and(|o| o.perception_scenarios));
+        assert_eq!(store.get(&lab.lab_id).unwrap().default_domain, "contoso.onmicrosoft.com");
         store.remove(&lab.lab_id).unwrap();
         assert!(store.load().unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();

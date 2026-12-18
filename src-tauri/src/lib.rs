@@ -530,7 +530,7 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
 
 #[tauri::command]
 async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
-    let mut profile = state.profiles.get(&lab_id)?;
+    let profile = state.profiles.get(&lab_id)?;
     let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
     let cancel = CancellationToken::new();
     if let Some(previous) = state.setup_cancel.lock().await.replace(cancel.clone()) {
@@ -548,14 +548,16 @@ async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, Ap
     .await;
     state.setup_cancel.lock().await.take();
     let result = result?;
-    profile.client_id = result.app_id;
-    if !result.tenant_id.is_empty() {
-        profile.tenant_id = result.tenant_id;
-    }
-    if !result.tenant_name.is_empty() {
-        profile.tenant_name = result.tenant_name;
-    }
-    state.profiles.upsert(profile)
+    // As after a sign-in: the lab as it is saved now, not as it was before the wait.
+    state.profiles.update(&lab_id, |profile| {
+        profile.client_id = result.app_id;
+        if !result.tenant_id.is_empty() {
+            profile.tenant_id = result.tenant_id;
+        }
+        if !result.tenant_name.is_empty() {
+            profile.tenant_name = result.tenant_name;
+        }
+    })
 }
 
 /// Copies a Temporary Access Pass and clears it from the clipboard after a
@@ -665,7 +667,7 @@ pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Resul
 #[tauri::command]
 async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SignedIn, String> {
     ensure_idle(&state)?;
-    let mut profile = state.profiles.get(&lab_id)?;
+    let profile = state.profiles.get(&lab_id)?;
     if profile.client_id.is_empty() {
         return Err("Set up this tenant first.".into());
     }
@@ -698,10 +700,13 @@ async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppStat
         state.auth_cancel.lock().await.take();
     }
     let (info, role_warning) = result?;
-    profile.tenant_id = info.tenant_id.clone();
-    profile.tenant_name = info.tenant_name.clone();
-    profile.default_domain = info.default_domain.clone();
-    state.profiles.upsert(profile)?;
+    // The sign-in can take minutes: change the lab as it is saved now, so a
+    // Lab options change made meanwhile (on the command line) is kept.
+    state.profiles.update(&lab_id, |profile| {
+        profile.tenant_id = info.tenant_id.clone();
+        profile.tenant_name = info.tenant_name.clone();
+        profile.default_domain = info.default_domain.clone();
+    })?;
     let notice = continue_tenant_lab(&state, &lab_id).await?;
     let now = notice.as_ref().filter(|n| n.continued).map_or(lab_id, |n| n.tenant_lab.clone());
     if let Some(notice) = &notice {
@@ -1365,6 +1370,17 @@ async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri:
         None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
     }
     run_steps(&lab_id, &[], &app, &state).await
+}
+
+/// Hydrate of just the chosen steps (hydrate --only, retry --step), in the window.
+async fn hydrate_only(lab_id: String, only: Vec<String>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let catalog = engine::steps::catalog();
+    if let Some(unknown) = only.iter().find(|id| !catalog.iter().any(|s| s.info().id == id.as_str())) {
+        return Err(format!("Unknown step {unknown}."));
+    }
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    activitylog::write(&lab_id, "decision", "", &format!("Hydrate started for these steps only: {}.", only.join(", ")));
+    run_steps(&lab_id, &only, &app, &state).await
 }
 
 /// Perception scenarios: the playbooks and what the lab gives each one.
@@ -2256,7 +2272,12 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
                     return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
                 }
             }
-            value(hydrate_lab(lab()?, None, app.clone(), state()).await)
+            let only: Vec<String> = args.get("only").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+            if only.is_empty() {
+                value(hydrate_lab(lab()?, None, app.clone(), state()).await)
+            } else {
+                value(hydrate_only(lab()?, only, app.clone(), state()).await)
+            }
         }
         "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, state()).await),
         "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
