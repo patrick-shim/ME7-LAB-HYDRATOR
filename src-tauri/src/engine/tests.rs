@@ -1513,6 +1513,13 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
     assert!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "Seoul Tourist DLP", "enabled": true}], "featureError": "FeatureScenario is required"})).is_none());
     assert!(crate::purview::SCRIPT.contains("Get-FeatureConfiguration -FeatureScenario KnowYourData"));
     assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+    // When a policy is missing, the policies for AI that Purview does list are named (a renamed one shows up).
+    let renamed = json!({"audit": true, "policies": [{"name": "Seoul Tourist DLP", "enabled": true}, {"name": "DSPM for AI - Capture interactions for Copilot experiences (new)", "enabled": true}, {"name": "DSPM for AI: Detect sensitive info added to AI sites", "enabled": false}]});
+    assert_eq!(
+        governance::ai_policies_seen(&renamed),
+        "Policies for AI that Purview lists: \"DSPM for AI - Capture interactions for Copilot experiences (new)\", \"DSPM for AI: Detect sensitive info added to AI sites\" (off)."
+    );
+    assert_eq!(governance::ai_policies_seen(&json!({"policies": []})), "Purview lists no policy for AI yet.");
 }
 
 #[tokio::test]

@@ -41,6 +41,28 @@ pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
     Some(missing)
 }
 
+/// The policies for AI that the Purview read lists, with those turned off marked.
+pub(crate) fn ai_policies_seen(read: &Value) -> String {
+    let seen: Vec<String> = read["policies"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|p| {
+                    let name = p.get("name").and_then(Value::as_str)?;
+                    let for_ai = name.contains("DSPM") || name.contains(" AI") || name.starts_with("AI ");
+                    let off = p.get("enabled").and_then(Value::as_bool) == Some(false);
+                    for_ai.then(|| if off { format!("\"{name}\" (off)") } else { format!("\"{name}\"") })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if seen.is_empty() {
+        "Purview lists no policy for AI yet.".to_owned()
+    } else {
+        format!("Policies for AI that Purview lists: {}.", seen.join(", "))
+    }
+}
+
 /// Why the Purview read could not tell: the first error it reported.
 pub(crate) fn read_problem(read: &Value) -> Option<String> {
     if read.get("moduleMissing").is_some() {
@@ -135,6 +157,10 @@ impl Step for PurviewDspm {
                 return Ok(Inspection::Done { evidence: "Auditing is on and both DSPM for AI policies are on (read through Purview PowerShell).".into() });
             }
             Some(missing) => {
+                // What Purview does list, so a policy Microsoft renamed shows up here.
+                if let Ok(body) = &read {
+                    ctx.note(ai_policies_seen(body));
+                }
                 if let Some(when) = ctx.output(&attested_key(ctx.step_id))? {
                     return Ok(Inspection::Done { evidence: format!("You confirmed this on {when}. The Purview read still shows: {}.", missing.join("; ")) });
                 }
