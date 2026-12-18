@@ -2252,7 +2252,7 @@ async fn the_weather_server_is_recorded_then_created_and_its_address_kept() {
     let put = api.calls_matching(Method::Put, "containerApps/e7lab-abc123-weather");
     let body = put[0].as_ref().unwrap();
     assert_eq!(body["properties"]["environmentId"], env_id);
-    assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 0);
+    assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 1, "always on: a server woken from zero answers Copilot too late");
     assert_eq!(ctx.output("mcpServerUrl").unwrap().as_deref(), Some("https://weather.example.io/mcp"));
     let open = journal.open_entries("abc123").unwrap();
     assert_eq!(open.len(), 2, "environment and app, recorded before they were made");
@@ -2268,11 +2268,12 @@ async fn a_weather_server_from_an_earlier_version_is_updated_and_keeps_its_key()
     // What 1.0.24 wrote: running, but without this version's server.
     let mut earlier = super::mcp::app_body("abc123", "eastus2", env_id, "k1");
     earlier["properties"]["template"]["containers"][0]["env"].as_array_mut().unwrap().truncate(2);
+    earlier["properties"]["template"]["scale"]["minReplicas"] = json!(0);
     earlier["properties"]["provisioningState"] = json!("Succeeded");
     earlier["properties"]["configuration"]["ingress"]["fqdn"] = json!("weather.example.io");
     api.expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, earlier.clone());
     let Inspection::Needed { changes } = super::mcp::McpServer.inspect(&ctx).await.unwrap() else { panic!("expected Needed") };
-    assert!(changes.len() == 1 && changes[0].contains("Update weather MCP server") && changes[0].contains("same address and key"), "{changes:?}");
+    assert!(changes.len() == 1 && changes[0].contains("Update weather MCP server") && changes[0].contains("same address and key") && changes[0].contains("US$6 a month"), "{changes:?}");
 
     let mut current = super::mcp::app_body("abc123", "eastus2", env_id, "k1");
     current["properties"]["provisioningState"] = json!("Succeeded");
@@ -2289,6 +2290,7 @@ async fn a_weather_server_from_an_earlier_version_is_updated_and_keeps_its_key()
     let body = put[0].as_ref().unwrap();
     assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k1", "the gateway's copy of the key stays valid");
     assert!(super::mcp::runs_current_server(body));
+    assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 1);
     assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing new to remove: the server was already there");
 
     api.expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, current);
@@ -2408,6 +2410,47 @@ async fn a_failed_gateway_is_written_again_and_a_refused_tool_server_leaves_no_r
     assert!(error.contains("first") && error.contains("second"), "both refusals are shown: {error}");
     assert_eq!(api.calls_matching(Method::Put, "aigateways/aigw-e7lab-abc123?").len(), 1, "the failed gateway was written again");
     assert!(journal.open_entries("abc123").unwrap().iter().all(|e| !e.change.label().contains("tool server")), "a refused tool server is not on the record");
+}
+
+#[tokio::test]
+async fn a_tool_server_with_an_earlier_lower_limit_is_raised_and_keeps_its_key() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-gateway" };
+    ctx.set_output("groupId", "g1").unwrap();
+    // What 1.0.24 registered: 20 calls every 5 minutes, about three questions.
+    let earlier = json!({"properties": {"provisioningState": "Succeeded",
+        "endpoints": [{"mcp": {"endpoint": {"url": "https://weather.example.io/mcp"}, "transport": "streamableHttp"}}],
+        "policies": [{"type": "requestRateLimit", "scope": "resource", "callsPerPeriod": 20, "periodSeconds": 300}]}});
+    let gateway = json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}});
+    let app = json!({"properties": {"provisioningState": "Succeeded", "configuration": {"ingress": {"fqdn": "weather.example.io"}}}});
+    api.expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, gateway.clone())
+        .expect(Method::Get, "toolServers/weather?", 200, earlier.clone())
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather?", 200, app.clone())
+        .expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}));
+    let Inspection::Needed { changes } = super::mcp::McpGateway.inspect(&ctx).await.unwrap() else { panic!("expected Needed") };
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    assert!(changes[0].contains("Allow 60 calls every 5 minutes") && changes[0].contains("now 20"), "{changes:?}");
+
+    api.expect(Method::Get, "providers/Microsoft.ApiManagement?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, gateway)
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather?", 200, app)
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}))
+        .expect(Method::Get, "toolServers/weather?", 200, earlier)
+        .expect(Method::Put, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}));
+    super::mcp::McpGateway.apply(&ctx).await.unwrap();
+    let put = api.calls_matching(Method::Put, "toolServers/weather?");
+    let sent = put[0].as_ref().unwrap();
+    assert_eq!(sent["properties"]["policies"][0]["count"], 60);
+    assert_eq!(sent["properties"]["endpoints"][0]["authentication"]["headers"][0]["value"], "k1", "the same key");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing new to remove");
 }
 
 #[tokio::test]

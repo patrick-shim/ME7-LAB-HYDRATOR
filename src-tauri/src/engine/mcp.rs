@@ -2,7 +2,8 @@
 //! Foundry agent and discovered by Agent 365.
 //!
 //! - The server is `mcp_server.py` (standard library only), run by an Azure
-//!   Container App on a Microsoft Python image. It scales to zero and only
+//!   Container App on a Microsoft Python image. One copy always runs (a
+//!   server woken from zero answers too late for Copilot), and it only
 //!   answers requests that carry the key the app gave it and the gateway.
 //! - Azure AI Gateway registers it as the tool server `weather`, allows only
 //!   its one tool, and limits it to [`CALL_LIMIT`] calls every
@@ -41,9 +42,11 @@ pub const UNREACHED: &str = "Open-Meteo could not be reached";
 /// The tool's name at the gateway: `<namespace>_<tool>`.
 pub const GATEWAY_TOOL: &str = "weather_get_current_weather";
 /// Calls the gateway lets through to the weather server in each window of
-/// [`LIMIT_SECONDS`]. The gateway's request limits take a window of 1 to 300
-/// seconds only, so nothing here caps a day or a month.
-pub const CALL_LIMIT: u32 = 20;
+/// [`LIMIT_SECONDS`]. One question to the agent takes about six (the MCP
+/// handshake, the tool list, the call), so this is about ten questions. The
+/// gateway's request limits take a window of 1 to 300 seconds only, so
+/// nothing here caps a day or a month.
+pub const CALL_LIMIT: u32 = 60;
 /// The rate limit's window, in seconds: the longest Microsoft allows.
 pub const LIMIT_SECONDS: u32 = 300;
 /// Built-in role "AI Gateway Tools User": call the tools of a tool server.
@@ -70,11 +73,15 @@ pub fn server_version() -> String {
     format!("{hash:016x}")[..8].to_owned()
 }
 
+/// The weather server's monthly cost: one copy of 0.25 vCPU and 0.5 GiB
+/// always on, at Azure's idle rate (US list prices).
+pub const MONTHLY_USD: u32 = 6;
+
 /// The container setting that names the server version it runs.
 const VERSION_SETTING: &str = "SERVER_VERSION";
 
-/// Whether a Container App runs this version's server (a server written
-/// before 1.0.25 has no version setting).
+/// Whether a Container App runs this version's server, always on (a server
+/// written before 1.0.25 has no version setting and scales to zero).
 pub fn runs_current_server(app: &Value) -> bool {
     let container = app.pointer("/properties/template/containers/0").cloned().unwrap_or_default();
     let version = container
@@ -83,7 +90,15 @@ pub fn runs_current_server(app: &Value) -> bool {
         .and_then(|env| env.iter().find(|e| text(e, "/name") == VERSION_SETTING))
         .map(|e| text(e, "/value"))
         .unwrap_or_default();
-    text(&container, "/image") == IMAGE && version == server_version()
+    let always_on = app.pointer("/properties/template/scale/minReplicas").and_then(Value::as_u64) == Some(1);
+    text(&container, "/image") == IMAGE && version == server_version() && always_on
+}
+
+/// The rate limit a tool server holds, in either of the gateway's spellings.
+fn held_limit(tool_server: &Value) -> Option<u64> {
+    let policies = tool_server.pointer("/properties/policies")?.as_array()?;
+    let limit = policies.iter().find(|p| text(p, "/type") == "requestRateLimit")?;
+    limit.get("count").or_else(|| limit.get("callsPerPeriod")).and_then(Value::as_u64)
 }
 
 pub fn environment_name(lab_id: &str) -> String {
@@ -222,7 +237,7 @@ pub fn app_body(lab_id: &str, region: &str, environment_id: &str, key: &str) -> 
                     "env": [{ "name": "MCP_KEY", "secretRef": "mcp-key" }, { "name": "PORT", "value": "8080" }, { "name": VERSION_SETTING, "value": server_version() }],
                     "resources": { "cpu": 0.25, "memory": "0.5Gi" }
                 }],
-                "scale": { "minReplicas": 0, "maxReplicas": 1 }
+                "scale": { "minReplicas": 1, "maxReplicas": 1 }
             }
         }
     })
@@ -515,11 +530,11 @@ impl Step for McpServer {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-server", stage: "AI agents", title: "Run the lab's weather MCP server",
-            why: "A small MCP server with one tool, current weather from Open-Meteo, gives the lab a real tool to govern: Azure AI Gateway publishes it, the lab agent calls it, and Agent 365 lists it. It runs in an Azure Container App that scales to zero, so it costs nothing while idle and stays within Azure's free monthly Container Apps allowance at lab use.",
+            why: "A small MCP server with one tool, current weather from Open-Meteo, gives the lab a real tool to govern: Azure AI Gateway publishes it, the lab agent calls it, and Agent 365 lists it. It runs in an Azure Container App with one copy always on, about US$6 a month: a server that has to start first answers too late for Microsoft 365 Copilot and Teams.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/container-apps/overview",
             portal_url: None,
-            depends_on: &["resource-group"], est_monthly_usd: 0,
+            depends_on: &["resource-group"], est_monthly_usd: MONTHLY_USD,
         }
     }
 
@@ -530,7 +545,7 @@ impl Step for McpServer {
         let name = app_name(&ctx.lab.lab_id);
         Ok(match ctx.get_opt_registered(&app_url(ctx)).await? {
             Some(app) if state(&app) == "Succeeded" && !runs_current_server(&app) => Inspection::Needed {
-                changes: vec![format!("Update weather MCP server {name} to this version's server (same address and key, so the gateway keeps working)")],
+                changes: vec![format!("Update weather MCP server {name} to this version's server, always on so the agent answers at once (about US${MONTHLY_USD} a month; same address and key, so the gateway keeps working)")],
             },
             Some(app) if state(&app) == "Succeeded" && !text(&app, "/properties/configuration/ingress/fqdn").is_empty() => Inspection::Done {
                 evidence: format!("Weather MCP server {name} runs at https://{}/mcp.", text(&app, "/properties/configuration/ingress/fqdn")),
@@ -539,7 +554,7 @@ impl Step for McpServer {
             None => Inspection::Needed {
                 changes: vec![
                     format!("Create Container Apps environment {} in {}", environment_name(&ctx.lab.lab_id), ctx.lab.options.region),
-                    format!("Run weather MCP server {name} there (scales to zero, about US$0 a month)"),
+                    format!("Run weather MCP server {name} there (always on, about US${MONTHLY_USD} a month)"),
                 ],
             },
         })
@@ -609,7 +624,7 @@ impl Step for McpServer {
         let server = format!("https://{fqdn}/mcp");
         ctx.set_output("mcpServerUrl", &server)?;
 
-        // The first request starts the container (it scales to zero), which can take a minute.
+        // A new or updated server can take a minute to answer.
         let key = read_key(ctx).await?;
         let mut last = String::new();
         for _ in 0..12 {
@@ -678,6 +693,12 @@ impl Step for McpGateway {
         if matches!(state(&tool_server).as_str(), "Failed" | "Canceled") {
             needed.push(format!("Register tool server '{TOOL_SERVER}' again (now {})", state(&tool_server)));
         }
+        if let Some(held) = held_limit(&tool_server).filter(|&n| n != u64::from(CALL_LIMIT)) {
+            needed.push(format!(
+                "Allow {CALL_LIMIT} calls every {} minutes on tool server '{TOOL_SERVER}' (now {held}; one question to the agent takes about six)",
+                LIMIT_SECONDS / 60
+            ));
+        }
         let held = held_url(&tool_server);
         if let Some(server) = server_address(ctx).await? {
             if !held.is_empty() && !same_url(&held, &server) {
@@ -734,7 +755,7 @@ impl Step for McpGateway {
         };
 
         // The tool server is written when it is missing, failed, or holds an
-        // old address or key; otherwise it is left as it is.
+        // old address, key or limit; otherwise it is left as it is.
         let server = server_address(ctx)
             .await?
             .ok_or_else(|| format!("Weather MCP server {} has no address yet. Choose Continue hydrating: its step runs first.", app_name(&id)))?;
@@ -744,7 +765,9 @@ impl Step for McpGateway {
         let existing = ctx.api.get_opt(&server_url).await?;
         let same_key = ctx.output(KEY_PRINT)?.is_none_or(|p| p == print);
         let current = existing.as_ref().is_some_and(|t| {
-            !matches!(state(t).as_str(), "Failed" | "Canceled") && (held_url(t).is_empty() || same_url(&held_url(t), &server))
+            !matches!(state(t).as_str(), "Failed" | "Canceled")
+                && (held_url(t).is_empty() || same_url(&held_url(t), &server))
+                && held_limit(t).is_none_or(|n| n == u64::from(CALL_LIMIT))
         }) && same_key;
         let tool_server = match existing {
             Some(t) if current => t,
@@ -1055,13 +1078,14 @@ mod tests {
     }
 
     #[test]
-    fn the_server_runs_the_python_source_on_a_microsoft_image_and_scales_to_zero() {
+    fn the_server_runs_the_python_source_on_a_microsoft_image_with_one_copy_always_on() {
         let body = app_body("abc123", "koreacentral", "/env", "k");
         let container = &body["properties"]["template"]["containers"][0];
         assert_eq!(container["image"], IMAGE);
         assert_eq!(container["command"][0], "python3");
         assert_eq!(container["command"][2], SERVER_SOURCE);
-        assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 0);
+        assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 1);
+        assert_eq!(body["properties"]["template"]["scale"]["maxReplicas"], 1);
         assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k");
         assert_eq!(container["env"][0]["secretRef"], "mcp-key");
         assert!(SERVER_SOURCE.contains("x-e7lab-key") && SERVER_SOURCE.contains(TOOL));
@@ -1070,15 +1094,21 @@ mod tests {
         assert!(SERVER_SOURCE.contains(&format!("f\"{UNREACHED}: {{error}}\"")));
         // The image trusts only Microsoft's and DigiCert's roots: Open-Meteo's needs the public list.
         assert!(SERVER_SOURCE.contains("context=TLS") && SERVER_SOURCE.contains("\"_vendor\", \"certifi\", \"cacert.pem\""));
+        assert!(SERVER_SOURCE.contains("load_verify_locations(cadata=ISRG_ROOT_X1)"));
+        // "Seoul Korea" finds Seoul: the search is also tried with the city alone.
+        assert!(SERVER_SOURCE.contains("for name in names(city):"));
     }
 
     #[test]
     fn a_lab_built_earlier_gets_this_versions_server() {
         assert!(runs_current_server(&app_body("abc123", "eastus2", "/env", "k")));
-        // What 1.0.24 wrote: the same image and settings, without the version.
+        // What 1.0.24 wrote: the same image and settings, without the version, scaling to zero.
         let mut earlier = app_body("abc123", "eastus2", "/env", "k");
         earlier["properties"]["template"]["containers"][0]["env"].as_array_mut().unwrap().truncate(2);
         assert!(!runs_current_server(&earlier));
+        let mut asleep = app_body("abc123", "eastus2", "/env", "k");
+        asleep["properties"]["template"]["scale"]["minReplicas"] = json!(0);
+        assert!(!runs_current_server(&asleep), "a server that sleeps answers Copilot too late");
         assert!(!runs_current_server(&json!({})));
         assert_eq!(server_version().len(), 8);
         assert!(check_mark("https://gw/mcp", "id").ends_with(&format!("|{}", server_version())), "a new server runs the weather check again");
@@ -1094,10 +1124,13 @@ mod tests {
         assert_eq!(p["endpoints"][0]["mcp"]["endpoint"]["url"], "https://srv/mcp");
         assert_eq!(p["endpoints"][0]["mcp"]["transport"], "streamableHttp");
         assert_eq!(p["endpoints"][0]["authentication"]["headers"][0], json!({ "name": "x-e7lab-key", "value": "k" }));
-        assert_eq!(p["policies"][0], json!({ "type": "requestRateLimit", "count": 20, "period": "PT300S", "counterKey": [] }));
+        assert_eq!(p["policies"][0], json!({ "type": "requestRateLimit", "count": 60, "period": "PT300S", "counterKey": [] }));
         let legacy = tool_server_body("abc123", "https://srv/mcp", "k", true);
         assert_eq!(legacy["properties"]["policies"][0]["periodSeconds"], 300);
-        assert_eq!(legacy["properties"]["policies"][0]["callsPerPeriod"], 20);
+        assert_eq!(legacy["properties"]["policies"][0]["callsPerPeriod"], 60);
+        assert_eq!(held_limit(&body), Some(60));
+        assert_eq!(held_limit(&legacy), Some(60));
+        assert_eq!(held_limit(&json!({})), None);
         // Microsoft takes windows of 1 to 300 seconds only: "hour" and "day" are refused.
         const { assert!(LIMIT_SECONDS >= 1 && LIMIT_SECONDS <= 300) };
     }

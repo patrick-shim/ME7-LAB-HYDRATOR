@@ -23,7 +23,7 @@ TOOL = {
     "description": "Current temperature, humidity, wind and conditions for a city, from Open-Meteo.",
     "inputSchema": {
         "type": "object",
-        "properties": {"city": {"type": "string", "description": "City name, for example Seoul or Seattle"}},
+        "properties": {"city": {"type": "string", "description": "City name alone, for example Seoul or Seattle"}},
         "required": ["city"],
     },
 }
@@ -107,12 +107,26 @@ def fetch(url):
         return json.load(response)
 
 
+def names(city):
+    """Open-Meteo's search takes a place name alone, and finds nothing for
+    "Seoul, South Korea" or "Seoul Korea": also try the name before a comma,
+    then without its last word or two (a country or state)."""
+    first = city.split(",")[0].strip()
+    words = first.split()
+    tries = [city.strip(), first] + [" ".join(words[:n]) for n in range(len(words) - 1, max(len(words) - 3, 0), -1)]
+    return list(dict.fromkeys(t for t in tries if t))
+
+
 def weather(city):
-    found = fetch("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({"name": city, "count": 1}))
-    places = found.get("results") or []
-    if not places:
+    place = None
+    for name in names(city):
+        found = fetch("https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({"name": name, "count": 1}))
+        places = found.get("results") or []
+        if places:
+            place = places[0]
+            break
+    if place is None:
         return None, f"No place named {city} was found."
-    place = places[0]
     now = fetch("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
         "latitude": place["latitude"], "longitude": place["longitude"],
         "current": "temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code", "timezone": "auto",
