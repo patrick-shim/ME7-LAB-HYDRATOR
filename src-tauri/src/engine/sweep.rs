@@ -116,12 +116,15 @@ fn quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// A listing that failed: nothing there (404) is an empty answer; anything
-/// else is a source that could not be checked.
+/// A listing that failed: nothing there (404), or a provider the
+/// subscription never registered (409 MissingSubscriptionRegistration: it
+/// can hold nothing), is an empty answer; anything else is a source that
+/// could not be checked.
 fn read<T: Default>(result: Result<T, ApiError>, source: &str, unchecked: &mut Vec<String>) -> T {
     match result {
         Ok(value) => value,
         Err(ApiError::NotFound(_)) => T::default(),
+        Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => T::default(),
         Err(e) => {
             unchecked.push(format!("{source}: {e}"));
             T::default()
@@ -140,6 +143,8 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     let mut unchecked: Vec<String> = Vec::new();
     let id = &lab.lab_id;
     let rg = lab.resource_group();
+    // The lab's own groups: the lab's, and the Perception scenario's.
+    let scenario_rg = super::scenarios::rg_name(id);
     let mut add = |item: Leftover| {
         let is_known = item.delete_url.as_deref().is_some_and(|u| known.urls.contains(&key(u))) || known.names.contains(&item.name);
         if !is_known && !found.contains(&item) {
@@ -169,7 +174,8 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                     let deleting = s(row, "state").eq_ignore_ascii_case("deleting");
                     if is_group(row) {
                         // Deleted only when both the name and the tag say it is this lab's.
-                        let ours = s(row, "name").eq_ignore_ascii_case(&rg) && s(row, "lab").eq_ignore_ascii_case(id);
+                        let name = s(row, "name");
+                        let ours = (name.eq_ignore_ascii_case(&rg) || name.eq_ignore_ascii_case(&scenario_rg)) && s(row, "lab").eq_ignore_ascii_case(id);
                         add(Leftover {
                             kind: if deleting {
                                 "Azure resource group (being deleted)".into()

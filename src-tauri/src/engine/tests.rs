@@ -1754,6 +1754,23 @@ async fn the_sweep_deletes_a_resource_group_only_when_both_its_name_and_tag_are_
 }
 
 #[tokio::test]
+async fn the_sweep_deletes_the_labs_scenario_group_and_reads_an_unregistered_provider_as_empty() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // Built on another computer: this one has no record of it.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123-scenario", "name": "rg-e7lab-abc123-scenario", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123-scenario", "lab": "abc123"},
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123-scenario/providers/Microsoft.Compute/virtualMachines/vm-e7lab-abc123-web", "name": "vm-e7lab-abc123-web", "type": "microsoft.compute/virtualmachines", "resourceGroup": "rg-e7lab-abc123-scenario", "lab": "abc123"}
+    ]}))
+    // A subscription that never registered Foundry's provider holds no deleted account.
+    .expect(Method::Get, "deletedAccounts", 409, json!({"error": {"code": "MissingSubscriptionRegistration", "message": "The subscription is not registered to use namespace 'Microsoft.CognitiveServices'."}}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.leftovers.len(), 1, "the group, not each resource in it: {:?}", found.leftovers);
+    assert!(found.leftovers[0].delete_url.as_deref().is_some_and(|u| u.contains("/resourceGroups/rg-e7lab-abc123-scenario?")), "{:?}", found.leftovers);
+    assert!(found.unchecked.is_empty(), "{:?}", found.unchecked);
+}
+
+#[tokio::test]
 async fn the_sweep_matches_recorded_objects_across_graph_versions_and_leaves_a_live_labs_devices() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
@@ -4499,6 +4516,95 @@ async fn the_cloud_scenario_gets_its_own_group_and_a_smaller_size_when_azure_has
     assert_eq!(deploys[0].as_ref().unwrap().pointer("/properties/parameters/storageName/value").unwrap(), &json!(storage));
     assert!(journal.output("abc123", "scenarioVault").unwrap().unwrap().len() <= 24);
     assert_eq!(journal.output("abc123", "scenarioPublicIp").unwrap().as_deref(), Some("20.1.2.3"));
+}
+
+fn scenario_providers(api: &FakeApi) {
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+}
+
+fn built_scenario(storage: &str, vault: &str) -> Value {
+    json!({"properties": {"provisioningState": "Succeeded",
+        "parameters": {"storageName": {"value": storage}, "vaultName": {"value": vault}, "vmSize": {"value": "Standard_D2als_v6"}},
+        "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}})
+}
+
+#[tokio::test]
+async fn a_scenario_built_on_another_computer_keeps_its_storage_account_and_vault() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-old1?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    // No second storage account or vault with new names: the ones Azure has stay.
+    assert_eq!(journal.output("abc123", "scenarioStorage").unwrap().as_deref(), Some("ste7abc123old00001"));
+    assert_eq!(journal.output("abc123", "scenarioVault").unwrap().as_deref(), Some("kv-e7lab-abc123-old1"));
+    let put = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    assert_eq!(put[0].as_ref().unwrap().pointer("/properties/parameters/vaultName/value").unwrap(), &json!("kv-e7lab-abc123-old1"));
+    // The group is the lab's now on this computer too, so Dehydrate removes it.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains("/resourceGroups/rg-e7lab-abc123-scenario?"))));
+}
+
+#[tokio::test]
+async fn a_vault_deleted_by_hand_is_made_again_under_a_new_name() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123old00001").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-old1").unwrap();
+    // The vault GET is not scripted: Azure says it is not there (it sits in the recycle bin under its name).
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "new"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    let vault = journal.output("abc123", "scenarioVault").unwrap().unwrap();
+    assert!(vault.starts_with("kv-e7lab-abc123-") && vault != "kv-e7lab-abc123-old1" && vault.len() <= 24, "{vault}");
+    assert_eq!(journal.output("abc123", "scenarioStorage").unwrap().as_deref(), Some("ste7abc123old00001"));
+}
+
+#[tokio::test]
+async fn a_scenario_group_azure_is_still_deleting_waits_instead_of_failing_the_build() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let deleting = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Deleting"}});
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone());
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes[0].contains("finish deleting resource group rg-e7lab-abc123-scenario"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting);
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("still being deleted") && error.contains("Continue hydrating"), "{error}");
+    assert!(api.calls_matching(Method::Put, "rg-e7lab-abc123-scenario").is_empty(), "nothing is built into a group being deleted");
+}
+
+#[tokio::test]
+async fn a_scenario_found_built_keeps_its_names_address_and_size() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.found_done(&ctx, "").await.unwrap();
+    let output = |key: &str| journal.output("abc123", key).unwrap();
+    assert_eq!(output("scenarioStorage").as_deref(), Some("ste7abc123old00001"));
+    assert_eq!(output("scenarioVault").as_deref(), Some("kv-e7lab-abc123-old1"));
+    assert_eq!(output("scenarioPublicIp").as_deref(), Some("20.1.2.3"));
+    assert_eq!(output("scenarioServerSize").as_deref(), Some("Standard_D2als_v6"));
 }
 
 /// A region's size list as Microsoft.Compute/skus gives it, from ccb502's

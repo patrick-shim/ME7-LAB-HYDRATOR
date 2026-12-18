@@ -137,6 +137,11 @@ fn text(value: &Value, pointer: &str) -> String {
     value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
+/// Azure is deleting the resource group.
+fn deleting(group: &Value) -> bool {
+    text(group, "/properties/provisioningState").eq_ignore_ascii_case("Deleting")
+}
+
 // ---------------------------------------------------------------- cloud resources
 
 /// What the scenario costs a month with the web server as this size.
@@ -287,6 +292,31 @@ impl ScenarioCloud {
         Self::build_lines(ctx, sizes.as_deref())
     }
 
+    /// The storage account and key vault of the scenario: as recorded here,
+    /// else as Azure has them (the deployment's parameters, else what the
+    /// group holds), so another computer, or one whose record was cleared,
+    /// keeps them instead of adding a second pair with new names.
+    async fn names(ctx: &StepCtx<'_>, deployment: Option<&Value>) -> Result<Option<(String, String)>, String> {
+        if let (Some(storage), Some(vault)) = (ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
+            return Ok(Some((storage, vault)));
+        }
+        let parameter = |key: &str| deployment.map(|d| text(d, &format!("/properties/parameters/{key}/value"))).filter(|v| !v.is_empty());
+        if let (Some(storage), Some(vault)) = (parameter("storageName"), parameter("vaultName")) {
+            return Ok(Some((storage, vault)));
+        }
+        let url = format!("{ARM}/subscriptions/{}/resourceGroups/{}/resources?api-version=2021-04-01", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id));
+        let resources = match ctx.api.list(&url).await {
+            Ok(list) => list,
+            Err(ApiError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        let named = |kind: &str| resources.iter().find(|r| text(r, "/type").eq_ignore_ascii_case(kind)).map(|r| text(r, "/name"));
+        Ok(match (named("Microsoft.Storage/storageAccounts"), named("Microsoft.KeyVault/vaults")) {
+            (Some(storage), Some(vault)) => Some((storage, vault)),
+            _ => None,
+        })
+    }
+
     /// How the deployment ended: Ok when built, else Azure's code and message.
     async fn finish(ctx: &StepCtx<'_>, url: &str) -> Result<Result<Value, (String, String)>, String> {
         let started = tokio::time::Instant::now();
@@ -388,15 +418,19 @@ impl Step for ScenarioCloud {
             return super::mcp::not_chosen(ctx, &rg_url(ctx), "The Perception scenario");
         }
         let id = &ctx.lab.lab_id;
-        if ctx.api.get_opt(&rg_url(ctx)).await?.is_none() {
-            return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
+        match ctx.api.get_opt(&rg_url(ctx)).await? {
+            None => return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await }),
+            Some(group) if deleting(&group) => {
+                return Ok(Inspection::Needed { changes: vec![format!("Wait for Azure to finish deleting resource group {}, then build the scenario again", rg_name(id))] });
+            }
+            Some(_) => {}
         }
         let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
         let state = deployment.as_ref().map(|d| text(d, "/properties/provisioningState")).unwrap_or_default();
         if matches!(state.as_str(), "Running" | "Accepted" | "Creating") {
             return Ok(Inspection::Needed { changes: vec!["Wait for Azure to finish building the scenario".into()] });
         }
-        let (Some(storage), Some(vault)) = (ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) else {
+        let Some((storage, vault)) = Self::names(ctx, deployment.as_ref()).await? else {
             return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
         };
         if state != "Succeeded" {
@@ -432,31 +466,46 @@ impl Step for ScenarioCloud {
             super::secops::register_provider(ctx, namespace).await?;
         }
         let rg = rg_url(ctx);
+        let label = format!("Perception scenario resource group {}", rg_name(&id));
         let existing = ctx.api.get_opt(&rg).await?;
-        if !ctx.recorded(&rg)? {
+        // Decided by what Azure has, not by the record: a group the record
+        // still lists may be gone (a run cut off before Azure made it, a
+        // delete in the portal, or a delete Azure finished later).
+        match &existing {
+            Some(group) if deleting(group) => {
+                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(&id)));
+            }
+            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != id => {
+                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id)));
+            }
             // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
-            match &existing {
-                Some(group) if text(group, "/tags/e7lab") == id => ctx.adopt(&format!("Perception scenario resource group {}", rg_name(&id)), &rg, None)?,
-                Some(_) => return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id))),
-                None => {
-                    let entry = ctx.record_first(&Change::Created { label: format!("Perception scenario resource group {}", rg_name(&id)), delete_url: rg.clone(), purge_url: None })?;
-                    if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
+            Some(_) => ctx.adopt(&label, &rg, None)?,
+            None => {
+                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
+                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
+                    if let Some(entry) = entry {
                         ctx.abandon(entry, &e)?;
-                        return Err(e.to_string());
                     }
+                    return Err(e.to_string());
                 }
             }
         }
         // The names stay while the group stays; a new group gets new ones.
-        let names = match (existing.is_some(), ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
-            (true, Some(storage), Some(vault)) => (storage, vault),
-            _ => {
-                let (storage, vault) = new_names(&id);
-                ctx.set_output(STORAGE_KEY, &storage)?;
-                ctx.set_output(VAULT_KEY, &vault)?;
-                (storage, vault)
+        let (storage, mut vault) = match existing {
+            Some(_) => {
+                let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
+                Self::names(ctx, deployment.as_ref()).await?.unwrap_or_else(|| new_names(&id))
             }
+            None => new_names(&id),
         };
+        // A key vault deleted by hand keeps its name for 7 days in Azure's
+        // recycle bin, so a vault made again takes a new name.
+        if existing.is_some() && ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await?.is_none() {
+            vault = new_names(&id).1;
+        }
+        ctx.set_output(STORAGE_KEY, &storage)?;
+        ctx.set_output(VAULT_KEY, &vault)?;
+        let names = (storage, vault);
         let deployment = Self::deploy(ctx, &names.0, &names.1).await?;
         let ip = text(&deployment, "/properties/outputs/publicIp/value");
         ctx.set_output(IP_KEY, &ip)?;
@@ -468,6 +517,25 @@ impl Step for ScenarioCloud {
         } else {
             format!("Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {} and key vault {}. Defender for Cloud lists the findings within a few hours.", rg_name(&id), vm_name(&id), identity_name(&id), names.0, names.1)
         })
+    }
+
+    /// Built already, by another computer or before this record was cleared:
+    /// keep its names and address, for the scenarios page and later runs.
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        if ctx.output(STORAGE_KEY)?.is_some() && ctx.output(VAULT_KEY)?.is_some() && ctx.output(IP_KEY)?.is_some() {
+            return Ok(());
+        }
+        let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
+        if let Some((storage, vault)) = Self::names(ctx, deployment.as_ref()).await? {
+            ctx.set_output(STORAGE_KEY, &storage)?;
+            ctx.set_output(VAULT_KEY, &vault)?;
+        }
+        if let Some(deployment) = deployment {
+            ctx.set_output(IP_KEY, &text(&deployment, "/properties/outputs/publicIp/value"))?;
+            ctx.set_output("scenarioIdentityClientId", &text(&deployment, "/properties/outputs/identityClientId/value"))?;
+            ctx.set_output(SIZE_KEY, &text(&deployment, "/properties/parameters/vmSize/value"))?;
+        }
+        Ok(())
     }
 }
 
