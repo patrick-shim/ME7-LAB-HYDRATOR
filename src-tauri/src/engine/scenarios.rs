@@ -581,20 +581,21 @@ impl Step for ScenarioCloud {
         ctx.journal.delete_output(&id, RESET)?;
         let ip = ctx.output(IP_KEY)?.unwrap_or_default();
         let present = list.iter().filter(|f| f.state == findings::FindingState::Present).count();
-        let not_set_up = match blocked.len() {
-            0 => String::new(),
-            n => format!(" {n} of the {} findings were not set up here (see Perception scenarios for why); Defender works on the others.", list.len()),
-        };
-        Ok(if reset {
-            format!("The scenario in {} is set up wrong again, as at first: {present} findings.{not_set_up} Defender for Cloud shows them again after its next scan, within a few hours.", rg_name(&id))
+        let mut said = vec![if reset {
+            format!("The scenario in {} is set up wrong again, as at first: {present} findings.", rg_name(&id))
         } else {
             format!(
-                "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.{not_set_up} Defender for Cloud lists them within a few hours.",
+                "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.",
                 rg_name(&id),
                 vm_name(&id),
                 identity_name(&id)
             )
-        })
+        }];
+        if !blocked.is_empty() {
+            said.push(format!("Of the {} findings, {} were not set up here (see Perception scenarios for why); Defender works on the others.", list.len(), blocked.len()));
+        }
+        said.push(if reset { "Defender for Cloud shows them again after its next scan, within a few hours." } else { "Defender for Cloud lists them within a few hours." }.into());
+        Ok(said.join(" "))
     }
 
     /// Built already, by another computer or before this record was cleared:

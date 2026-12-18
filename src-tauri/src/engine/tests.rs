@@ -5087,7 +5087,7 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
     let lab = scenario_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
     let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
-    assert!(message.contains("with 8 findings") && message.contains("4 of the 12 findings were not set up here"), "{message}");
+    assert!(message.contains("with 8 findings") && message.contains("Of the 12 findings, 4 were not set up here"), "{message}");
     // Refused a public container: the same size again, with a private one.
     let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
     let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().clone();
