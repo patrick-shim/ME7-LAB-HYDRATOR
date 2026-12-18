@@ -402,7 +402,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--borrow"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--borrow/--scenarios"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -1839,7 +1839,7 @@ fn usage() {
     for (action, command) in PARITY {
         eprintln!("  {command:<70} {}", action.replace('_', " "));
     }
-    eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
+    eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
     eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
 }
 
