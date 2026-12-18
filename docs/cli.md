@@ -96,7 +96,7 @@ It runs every step. A step that needs you (a portal sign-in, a cost to agree to 
 - `BLOCKED <step>: <why>` for each step blocked by something only you can fix (a missing role or license), and
 - `FAILED <step>: <why>` for each step that still fails.
 
-Each of these lines appears once, at the end. With `--only` or `retry --step` it sums up only those steps and ends with `DONE <steps>` instead of `READY`, because the rest of the lab is not checked. Steps that wait on you or are blocked, with nothing failed, end with exit code 3. A plain `hydrate` prints `WAITING_FOR_USER` with the steps that wait on you and a `BLOCKED` line for each blocked step, of that run only (`--only` and `retry --step` name just their steps), in the window or here.
+Each of these lines appears once, at the end. With `--only` or `retry --step` it sums up only those steps and ends with `DONE <steps>` instead of `READY`, because the rest of the lab is not checked. Steps that wait on you or are blocked, with nothing failed, end with exit code 3. When the first step, the pre-flight, finds something only you can fix (your account is not an active Global Administrator, the subscription is switched off, or you may not give roles on it), the run stops before any change with `Hydrate does not go on until this is fixed`, the reason and what to do, is not retried, and ends with exit code 3. A plain `hydrate` prints `WAITING_FOR_USER` with the steps that wait on you and a `BLOCKED` line for each blocked step, of that run only (`--only` and `retry --step` name just their steps), in the window or here.
 
 Without `--yes` it lists the monthly cost it would start and stops, as the window asks before it starts billing.
 

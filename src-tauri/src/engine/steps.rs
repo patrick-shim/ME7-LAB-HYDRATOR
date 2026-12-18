@@ -49,6 +49,7 @@ pub const INTUNE_MDM_APP_ID: &str = "0000000a-0000-0000-c000-000000000000";
 
 pub fn catalog() -> Vec<Box<dyn Step>> {
     vec![
+        Box::new(super::preflight::Preflight),
         Box::new(OperatorRoles),
         Box::new(LabGroup),
         Box::new(Personas),
@@ -252,10 +253,16 @@ impl Step for Personas {
             Some(group) => Some(ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group}/members?$select=id")).await?.iter().map(|m| s(m, "id")).collect()),
             None => None,
         };
+        // Lab users whose sign-in is turned off: said, never changed (an admin
+        // or a security response may have done it on purpose).
+        let mut blocked = Vec::new();
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
-            match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id,employeeType", enc(&upn))).await? {
+            match ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id,employeeType,accountEnabled", enc(&upn))).await? {
                 Some(user) => {
+                    if user.get("accountEnabled").and_then(Value::as_bool) == Some(false) {
+                        blocked.push(upn.clone());
+                    }
                     if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&s(&user, "id")) {
                         match persona_owner(ctx, &user) {
                             PersonaOwner::ThisLab => {
@@ -280,7 +287,14 @@ impl Step for Personas {
             }
         }
         Ok(if missing.is_empty() {
-            Inspection::Done { evidence: "All selected personas exist.".into() }
+            let note = match blocked.len() {
+                0 => String::new(),
+                _ => format!(
+                    " Sign-in is turned off for {} (by you, another admin, or an automatic security response). To use them again: Entra admin center > Users > the user > Edit properties > Settings > Account enabled.",
+                    blocked.join(", ")
+                ),
+            };
+            Inspection::Done { evidence: format!("All selected personas exist.{note}") }
         } else {
             Inspection::Needed { changes: missing }
         })

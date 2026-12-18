@@ -4,7 +4,7 @@ import type { PlannedStep, StepState } from "./types";
 
 /** Which journey area each engine step belongs to. iSOC has no steps of its own. */
 export const JOURNEY_STEPS: Record<Exclude<JourneyId, "isoc">, readonly string[]> = {
-  identity: ["operator-roles", "lab-group", "personas", "licenses", "tap-policy", "directory-roles"],
+  identity: ["preflight", "operator-roles", "lab-group", "personas", "licenses", "tap-policy", "directory-roles"],
   devices: ["mdm-scope", "resource-group", "budget", "azure-roles", "session-host", "intune-enrollment", "defender-intune", "mde-onboarding"],
   network: ["gsa-tenant", "gsa-profiles", "gsa-client"],
   data: ["purview-dspm"],

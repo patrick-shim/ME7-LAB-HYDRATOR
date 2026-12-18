@@ -209,7 +209,7 @@ How a step runs:
 
 | | What happens | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end through Microsoft's APIs | 28, 3 more with the MCP server option and 2 more with the Juice Shop option |
+| **Automatic** | The app does it end to end through Microsoft's APIs | 29, 3 more with the MCP server option and 2 more with the Juice Shop option |
 | **Waits on Microsoft** | The app starts the work, then checks on Azure or Intune and says what it is waiting for and when it checks next | The VM build (checked every 30 seconds, for up to 50 minutes) and Intune enrollment (checked every 60 seconds, for up to 30 minutes) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You can also make the change yourself, following the clicks the step shows | Workspace in the Defender portal, unified RBAC |
 | **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), Purview DSPM for AI, AI agents on the desktop, and Juice Shop's DNS records (Juice Shop option; you add them at your DNS provider, the app reads them back) |
@@ -220,6 +220,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 
 | Step | How | What it does |
 | --- | --- | --- |
+| Check your admin role and Azure subscription | Automatic, reads only | Runs first and changes nothing. Hydrate does not go on while it finds one of these: your account is not an active Global Administrator (when Privileged Identity Management lists the role for you, it says how to activate it); the lab subscription is switched off (Disabled, for example when a Visual Studio subscription's monthly credit is used up), gone, or out of your reach; or you may not give roles on it (it says how to activate an eligible Owner role, or how a Global Administrator can allow it under **Access management for Azure resources**). Notes that do not stop Hydrate: a Global Administrator activation that ends within two hours, a subscription with an overdue payment, and Conditional Access policies for all users that block sign-in or need a managed device or a particular sign-in method, which keep the lab users off this computer (it names the lab group to exclude; the app does not change your policies). A read that fails is a note too. Choose **Re-check** after fixing it |
 | Give your admin account the roles the lab needs | Automatic | Assigns Billing Administrator, Security Administrator, AI Administrator and Agent ID Administrator to your account as active PIM assignments (the longest the tenant's PIM policy allows, up to 365 days), and Owner on the lab subscription. Roles you already hold are left alone. Perception, Purview and agent identity setup check for these roles by name, even for a Global Administrator |
 
 ### Identity
@@ -227,7 +228,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 | Step | How | What it does |
 | --- | --- | --- |
 | Create the lab security group | Automatic | Creates the security group `LAB-E7-<id>`, with a description that marks it as this lab's |
-| Create lab personas | Automatic | Creates the selected personas as `lab-<role>@<your default domain>` with a random password nobody sees, marks each one as this lab's (`employeeType` = `E7 Lab <id>`) and adds it to the lab group |
+| Create lab personas | Automatic | Creates the selected personas as `lab-<role>@<your default domain>` with a random password nobody sees, marks each one as this lab's (`employeeType` = `E7 Lab <id>`) and adds it to the lab group. A persona whose sign-in is turned off is named with where to turn it on; the app leaves it as it is |
 | Assign E7 licenses to personas | Automatic | Assigns the license you chose to each persona that needs one (Lab Billing Admin does not), Lab User 1 and 2 first. When too few are free, it borrows them only from the sample users you confirmed and records each one, so Dehydrate gives it back. Until you confirm, the step is Blocked and shows who could lend one. Skipped when you chose not to assign licenses |
 | Allow Temporary Access Pass for the lab group | Automatic | Turns on the Temporary Access Pass sign-in method for the lab group, keeping any other groups it already covers |
 | Grant time-bound admin roles (PIM) | Automatic | Gives each persona its Entra roles as 30-day active PIM assignments (shorter if the tenant's PIM policy requires it; the step reports the shortest it used) |

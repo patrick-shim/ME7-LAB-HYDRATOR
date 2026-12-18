@@ -22,6 +22,7 @@ export function brandUrl(name: BrandName): string | undefined {
 
 /** The service a step configures; null where the service has no official icon. Steps missing here use their area's icon. */
 export const STEP_BRAND: Record<string, BrandName | null> = {
+  preflight: "entra-privileged-identity-management",
   "operator-roles": "entra-roles-and-administrators",
   "lab-group": "entra-id",
   personas: "entra-id",

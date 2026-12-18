@@ -146,6 +146,17 @@ export interface RunStatus {
   remaining: [number, number];
 }
 
+/** The first step: reads your admin role and Azure subscription, and stops Hydrate while it is blocked. */
+export const PREFLIGHT_STEP = "preflight";
+
+/** How the pre-flight's own stop begins (engine::preflight::STOP); a read that timed out is not one. */
+export const PREFLIGHT_STOP = "Hydrate does not go on until this is fixed";
+
+/** The pre-flight found what only you can fix: nothing else may be built until it is. */
+export function isPreflightStop(step: PlannedStep): boolean {
+  return step.info.id === PREFLIGHT_STEP && step.inspection.status === "blocked" && step.inspection.reason.startsWith(PREFLIGHT_STOP);
+}
+
 /** A block that only waits for an earlier step; the run itself clears it. */
 export function isDependencyBlock(step: PlannedStep): boolean {
   return step.inspection.status === "blocked" && step.inspection.reason.startsWith("Waits for");
@@ -200,6 +211,10 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
     const step = find("running") ?? left[0]?.step ?? null;
     return { ...base, kind: step && step.info.mode === "wait" ? "microsoft" : "running", step };
   }
+  // The pre-flight found something only you can fix: Hydrate does not start
+  // until it is fixed, whatever an earlier run left.
+  const preflight = statuses.find(item => item.status === "blocked" && isPreflightStop(item.step));
+  if (preflight) return { ...base, kind: "blocked", step: preflight.step, canContinue: false };
   // A run goes on past steps that need you and stops at the first failure, so the first
   // failed step in order is where it stopped; otherwise the first step that needs you.
   const stop = statuses.find(item => item.status === "failed") ?? statuses.find(item => item.status === "waiting");

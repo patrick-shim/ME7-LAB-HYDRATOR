@@ -778,7 +778,7 @@ async fn until_ready(mut args: Args) -> Result<(), String> {
 
 /// Refusals before anything ran: the exact wordings of the cost gate and
 /// the one-run-per-lab lock. Anything else is a run error and is retried.
-fn is_refusal(e: &str) -> bool {
+pub(crate) fn is_refusal(e: &str) -> bool {
     e.ends_with("Run again with --yes to go ahead.")
         || e.contains(" is already running on lab ")
         || e.ends_with(" is still running. Wait for it to finish, then try again.")
@@ -788,6 +788,8 @@ fn is_refusal(e: &str) -> bool {
         || e.starts_with("No stored sign-in for this lab")
         || e == "That lab is not saved on this machine."
         || e == "Run setup first."
+        // The pre-flight found what only you can fix (a role, the subscription).
+        || e.starts_with(crate::engine::preflight::STOP)
         // Another lab holds the tenant: a sign-in or a Dehydrate decides.
         || e.starts_with("This tenant already has lab ")
         || e.starts_with("This tenant also has lab ")
@@ -1854,11 +1856,17 @@ fn needs_session(command: &str) -> bool {
 }
 
 /// 0 done or ready, 1 failed, 2 usage, 3 waiting for you (a portal step, a
-/// check not visible yet, built steps waiting on an earlier one).
+/// check not visible yet, built steps waiting on an earlier one, a pre-flight
+/// stop).
 fn exit_code(error: &str) -> i32 {
     if error.starts_with("Unknown command ") || error.starts_with("Missing --") || error.starts_with("Unknown step ") || error.starts_with("Unknown item ") {
         2
-    } else if error.starts_with("Waiting for you on:") || error.starts_with("Not confirmed yet:") || error.contains("are not built yet (waiting on an earlier step") {
+    } else if error.starts_with("Waiting for you on:")
+        || error.starts_with("Not confirmed yet:")
+        || error.contains("are not built yet (waiting on an earlier step")
+        // The pre-flight found what only you can fix: your turn, not a failure.
+        || error.starts_with(crate::engine::preflight::STOP)
+    {
         3
     } else {
         1
@@ -1924,6 +1932,7 @@ mod tests {
     fn waiting_for_you_has_its_own_exit_code() {
         assert_eq!(super::exit_code("Waiting for you on: defender-portal"), 3);
         assert_eq!(super::exit_code("Not confirmed yet: Finish this step in the portal"), 3);
+        assert_eq!(super::exit_code(&format!("{} You are not a Global Administrator.", crate::engine::preflight::STOP)), 3);
         assert_eq!(super::exit_code("Failed after 3 attempts: foundry-account"), 1);
         assert_eq!(super::exit_code("Unknown command hydrat."), 2);
         assert_eq!(super::exit_code("Missing --lab."), 2);

@@ -1008,7 +1008,7 @@ async fn list_subscriptions(interactive: Option<bool>, app: tauri::AppHandle, st
                 let subscriptions: Vec<_> = subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect();
                 // Azure lists only subscriptions where the account holds a role.
                 let warning = subscriptions.is_empty().then(|| {
-                    "No Azure subscription in this tenant gives your account access. The lab's VM, logs and Foundry need one where you are Owner. Ask the person who gave you the tenant to create one or add you as Owner, then choose Refresh.".to_owned()
+                    NO_SUBSCRIPTION.to_owned()
                 });
                 SubscriptionList { subscriptions, warning }
             }
@@ -1109,6 +1109,9 @@ pub(crate) async fn license_skus(state: &AppState, lab_id: &str) -> Result<Vec<L
 /// lend theirs. Read before anything is borrowed: Lab options and the
 /// Licenses step show it, and nothing is borrowed until you confirm who.
 /// `options` are the window's unsaved options; without them, the saved ones.
+/// Connect's advice when no subscription in the tenant gives your account a role.
+const NO_SUBSCRIPTION: &str = "No Azure subscription in this tenant gives your account access. The lab's VM, logs and AI resources need one where you are Owner. If the tenant has one you cannot see, a Global Administrator can allow themselves in: Azure portal > Microsoft Entra ID > Manage > Properties > Access management for Azure resources > Yes > Save. Otherwise start one while signed in as this tenant's admin (Azure portal > Subscriptions > Add), or move one you own into this tenant (signed in with that subscription's account: Azure portal > Subscriptions > the subscription > Change directory; the move removes its role assignments). Then choose Refresh; if it still does not show, choose Sign in again.";
+
 #[tauri::command]
 async fn license_plan(lab_id: String, options: Option<LabOptions>, state: State<'_, AppState>) -> Result<engine::licenses::LicensePlan, String> {
     license_plan_for(&state, &lab_id, options).await

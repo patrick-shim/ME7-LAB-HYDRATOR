@@ -89,6 +89,17 @@ describe("run status", () => {
     expect(runStatus(blocked, {}, null)).toMatchObject({ kind: "blocked", canContinue: false });
   });
 
+  it("builds nothing while the pre-flight finds what only you can fix", () => {
+    const plan = [step("preflight", "Preflight", "blocked"), step("a", "s", "needed"), step("b", "s", "done")];
+    plan[0].inspection = { status: "blocked", reason: "Hydrate does not go on until this is fixed; this check changed nothing. You are not a Global Administrator." };
+    // Even after a step failed in an earlier run, the pre-flight comes first and offers only Re-check.
+    expect(runStatus(plan, { a: "failed" }, null)).toMatchObject({ kind: "blocked", canContinue: false });
+    expect(runStatus(plan, {}, null).step?.info.id).toBe("preflight");
+    // A read that timed out is not a stop: the run reads it again.
+    plan[0].inspection = { status: "blocked", reason: "Reading this step did not finish within 45 seconds. Choose Re-check." };
+    expect(runStatus(plan, {}, null)).toMatchObject({ kind: "blocked", canContinue: true });
+  });
+
   it("offers to build other steps while a portal step waits for you", () => {
     const portal = [step("a", "s", "done"), step("portal", "s", "needed"), step("after", "s", "needed"), step("free", "s", "needed")];
     portal[1].info.mode = "guided";

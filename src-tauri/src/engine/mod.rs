@@ -33,6 +33,7 @@ pub mod foundry;
 pub mod governance;
 pub mod juice;
 pub mod licenses;
+pub mod preflight;
 pub mod mcp;
 pub mod perception;
 pub mod gsa;
@@ -584,6 +585,10 @@ where
         if matches!(state, StepState::WaitingForUser | StepState::Failed) && matches!(inspection, Inspection::Done { .. }) && !step.self_attested() {
             state = StepState::Done;
         }
+        // The pre-flight checks again on every read: passed before is not passed now.
+        if info.id == preflight::STEP_ID && matches!(inspection, Inspection::Blocked { .. }) && state == StepState::Done {
+            state = StepState::Pending;
+        }
         let guide = guides::for_step(info.id);
         let queries = hunting::for_step(info.id, vms.as_ref());
         // Built once, but the tenant no longer matches: show it as to do
@@ -832,6 +837,11 @@ where
                 // Your turn, not a failure: the step stays to do with its reason,
                 // and only the steps that need it wait.
                 update(StepState::Pending, format!("{BLOCKED}{reason}"))?;
+                // The pre-flight comes first: nothing has changed yet, and
+                // nothing should while it is blocked.
+                if info.id == preflight::STEP_ID {
+                    return Err(reason);
+                }
                 continue;
             }
             Inspection::Needed { .. } => {}
