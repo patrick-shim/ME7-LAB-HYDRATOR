@@ -302,7 +302,7 @@ export interface DnsRecord {
   note: string;
 }
 
-/** What hydrating does to one step (engine/mod.rs Effect). */
+/** What hydrating does to one step (engine/plan.rs Effect). */
 export type StepEffect = "reused" | "built" | "skipped" | "create" | "tenant_wide" | "you" | "blocked" | "waits";
 
 /** A ready-made query for Defender advanced hunting. */

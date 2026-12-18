@@ -5,6 +5,8 @@
 use super::journal::{Change, Journal, StepState};
 use super::steps::{DefenderIntuneConnection, LabGroup, MdeOnboardingPolicy, MdmScope, OperatorRoles, TapPolicy};
 use super::*;
+use super::tenant_wide::{affects, TENANT_WIDE_STEPS};
+use super::undo::undo;
 use crate::api::{FakeApi, Method};
 use serde_json::json;
 

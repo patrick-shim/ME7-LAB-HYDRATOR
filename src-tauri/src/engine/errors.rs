@@ -1,0 +1,140 @@
+//! Microsoft's errors as one readable sentence with the next action, and the
+//! failures (network or sign-in lost) that end a whole run.
+
+/// A cleanup failure as the user should read it: Microsoft's answer in one
+/// sentence, naming the button that runs the cleanup again.
+pub fn cleanup_reason(error: &str, again: &str) -> String {
+    // "Dehydrate again" too: Save cost and Remove leftovers name their own retry.
+    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace("Dehydrate again", again)
+}
+
+/// A stored step message as the user should read it.
+pub fn readable_message(message: &str) -> String {
+    if message.contains("hostname is already used") {
+        return "The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into();
+    }
+    if api_failure(message).is_some() || (message.contains(" returned ") && message.contains('{')) {
+        return summarize_error(message);
+    }
+    message.to_owned()
+}
+
+/// A Microsoft API failure as the API client words it:
+/// "<METHOD> <path> returned <status> (<code>): <message>", maybe after the
+/// caller's own words and "Permission required: " or "Not found: ".
+/// Gives (the caller's words, status, code, message).
+fn api_failure(error: &str) -> Option<(&str, u16, &str, &str)> {
+    let at = ["GET /", "POST /", "PUT /", "PATCH /", "DELETE /"].iter().filter_map(|m| error.find(m)).min()?;
+    let rest = &error[at..];
+    let returned = rest.find(" returned ")?;
+    let after = &rest[returned + " returned ".len()..];
+    let status: u16 = after.get(..3)?.parse().ok().filter(|code| (100..600).contains(code))?;
+    let mut tail = &after[3..];
+    let mut code = "";
+    if let Some(inner) = tail.strip_prefix(" (") {
+        let close = inner.find(')')?;
+        code = &inner[..close];
+        tail = &inner[close + 1..];
+    }
+    let message = tail.strip_prefix(':').unwrap_or(tail).trim();
+    let before = error[..at].trim_end();
+    let before = before.strip_suffix("Permission required:").or_else(|| before.strip_suffix("Not found:")).unwrap_or(before).trim_end();
+    Some((before, status, code, message))
+}
+
+/// 403 codes that mean the account or the lab app lacks a permission.
+const PERMISSION_CODES: [&str; 6] = ["Authorization_RequestDenied", "AuthorizationFailed", "Forbidden", "accessDenied", "InsufficientPermissions", "LinkedAuthorizationFailed"];
+
+/// The first sentence of a Microsoft message, at most 220 characters.
+fn first_sentence(message: &str) -> String {
+    let first: String = message.split(". ").next().unwrap_or(message).chars().take(220).collect();
+    first.trim_end_matches('.').trim().to_owned()
+}
+
+/// One readable sentence from an API error, without URLs, paths or JSON,
+/// and with the next action for a refused sign-in, a missing permission or
+/// throttling.
+pub fn summarize_error(error: &str) -> String {
+    if let Some((before, status, code, message)) = api_failure(error) {
+        // An older record kept Microsoft's JSON answer whole.
+        let message = match message.find("\"message\":\"") {
+            Some(at) if message.starts_with('{') => message[at + 11..].split('"').next().unwrap_or(message),
+            _ => message,
+        };
+        let (core, details) = match message.split_once(" Details: ") {
+            Some((core, details)) => (core, Some(details)),
+            None => (message, None),
+        };
+        let first = first_sentence(core);
+        let what = if first.is_empty() { if code.is_empty() { String::new() } else { format!(" ({code})") } } else { format!(": {first}") };
+        // Only these 403s mean a missing permission: others (an Azure Policy
+        // deny, a disabled subscription, Conditional Access) need what
+        // Microsoft says, Details included.
+        let permission = status == 403 && code != crate::api::NOT_FROM_MICROSOFT && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
+        // The API layer adds its advice once it has tried again; an older
+        // record carries only Microsoft's words.
+        let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));
+        let mut text = match status {
+            // A proxy's page: the client words it with what to do.
+            _ if code == crate::api::NOT_FROM_MICROSOFT => core.to_owned(),
+            // The client already words a refused token with what to do.
+            401 if code == "SignInRejected" => message.to_owned(),
+            401 => format!("Microsoft refused the sign-in (401){what}. Choose Sign in again on Connect, then Continue hydrating."),
+            // Azure's own refusal: Global Administrator is not an Azure role,
+            // and setting up the tenant again does not change it.
+            403 if ["AuthorizationFailed", "LinkedAuthorizationFailed"].iter().any(|c| c.eq_ignore_ascii_case(code)) => format!(
+                "Microsoft refused this (403){what}. Your account may not do this in the Azure subscription: Global Administrator is not enough for Azure, you need the Owner role on the subscription. Ask a subscription Owner to add you (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then choose Continue hydrating."
+            ),
+            403 if permission => format!("Microsoft refused this (403){what}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Continue hydrating."),
+            403 if first.is_empty() => format!("Microsoft refused this (403, {code})."),
+            403 => format!("Microsoft refused this (403, {code}): {first}."),
+            429 => "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.".to_owned(),
+            409 if busy => {
+                "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Continue hydrating.".to_owned()
+            }
+            _ => format!("Microsoft answered {status}{what}."),
+        };
+        if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission || busy)) {
+            let details: String = details.chars().take(240).collect();
+            text = format!("{} Details: {}", text, details.trim_end_matches('.'));
+            text.push('.');
+        }
+        return if before.is_empty() { text } else { format!("{} {text}", before.trim_end_matches(':')) };
+    }
+    // Not an API failure and no JSON: already the app's own words, with the next step.
+    if !error.contains("\"message\":\"") && !error.contains(" returned ") {
+        return error.to_owned();
+    }
+    let message = error
+        .find("\"message\":\"")
+        .map(|at| &error[at + 11..])
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or(error);
+    let status = ["400", "401", "403", "404", "409", "429", "500", "503"].iter().find(|code| error.contains(&format!("returned {code}")));
+    let first = first_sentence(message);
+    match status {
+        Some(code) if first != error => format!("Microsoft answered {code}: {first}."),
+        _ => format!("{first}."),
+    }
+}
+
+/// The network or the sign-in is gone: every further request would wait and
+/// fail the same way. Only Microsoft sign-in (no address in the message) or
+/// Microsoft Graph not answering means the network is gone. Any other
+/// address (Azure behind a proxy the app cannot use, Exchange, a lab
+/// resource's new name still reaching DNS) stops just its step; a real loss
+/// shows at the next Graph call. The same for the sign-in: only Microsoft
+/// Graph's ends everything. A sign-in that ended for Foundry, Azure or
+/// Exchange fails just what needs it, so a Dehydrate still removes the rest
+/// (the billable resource group among it).
+pub(crate) fn access_lost(error: &str) -> bool {
+    let unreachable = error.find("Microsoft could not be reached").is_some_and(|at| match error[at..].split_once(" at https://") {
+        None => true,
+        Some((_, host)) => host.starts_with("graph.microsoft.com") || host.starts_with("login.microsoftonline.com"),
+    });
+    unreachable
+        || error.starts_with(crate::auth::NETWORK_PREFIX)
+        || error.contains("You were signed out")
+        || error.contains("Microsoft refused the sign-in token for https://graph.microsoft.com")
+        || error.contains(&format!("{} for Microsoft Graph", crate::auth::SIGN_IN_AGAIN))
+}

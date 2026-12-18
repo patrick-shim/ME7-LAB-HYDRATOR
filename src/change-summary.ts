@@ -44,7 +44,7 @@ export interface ChangeSummary {
 const ORDER: StepEffect[] = ["create", "tenant_wide", "you", "blocked", "waits", "built", "reused", "skipped"];
 const CHANGING: StepEffect[] = ["create", "tenant_wide", "you", "blocked", "waits"];
 
-/** Before 1.0.19 the engine did not send scope: the same rule as engine/mod.rs AZURE_STEPS. */
+/** Before 1.0.19 the engine did not send scope: the same rule as engine/plan.rs AZURE_STEPS. */
 export function scopeOf(step: PlannedStep): "tenant" | "azure" {
   if (step.scope) return step.scope;
   return step.info.stage === "Azure" || step.info.stage === "Microsoft Foundry" || step.info.estMonthlyUsd > 0 || step.info.id.startsWith("mcp-") && step.info.id !== "mcp-agent365" || step.info.id.startsWith("juice-") ? "azure" : "tenant";

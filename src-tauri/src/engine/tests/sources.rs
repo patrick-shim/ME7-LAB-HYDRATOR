@@ -19,7 +19,7 @@ fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
 
 #[test]
 fn engine_strings_name_real_buttons() {
-    for src in [include_str!("../mod.rs"), include_str!("../steps.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../foundry.rs"), include_str!("../ai_agents.rs"), include_str!("../guides.rs"), include_str!("../../lib.rs"), include_str!("../../cli.rs")] {
+    for src in [include_str!("../mod.rs"), include_str!("../plan.rs"), include_str!("../runner.rs"), include_str!("../errors.rs"), include_str!("../teardown.rs"), include_str!("../tenant_wide.rs"), include_str!("../billable.rs"), include_str!("../undo.rs"), include_str!("../steps.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../foundry.rs"), include_str!("../ai_agents.rs"), include_str!("../guides.rs"), include_str!("../../lib.rs"), include_str!("../../cli.rs")] {
         assert!(!src.contains("choose Verify"), "the button is Check now");
         assert!(!src.contains("verify again"), "the button is Check now");
         assert!(!src.contains("I've done it, verify"), "the button is I've done it");

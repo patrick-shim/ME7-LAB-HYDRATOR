@@ -1,0 +1,274 @@
+//! The plan: every step read without changing anything, what a run would do
+//! to each one, and what the steps still to build cost.
+
+use super::errors::{readable_message, summarize_error};
+use super::journal::{Journal, StepState};
+use super::runner::mark_interrupted;
+use super::tenant_wide::TENANT_WIDE_STEPS;
+use super::{guides, hunting, juice, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use crate::api::Api;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlannedStep {
+    pub info: StepInfo,
+    pub inspection: Inspection,
+    pub state: StepState,
+    /// The operator's confirmation is the verification (no API can see it).
+    pub self_attested: bool,
+    /// Click-by-click portal instructions, for the parts with no API.
+    pub guide: Vec<guides::GuideItem>,
+    /// Queries to paste into Defender advanced hunting to watch this step.
+    pub queries: Vec<hunting::HuntingQuery>,
+    /// What the last run said about this step (why it failed, what it waits for).
+    pub message: String,
+    /// Where the change lands: "tenant" (Microsoft 365) or "azure" (the subscription).
+    pub scope: &'static str,
+    /// A setting of the whole tenant, not only the lab: Dehydrate asks before it undoes it.
+    pub tenant_wide: bool,
+    /// What a run does here, for the before-and-after summary.
+    pub effect: Effect,
+    /// DNS records to add at your own DNS provider, with their state now.
+    pub records: Vec<juice::DnsRecord>,
+}
+
+/// What hydrating does to one step's part of the tenant or subscription.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    /// There before the lab: used as it is, not changed.
+    Reused,
+    /// Made or checked by an earlier run of this lab, and still in place.
+    Built,
+    /// Off in Lab options: the run does nothing here.
+    Skipped,
+    /// The run makes it for the lab; Dehydrate removes it.
+    Create,
+    /// The run changes a setting of the whole tenant; Dehydrate asks to undo or keep it.
+    TenantWide,
+    /// A task for you in a Microsoft portal, with the steps shown in the app.
+    You,
+    /// Cannot go ahead until its reason is fixed.
+    Blocked,
+    /// Waits for a blocked step.
+    Waits,
+}
+
+/// Steps whose change lands in the Azure subscription: the lab resource
+/// group and what is in it, or (Entra logs) a setting whose data and cost
+/// land there. Every other step changes the Microsoft 365 tenant.
+pub const AZURE_STEPS: &[&str] = &[
+    "resource-group", "log-analytics", "entra-diagnostics", "budget", "azure-roles", "session-host", "sentinel",
+    "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
+    "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain",
+    "scenario-cloud", "scenario-defender", "scenario-signals",
+];
+
+/// Evidence of a step that Lab options turned off.
+pub fn skipped_by_options(evidence: &str) -> bool {
+    evidence.contains("skipped by choice") || evidence.starts_with("Not chosen")
+}
+
+/// The steps done by building something: done, and not because the lab's
+/// options left them out.
+pub(super) fn built_steps(journal: &Journal, lab_id: &str) -> Result<Vec<String>, String> {
+    Ok(journal.steps(lab_id)?.into_iter().filter(|r| r.state == StepState::Done && !skipped_by_options(&r.message)).map(|r| r.step_id).collect())
+}
+
+/// What a run does to this step, from what the plan read found.
+pub fn effect_of(info: &StepInfo, inspection: &Inspection, state: &StepState) -> Effect {
+    match inspection {
+        Inspection::Done { evidence } if skipped_by_options(evidence) => Effect::Skipped,
+        Inspection::Done { .. } if *state == StepState::Done => Effect::Built,
+        Inspection::Done { .. } => Effect::Reused,
+        Inspection::Blocked { reason } if reason.starts_with("Waits for") => Effect::Waits,
+        Inspection::Blocked { .. } => Effect::Blocked,
+        Inspection::Needed { .. } if info.mode == StepMode::Guided || *state == StepState::WaitingForUser => Effect::You,
+        Inspection::Needed { .. } if TENANT_WIDE_STEPS.contains(&info.id) => Effect::TenantWide,
+        Inspection::Needed { .. } => Effect::Create,
+    }
+}
+
+/// The summary before a run, for the command line (the window draws its own
+/// from the same `effect` of each step).
+pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
+    let count = |scope: &str, effect: Effect| plan.iter().filter(|p| p.scope == scope && p.effect == effect).count();
+    let mut lines = Vec::new();
+    for (scope, name) in [("tenant", "Microsoft 365 tenant"), ("azure", "Azure subscription")] {
+        let mut parts = vec![format!("{} new for the lab", count(scope, Effect::Create))];
+        let wide = count(scope, Effect::TenantWide);
+        if wide > 0 {
+            parts.push(format!("{wide} tenant-wide setting(s) changed"));
+        }
+        let you = count(scope, Effect::You);
+        if you > 0 {
+            parts.push(format!("{you} portal task(s) for you"));
+        }
+        parts.push(format!("{} already there, used as is", count(scope, Effect::Reused) + count(scope, Effect::Built)));
+        let skipped = count(scope, Effect::Skipped);
+        if skipped > 0 {
+            parts.push(format!("{skipped} off in Lab options"));
+        }
+        if scope == "azure" {
+            let usd: u32 = remaining_cost(plan, &[]).iter().map(|(_, usd)| usd).sum();
+            if usd > 0 {
+                parts.push(format!("about US${usd} a month until you dehydrate"));
+            }
+        }
+        lines.push(format!("CHANGES {name}: {}", parts.join(", ")));
+    }
+    let blocked = plan.iter().filter(|p| p.effect == Effect::Blocked).count();
+    if blocked > 0 {
+        let waits = plan.iter().filter(|p| p.effect == Effect::Waits).count();
+        lines.push(format!("CHANGES blocked: {blocked} step(s) cannot start yet{}", if waits > 0 { format!(", {waits} more wait for them") } else { String::new() }));
+    }
+    lines.push("CHANGES deleted: nothing that was there before the lab".into());
+    lines
+}
+
+/// Inspect every step without changing anything.
+pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
+    plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
+}
+
+/// Reads every step at once (each is a few independent GETs), reporting
+/// each one as it finishes, then applies the dependency rule in order.
+pub async fn plan_with_progress<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], progress: F) -> Result<Vec<PlannedStep>, String>
+where
+    F: Fn(usize, usize, &str) + Sync,
+{
+    let total = catalog.len();
+    let checked = std::sync::atomic::AtomicUsize::new(0);
+    let reads = futures_util::future::join_all(catalog.iter().map(|step| {
+        let (checked, progress) = (&checked, &progress);
+        async move {
+            let info = step.info();
+            let ctx = StepCtx { lab, api, journal, step_id: info.id };
+            let limit = step.inspect_timeout();
+            let result = match tokio::time::timeout(limit, step.inspect(&ctx)).await {
+                Ok(result) => result,
+                Err(_) => Err(format!(
+                    "Reading this step did not finish within {} seconds (Microsoft throttling a busy tenant, a slow network or a slow PowerShell module). Choose Re-check; Continue hydrating also reads it again.",
+                    limit.as_secs()
+                )),
+            };
+            let records = if result.is_ok() { step.records(&ctx).await } else { Vec::new() };
+            let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            progress(n, total, info.title);
+            (result, records)
+        }
+    }))
+    .await;
+
+    // Nothing holds the lab, yet a step says it is running: the app stopped.
+    if crate::lablock::holder(&lab.lab_id).is_none() {
+        mark_interrupted(journal, &lab.lab_id)?;
+    }
+    let journal_messages: std::collections::HashMap<String, String> =
+        journal.steps(&lab.lab_id)?.into_iter().map(|r| (r.step_id, r.message)).collect();
+    // The lab's VMs (name start, build time), for the advanced hunting queries.
+    let vms = if lab.options.include_vm { Some(hunting::LabVms::of(journal, &lab.lab_id)?) } else { None };
+    let mut planned: Vec<PlannedStep> = Vec::new();
+    // Steps whose read failed this time: not a real block, so the steps after
+    // them stay "next in line" and keep counting in the cost the user accepts.
+    let mut unread: Vec<&str> = Vec::new();
+    for (step, (read, records)) in catalog.iter().zip(reads) {
+        let info = step.info();
+        let mut state = journal.step_state(&lab.lab_id, info.id)?;
+        let deps: Vec<&PlannedStep> = info.depends_on.iter().filter_map(|dep| planned.iter().find(|p| p.info.id == *dep)).collect();
+        let blocked_dep = deps.iter().find(|p| matches!(p.inspection, Inspection::Blocked { .. }) && !unread.contains(&p.info.id));
+        let pending_dep = deps.iter().find(|p| !matches!(p.inspection, Inspection::Done { .. }));
+        let read = match read {
+            Ok(inspection) => inspection,
+            // A step whose inputs come from an earlier step can't be
+            // inspected until that step has run; show it as needed.
+            Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![info.title.to_owned()] },
+            // Read while planning: the button beside a blocked step is Re-check.
+            Err(e) => {
+                unread.push(info.id);
+                Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }
+            }
+        };
+        let inspection = match (blocked_dep, pending_dep, read) {
+            (_, _, done @ Inspection::Done { .. }) => done,
+            (Some(dep), _, _) => Inspection::Blocked { reason: format!("Waits for '{}'.", dep.info.title) },
+            // An earlier step still has to run: this one is simply next in line,
+            // never "your turn" and never an error yet.
+            (None, Some(dep), _) => {
+                if matches!(state, StepState::WaitingForUser | StepState::Failed) {
+                    state = StepState::Pending;
+                }
+                Inspection::Needed { changes: vec![format!("Runs after '{}'", dep.info.title)] }
+            }
+            (None, None, read) => read,
+        };
+        // A portal task the user has finished since: the tenant shows it, so
+        // the step is done (the user's word is needed only where Microsoft
+        // offers no way to check).
+        // The same for a step that failed or was cut off but is in place now.
+        if matches!(state, StepState::WaitingForUser | StepState::Failed) && matches!(inspection, Inspection::Done { .. }) && !step.self_attested() {
+            state = StepState::Done;
+        }
+        // The pre-flight checks again on every read: passed before is not passed now.
+        if info.id == preflight::STEP_ID && matches!(inspection, Inspection::Blocked { .. }) && state == StepState::Done {
+            state = StepState::Pending;
+        }
+        let guide = guides::for_step(info.id);
+        let queries = hunting::for_step(info.id, vms.as_ref());
+        // Built once, but the tenant no longer matches: show it as to do
+        // again, with what changed, instead of a stale "done".
+        let changed = state == StepState::Done && matches!(inspection, Inspection::Needed { .. });
+        if changed {
+            state = StepState::Pending;
+        }
+        let message = match state {
+            StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
+            StepState::Pending if changed => match &inspection {
+                Inspection::Needed { changes } => format!("Changed since it was built: {}. Continue hydrating puts it right.", changes.join("; ")),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        let effect = effect_of(&info, &inspection, &state);
+        let (scope, tenant_wide) = (if AZURE_STEPS.contains(&info.id) { "azure" } else { "tenant" }, TENANT_WIDE_STEPS.contains(&info.id));
+        // The price shown beside the step is the one its plan states (the
+        // scenario's server size decides it), else the one it was built at.
+        let mut info = info;
+        if let Some(cost) = planned_cost(&inspection) {
+            info.est_monthly_usd = cost;
+        } else if info.id == scenarios::CLOUD_STEP {
+            if let Some(size) = journal.output(&lab.lab_id, scenarios::SIZE_KEY)? {
+                info.est_monthly_usd = scenarios::monthly_usd(&size);
+            }
+        }
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });
+    }
+    Ok(planned)
+}
+
+/// Steps still to build that cost money every month, as (title, US$):
+/// everything not done, except steps only waiting for another step. A plan
+/// line "Cost: about US$<n> a month ..." gives the price for this tenant
+/// (the Perception scenario's server size); else the step's estimate.
+pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32)> {
+    plan.iter()
+        .filter(|p| only.is_empty() || only.iter().any(|o| o == p.info.id))
+        .filter(|p| p.info.est_monthly_usd > 0)
+        .filter(|p| match &p.inspection {
+            Inspection::Done { .. } => false,
+            Inspection::Blocked { reason } => !reason.starts_with("Waits for"),
+            Inspection::Needed { .. } => true,
+        })
+        .map(|p| (p.info.title.to_owned(), planned_cost(&p.inspection).unwrap_or(p.info.est_monthly_usd)))
+        .collect()
+}
+
+/// The monthly price a plan line states ("Cost: about US$75 a month…").
+fn planned_cost(inspection: &Inspection) -> Option<u32> {
+    let Inspection::Needed { changes } = inspection else { return None };
+    changes.iter().find_map(|c| {
+        let rest = c.strip_prefix("Cost:")?.trim_start().strip_prefix("about US$")?;
+        rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|_| rest.contains(" a month"))
+    })
+}
