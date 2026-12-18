@@ -105,25 +105,18 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
     let mut problems: Vec<String> = vec![];
     match command {
         "dehydrate" | "remove-billable" | "remove-lab" => {
-            let residuals = value.get("residuals").and_then(Value::as_array).cloned().unwrap_or_default();
-            let still: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Still costs money")).map(|r| text(r, "label")).collect();
-            let unknown: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with("Billing check: could not check")).map(|r| text(r, "label")).collect();
-            // Grants made on another computer that could not be checked.
-            let unchecked: Vec<String> = residuals.iter().filter(|r| text(r, "label").starts_with(engine::UNCHECKED)).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
-            // A refused device delete carries a portal link but is still not removed.
-            let refused = |r: &Value| text(r, "reason").starts_with("Costs nothing, but kept on the list");
-            let failed: Vec<String> = residuals
-                .iter()
-                .filter(|r| r.get("portalUrl").is_none_or(Value::is_null) || refused(r))
-                .filter(|r| !text(r, "label").starts_with(engine::UNCHECKED))
-                .filter(|r| {
-                    let (reason, label) = (text(r, "reason"), text(r, "label"));
-                    !(reason.starts_with("Kept:") || reason.starts_with("Left as is") || reason.starts_with("Still costs money") || reason.starts_with(engine::STILL_DELETING) || label.starts_with("Billing check:"))
-                })
-                .map(|r| format!("{}: {}", text(r, "label"), text(r, "reason")))
-                .collect();
-            // Azure accepted the delete and is still at it: not failed, not done.
-            let deleting: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with(engine::STILL_DELETING)).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
+            use engine::ResidualKind as K;
+            let residuals: Vec<engine::Residual> = value.get("residuals").cloned().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
+            // The same classification as the window's (engine::Residual::kind).
+            let of = |kind: K| residuals.iter().filter(move |r| r.kind() == kind);
+            let line = |r: &engine::Residual| format!("{}: {}", r.label, r.reason);
+            let still: Vec<String> = of(K::Bad).map(|r| r.label.clone()).collect();
+            let failed: Vec<String> = of(K::Failed).map(line).collect();
+            let deleting: Vec<String> = of(K::Pending).map(line).collect();
+            let unknown: Vec<&engine::Residual> = of(K::Unknown).collect();
+            let kept: Vec<String> = of(K::Kept).chain(of(K::KeptBilling)).map(line).collect();
+            let kept_billing: Vec<String> = of(K::KeptBilling).map(|r| r.label.clone()).collect();
+            let portal = of(K::Portal).count();
             for f in &failed {
                 println!("NOT REMOVED {f}");
             }
@@ -131,46 +124,43 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
                 println!("STILL BEING DELETED {d}");
             }
             // Notes: found, not the lab's to remove (Perception billed elsewhere, say).
-            for r in residuals.iter().filter(|r| text(r, "reason").starts_with("Left as is")) {
-                println!("LEFT AS IS {}: {}", text(r, "label"), text(r, "reason"));
+            for r in of(K::Note) {
+                println!("LEFT AS IS {}", line(r));
             }
-            for u in &unknown {
-                println!("COULD NOT CHECK {u}");
+            for r in &unknown {
+                if let Some(what) = r.label.strip_prefix(engine::UNCHECKED) {
+                    println!("COULD NOT CHECK {what}: {}", r.reason);
+                } else if r.label.starts_with("Billing check:") {
+                    println!("COULD NOT CHECK {}", r.label);
+                } else {
+                    println!("COULD NOT CHECK {}", line(r));
+                }
             }
-            for u in &unchecked {
-                println!("COULD NOT CHECK {}", u.trim_start_matches(engine::UNCHECKED));
-            }
+            // Whether money may still be spent: the bill itself, or Perception out of view.
+            let bill_unknown = unknown.iter().any(|r| !r.label.starts_with(engine::UNCHECKED));
             if !still.is_empty() {
                 println!("STILL BILLING {}", still.join("; "));
                 problems.push(format!("Still billing: {}", still.join("; ")));
-            } else if unknown.is_empty() && command != "remove-lab" {
-                // Persona licenses kept on purpose still cost money: never "nothing billable".
-                if residuals.iter().any(|r| text(r, "reason").starts_with("Kept:") && text(r, "reason").contains("still cost money")) {
-                    println!("KEPT BILLING the persona licenses you chose to keep still cost money");
-                } else {
+            } else if !bill_unknown && command != "remove-lab" {
+                // Kept on purpose and still billing (persona licenses, a Defender plan): never "nothing billable".
+                if kept_billing.is_empty() {
                     println!("NOTHING BILLABLE LEFT");
+                } else {
+                    println!("KEPT BILLING what you chose to keep still costs money: {}", kept_billing.join("; "));
                 }
             }
-            if !unknown.is_empty() {
+            if bill_unknown {
                 problems.push("Could not check whether anything still costs money.".into());
             }
-            if unchecked.iter().any(|u| u.starts_with(&format!("{}grants", engine::UNCHECKED))) {
+            if unknown.iter().any(|r| r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
                 problems.push("Could not check every grant this lab made on another computer.".into());
             }
-            if unchecked.iter().any(|u| !u.starts_with(&format!("{}grants", engine::UNCHECKED))) {
+            if unknown.iter().any(|r| r.label.starts_with(engine::UNCHECKED) && !r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
                 problems.push("Could not search every place that may hold the lab's objects.".into());
             }
             if !failed.is_empty() {
                 problems.push(format!("{} change(s) could not be undone.", failed.len()));
             }
-            // Reminders for changes only a Microsoft portal can undo.
-            let portal = residuals
-                .iter()
-                .filter(|r| !r.get("portalUrl").is_none_or(Value::is_null) && !refused(r) && !text(r, "label").starts_with(engine::UNCHECKED))
-                .filter(|r| !(text(r, "reason").starts_with("Kept:") || text(r, "reason").starts_with("Left as is")))
-                .count();
-            // Kept on purpose: chosen Leave as is, or still used by another lab.
-            let kept: Vec<String> = residuals.iter().filter(|r| text(r, "reason").starts_with("Kept:")).map(|r| format!("{}: {}", text(r, "label"), text(r, "reason"))).collect();
             for k in &kept {
                 println!("KEPT {k}");
             }

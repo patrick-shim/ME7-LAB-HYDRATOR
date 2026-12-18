@@ -8,14 +8,18 @@ export const UNCHECKED = "Could not check: ";
 /** Before the reason of an item Azure is still deleting. */
 export const STILL_DELETING = "Still being deleted:";
 
-export function residualKind(residual: { label: string; reason: string; portalUrl?: string | null }): "bad" | "unknown" | "kept" | "note" | "portal" | "pending" | "failed" {
+/** The same kinds as the engine's ResidualKind: both are checked against src-tauri/src/testdata/residual-kinds.json. */
+export type ResidualKind = "bad" | "unknown" | "kept" | "kept-billing" | "note" | "portal" | "pending" | "failed";
+
+export function residualKind(residual: { label: string; reason: string; portalUrl?: string | null }): ResidualKind {
   const { label, reason } = residual;
   if (reason.startsWith("Still costs money")) return "bad";
   if (reason.startsWith(STILL_DELETING)) return "pending";
   if (label.startsWith("Billing check: could not check") || label.startsWith(UNCHECKED)) return "unknown";
   // Perception may still bill where you cannot read: not known to be fine.
   if (reason.startsWith("Could not find where Perception pay-as-you-go bills")) return "unknown";
-  if (reason.startsWith("Kept:")) return "kept";
+  // Kept on purpose, and still billing (persona licenses, a Defender plan left as is).
+  if (reason.startsWith("Kept:")) return reason.includes("still cost money") || reason.includes("still costs money") ? "kept-billing" : "kept";
   if (reason.startsWith("Left as is")) return "note";
   // A reminder for a change only a Microsoft portal can undo.
   if (residual.portalUrl && !reason.startsWith("Costs nothing, but kept on the list")) return "portal";
@@ -25,8 +29,9 @@ export function residualKind(residual: { label: string; reason: string; portalUr
 /** The one-line result of a cleanup: clean, clean apart from what was kept or only a portal can undo, or not clean. */
 export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "remove-billable" | null): { tone: "ok" | "bad" | "unknown"; headline: string; detail: string } {
   const kinds = report.residuals.map(residualKind);
-  const count = (k: ReturnType<typeof residualKind>) => kinds.filter(x => x === k).length;
-  const [kept, failed, unknown, portal] = [count("kept"), count("failed"), count("unknown"), count("portal")];
+  const count = (k: ResidualKind) => kinds.filter(x => x === k).length;
+  const [keptBilling, failed, unknown, portal] = [count("kept-billing"), count("failed"), count("unknown"), count("portal")];
+  const kept = count("kept") + keptBilling;
   const detail = t("{count} item(s) removed.", { count: report.removed.length }) + (kept ? " " + t("{kept} kept: you chose to leave them, or another lab still uses them.", { kept }) : "");
   // What could not be checked: the bill, the grants made on another computer, or both.
   const what = and([
@@ -51,6 +56,8 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
     return { tone: "ok", headline: t("Nothing billable left. The tenant setup stays for the next Hydrate."), detail };
   }
   const apart = [portal ? t("{portal} change(s) only you can undo in a Microsoft portal", { portal }) : "", kept ? t("{kept} change(s) kept on purpose", { kept }) : ""].filter(Boolean);
+  // Kept on purpose, but still billing: never "nothing billable is left".
+  if (keptBilling) return { tone: "unknown", headline: t("Clean, apart from {apart} (listed below), but what you chose to keep still costs money. You can undo it later from Dehydrate.", { apart: and(apart) }), detail };
   if (apart.length) return { tone: "ok", headline: t("Clean, apart from {apart} (listed below). Nothing billable is left.", { apart: and(apart) }), detail };
   return { tone: "ok", headline: t("Clean: everything the lab made is removed, and nothing billable is left."), detail };
 }

@@ -6,7 +6,7 @@ use super::errors::{access_lost, cleanup_reason, readable_message};
 use super::journal::{self, Change, Journal, StepState};
 use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
-use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
+use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 use super::{foundry, hunting, juice, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,56 @@ pub struct Residual {
     pub label: String,
     pub reason: String,
     pub portal_url: Option<String>,
+}
+
+/// How one item a cleanup left is shown, and whether it makes the result
+/// "not clean". The window's `residualKind` (src/cleanup.ts) gives the same
+/// answer for the same item: both are checked against
+/// testdata/residual-kinds.json.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ResidualKind {
+    /// Still costs money and was not kept on purpose.
+    Bad,
+    /// Azure accepted the delete and is still at it.
+    Pending,
+    /// Whether it is fine could not be checked (the bill, a grant, a place).
+    Unknown,
+    /// Kept on purpose (Leave as is, or still used by another lab).
+    Kept,
+    /// Kept on purpose, and it still costs money.
+    KeptBilling,
+    /// Found, not the lab's to remove: said so the person knows.
+    Note,
+    /// A change only a Microsoft portal can undo: a reminder, not a failure.
+    Portal,
+    /// Could not be removed.
+    Failed,
+}
+
+/// Before the reason of a kept item that still costs money.
+pub const KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money.";
+
+impl Residual {
+    pub fn kind(&self) -> ResidualKind {
+        let (label, reason) = (self.label.as_str(), self.reason.as_str());
+        if reason.starts_with("Still costs money") {
+            ResidualKind::Bad
+        } else if reason.starts_with(STILL_DELETING) {
+            ResidualKind::Pending
+        } else if label.starts_with("Billing check: could not check") || label.starts_with(UNCHECKED) || reason.starts_with(PERCEPTION_OUT_OF_VIEW_START) {
+            // Perception may still bill where you cannot read: not known to be fine.
+            ResidualKind::Unknown
+        } else if reason.starts_with("Kept:") {
+            if reason.contains("still cost money") || reason.contains("still costs money") { ResidualKind::KeptBilling } else { ResidualKind::Kept }
+        } else if reason.starts_with("Left as is") {
+            ResidualKind::Note
+        } else if self.portal_url.is_some() && reason != DEVICE_DELETE_REFUSED {
+            ResidualKind::Portal
+        } else {
+            ResidualKind::Failed
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,11 +85,16 @@ pub const NOT_REMOVED_KEY: &str = "lastDehydrateNotRemoved";
 /// How many items a cleanup could not remove (not what was kept, left as is,
 /// only a portal can undo, or a billing line): what makes it "Not clean".
 pub fn not_removed(report: &DehydrateReport) -> usize {
+    // Still being deleted, or a place not searched, counts too: Remove the
+    // tenant setup waits until it is gone or searched.
     report
         .residuals
         .iter()
-        .filter(|r| r.portal_url.is_none() || r.reason == DEVICE_DELETE_REFUSED)
-        .filter(|r| !(r.reason.starts_with("Kept:") || r.reason.starts_with("Left as is") || r.reason.starts_with("Still costs money") || r.label.starts_with("Billing check:")))
+        .filter(|r| match r.kind() {
+            ResidualKind::Failed | ResidualKind::Pending => true,
+            ResidualKind::Unknown => r.label.starts_with(UNCHECKED),
+            _ => false,
+        })
         .count()
 }
 
@@ -239,6 +294,8 @@ pub enum Pass {
 const PERCEPTION_OFF: &str = "Perception pay-as-you-go is no longer billed in any subscription you can read (turned off, or its resource group was deleted)";
 
 /// Perception still answers, but its billing is not where you can read it.
+/// How [`PERCEPTION_OUT_OF_VIEW`] starts: what marks it as "could not check".
+pub const PERCEPTION_OUT_OF_VIEW_START: &str = "Could not find where Perception pay-as-you-go bills";
 const PERCEPTION_OUT_OF_VIEW: &str = "Could not find where Perception pay-as-you-go bills (it may be a subscription you cannot read), and Perception still answers, so it may still cost money. Check Perception > Settings in the Defender portal; this reminder stays until Perception is off.";
 
 /// One Dehydrate, in passes: `undo` for each pass, then `finish`.

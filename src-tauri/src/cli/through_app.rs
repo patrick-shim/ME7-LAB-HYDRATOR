@@ -40,6 +40,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         // The window's sign-in: no sign-in saved here needed.
         "agent-chat" => "agent-chat",
         "perception-cost" => "perception-cost",
+        "permissions" => "permissions",
         _ => return None,
     })
 }
@@ -206,6 +207,15 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
             println!("{line}");
         }
         return Ok(());
+    }
+    if command == "permissions" {
+        let gaps: Vec<String> = serde_json::from_value(value.clone()).unwrap_or_default();
+        for gap in &gaps {
+            println!("MISSING {gap}");
+        }
+        if gaps.is_empty() {
+            println!("LAB APP PERMISSIONS OK");
+        }
     }
     if command == "tenant-wide" {
         for item in serde_json::from_value::<Vec<engine::TenantWideItem>>(value.clone()).unwrap_or_default() {

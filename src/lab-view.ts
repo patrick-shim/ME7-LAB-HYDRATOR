@@ -332,7 +332,7 @@ export function operationOutcome(english: string, steps: StepUpdate[], result: C
     const residuals = result.value.residuals;
     // What you chose to keep, notes and portal-only reminders are not left
     // behind by mistake: the verdict below the banner calls them fine too.
-    const open = residuals.filter(residual => !["kept", "note", "portal"].includes(residualKind(residual)));
+    const open = residuals.filter(residual => !["kept", "kept-billing", "note", "portal"].includes(residualKind(residual)));
     const line = (residual: { label: string; reason: string }) => residual.reason ? `${tx(residual.label)}: ${tx(residual.reason)}` : tx(residual.label);
     if (open.length > 0) {
       return { tone: "warning", text: open.length === 1 ? t("{operation} finished, but 1 item was left in place:", { operation: label }) : t("{operation} finished, but {count} items were left in place:", { operation: label, count: open.length }), items: open.map(line) };

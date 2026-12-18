@@ -14,6 +14,25 @@ const ROTATE_BYTES: u64 = 20 * 1024 * 1024;
 
 static WRITE: Mutex<()> = Mutex::new(());
 
+/// Secret values this process made or read (the weather MCP server's key):
+/// replaced wherever they appear in a log line, even quoted back by Microsoft
+/// in an error, where no secret name stands before them.
+static HIDDEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keeps `secret` out of every log line from now on.
+pub fn hide(secret: &str) {
+    if secret.len() < 8 {
+        return;
+    }
+    let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !hidden.iter().any(|s| s == secret) {
+        if hidden.len() >= 64 {
+            hidden.remove(0);
+        }
+        hidden.push(secret.to_owned());
+    }
+}
+
 pub fn dir() -> PathBuf {
     crate::profiles::data_dir().join("logs")
 }
@@ -39,6 +58,13 @@ fn value_end(bytes: &[u8], start: usize) -> usize {
 /// secret name, whether written key=value, key: value, \"key\":\"value\" or
 /// as a header or cookie.
 pub fn redact(text: &str) -> String {
+    let mut owned = text.to_owned();
+    for secret in HIDDEN.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if owned.contains(secret.as_str()) {
+            owned = owned.replace(secret.as_str(), "(hidden)");
+        }
+    }
+    let text = owned.as_str();
     let lower = text.to_ascii_lowercase();
     let bytes = text.as_bytes();
     let lb = lower.as_bytes();
@@ -170,6 +196,18 @@ pub fn read(lab_id: &str, minutes: Option<i64>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hidden_secret_never_reaches_a_log_line_even_quoted_back_bare() {
+        let key = "4f1c2a9be07d43c6a1f0d2e3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7";
+        hide(key);
+        let line = redact(&format!(r#"PUT /toolServers returned 400 (BadRequest): header value '{key}' is not valid; {{"value":"{key}"}}"#));
+        assert!(!line.contains(key), "{line}");
+        assert!(line.contains("(hidden)"), "{line}");
+        // Short values are never registered: they would hide ordinary words.
+        hide("abc");
+        assert_eq!(redact("abc def"), "abc def");
+    }
 
     #[test]
     fn secrets_are_redacted_in_json_headers_cookies_and_queries() {

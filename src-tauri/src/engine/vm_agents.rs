@@ -19,9 +19,12 @@ fn s(value: &Value, key: &str) -> String {
 /// Installs both agents for every user of the VM and starts them when
 /// someone signs in. Safe to run again: it only adds what is missing.
 /// Runs as SYSTEM (Intune or Run Command).
-/// The OpenClaw release the lab installs and checks for. Pinned, so a new
-/// or broken release on npm never runs its install scripts on a lab VM
-/// unannounced; raise it after testing a newer one.
+/// The OpenClaw release the lab installs and checks for. Only this package
+/// is pinned: its own dependencies resolve within their version ranges on
+/// the day of the install, as with any `npm install`. With npm 11.16 or
+/// later only OpenClaw's own install script may run; an older npm runs its
+/// dependencies' scripts too (on the lab VM only). Raise it after testing a
+/// newer one.
 pub const OPENCLAW_VERSION: &str = "2026.12.12";
 
 pub const INSTALL_SCRIPT: &str = r#"# E7 Lab Hydrator: installs Claude Desktop and OpenClaw on this lab VM for every

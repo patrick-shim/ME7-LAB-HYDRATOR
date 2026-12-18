@@ -166,8 +166,14 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
                     continue;
                 }
-                // Kept by choice, or for another lab: already said, with why.
-                if report.residuals.iter().any(|r| r.label == item.name && r.reason.starts_with("Kept")) {
+                // Kept by choice, or for another lab: already said, with why. Kept
+                // by choice and still billing (a Defender plan left as is): said
+                // too, so the verdict never reads "nothing billable is left".
+                if let Some(kept) = report.residuals.iter_mut().find(|r| r.label == item.name && r.reason.starts_with("Kept")) {
+                    if !kept.reason.starts_with("Kept: still used by") && kept.kind() == engine::ResidualKind::Kept {
+                        let why = kept.reason.trim_start_matches("Kept:").trim_start().trim_start_matches("you chose to leave it.").trim_start();
+                        kept.reason = if why.is_empty() { engine::KEPT_BILLING.to_owned() } else { format!("{} {why}", engine::KEPT_BILLING) };
+                    }
                     continue;
                 }
                 if licenses_kept && item.kind.contains("holds a license") {

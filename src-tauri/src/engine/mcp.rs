@@ -443,6 +443,7 @@ async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
         .and_then(|list| list.iter().find(|s| text(s, "/name") == "mcp-key"))
         .map(|s| text(s, "/value"))
         .filter(|k| !k.is_empty())
+        .inspect(|k| crate::activitylog::hide(k))
         .ok_or_else(|| format!("The weather server {} has no key. Choose Continue hydrating: the app sets a new one.", app_name(&ctx.lab.lab_id)))
 }
 
@@ -622,6 +623,8 @@ impl Step for McpServer {
                         Some(_) => read_key(ctx).await.unwrap_or_else(|_| new_key()),
                         None => new_key(),
                     };
+                    // Never in a log line, even when Microsoft quotes the request back.
+                    crate::activitylog::hide(&key);
                     if let Err(e) = ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &key))).await {
                         if let Some(entry) = entry {
                             ctx.abandon(entry, &e)?;

@@ -79,3 +79,36 @@ pub fn copy_then_clear(value: String) -> Result<(), String> {
     });
     Ok(())
 }
+
+/// Waits until the command line is stopped or its window goes away, so a
+/// secret it copied is cleared on every way out: Ctrl+C everywhere; closing
+/// the console window or Ctrl+Break on Windows; closing the Terminal tab
+/// (hangup) or a kill (terminate) on a Mac. Windows gives a closing console a
+/// few seconds, enough to clear.
+pub async fn until_stopped() {
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close};
+        if let (Ok(mut close), Ok(mut brk)) = (ctrl_close(), ctrl_break()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = close.recv() => {}
+                _ = brk.recv() => {}
+            }
+            return;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let (Ok(mut hangup), Ok(mut terminate)) = (signal(SignalKind::hangup()), signal(SignalKind::terminate())) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = hangup.recv() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

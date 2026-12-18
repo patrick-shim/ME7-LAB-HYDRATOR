@@ -1,0 +1,80 @@
+[
+ {
+  "label": "Azure resource group rg-e7lab-abc123",
+  "reason": "Still costs money. Delete it with Remove leftovers.",
+  "portalUrl": null,
+  "kind": "bad"
+ },
+ {
+  "label": "Azure resource group rg-e7lab-abc123",
+  "reason": "Still being deleted: Azure accepted the delete.",
+  "portalUrl": null,
+  "kind": "pending"
+ },
+ {
+  "label": "Billing check: could not check (Azure resources: 403)",
+  "reason": "Could not check: the answer is incomplete. Check again.",
+  "portalUrl": null,
+  "kind": "unknown"
+ },
+ {
+  "label": "Could not check: grants made on another computer",
+  "reason": "Sign in again.",
+  "portalUrl": null,
+  "kind": "unknown"
+ },
+ {
+  "label": "Perception pay-as-you-go",
+  "reason": "Could not find where Perception pay-as-you-go bills (it may be a subscription you cannot read), and Perception still answers, so it may still cost money.",
+  "portalUrl": "https://security.microsoft.com/",
+  "kind": "unknown"
+ },
+ {
+  "label": "TAP policy",
+  "reason": "Kept: you chose to leave it. It applies to everyone.",
+  "portalUrl": null,
+  "kind": "kept"
+ },
+ {
+  "label": "Group LAB",
+  "reason": "Kept: still used by lab def456. It is removed when you dehydrate def456.",
+  "portalUrl": null,
+  "kind": "kept"
+ },
+ {
+  "label": "Defender CSPM",
+  "reason": "Kept: you chose to leave it, and it still costs money. Defender CSPM bills every server.",
+  "portalUrl": null,
+  "kind": "kept-billing"
+ },
+ {
+  "label": "User Alex holds a license",
+  "reason": "Kept: you chose to keep the persona licenses, and they still cost money.",
+  "portalUrl": null,
+  "kind": "kept-billing"
+ },
+ {
+  "label": "Perception",
+  "reason": "Left as is: billed in another subscription.",
+  "portalUrl": null,
+  "kind": "note"
+ },
+ {
+  "label": "Unified RBAC",
+  "reason": "Turn it off in the Defender portal if you no longer need it.",
+  "portalUrl": "https://security.microsoft.com/",
+  "kind": "portal"
+ },
+ {
+  "label": "Device e7lab-abc123",
+  "reason": "Costs nothing, but kept on the list: Microsoft refused to delete the device record. Deleting a device needs the lab app's Directory.AccessAsUser.All permission, added in 1.0.8, and a device admin role (Global Administrator, Intune Administrator, Cloud Device Administrator or Windows 365 Administrator). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then Dehydrate again. Or delete it yourself in Entra > Devices.",
+  "portalUrl": "https://entra.microsoft.com/",
+  "kind": "failed"
+ },
+ {
+  "label": "Group LAB",
+  "reason": "Forbidden (403)",
+  "portalUrl": null,
+  "kind": "failed"
+ }
+]

@@ -99,3 +99,18 @@ describe("the cleanup result", () => {
     expect(v.headline).toMatch(/^Billable resources removed, apart from what you chose to keep/);
   });
 });
+
+describe("the kind of each leftover", () => {
+  it("is the one the engine gives (the shared table)", async () => {
+    const rows: { label: string; reason: string; portalUrl: string | null; kind: string }[] = (await import("../src-tauri/src/testdata/residual-kinds.json")).default;
+    for (const row of rows) expect(`${row.label}: ${residualKind(row)}`).toBe(`${row.label}: ${row.kind}`);
+  });
+
+  it("never says nothing billable is left while something kept still bills", () => {
+    const kept = { label: "Defender CSPM", reason: "Kept: you chose to leave it, and it still costs money. It bills every server." };
+    const v = cleanupVerdict(report([kept]), "dehydrate");
+    expect(v.tone).toBe("unknown");
+    expect(v.headline).toMatch(/still costs money/);
+    expect(v.headline).not.toMatch(/Nothing billable/);
+  });
+});

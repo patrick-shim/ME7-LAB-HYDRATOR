@@ -499,6 +499,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .residual.bad { border-left-color: var(--bad); }
 .residual.unknown { border-left-color: var(--turn); }
 .residual.kept { border-left-color: var(--ms); }
+.residual.kept-billing { border-left-color: var(--turn); }
 .residual.failed { border-left-color: var(--turn); }
 .residual.pending { border-left-color: var(--ms); }
 .tenant-wide { display: flex; flex-direction: column; gap: 8px; }

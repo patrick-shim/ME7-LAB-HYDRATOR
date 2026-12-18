@@ -32,6 +32,12 @@ fn teardown_headlines_fail_while_money_may_still_be_spent() {
     // Removing another lab's objects ends with the same verdicts, and fails when anything is left.
     assert!(headlines("remove-lab", &unknown).is_err());
     assert!(headlines("remove-lab", &json!({"removed": ["x"], "residuals": []})).is_ok());
+    // Perception may bill where nobody can read: not confirmed clean, never "nothing billable".
+    let out_of_view = json!({"removed": [], "residuals": [{"label": "Perception", "reason": format!("{} (it may be a subscription you cannot read).", crate::engine::PERCEPTION_OUT_OF_VIEW_START), "portalUrl": "https://security.microsoft.com/"}]});
+    assert!(headlines("dehydrate", &out_of_view).unwrap_err().starts_with("Could not check whether anything still costs money"));
+    // Kept on purpose and still billing: clean, said honestly.
+    let kept_billing = json!({"removed": [], "residuals": [{"label": "Defender CSPM", "reason": crate::engine::KEPT_BILLING, "portalUrl": null}]});
+    assert!(headlines("dehydrate", &kept_billing).is_ok());
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
     assert!(headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());

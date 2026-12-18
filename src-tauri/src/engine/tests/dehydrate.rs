@@ -453,3 +453,21 @@ async fn slow_azure_deletes_run_on_while_the_rest_goes_and_are_checked_together_
     assert!(journal.open_entries("abc123").unwrap().is_empty());
     assert!(said.iter().any(|m| m.contains("Waiting for Azure to finish deleting")), "{said:?}");
 }
+
+#[test]
+fn every_leftover_kind_is_the_one_the_window_shows() {
+    // The window's residualKind (src/cleanup.ts) reads the same table.
+    #[derive(serde::Deserialize)]
+    struct Row {
+        label: String,
+        reason: String,
+        #[serde(rename = "portalUrl")]
+        portal_url: Option<String>,
+        kind: crate::engine::ResidualKind,
+    }
+    let rows: Vec<Row> = serde_json::from_str(include_str!("../../testdata/residual-kinds.json")).unwrap();
+    for row in rows {
+        let residual = crate::engine::Residual { label: row.label.clone(), reason: row.reason.clone(), portal_url: row.portal_url };
+        assert_eq!(residual.kind(), row.kind, "{}: {}", row.label, row.reason);
+    }
+}
