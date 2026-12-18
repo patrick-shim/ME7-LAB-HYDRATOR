@@ -59,9 +59,19 @@ Function .onInit
   Pop $1
   ${If} $1 = 183
     ${GetParameters} $2
+    ; A silent (/S) or passive (/P) run waits; only one you clicked says so.
+    StrCpy $4 "interactive"
     ClearErrors
     ${GetOptions} $2 "/S" $3
-    ${If} ${Errors}
+    ${IfNot} ${Errors}
+      StrCpy $4 "quiet"
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $2 "/P" $3
+    ${IfNot} ${Errors}
+      StrCpy $4 "quiet"
+    ${EndIf}
+    ${If} $4 == "interactive"
       MessageBox MB_OK|MB_ICONINFORMATION "$(e7uAlready)"
       SetErrorLevel 7
       Abort

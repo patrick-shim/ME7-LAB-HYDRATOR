@@ -59,7 +59,7 @@ pub(super) async fn update(args: &Args) -> Result<(), String> {
             if let Some((_, held)) = crate::lablock::held_elsewhere().into_iter().next() {
                 return Err(format!("{} is still running. Update when it ends.", held.label));
             }
-            let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(600)).build().map_err(|e| e.to_string())?;
+            let client = updater::download_client()?;
             let latest = updater::fetch_latest(&client).await?;
             if !updater::is_newer(&latest.version, env!("CARGO_PKG_VERSION")) {
                 println!("UP TO DATE {}", env!("CARGO_PKG_VERSION"));

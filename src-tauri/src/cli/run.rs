@@ -323,15 +323,16 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 Some(_) => return Err("--juice must be on or off.".into()),
                 None => {}
             }
-            // An empty value clears the field.
+            // none clears a field (an empty value too, where the shell passes one on).
+            let cleared = |v: &str| if v.trim().eq_ignore_ascii_case("none") { String::new() } else { v.trim().to_owned() };
             if let Some(d) = args.value("juice-domain") {
-                options.juice_domain = d.trim().trim_end_matches('.').to_ascii_lowercase();
+                options.juice_domain = cleared(d).trim_end_matches('.').to_ascii_lowercase();
             }
             if let Some(h) = args.value("juice-host") {
-                options.juice_host = h.trim().to_ascii_lowercase();
+                options.juice_host = cleared(h).to_ascii_lowercase();
             }
             if let Some(t) = args.value("juice-token") {
-                options.juice_token = t.trim().to_owned();
+                options.juice_token = cleared(t);
             }
             // The sample users who may lend their license: the ones listed,
             // none, or (auto) those licenses --lenders suggests.

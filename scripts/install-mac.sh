@@ -63,11 +63,17 @@ if { [ -e "$target/$name" ] && [ ! -w "$target/$name" ]; } || [ ! -w "$target" ]
   mkdir -p "$target"
 fi
 
-if pgrep -xq "e7-lab-hydrator"; then
+# The window app, asked by its bundle id (never started by asking). A
+# command-line run uses the same program, so it is told apart below.
+window_open() { [ "$(osascript -e 'application id "com.me7labs.hydrator" is running' 2>/dev/null)" = "true" ]; }
+if window_open; then
   say "E7 Lab Hydrator is open. Quitting it (a run in progress continues from where it stopped when you open the app again)..."
-  osascript -e 'quit app "E7 Lab Hydrator"' >/dev/null 2>&1 || true
-  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -xq "e7-lab-hydrator" || break; sleep 1; done
-  pgrep -xq "e7-lab-hydrator" && fail "E7 Lab Hydrator is still open. Quit it (Command-Q), then run the line again."
+  osascript -e 'tell application id "com.me7labs.hydrator" to quit' >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do window_open || break; sleep 1; done
+  window_open && fail "E7 Lab Hydrator is still open. Quit it (Command-Q), then run the line again."
+fi
+if pgrep -xq "e7-lab-hydrator"; then
+  fail "A command-line command (e7lab ...) is still running in Terminal: let it finish, or press Control-C there, then run the line again."
 fi
 
 # Replace in one move, so a failed copy never leaves half an app behind.
@@ -81,4 +87,5 @@ if [ "$target" != "/Applications" ]; then
   say "Your account cannot write to /Applications, so the app is in the Applications folder in your home folder. Updates install there without a password."
   [ -n "$left" ] && say "$left"
 fi
+say "Command line: \"$target/$name/Contents/MacOS/e7-lab-hydrator\" cli <command> (docs/cli.md shows an e7lab shortcut for Terminal)."
 [ -n "${E7LAB_NO_OPEN:-}" ] || open "$target/$name"

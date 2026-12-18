@@ -106,22 +106,15 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
     let target_dir = into.map(Path::to_path_buf).unwrap_or_else(default_dir);
     let _ = std::fs::create_dir_all(&target_dir);
     let zip = target_dir.join(format!("{name}.zip"));
-    // bsdtar ships with Windows 10+ and macOS; -a picks zip from the name.
-    let mut tar = std::process::Command::new("tar");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        tar.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
-    }
-    let outcome = tar.arg("-a").arg("-c").arg("-f").arg(&zip).arg("-C").arg(&work).arg(".").output();
+    let made = zip_folder(&work, &format!("{name}.zip"));
     let _ = std::fs::remove_dir_all(&work);
-    match outcome {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => {
-            let why: String = String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect();
-            return Err(format!("Could not write the diagnostics zip to {}: {why} Check that this folder can be written to, then try again.", target_dir.display()));
-        }
-        Err(e) => return Err(format!("Could not write the diagnostics zip: the tar program did not start ({e}).")),
+    let made = made?;
+    // Moved, not written, to where you chose: tar reads its arguments in the
+    // system's code page, which may not spell your user folder's name.
+    if std::fs::rename(&made, &zip).is_err() {
+        let copied = std::fs::copy(&made, &zip);
+        let _ = std::fs::remove_file(&made);
+        copied.map_err(|e| format!("Could not write the diagnostics zip to {}: {e}. Check that this folder can be written to, then try again.", target_dir.display()))?;
     }
     // Show it, so it is easy to attach to a message.
     #[cfg(target_os = "macos")]
@@ -129,9 +122,45 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
     Ok(zip)
 }
 
+/// Zips `folder` with the system's bsdtar (Windows 10 and later, macOS) into
+/// a file of that name next to it. tar gets only names this app chose, all
+/// ASCII, relative to the folder it runs in: a non-ASCII user folder in the
+/// path never reaches its arguments.
+fn zip_folder(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let parent = folder.parent().ok_or("The diagnostics folder has no parent folder.")?;
+    // -a picks zip from the name.
+    let mut tar = std::process::Command::new("tar");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
+    }
+    let output = tar.current_dir(folder).arg("-a").arg("-c").arg("-f").arg(Path::new("..").join(name)).arg(".").output().map_err(|e| format!("Could not write the diagnostics zip: the tar program did not start ({e})."))?;
+    if !output.status.success() {
+        let why: String = String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect();
+        return Err(format!("Could not write the diagnostics zip ({why}). Check that the temporary folder can be written to, then try again."));
+    }
+    Ok(parent.join(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_hangul_in_its_name_is_zipped() {
+        let base = std::env::temp_dir().join(format!("진단-診断-{}", uuid::Uuid::new_v4().simple()));
+        let work = base.join("E7-Lab-diagnostics-test");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("computer.json"), "{}").unwrap();
+        match zip_folder(&work, "E7-Lab-diagnostics-test.zip") {
+            Ok(zip) => assert!(std::fs::metadata(&zip).unwrap().len() > 0),
+            // No tar on this machine: nothing to check.
+            Err(e) if e.contains("did not start") => {}
+            Err(e) => panic!("{e}"),
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn secret_looking_outputs_are_left_out() {

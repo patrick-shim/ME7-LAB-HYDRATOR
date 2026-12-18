@@ -5,7 +5,7 @@ use crate::{activitylog, auth, bootstrap, cli, engine, lablock, secretclip};
 use crate::auth::AuthConfig;
 use crate::profiles::LabProfile;
 use crate::state::{ensure_idle, running_operation, AppState};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
 
@@ -70,6 +70,15 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
 #[tauri::command]
 pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
     let profile = state.profiles.get(&lab_id)?;
+    // An update waits for the setup, and the setup for an update installing:
+    // either would cut the other off when the app restarts.
+    let _setting_up = {
+        let slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
+        if let Some(update) = slot.as_ref().filter(|op| op.kind == "update") {
+            return Err(format!("{} is running, and the app restarts when it is done: set up the tenant after that.", update.label));
+        }
+        SettingUp::start()
+    };
     let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
     let cancel = CancellationToken::new();
     if let Some(previous) = state.setup_cancel.lock().await.replace(cancel.clone()) {
@@ -127,6 +136,28 @@ async fn renew_sign_in(app: &tauri::AppHandle, state: &AppState, profile: &LabPr
     activitylog::write(&profile.lab_id, "note", "", SIGN_IN_AGAIN);
     let _ = app.emit("session-ended", serde_json::json!({ "labId": profile.lab_id, "reason": SIGN_IN_AGAIN }));
     Ok(())
+}
+
+/// Set while Set up this tenant runs, so an update waits for it.
+static SETTING_UP: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn setting_up() -> bool {
+    SETTING_UP.load(Ordering::SeqCst)
+}
+
+pub(super) struct SettingUp;
+
+impl SettingUp {
+    pub(super) fn start() -> Self {
+        SETTING_UP.store(true, Ordering::SeqCst);
+        SettingUp
+    }
+}
+
+impl Drop for SettingUp {
+    fn drop(&mut self) {
+        SETTING_UP.store(false, Ordering::SeqCst);
+    }
 }
 
 pub(crate) const SIGN_IN_AGAIN: &str = "The lab now uses a new app registration: sign in again on Connect, so the app works with what setup gave it.";

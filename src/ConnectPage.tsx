@@ -50,8 +50,11 @@ function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n:
   </section>;
 }
 
-export function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
-  lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null; onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
+export function ConnectPage({ lab, session, log, notice, updating, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
+  lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null;
+  /** An update is installing: the app restarts when it is done, so nothing starts meanwhile. */
+  updating: boolean;
+  onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
   onNotice: (notice: TenantLabNotice) => Promise<void>; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
   const [busy, setBusy] = useState<"setup" | "sign-in" | "subs" | "select" | null>(null);
@@ -130,7 +133,7 @@ export function ConnectPage({ lab, session, log, notice, onLab, onSession, onNot
       {ready && !again ? <div className="done-row"><span className="field-hint"><T text="App registration ready, client ID {id}" id={<code>{lab.clientId}</code>} /></span>
         <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title={t("Run setup again when a new version needs more permissions or the app registration was removed.")}>{t("Set up this tenant again")}</button></div> : <>
         {again && <p className="field-hint">{t("Setting up again adds any permission a newer version needs and keeps everything the lab built.")}</p>}
-        <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
+        <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
           {busy === "setup" ? <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>
           : again ? <button className="button ghost" onClick={() => setAgain(false)}>{t("Cancel")}</button> : <button className="button ghost" onClick={() => setManual(value => !value)} title={t("Most people skip this")}>{t("Advanced: use an app registration an admin already made")}</button>}</div>
         {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">{t("Application (client) ID")}<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">{t("Use this app")}</button></form>}
@@ -144,9 +147,9 @@ export function ConnectPage({ lab, session, log, notice, onLab, onSession, onNot
       <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
       {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{tx(notice.message)}</div></div>}
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{t("{tenant}, tenant {id}", { tenant: session.info.tenantName, id: session.info.tenantId })}</div></div>
-          <button className="button small" onClick={signIn} disabled={!desktop || !ready || !!busy} title={t("Sign in again, for example after activating a role in PIM or with another account of this tenant.")}><Icon name="refresh" size={14} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in again")}</button>
+          <button className="button small" onClick={signIn} disabled={!desktop || !ready || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : t("Sign in again, for example after activating a role in PIM or with another account of this tenant.")}><Icon name="refresh" size={14} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in again")}</button>
           {busy === "sign-in" && <button className="button small ghost" onClick={cancel}>{t("Cancel")}</button>}</div>
-        : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in with Microsoft")}</button>
+        : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in with Microsoft")}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>{t("Cancel")}</button>}</div>}
       {session && roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(roleWarning)}</div></div>}
       {busy === "sign-in" && <p className="field-hint">{t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account.")}</p>}

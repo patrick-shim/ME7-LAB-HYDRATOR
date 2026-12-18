@@ -2,7 +2,7 @@
 //! labs and leftovers, forgetting a lab, help links and lab options.
 
 use super::dehydrate::remove_unrecorded;
-use super::labs::forget_here;
+use super::labs::{forget_here, setting_up, SettingUp};
 use super::leftovers::{hold_live_lab, remove_other};
 use super::options::{default_options, initial_options, license_rank, validate_options};
 use super::preferences::validate_external_url;
@@ -293,4 +293,14 @@ fn option_validation_rejects_injection_and_bad_values() {
     let mut bad = good;
     bad.shutdown_time = "7pm".into();
     assert!(validate_options(&bad).is_err());
+}
+
+#[test]
+fn an_update_sees_a_setup_until_it_ends_even_when_it_fails() {
+    assert!(!setting_up());
+    {
+        let _setup = SettingUp::start();
+        assert!(setting_up(), "the updater waits for it");
+    }
+    assert!(!setting_up(), "an ended or failed setup no longer holds an update back");
 }

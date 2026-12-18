@@ -35,7 +35,12 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
     while let Some(arg) = iter.next() {
         let name = arg.strip_prefix("--").ok_or_else(|| format!("Unexpected argument {arg}."))?;
         if VALUE_OPTIONS.contains(&name) {
-            let value = iter.next().ok_or_else(|| format!("--{name} needs a value."))?;
+            // A value dropped by the shell (PowerShell drops an empty "") must
+            // not shift the next option into its place.
+            let value = iter
+                .next()
+                .filter(|v| !v.strip_prefix("--").is_some_and(|next| VALUE_OPTIONS.contains(&next) || FLAG_OPTIONS.contains(&next)))
+                .ok_or_else(|| format!("--{name} needs a value."))?;
             values.insert(name.to_owned(), value.clone());
         } else if FLAG_OPTIONS.contains(&name) {
             flags.push(name.to_owned());

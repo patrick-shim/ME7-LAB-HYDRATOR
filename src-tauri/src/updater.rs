@@ -46,6 +46,17 @@ const STALL_SECS: u64 = 60;
 const DOWNLOAD_CAP_SECS: u64 = 30 * 60;
 const _: () = assert!(CONNECT_SECS < DOWNLOAD_CAP_SECS && STALL_SECS < DOWNLOAD_CAP_SECS);
 
+/// A client for downloads with the window's limits, for the command line's
+/// update when the app is not open: a slow link that keeps sending finishes.
+pub(crate) fn download_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(CONNECT_SECS))
+        .read_timeout(std::time::Duration::from_secs(STALL_SECS))
+        .timeout(std::time::Duration::from_secs(DOWNLOAD_CAP_SECS))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
 /// Where anyone can always get the newest installer by hand.
 pub const LATEST_PAGE: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest";
 
@@ -235,6 +246,7 @@ pub fn is_newer(remote: &str, current: &str) -> bool {
 }
 
 const REPAIRING_LABEL: &str = "Getting this computer ready (PowerShell 7 and modules)";
+const SETUP_LABEL: &str = "Set up this tenant";
 
 /// Lab operations that would be cut off by an install: one in this window,
 /// or one another app window or the command line runs.
@@ -246,6 +258,9 @@ fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
     }
     if crate::computer::repairing() {
         return Some(REPAIRING_LABEL.into());
+    }
+    if crate::commands::labs::setting_up() {
+        return Some(SETUP_LABEL.into());
     }
     crate::lablock::held_elsewhere().into_iter().next().map(|(_, held)| format!("{} (another app window or the command line)", held.label))
 }
@@ -338,6 +353,9 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         }
         if crate::computer::repairing() {
             return Err(format!("{REPAIRING_LABEL} is still running. The update installs when it ends."));
+        }
+        if crate::commands::labs::setting_up() {
+            return Err(format!("{SETUP_LABEL} is still running. The update installs when it ends."));
         }
         let op = crate::Operation { lab_id: String::new(), kind: "update".into(), label: label.clone(), started_at: chrono::Utc::now(), place: "here" };
         *slot = Some(op.clone());

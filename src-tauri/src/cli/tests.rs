@@ -204,6 +204,11 @@ fn button_names_reach_the_same_commands() {
 #[test]
 fn juice_shop_has_its_options_and_a_dns_command() {
     assert!(parse_args(&v(&["options", "--lab", "abc123", "--juice", "on", "--juice-domain", "contoso.com", "--juice-host", "juice", "--juice-token", "tok"])).is_ok());
+    // PowerShell drops an empty "": the next option is never taken as the value.
+    assert_eq!(parse_args(&v(&["options", "--lab", "abc123", "--juice-token", "--local"])).unwrap_err(), "--juice-token needs a value.");
+    assert_eq!(parse_args(&v(&["options", "--juice-token", "--lab", "abc123"])).unwrap_err(), "--juice-token needs a value.");
+    // Free text may still start with dashes.
+    assert_eq!(parse_args(&v(&["agent-chat", "--lab", "abc123", "--message", "--what is this?"])).unwrap().value("message"), Some("--what is this?"));
     assert!(parse_args(&v(&["juice-dns", "--lab", "abc123", "--wait"])).is_ok());
     assert!(needs_session("juice-dns"));
     let options = engine::LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..crate::initial_options() };

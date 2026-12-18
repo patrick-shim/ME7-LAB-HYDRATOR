@@ -432,6 +432,7 @@ mod tests {
         assert!(nsi.contains("${GetParameters} $R0") && nsi.contains("ExecWait '\"$PLUGINSDIR\\E7-Lab-Hydrator-setup.exe\" $R0' $R1"), "the command line passes through");
         assert!(nsi.contains("StrCpy $R0 \"$R0 /D=$INSTDIR\""), "a folder given with /D= reaches the app's installer");
         assert!(nsi.contains("SetErrorLevel $R1"), "the app installer's exit code is the result");
+        assert!(nsi.contains("${GetOptions} $2 \"/S\" $3") && nsi.contains("${GetOptions} $2 \"/P\" $3"), "a second silent or passive setup waits instead of asking");
         let lang = include_str!("../installer/universal-lang.nsh");
         assert!(nsi.contains("!include \"universal-lang.nsh\"") && nsi.contains("$(e7uNot64)") && lang.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
         assert!(!lang.contains("http"), "nothing is downloaded");
