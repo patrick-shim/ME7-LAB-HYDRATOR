@@ -137,6 +137,33 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 
 **Done when:** after a few minutes, **Agents** > **Tools** lists the lab's weather server with publisher AI Gateway. Refresh the page if it is not there yet.
 
+## The sample agent: where to chat with it
+
+Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools.
+
+- **In the app:** **Lab overview** > **Try the sample agent**. Type a question, or pick a suggestion. Each answer shows the tools the agent called through the gateway, with what each sent and got back. **New conversation** starts again. On the command line: `cli agent-chat --lab <lab> --message "What is the weather in Seattle?"`; pass the `CONVERSATION` line it prints as `--conversation <id>` to go on in the same conversation.
+- **In Foundry:** https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Playground**.
+- **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **E7 Lab helpdesk \<id\>**.
+- **In Teams:** **Apps** > search for **E7 Lab helpdesk \<id\>**.
+
+A newly published agent can take up to an hour to show in Copilot and Teams. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
+
+**If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
+
+**Removing it.** Microsoft offers no way for an app to take back a published agent. Dehydrate deletes the agent in Foundry, so the published entry stops answering, and the Dehydrate result lists the entry as one you remove yourself:
+
+- Published for you: in Microsoft 365 Copilot, **Agents** > the agent > **Remove**. In Teams, **Apps** > **Manage your apps** > the agent > **Remove**.
+- Shared with your organization: Microsoft 365 admin center > **Agents** > **All agents** > the agent > **Remove** (or **Block**).
+
+## Approve the sample agent for your organization (Global Administrator or AI Administrator)
+
+In the app: the **Approve the sample agent for your organization** step. It waits for you only when **Lab options** > **Share the sample agent with your organization** is on (`cli options --lab <lab> --agent-share org`). Without that option the agent is published only for you and needs no approval. Microsoft offers no API for the approval, so choose **I've done it** when the end state below is true.
+
+1. Microsoft 365 admin center: https://admin.cloud.microsoft/?#/agents/all/requested (**Agents** > **Requests**).
+2. Select **E7 Lab helpdesk \<id\>** and choose **Approve**.
+
+**Done when:** the request leaves the list, and the agent shows under **Agents** > **All agents**. Within an hour everyone in the tenant finds it in Microsoft 365 Copilot under **Agents** > **Built by your org**.
+
 ## Purview Data Security Posture Management
 
 In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether both policies exist and are on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; with the ExchangeOnlineManagement module, or the same read-only calls made directly where the module cannot be installed), and lists what is still missing. If the read is refused, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.

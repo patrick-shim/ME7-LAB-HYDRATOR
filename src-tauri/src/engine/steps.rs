@@ -88,6 +88,8 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::mcp::McpServer),
         Box::new(super::mcp::McpGateway),
         Box::new(super::mcp::McpAgentTool),
+        Box::new(super::foundry::AgentPublish),
+        Box::new(super::foundry::AgentApproval),
         Box::new(super::governance::Agent365),
         Box::new(super::mcp::McpAgent365),
         Box::new(super::governance::PurviewDspm),

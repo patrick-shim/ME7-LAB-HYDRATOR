@@ -704,3 +704,31 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 
 /* Read by screen readers only. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Lab overview > Try the sample agent */
+.chat-log { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow-y: auto; padding: 4px 2px; }
+.chat-turn { max-width: 88%; padding: 10px 13px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-raised); }
+.chat-turn p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-turn.you { align-self: flex-end; background: color-mix(in srgb, var(--accent) 10%, var(--panel-raised)); border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.chat-turn.agent { align-self: flex-start; }
+.chat-turn.failed { border-color: color-mix(in srgb, var(--bad) 40%, var(--line)); }
+.chat-turn.waiting p { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.chat-who { font-size: 12px; color: var(--muted); }
+.chat-tool { margin-top: 6px; font-size: 12.5px; border-left: 2px solid var(--ok); padding-left: 8px; }
+.chat-tool.failed { border-left-color: var(--bad); }
+.chat-tool summary { cursor: pointer; display: flex; gap: 5px; align-items: center; color: var(--muted); }
+.chat-tool code { overflow-wrap: anywhere; }
+.chat-problem { display: flex; gap: 6px; align-items: flex-start; color: var(--muted); font-size: 12.5px; }
+.chat-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.chat-form input { flex: 1; min-width: 220px; background: var(--input); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; color: var(--text); min-height: 40px; }
+.chat-form input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.chat-elsewhere { border-top: 1px solid var(--line-soft); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+
+/* Lab overview > Perception cost this month */
+.cost-figure { display: flex; align-items: baseline; gap: 10px; }
+.cost-figure strong { font-size: 24px; color: var(--text-strong); }
+.cost-figure span { color: var(--muted); font-size: 13px; }
+.cost-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.cost-lines li { display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; color: var(--muted); }
+.cost-lines li.perception { color: var(--text-strong); }
+.cost-lines code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

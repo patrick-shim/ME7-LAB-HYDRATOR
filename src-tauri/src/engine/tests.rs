@@ -29,6 +29,7 @@ fn lab() -> LabContext {
             juice_host: String::new(),
             juice_token: String::new(),
             license_lenders: vec![],
+            agent_org_share: false,
         },
         other_labs: vec![],
     }
@@ -2407,14 +2408,133 @@ async fn the_agent_tool_reads_the_gateway_and_the_agents_identity_from_azure() {
         .expect(Method::Get, "/agents/", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
         .expect(Method::Get, "roleAssignments/", 404, json!({"error": {"code": "RoleAssignmentNotFound"}}))
         .expect(Method::Put, "roleAssignments/", 201, json!({}))
-        .expect(Method::Post, "/versions?api-version=v1", 200, json!({}));
-    super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
+        .expect(Method::Post, "/versions?api-version=v1", 200, json!({}))
+        .expect(Method::Post, "/endpoint/protocols/openai/conversations", 200, json!({"id": "conv_1"}))
+        .expect(Method::Post, "/endpoint/protocols/openai/responses", 200, weather_answer());
+    let message = super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
+    assert!(message.contains("Weather check passed") && message.contains("7 °C"), "{message}");
     let role = api.calls_matching(Method::Put, "roleAssignments/");
     assert_eq!(role[0].as_ref().unwrap()["properties"]["principalId"], "agent-sp-1");
     assert_eq!(role[0].as_ref().unwrap()["properties"]["principalType"], "ServicePrincipal");
     let version = api.calls_matching(Method::Post, "/versions?api-version=v1");
     assert_eq!(version[0].as_ref().unwrap()["definition"]["tools"][0]["server_url"], "https://gw.example/default/toolservers/weather/mcp");
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 2, "the connection and the role");
+}
+
+fn weather_answer() -> serde_json::Value {
+    json!({"status": "completed", "output": [
+        {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{}", "output": "{\"temperature\": 7}"},
+        {"type": "message", "content": [{"type": "output_text", "text": "It is 7 °C in Redmond (Open-Meteo)."}]}
+    ]})
+}
+
+/// The agent tool step with everything already in place, up to the weather check.
+fn agent_tool_in_place(api: &FakeApi) {
+    api.expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}}))
+        .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "connections/e7lab-abc123-weather-mcp", 200, json!({"properties": {"target": "https://gw.example/default/toolservers/weather/mcp"}}))
+        .expect(Method::Get, "/agents/", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}, "versions": {"latest": {"definition": {"tools": [{"type": "mcp", "server_url": "https://gw.example/default/toolservers/weather/mcp"}]}}}}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}));
+}
+
+#[tokio::test]
+async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_refused() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    let Inspection::Needed { changes } = super::mcp::McpAgentTool.inspect(&ctx).await.unwrap() else { panic!("the check has not run yet") };
+    assert!(changes.len() == 1 && changes[0].contains("weather once"), "{changes:?}");
+    agent_tool_in_place(&api);
+    let refused = json!({"output": [{"type": "mcp_list_tools", "server_label": "weather", "error": {"message": "403 Forbidden"}}, {"type": "message", "content": [{"type": "output_text", "text": "I can't."}]}]});
+    for _ in 0..7 {
+        api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, refused.clone());
+    }
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("403 Forbidden") && error.contains("Continue hydrating"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "/responses").len(), 7, "asked again for a few minutes");
+
+    // It passes on a later run, and is not asked again after that.
+    agent_tool_in_place(&api);
+    api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, weather_answer());
+    super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
+    agent_tool_in_place(&api);
+    let Inspection::Done { evidence } = super::mcp::McpAgentTool.inspect(&ctx).await.unwrap() else { panic!("checked") };
+    assert!(evidence.contains("weather check passed"), "{evidence}");
+}
+
+#[tokio::test]
+async fn an_agent_that_cannot_be_asked_does_not_hold_up_hydrate() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    api.expect(Method::Post, "/conversations", 400, json!({"error": {"code": "BadRequest", "message": "unsupported"}}));
+    let message = super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
+    assert!(message.contains("could not ask the agent") && message.contains("Lab overview"), "{message}");
+    agent_tool_in_place(&api);
+    assert!(matches!(super::mcp::McpAgentTool.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+}
+
+#[tokio::test]
+async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_organization() {
+    use super::foundry::{AgentApproval, AgentPublish, PUBLISHED_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "agent-sp-1").unwrap();
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("not published yet") };
+    assert!(changes[0].contains("for you"), "{changes:?}");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/agents/e7lab-abc123-helpdesk/microsoft365/publish?api-version=v1", 400, json!({"error": {"code": "BadRequest", "message": "The version already exists."}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Your agents") && message.contains("E7 Lab helpdesk abc123"), "{message}");
+    let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
+    assert_eq!(sent[1].as_ref().unwrap()["publishScope"], "Shared");
+    assert_ne!(sent[0].as_ref().unwrap()["appVersion"], sent[1].as_ref().unwrap()["appVersion"], "a version Microsoft has seen is not sent again");
+    assert!(journal.output("abc123", PUBLISHED_KEY).unwrap().unwrap().starts_with("Shared|agent-sp-1|T_1|1."));
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published") };
+    assert!(evidence.contains("for you"), "{evidence}");
+    let reminders = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&reminders[0].change, Change::Manual { undo_hint, .. } if undo_hint.contains("no way for an app to take a published agent back")));
+    // Not chosen: the approval step has nothing to do.
+    let approval = StepCtx { step_id: "agent-approval", ..ctx };
+    assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Done { .. }));
+
+    lab.options.agent_org_share = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("shared with the organization now") };
+    assert!(changes[0].contains("everyone in your organization"), "{changes:?}");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    assert!(AgentPublish.apply(&ctx).await.unwrap().contains("approval"));
+    assert_eq!(api.calls_matching(Method::Post, "/microsoft365/publish")[2].as_ref().unwrap()["publishScope"], "Tenant");
+    let approval = StepCtx { step_id: "agent-approval", ..ctx };
+    let Inspection::Needed { changes } = AgentApproval.inspect(&approval).await.unwrap() else { panic!("waits for your approval") };
+    assert!(changes[0].contains("Agents > Requests"), "{changes:?}");
+    // A new agent (new identity) is published again.
+    ctx.set_output("agentIdentityId", "agent-sp-2").unwrap();
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("made again")));
+}
+
+#[tokio::test]
+async fn a_refused_publish_names_the_role_and_how_to_publish_by_hand() {
+    use super::foundry::AgentPublish;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/microsoft365/publish", 403, json!({"error": {"code": "PermissionDenied"}}));
+    let error = AgentPublish.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("Foundry User") && error.contains("Publish > Microsoft 365 Copilot and Teams"), "{error}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing published, nothing to remind about");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 404, json!({}));
+    assert!(AgentPublish.apply(&ctx).await.unwrap_err().contains("not there yet"));
 }
 
 #[tokio::test]

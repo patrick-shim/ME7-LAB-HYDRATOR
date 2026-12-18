@@ -298,7 +298,7 @@ impl Step for FoundryAccess {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "foundry-access", stage: "Microsoft Foundry", title: "Give the lab access to the Foundry project",
-            why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. You also get Foundry User on the lab's Foundry resource, so the app can create the sample agent. Publishing an agent needs Foundry Project Manager, which the lab does not grant.",
+            why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. You also get Foundry User on the lab's Foundry resource, so the app can create the sample agent and publish it to Teams and Microsoft 365 Copilot through Foundry's API. The Publish button in the Foundry portal asks for Foundry Project Manager, which the lab does not grant.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/concepts/rbac-azure-ai-foundry",
             portal_url: None,
@@ -356,7 +356,7 @@ const HOST_WAITS: u32 = 5;
 
 /// The lab's own Foundry address does not answer: a new resource's name
 /// takes a few minutes to reach every DNS server. Not a lost network.
-fn host_not_ready(e: &ApiError) -> bool {
+pub(crate) fn host_not_ready(e: &ApiError) -> bool {
     matches!(e, ApiError::Failed(m) if m.contains("could not be reached") && m.contains(".services.ai.azure.com"))
 }
 
@@ -389,14 +389,14 @@ pub fn agent_body(lab_id: &str) -> Value {
     })
 }
 
-const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.";
+pub(crate) const NEEDS_FOUNDRY_CONSENT: &str = "The lab app needs permission to create Foundry agents. On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.";
 const ROLE_PROPAGATING: &str = "Waiting for your Foundry User role to take effect (Azure can take up to 30 minutes). The app checks again by itself.";
 /// Checks every POLL (10 s) for up to 30 minutes.
 const ROLE_POLLS: u32 = 180;
 
 /// 401 means the token lacks the Foundry consent; 403 means the Foundry User
 /// role on the project has not reached the data plane yet.
-fn is_unauthorized(e: &ApiError) -> bool {
+pub(crate) fn is_unauthorized(e: &ApiError) -> bool {
     matches!(e, ApiError::Permission(m) if m.contains(" 401"))
 }
 
@@ -529,6 +529,196 @@ impl Step for FoundryAgent {
     }
 }
 
+// ------------------------------------------------------------ publish
+
+/// Microsoft 365 Copilot, where Agents > Your agents lists an agent published for you.
+pub const COPILOT_URL: &str = "https://m365.cloud.microsoft/chat";
+/// Microsoft 365 admin center > Agents > Requests: agents waiting for an admin's approval.
+pub const AGENT_REQUESTS_URL: &str = "https://admin.cloud.microsoft/?#/agents/all/requested";
+/// Microsoft 365 admin center > Agents > All agents.
+pub const ALL_AGENTS_URL: &str = "https://admin.cloud.microsoft/?#/agents/all";
+const REPO_URL: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR";
+/// What was published: scope|agent identity|title id|app version.
+pub const PUBLISHED_KEY: &str = "agentPublished";
+
+/// The agent's name in Teams and Microsoft 365 Copilot (Teams allows 30 characters).
+pub fn published_name(lab_id: &str) -> String {
+    format!("E7 Lab helpdesk {lab_id}")
+}
+
+/// Shared: only you, under Your agents, with no approval. Tenant: everyone in
+/// the organization, once an admin approves it in the Microsoft 365 admin center.
+pub fn publish_scope(options: &super::LabOptions) -> &'static str {
+    if options.agent_org_share { "Tenant" } else { "Shared" }
+}
+
+fn audience(scope: &str) -> &'static str {
+    if scope == "Tenant" { "for everyone in your organization, once you approve it" } else { "for you" }
+}
+
+/// Microsoft refuses an app version it has seen before: one per publish,
+/// from the time (1.YYYYMMDD.HHMMSS, without leading zeros).
+pub fn app_version(at: chrono::DateTime<chrono::Utc>) -> String {
+    format!("1.{}.{}", at.format("%Y%m%d"), at.format("%H%M%S").to_string().parse::<u32>().unwrap_or(0))
+}
+
+pub fn publish_body(lab_id: &str, scope: &str, version: &str) -> Value {
+    json!({
+        "agentDisplayName": published_name(lab_id),
+        "performBotRegistration": true,
+        "publishScope": scope,
+        "publishAsAutopilot": false,
+        "appVersion": version,
+        "shortDescription": format!("Sample IT helpdesk agent of E7 lab {lab_id}."),
+        "fullDescription": format!("The sample IT helpdesk agent of E7 lab {lab_id}, a Microsoft Foundry prompt agent on {MODEL}. It answers questions about signing in, devices and Microsoft 365, and the weather when the lab has its weather MCP server. Made by E7 Lab Hydrator; Dehydrate deletes it."),
+        "developerName": "E7 Lab Hydrator",
+        "developerWebsiteUrl": REPO_URL,
+        "privacyUrl": format!("{REPO_URL}#safety-and-privacy"),
+        "termsOfUseUrl": format!("{REPO_URL}/blob/main/LICENSE"),
+    })
+}
+
+fn publish_url(lab_id: &str) -> String {
+    format!("{}/agents/{}/microsoft365/publish?api-version=v1", super::agentchat::project_endpoint(lab_id), agent_name(lab_id))
+}
+
+/// Where to publish by hand when Microsoft refuses the app.
+fn by_hand(lab_id: &str) -> String {
+    format!(
+        "To publish it by hand (the Foundry portal asks for Foundry Project Manager on the Foundry resource): ai.azure.com > project {} > Agents > {} > Publish > Microsoft 365 Copilot and Teams.",
+        project_name(lab_id),
+        agent_name(lab_id)
+    )
+}
+
+fn remove_hint(scope: &str, lab_id: &str) -> String {
+    let name = published_name(lab_id);
+    if scope == "Tenant" {
+        format!("Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{name}' stops answering. To take it out of your organization's list: Microsoft 365 admin center > Agents > All agents > '{name}' > Remove (or Block).")
+    } else {
+        format!("Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{name}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{name}' > Remove, and in Teams: Apps > Manage your apps > '{name}' > Remove.")
+    }
+}
+
+pub struct AgentPublish;
+
+#[async_trait]
+impl Step for AgentPublish {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "agent-publish", stage: "AI agents", title: "Publish the sample agent to Teams and Microsoft 365 Copilot",
+            why: "So you can chat with the lab's Foundry agent where people work: it appears under Agents > Your agents in Microsoft 365 Copilot and as an app in Teams, only for you and with no approval. With Share the sample agent with your organization in Lab options it goes to everyone instead, once you approve it in the Microsoft 365 admin center. Answers use the same agent, model and tools as in Foundry.",
+            mode: StepMode::Auto, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot",
+            portal_url: Some(COPILOT_URL),
+            depends_on: &["foundry-agent"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        let lab = &ctx.lab.lab_id;
+        let scope = publish_scope(&ctx.lab.options);
+        let publish = format!("Publish agent {} to Teams and Microsoft 365 Copilot as '{}', {}", agent_name(lab), published_name(lab), audience(scope));
+        let Some(published) = ctx.output(PUBLISHED_KEY)? else { return Ok(Inspection::Needed { changes: vec![publish] }) };
+        let parts: Vec<&str> = published.splitn(4, '|').collect();
+        if parts.first() != Some(&scope) {
+            return Ok(Inspection::Needed { changes: vec![format!("{publish} (Lab options changed who it is for)")] });
+        }
+        let identity = ctx.output("agentIdentityId")?.unwrap_or_default();
+        if parts.get(1).copied().unwrap_or_default() != identity {
+            return Ok(Inspection::Needed { changes: vec![format!("{publish} (the agent was made again since it was published)")] });
+        }
+        let version = parts.get(3).copied().unwrap_or("?");
+        Ok(Inspection::Done {
+            evidence: if scope == "Tenant" {
+                format!("'{}' is published for your organization (app version {version}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.", published_name(lab))
+            } else {
+                format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
+            },
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let lab = ctx.lab.lab_id.clone();
+        let scope = publish_scope(&ctx.lab.options);
+        let agent = ctx
+            .api
+            .get_opt(&agent_url(ctx))
+            .await
+            .map_err(|e| super::agentchat::readable(&lab, &e))?
+            .ok_or_else(|| format!("Agent {} is not there yet. Choose Continue hydrating: its step creates it first.", agent_name(&lab)))?;
+        let identity = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let now = chrono::Utc::now();
+        let mut answer = None;
+        for (attempt, version) in [app_version(now), app_version(now + chrono::Duration::seconds(1))].into_iter().enumerate() {
+            match ctx.api.call(Method::Post, &publish_url(&lab), Some(publish_body(&lab, scope, &version))).await {
+                Ok(a) => {
+                    answer = Some((a, version));
+                    break;
+                }
+                // Published a moment ago with this version (a retried run): take the next.
+                Err(e) if attempt == 0 && e.to_string().to_ascii_lowercase().contains("already exists") => continue,
+                Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
+                Err(ApiError::Permission(m)) if !crate::auth::renewal_refused(&m) => {
+                    return Err(format!(
+                        "Foundry refused publishing the agent. It needs your Foundry User role on project {}, which the step 'Give the lab access to the Foundry project' gives (a new role can take up to 30 minutes to work); choose Continue hydrating later. {} ({m})",
+                        project_name(&lab),
+                        by_hand(&lab)
+                    ))
+                }
+                Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &e), by_hand(&lab))),
+            }
+        }
+        let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused two new app versions in a row. Choose Continue hydrating. {}", by_hand(&lab)))?;
+        let title = answer.get("titleId").and_then(Value::as_str).unwrap_or_default();
+        ctx.record(Change::Manual {
+            label: format!("Agent '{}' in Teams and Microsoft 365 Copilot ({})", published_name(&lab), if scope == "Tenant" { "your organization" } else { "you" }),
+            undo_hint: remove_hint(scope, &lab),
+            portal_url: if scope == "Tenant" { ALL_AGENTS_URL.into() } else { COPILOT_URL.into() },
+        })?;
+        ctx.set_output(PUBLISHED_KEY, &format!("{scope}|{identity}|{title}|{version}"))?;
+        Ok(if scope == "Tenant" {
+            format!("Sent '{}' to your organization's agent list (app version {version}). It waits for an admin's approval: the next step shows where.", published_name(&lab))
+        } else {
+            format!("Published '{}' for you (app version {version}). Find it in Microsoft 365 Copilot under Agents > Your agents, or in Teams under Apps; a new agent can take up to an hour to show there.", published_name(&lab))
+        })
+    }
+}
+
+pub struct AgentApproval;
+
+#[async_trait]
+impl Step for AgentApproval {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: "agent-approval", stage: "AI agents", title: "Approve the sample agent for your organization",
+            why: "An agent shared with the whole organization waits for an admin's approval in the Microsoft 365 admin center. Once approved, everyone in the tenant finds it in Microsoft 365 Copilot under Agents > Built by your org. Microsoft offers no API for the approval.",
+            mode: StepMode::Guided, reversibility: Reversibility::Partial,
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot",
+            portal_url: Some(AGENT_REQUESTS_URL),
+            depends_on: &["agent-publish"], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !ctx.lab.options.agent_org_share {
+            return Ok(Inspection::Done { evidence: "Not chosen in Lab options: the sample agent is published only for you, with no approval.".into() });
+        }
+        super::secops::attested(ctx, vec![
+            format!("Microsoft 365 admin center > Agents > Requests: approve '{}' (Global Administrator or AI Administrator)", published_name(&ctx.lab.lab_id)),
+            "Once approved, everyone in the tenant finds it in Microsoft 365 Copilot under Agents > Built by your org; that can take up to an hour".into(),
+        ])
+    }
+
+    async fn apply(&self, _ctx: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Waiting for you to confirm.".into())
+    }
+
+    fn self_attested(&self) -> bool {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,5 +739,19 @@ mod tests {
         assert_eq!(body["name"], "e7lab-abc123-helpdesk");
         assert_eq!(body["definition"]["kind"], "prompt");
         assert_eq!(body["definition"]["model"], MODEL);
+    }
+
+    #[test]
+    fn each_publish_gets_a_new_app_version_and_says_who_sees_it() {
+        use chrono::TimeZone;
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 18, 3, 5, 9).unwrap();
+        assert_eq!(app_version(at), "1.20261218.30509");
+        assert_eq!(app_version(at + chrono::Duration::seconds(1)), "1.20261218.30510");
+        let body = publish_body("abc123", "Shared", "1.2.3");
+        assert_eq!(body["publishScope"], "Shared");
+        assert_eq!(body["performBotRegistration"], true);
+        assert_eq!(body["agentDisplayName"], "E7 Lab helpdesk abc123");
+        assert!(published_name("abc123").len() <= 30, "Teams shows at most 30 characters");
+        assert!(body["shortDescription"].as_str().unwrap().len() <= 80);
     }
 }

@@ -78,6 +78,49 @@ export interface LabOptions {
   juiceToken?: string;
   /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
   licenseLenders?: string[];
+  /** Lab option: publish the sample agent to everyone in the organization (after your approval), not only for you. */
+  agentOrgShare?: boolean;
+}
+
+/** One tool call the lab's agent made while answering. */
+export interface ToolUse {
+  server: string;
+  tool: string;
+  arguments: string;
+  output: string;
+  /** Why the call failed; empty when it worked. */
+  error: string;
+}
+
+/** The lab agent's answer to one message (Lab overview > Try the agent). */
+export interface AgentReply {
+  agent: string;
+  /** Pass back with the next message to keep the conversation. */
+  conversation: string;
+  text: string;
+  tools: ToolUse[];
+  problems: string[];
+}
+
+export interface CostLine {
+  resource: string;
+  service: string;
+  amount: number;
+  perception: boolean;
+}
+
+/** Perception's cost this month, from Cost Management where it bills. */
+export interface PerceptionCost {
+  state: "on" | "off" | "out-of-view";
+  subscription: string;
+  resourceGroup: string;
+  currency: string;
+  perception: number;
+  other: number;
+  found: boolean;
+  lines: CostLine[];
+  summary: string;
+  portalUrl: string;
 }
 
 export interface EdgeProfile {

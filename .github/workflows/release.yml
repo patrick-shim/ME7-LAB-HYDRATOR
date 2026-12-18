@@ -436,7 +436,7 @@ jobs:
 
           What changed: [docs/releases/$version.md](https://github.com/${GITHUB_REPOSITORY}/blob/v$version/docs/releases/$version.md).
 
-          Code signing policy and privacy: see the README sections [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#code-signing-policy) and [Privacy](https://github.com/${GITHUB_REPOSITORY}#privacy).
+          Code signing policy and privacy: see the README sections [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#code-signing-policy) and [Safety and privacy](https://github.com/${GITHUB_REPOSITORY}#safety-and-privacy).
 
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES

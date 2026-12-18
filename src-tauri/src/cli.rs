@@ -33,7 +33,7 @@ impl Args {
     }
 }
 
-const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone"];
+const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation"];
 const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait", "lenders"];
 
 pub(crate) fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -310,6 +310,25 @@ fn borrow_lines(plan: &engine::licenses::LicensePlan) -> Vec<String> {
     lines
 }
 
+/// The agent's answer as the command line prints it: each tool call, any
+/// problem, the answer, and the conversation to go on with.
+fn agent_lines(reply: &engine::agentchat::AgentReply) -> Vec<String> {
+    let mut lines = Vec::new();
+    for tool in &reply.tools {
+        if tool.error.is_empty() {
+            lines.push(format!("TOOL {} (server {}) answered: {}", tool.tool, tool.server, tool.output));
+        } else {
+            lines.push(format!("TOOL_FAILED {} (server {}): {}", tool.tool, tool.server, tool.error));
+        }
+    }
+    for problem in &reply.problems {
+        lines.push(format!("PROBLEM {problem}"));
+    }
+    lines.push(format!("AGENT {}: {}", reply.agent, reply.text));
+    lines.push(format!("CONVERSATION {} (pass --conversation {} to go on)", reply.conversation, reply.conversation));
+    lines
+}
+
 fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String> {
     Ok(serde_json::to_value(state.journal.steps(lab_id)?).unwrap_or_default())
 }
@@ -353,6 +372,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("browser_profiles", "browser-profile"),
     ("set_browser_profile", "browser-profile --browser-profile <name>"),
     ("vm_access", "vm-access"),
+    ("agent_chat", "agent-chat --message <text> [--conversation <id>]"),
+    ("perception_cost", "perception-cost"),
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),
@@ -375,7 +396,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--juice/--juice-domain/--juice-host/--juice-token/--borrow"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--borrow"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -1158,6 +1179,12 @@ async fn run(mut args: Args) -> Result<(), String> {
                 Some(_) => return Err("--agents must be on or off.".into()),
                 None => {}
             }
+            match args.value("agent-share") {
+                Some("me") => options.agent_org_share = false,
+                Some("org") => options.agent_org_share = true,
+                Some(_) => return Err("--agent-share must be me or org.".into()),
+                None => {}
+            }
             match args.value("juice") {
                 Some("on") => options.juice_shop = true,
                 Some("off") => options.juice_shop = false,
@@ -1550,6 +1577,23 @@ async fn run(mut args: Args) -> Result<(), String> {
                 println!("ZONE {:<34} {}", zone.id, zone.label);
             }
         }
+        "agent-chat" => {
+            // One message; --conversation <id> from the last answer goes on with it.
+            let id = lab_id()?;
+            let reply = crate::agent_chat_for(&state, &id, args.value("conversation"), args.require("message")?).await;
+            save_rotated(&state, &id).await?;
+            for line in agent_lines(&reply?) {
+                println!("{line}");
+            }
+        }
+        "perception-cost" => {
+            let id = lab_id()?;
+            let cost = crate::perception_cost_for(&state, &id).await;
+            save_rotated(&state, &id).await?;
+            for line in engine::perception_cost::cost_lines(&cost?) {
+                println!("{line}");
+            }
+        }
         "licenses" if args.flag("lenders") => {
             let id = lab_id()?;
             let plan = crate::license_plan_for(&state, &id, None).await;
@@ -1736,9 +1780,9 @@ async fn run(mut args: Args) -> Result<(), String> {
 
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[
-    "access-pass", "add-lab", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
+    "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "licenses", "log",
-    "open", "operation", "options", "other-labs", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
+    "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];

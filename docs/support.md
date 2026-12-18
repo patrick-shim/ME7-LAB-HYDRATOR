@@ -71,6 +71,30 @@ The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says
 
 If the certificate step says Azure could not issue the certificate, check the same CNAME, then choose **Continue hydrating**.
 
+## If the sample agent does not answer
+
+**Try the sample agent** on Lab overview (and `cli agent-chat`) says why it got no answer. The common reasons:
+
+- **"Foundry refused you as a user of project …"**: talking to the agent needs your Foundry User role on the lab's project. Hydrate gives that role, but a new role can take up to 30 minutes to work. Try again later.
+- **"The lab's sample agent is not built yet"** or **"Project … has no agent …"**: the Foundry agent step has not run, or Dehydrate removed the agent. Choose **Continue hydrating**.
+- **A tool line marked as failed**: the agent reached the gateway, and the gateway or the weather server refused the call. Right after Hydrate this is usually the agent's AI Gateway Tools User role, which can take up to 30 minutes to work. The error text says what the gateway answered.
+- **"The earlier conversation had ended"**: Foundry keeps a conversation for 60 days, so the app started a new one.
+
+**The weather check in Hydrate.** At the end of **Give the lab agent the weather tool through the gateway**, the app asks the agent about the weather in Seattle, up to 7 times one minute apart. If the agent still cannot call the tool, the step says what was refused. Choose **Continue hydrating** later to check again. If the app could not ask the agent at all, for example because your Foundry User role is not working yet, the step still completes and says so; ask the agent on Lab overview later.
+
+**Publishing to Teams and Microsoft 365 Copilot is refused.** The publish step needs your Foundry User role on the project, the same role as above, so a new role can again take up to 30 minutes. Choose **Continue hydrating** later. The step's message also gives the portal path to publish by hand ([follow-up guide](follow-up-guide.md#the-sample-agent-where-to-chat-with-it)). A published agent can take up to an hour to show in Copilot and Teams.
+
+## If Perception cost says it cannot read the cost
+
+**Perception cost this month** on Lab overview (and `cli perception-cost --lab <lab>`) reads Cost Management for the resource group where Perception's pay-as-you-go billing is set up. It changes nothing.
+
+- **"Your account cannot read costs in resource group …"**: ask the subscription's Owner for Cost Management Reader (or Reader) on that subscription or resource group: Azure portal > **Subscriptions** > the subscription > **Access control (IAM)**.
+- **"Perception is on in this tenant, but its pay-as-you-go billing is in a subscription your account cannot read"**: same fix, in the subscription that holds the billing.
+- **"Perception pay-as-you-go is not on in any subscription your account can read"**: Perception's billing is not set up, so it has no Azure cost here.
+- **No Perception charge yet**: Cost Management data is usually 8 to 24 hours behind, and Perception bills per agent run.
+
+The **Cost & usage** page in the Defender portal reads costs at the billing account. On Microsoft internal subscriptions it shows "Requests made at the billing account scope are not supported for MS Internal accounts"; that message is expected there. The app reads the cost at the resource group instead, and **Open Cost analysis** opens the same view in the Azure portal.
+
 ## If the app does not start
 
 **On a Mac, "damaged" or "cannot be opened":** this is required once after every download, because the app is not signed with an Apple Developer ID. Choose **Cancel** (not Move to Trash), make sure the app is in **Applications** (drag it there from the .dmg first), then run in Terminal:

@@ -10,6 +10,7 @@ import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./C
 import { blockedReason, juiceHostName, labLabel, notificationTitle, operationOutcome, shownMessage, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
 import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { BorrowLicenses } from "./components/BorrowLicenses";
+import { PerceptionCostPanel, TryAgentPanel } from "./components/TryAgent";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { Logo } from "./components/Logo";
 import { JourneyRail } from "./components/JourneyRail";
@@ -715,6 +716,13 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     </section>
 
     <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agents" /><h2>Sample agent in Teams and Microsoft 365 Copilot</h2></div>
+      <p className="panel-copy">Hydrate publishes the lab's Foundry agent to Teams and Microsoft 365 Copilot, so you can chat with it there as well as on Lab overview. By default only you see it, under Agents in Copilot and Apps in Teams, with no approval.</p>
+      <label className="check-line"><input type="checkbox" checked={!!options.agentOrgShare} onChange={event => set("agentOrgShare", event.target.checked)} />Share the sample agent with your organization: everyone in the tenant, once you approve it in the Microsoft 365 admin center</label>
+      <span className="field-hint">Cost: nothing extra; each answer uses a fraction of a cent of model tokens. Microsoft offers no way for an app to take a published agent back: Dehydrate deletes the agent so it stops answering, and lists where to remove its entry by hand.</span>
+    </section>
+
+    <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="security" icon="shield" /><h2>Pen test web app (OWASP Juice Shop)</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => set("juiceShop", event.target.checked)} />Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent</label>
       <p className="panel-copy">Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment, the Juice Shop home (resource group rg-e7lab-shared, outside the lab), always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home, free while empty, so the next Hydrate brings it back at the same address and your DNS records keep working. Leave this off unless you will run Perception's pen test.</p>
@@ -916,6 +924,10 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
           </div>)}
         </div>
       </section>
+
+      <TryAgentPanel lab={lab} signedIn={signedIn} steps={status.steps} />
+
+      <PerceptionCostPanel lab={lab} signedIn={signedIn} />
 
       <section className="check-group"><div className="check-group-title"><Icon name="history" size={15} /><h3>Step history</h3><span>{status.steps.length} steps</span></div>
         {status.steps.map(step => <div key={step.stepId} className="history-row">

@@ -10,7 +10,7 @@ export const JOURNEY_STEPS: Record<Exclude<JourneyId, "isoc">, readonly string[]
   data: ["purview-dspm"],
   signals: ["log-analytics", "entra-diagnostics", "sentinel"],
   defender: ["defender-portal", "defender-urbac"],
-  ai: ["defender-ai-protection", "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent", "mcp-server", "mcp-gateway", "mcp-agent-tool", "agent365", "mcp-agent365", "vm-agents", "local-agents"],
+  ai: ["defender-ai-protection", "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent", "mcp-server", "mcp-gateway", "mcp-agent-tool", "agent-publish", "agent-approval", "agent365", "mcp-agent365", "vm-agents", "local-agents"],
   perception: ["perception-readiness", "perception", "perception-agents", "perception-ready", "juice-shop", "juice-dns", "juice-domain"],
 };
 

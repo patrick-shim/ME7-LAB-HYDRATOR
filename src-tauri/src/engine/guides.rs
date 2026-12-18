@@ -128,6 +128,17 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             },
             item("Come back here and choose \"I've done it\"."),
         ],
+        "agent-approval" => vec![
+            GuideItem { url: Some("https://admin.cloud.microsoft/?#/agents/all/requested"), control: Some("Agents > Requests"), ..item("Sign in to the Microsoft 365 admin center as a Global Administrator or AI Administrator and open") },
+            GuideItem { control: Some("Approve"), expect: Some("The request leaves the list, and the agent shows under Agents > All agents."), ..item("Select E7 Lab helpdesk {lab} and choose") },
+            GuideItem {
+                url: Some("https://m365.cloud.microsoft/chat"),
+                control: Some("Agents > Built by your org"),
+                expect: Some("E7 Lab helpdesk {lab} is listed; it can take up to an hour to appear."),
+                ..item("Open Microsoft 365 Copilot and look under")
+            },
+            item("Come back here and choose \"I've done it\"."),
+        ],
         "juice-dns" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents > Web App Pen Test Agent > Set up"), expect: Some("The agent's setup opens."), ..item("Sign in to the Defender portal as a Security Administrator and open") },
             GuideItem { control: Some("Approved targets"), expect: Some("Perception shows a verification token for the host name."), ..item("Under the heading below, add your host name as a target, without https:// and without a path") },

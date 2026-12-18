@@ -346,15 +346,29 @@ pub async fn perception_billing_state(api: &dyn Api) -> Result<PerceptionBilling
 
 /// Where Perception pay-as-you-go is enabled: (subscription, resource group).
 pub async fn perception_billing_at(api: &dyn Api) -> Result<Option<(String, String)>, String> {
+    Ok(perception_entitlement_at(api).await?.map(|e| (e.subscription, e.resource_group)))
+}
+
+/// The resource that turns on Perception pay-as-you-go, as Azure Resource Graph sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PerceptionEntitlement {
+    pub id: String,
+    pub subscription: String,
+    pub resource_group: String,
+}
+
+/// Perception's pay-as-you-go entitlement, if any subscription you can read has it on.
+pub async fn perception_entitlement_at(api: &dyn Api) -> Result<Option<PerceptionEntitlement>, String> {
     let body = json!({
-        "query": "resources | where type =~ 'microsoft.security/serviceentitlements' | where properties.serviceType =~ 'Perception' and properties.state =~ 'Enabled' | project subscriptionId, resourceGroup | limit 1"
+        "query": "resources | where type =~ 'microsoft.security/serviceentitlements' | where properties.serviceType =~ 'Perception' and properties.state =~ 'Enabled' | project id, subscriptionId, resourceGroup | limit 1"
     });
+    let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
     match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(body)).await {
-        Ok(result) => Ok(result
-            .get("data")
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.first())
-            .map(|row| (row.get("subscriptionId").and_then(Value::as_str).unwrap_or("?").to_owned(), row.get("resourceGroup").and_then(Value::as_str).unwrap_or("?").to_owned()))),
+        Ok(result) => Ok(result.get("data").and_then(Value::as_array).and_then(|rows| rows.first()).map(|row| PerceptionEntitlement {
+            id: row.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            subscription: text(row, "subscriptionId"),
+            resource_group: text(row, "resourceGroup"),
+        })),
         Err(e) => Err(e.to_string()),
     }
 }

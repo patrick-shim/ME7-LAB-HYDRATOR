@@ -28,6 +28,7 @@ pub mod activity {
 }
 pub mod journal;
 pub mod ledger;
+pub mod agentchat;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
@@ -36,6 +37,7 @@ pub mod licenses;
 pub mod preflight;
 pub mod mcp;
 pub mod perception;
+pub mod perception_cost;
 pub mod gsa;
 pub mod secops;
 pub mod steps;
@@ -135,6 +137,11 @@ pub struct LabOptions {
     /// too few are free (1.0.23). Dehydrate gives the licenses back.
     #[serde(default)]
     pub license_lenders: Vec<String>,
+    /// Lab option: publish the sample agent to everyone in the organization
+    /// (Teams and Microsoft 365 Copilot), after an admin's approval, instead
+    /// of only for you (1.0.24).
+    #[serde(default)]
+    pub agent_org_share: bool,
 }
 
 impl LabOptions {

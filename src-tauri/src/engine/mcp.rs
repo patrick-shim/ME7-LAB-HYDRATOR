@@ -782,7 +782,7 @@ impl Step for McpAgentTool {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-agent-tool", stage: "AI agents", title: "Give the lab agent the weather tool through the gateway",
-            why: "The lab's Foundry agent calls the weather tool through Azure AI Gateway with its own Entra agent identity, not a key. So every call is tied to the agent, limited by the gateway, and visible to Agent 365. The model's tokens are the only cost, as before.",
+            why: "The lab's Foundry agent calls the weather tool through Azure AI Gateway with its own Entra agent identity, not a key. So every call is tied to the agent, limited by the gateway, and visible to Agent 365. At the end the app asks the agent about the weather once, to prove the whole chain works. The model's tokens are the only cost, as before.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/governance",
             portal_url: Some("https://ai.azure.com/"),
@@ -806,11 +806,13 @@ impl Step for McpAgentTool {
             Some(_) => {}
         }
         let add_tool = format!("Add the weather tool to agent {}", agent_name(&ctx.lab.lab_id));
+        let mut identity = None;
         match ctx.api.get_opt(&format!("{}?api-version=v1", agent_base(ctx))).await {
             Ok(Some(agent)) => {
-                match agent_identity(&agent) {
+                identity = agent_identity(&agent);
+                match &identity {
                     Some(identity) => {
-                        if ctx.api.get_opt(&role_url(ctx, &identity)).await?.is_none() {
+                        if ctx.api.get_opt(&role_url(ctx, identity)).await?.is_none() {
                             needed.push(format!("AI Gateway Tools User on '{TOOL_SERVER}' → the agent's Entra agent identity"));
                         }
                     }
@@ -824,11 +826,18 @@ impl Step for McpAgentTool {
             Ok(None) | Err(ApiError::Permission(_)) => needed.push(add_tool),
             Err(e) => return Err(e.to_string()),
         }
-        Ok(if needed.is_empty() {
-            Inspection::Done { evidence: format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own identity.", agent_name(&ctx.lab.lab_id)) }
-        } else {
-            Inspection::Needed { changes: needed }
-        })
+        if needed.is_empty() {
+            let checked = ctx.output(CHECK_KEY)?.unwrap_or_default();
+            let mark = check_mark(&endpoint, identity.as_deref().unwrap_or_default());
+            if checked == format!("passed|{mark}") {
+                return Ok(Inspection::Done { evidence: format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own identity; the weather check passed.", agent_name(&ctx.lab.lab_id)) });
+            }
+            if checked == format!("skipped|{mark}") {
+                return Ok(Inspection::Done { evidence: format!("Agent {} has {GATEWAY_TOOL} through the gateway with its own identity. The weather check could not ask the agent: try it on Lab overview.", agent_name(&ctx.lab.lab_id)) });
+            }
+            needed.push(format!("Ask agent {} about the weather once, to check the agent, the gateway and the weather server work together (a fraction of a cent in model tokens)", agent_name(&ctx.lab.lab_id)));
+        }
+        Ok(Inspection::Needed { changes: needed })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -878,8 +887,54 @@ impl Step for McpAgentTool {
             // A new agent version; Dehydrate removes the agent with all its versions.
             ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)), Some(agent_version_body(&id, &endpoint))).await.map_err(|e| e.to_string())?;
         }
-        Ok(format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own Entra agent identity.", agent_name(&id)))
+        let check = weather_check(ctx, &check_mark(&endpoint, &identity)).await?;
+        Ok(format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own Entra agent identity. {check}", agent_name(&id)))
     }
+}
+
+/// Where the weather check's result is kept: passed|<mark> or skipped|<mark>.
+const CHECK_KEY: &str = "mcpWeatherCheck";
+/// About six minutes in all: a new role on the gateway takes a few minutes to work.
+const CHECK_TRIES: u32 = 7;
+
+/// What the check was run against: a new gateway address or agent identity checks again.
+fn check_mark(endpoint: &str, identity: &str) -> String {
+    format!("{endpoint}|{identity}")
+}
+
+/// Asks the agent about the weather once, through its own endpoint, to prove
+/// the agent, the gateway and the weather server work together. A tool that
+/// is refused or not called is asked again for a few minutes, then fails the
+/// step; an agent that cannot be asked at all is reported, not held against Hydrate.
+async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> {
+    let lab = &ctx.lab.lab_id;
+    let mut last = String::new();
+    for attempt in 1..=CHECK_TRIES {
+        ctx.note(format!("Weather check: asking agent {} about the weather ({attempt} of {CHECK_TRIES})…", agent_name(lab)));
+        match super::agentchat::chat(ctx.api, lab, None, super::agentchat::WEATHER_QUESTION).await {
+            Ok(reply) if reply.weather_answered() => {
+                ctx.set_output(CHECK_KEY, &format!("passed|{mark}"))?;
+                let answer: String = reply.text.chars().take(200).collect();
+                return Ok(format!("Weather check passed: asked about the weather in Seattle, the agent called {GATEWAY_TOOL} through the gateway and answered \"{answer}\""));
+            }
+            Ok(reply) => {
+                let said: String = reply.text.chars().take(160).collect();
+                last = reply.weather_problem().unwrap_or_else(|| format!("the agent answered without calling the weather tool (\"{said}\")"));
+            }
+            Err(e) if e.propagating => last = e.message,
+            Err(e) => {
+                ctx.set_output(CHECK_KEY, &format!("skipped|{mark}"))?;
+                return Ok(format!("The weather check could not ask the agent: {} Try the agent on Lab overview.", e.message));
+            }
+        }
+        if attempt < CHECK_TRIES {
+            ctx.note(format!("Weather check not passed yet: {last}. A new role on the gateway takes a few minutes to work; asking again in a minute."));
+            super::stop::pause(lab, super::POLL * 6).await?;
+        }
+    }
+    Err(format!(
+        "The weather tool is set up, but the weather check did not pass: {last}. The agent's AI Gateway Tools User role can take up to 30 minutes to work. Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview."
+    ))
 }
 
 // ------------------------------------------------------------ Agent 365

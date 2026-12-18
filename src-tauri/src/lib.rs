@@ -1201,6 +1201,7 @@ pub(crate) fn initial_options() -> LabOptions {
         juice_host: String::new(),
         juice_token: String::new(),
         license_lenders: vec![],
+        agent_org_share: false,
     }
 }
 
@@ -1595,6 +1596,43 @@ async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<engine:
     engine::steps::desktop_access(&api, &lab, &vm_name).await.map_err(|e| engine::readable_message(&e))
 }
 
+/// Asks the lab's sample agent one thing (Lab overview > Try the agent).
+/// Without a conversation, starts one; pass the reply's back to go on.
+#[tauri::command]
+async fn agent_chat(lab_id: String, conversation: Option<String>, message: String, state: State<'_, AppState>) -> Result<engine::agentchat::AgentReply, String> {
+    agent_chat_for(&state, &lab_id, conversation.as_deref(), &message).await
+}
+
+pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation: Option<&str>, message: &str) -> Result<engine::agentchat::AgentReply, String> {
+    signed_in(state, lab_id).await?;
+    if state.journal.step_state(lab_id, "foundry-agent")? != engine::journal::StepState::Done {
+        return Err("The lab's sample agent is not built yet: Hydrate makes it (step 'Create a sample agent with its own Entra Agent ID').".into());
+    }
+    let api = engine_api(state, lab_id, false);
+    let reply = engine::agentchat::chat(&api, lab_id, conversation, message).await.map_err(String::from)?;
+    let tools: Vec<String> = reply.tools.iter().map(|t| if t.error.is_empty() { t.tool.clone() } else { format!("{} (failed)", t.tool) }).collect();
+    activitylog::write(
+        lab_id,
+        "info",
+        "",
+        &format!("Try the agent: {} answered in conversation {}{}.", reply.agent, reply.conversation, if tools.is_empty() { String::new() } else { format!(", using {}", tools.join(", ")) }),
+    );
+    Ok(reply)
+}
+
+/// Perception's cost this month, from Cost Management where it bills. Read only.
+#[tauri::command]
+async fn perception_cost(lab_id: String, state: State<'_, AppState>) -> Result<engine::perception_cost::PerceptionCost, String> {
+    perception_cost_for(&state, &lab_id).await
+}
+
+pub(crate) async fn perception_cost_for(state: &AppState, lab_id: &str) -> Result<engine::perception_cost::PerceptionCost, String> {
+    let info = signed_in(state, lab_id).await?;
+    let api = engine_api(state, lab_id, false);
+    let tenant = if info.default_domain.is_empty() { info.tenant_id } else { info.default_domain };
+    engine::perception_cost::perception_cost(&api, &tenant).await
+}
+
 /// Start or Stop the VM refused: a VM that is not there says what to do.
 pub(crate) fn vm_power_error(e: api::ApiError, vm_name: &str) -> String {
     match e {
@@ -1986,6 +2024,7 @@ fn validate_external_url(value: &str) -> Result<Url, String> {
         "intune.microsoft.com", "admin.microsoft.com", "security.microsoft.com",
         "purview.microsoft.com", "ai.azure.com", "aifoundry.microsoft.com",
         "myaccount.microsoft.com", "windows.cloud.microsoft", "admin.cloud.microsoft", "aka.ms", "ai.gateway.azure.com",
+        "m365.cloud.microsoft", "teams.microsoft.com",
     ];
     let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
     // The app's own release page, for downloading the newest version by hand.
@@ -2384,6 +2423,8 @@ pub fn run() {
             browser_profiles,
             set_browser_profile,
             vm_access,
+            agent_chat,
+            perception_cost,
             get_session, current_operation, save_diagnostics, sweep_lab, tenant_wide_preview, list_labs, start_lab, forget_lab, setup_tenant, set_client_id,
             sign_in, cancel_sign_in, cancel_access_sign_in, cancel_setup, sign_out, list_subscriptions, select_subscription,
             list_license_skus, license_plan, persona_catalog, default_options, time_zones, save_options, scan_readiness,

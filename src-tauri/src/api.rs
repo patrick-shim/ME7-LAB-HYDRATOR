@@ -407,11 +407,10 @@ impl Api for HttpApi {
             };
             self.set_unreachable(&origin_of(url), false);
             let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
-                .get("retry-after")
-                .and_then(|v| v.to_str().ok())
-                .and_then(retry_after_seconds);
+            // Cost Management names its wait in its own header.
+            let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"]
+                .iter()
+                .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()).and_then(retry_after_seconds));
             let request_id = ["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]
                 .iter()
                 .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()))
@@ -544,7 +543,7 @@ pub(crate) fn busy_conflict(status: u16, text: &str) -> bool {
 /// without risk of making a second object. POST creates, except the queries
 /// that only read.
 fn safe_to_resend(method: Method, url: &str) -> bool {
-    method != Method::Post || ["/providers/Microsoft.ResourceGraph/resources", "/runHuntingQuery", "/getByIds", "/checkMemberGroups", "/getMemberObjects"].iter().any(|p| url.contains(p))
+    method != Method::Post || ["/providers/Microsoft.ResourceGraph/resources", "/providers/Microsoft.CostManagement/query", "/runHuntingQuery", "/getByIds", "/checkMemberGroups", "/getMemberObjects"].iter().any(|p| url.contains(p))
 }
 
 /// Retry-After as seconds, given as a number or as an HTTP date.

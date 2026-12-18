@@ -55,6 +55,8 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   "mcp-server": null,
   "mcp-gateway": null,
   "mcp-agent-tool": "foundry-agent-service",
+  "agent-publish": "foundry-agent-service",
+  "agent-approval": null,
   agent365: null,
   "mcp-agent365": null,
   "purview-dspm": "azure-information-protection",
