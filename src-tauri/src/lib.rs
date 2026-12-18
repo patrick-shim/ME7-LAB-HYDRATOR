@@ -1674,7 +1674,11 @@ pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation:
         lab_id,
         "info",
         "",
-        &format!("Try the agent: {} answered in conversation {}{}.", reply.agent, reply.conversation, if tools.is_empty() { String::new() } else { format!(", using {}", tools.join(", ")) }),
+        &if tools.is_empty() {
+            format!("Try the agent: {} answered in conversation {}.", reply.agent, reply.conversation)
+        } else {
+            format!("Try the agent: {} answered in conversation {}, using {}.", reply.agent, reply.conversation, tools.join(", "))
+        },
     );
     Ok(reply)
 }
@@ -2048,6 +2052,9 @@ async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State
         .await
         // The setup's own words name setup buttons; this is the removal.
         .map_err(|e| {
+            if e == bootstrap::SETUP_TIMED_OUT {
+                return "Removing the tenant setup timed out after 15 minutes. Choose Remove tenant setup and forget this lab again: it picks up what was already done.".to_owned();
+            }
             e.replace("Tenant setup stopped", "Removing the tenant setup stopped")
                 .replace("Tenant setup finished", "Removing the tenant setup finished")
                 .replace("the Setup log", "the Cleanup log")

@@ -222,7 +222,7 @@ export function tx(text: string | null | undefined): string {
   if (current === "en") return text;
   const cached = engineCache.get(text);
   if (cached !== undefined) return cached;
-  const translated = tidy(translateEngine(text, current, 0), current);
+  const translated = translate(text, current);
   if (engineCache.size > 5000) engineCache.clear();
   engineCache.set(text, translated);
   return translated;
@@ -230,7 +230,57 @@ export function tx(text: string | null | undefined): string {
 
 /** For tests: translate with a given language without changing the window's. */
 export function txIn(lang: Lang, text: string): string {
-  return tidy(translateEngine(text, lang, 0), lang);
+  return translate(text, lang);
+}
+
+/**
+ * Dehydrate, Save cost and Remove leftovers show a failed removal with the
+ * engine's usual advice, the button named in it changed from Continue
+ * hydrating to their own ("…then choose Remove leftovers again."). Such a
+ * sentence matches no template: put Continue hydrating back to translate it,
+ * then name the button that runs the removal again.
+ */
+const RETRY_BUTTONS: { pattern: RegExp; english: string; label: (match: RegExpMatchArray, lang: Lang) => string }[] = [
+  { pattern: /Remove billable resources again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Remove billable resources") },
+  { pattern: /Remove leftovers again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Remove leftovers") },
+  { pattern: /Dehydrate lab again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Dehydrate lab") },
+  { pattern: /Remove lab ([A-Za-z0-9]+)'s objects again/, english: "Continue hydrating", label: (match, lang) => fill(windowText(lang, "Remove lab {lab}'s objects"), { lab: match[1] }) },
+  { pattern: /choose Re-check/, english: "choose Continue hydrating", label: (_, lang) => windowText(lang, "Re-check") },
+];
+
+function windowText(lang: Lang, english: string): string {
+  return catalog(lang)?.window[english] ?? english;
+}
+
+function translate(text: string, lang: Lang): string {
+  const plain = tidy(translateEngine(text, lang, 0), lang);
+  if (lang === "en") return plain;
+  for (const button of RETRY_BUTTONS) {
+    const match = text.match(button.pattern);
+    // Nothing to do when the text does not name the button, or a template already took it.
+    if (!match || !plain.includes(match[0])) continue;
+    const continueHydrating = windowText(lang, "Continue hydrating");
+    const translated = tidy(translateEngine(text.split(match[0]).join(button.english), lang, 0), lang);
+    if (!translated.includes(continueHydrating)) continue;
+    return relabel(translated, continueHydrating, button.label(match, lang), lang);
+  }
+  return plain;
+}
+
+/** Puts one button's name in place of another's; in Korean the particle after it follows the new name. */
+export function relabel(text: string, from: string, to: string, lang: Lang): string {
+  if (lang !== "ko") return text.split(from).join(to);
+  return text.replace(new RegExp(`${escape(from)}(\\]?)(으로|로|을|를|은|는|이|가|과|와)?`, "g"), (_, bracket: string, particle?: string) => to + bracket + (particle ? koreanParticle(to, particle) : ""));
+}
+
+/** 을/를, 이/가, 은/는, 과/와, 으로/로 after a word, by whether its last syllable ends in a consonant. */
+function koreanParticle(word: string, particle: string): string {
+  const code = word.charCodeAt(word.length - 1);
+  if (code < 0xac00 || code > 0xd7a3) return particle;
+  const last = (code - 0xac00) % 28;
+  if (particle === "으로" || particle === "로") return last !== 0 && last !== 8 ? "으로" : "로";
+  const pairs: Record<string, [string, string]> = { 을: ["을", "를"], 를: ["을", "를"], 이: ["이", "가"], 가: ["이", "가"], 은: ["은", "는"], 는: ["은", "는"], 과: ["과", "와"], 와: ["과", "와"] };
+  return last !== 0 ? pairs[particle][0] : pairs[particle][1];
 }
 
 /** Japanese puts no space after its full stop, also where the engine's value began with one. */

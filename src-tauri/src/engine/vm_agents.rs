@@ -225,21 +225,25 @@ impl VmCheck {
         Some(Self { claude: s(&v, "claude"), node: s(&v, "node"), openclaw: s(&v, "openclaw"), task: v.get("task").and_then(Value::as_bool).unwrap_or(false), gateway: s(&v, "gateway") })
     }
 
-    /// What is still missing, in plain words; empty when all is in place.
+    /// What is still missing, one whole sentence each; empty when all is in place.
     pub fn gaps(&self) -> Vec<String> {
         let mut gaps = Vec::new();
         if self.claude.is_empty() {
-            gaps.push("Claude Desktop is not installed for every user".to_owned());
+            gaps.push("Claude Desktop is not installed for every user.".to_owned());
         }
         if self.openclaw.is_empty() {
-            gaps.push(if self.node.is_empty() { "Node.js and OpenClaw are not installed".to_owned() } else { "OpenClaw is not installed".to_owned() });
+            gaps.push(if self.node.is_empty() { "Node.js and OpenClaw are not installed.".to_owned() } else { "OpenClaw is not installed.".to_owned() });
         } else if !self.openclaw.contains(OPENCLAW_VERSION) {
-            gaps.push(format!("OpenClaw {} is installed, not the tested release {OPENCLAW_VERSION}", self.openclaw.trim_start_matches("OpenClaw ").trim()));
+            gaps.push(format!("OpenClaw {} is installed, not the tested release {OPENCLAW_VERSION}.", self.openclaw.trim_start_matches("OpenClaw ").trim()));
+        } else if self.gateway.is_empty() {
+            gaps.push("OpenClaw is installed, but its gateway was not tested.".to_owned());
         } else if self.gateway != "ok" {
-            gaps.push(format!("OpenClaw is installed but its gateway {}", if self.gateway.is_empty() { "was not tested".to_owned() } else { self.gateway.clone() }));
+            // The check writes "did not start within 40 seconds: <the gateway's last words>".
+            let said = self.gateway.split_once("seconds:").map_or(self.gateway.as_str(), |(_, said)| said).trim().trim_end_matches('.');
+            gaps.push(format!("OpenClaw is installed, but its gateway did not start within 40 seconds. It said: {said}."));
         }
         if !self.task {
-            gaps.push("the sign-in task that starts both agents is missing".to_owned());
+            gaps.push("The sign-in task that starts both agents is missing.".to_owned());
         }
         gaps
     }
@@ -432,7 +436,7 @@ impl Step for VmAgents {
             }
             if !found.gaps().is_empty() {
                 ctx.note(match intune.as_deref() {
-                    Some("success") => format!("Intune ran the install, but {}; installing directly on {vm}.", found.gaps().join("; ")),
+                    Some("success") => format!("Intune ran the install, but it is not complete: {} Installing directly on {vm} now.", found.gaps().join(" ")),
                     Some(state) => format!("Intune reports '{state}' for the install on {vm}; installing directly with Azure Run Command."),
                     None => format!("Intune has not run the install on {vm} yet; installing directly with Azure Run Command so the lab is ready now."),
                 });
@@ -443,7 +447,7 @@ impl Step for VmAgents {
         }
         let gaps = found.gaps();
         if !gaps.is_empty() {
-            return Err(format!("On {vm}: {}. The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the install only adds what is missing.", gaps.join("; ")));
+            return Err(format!("Not complete on {vm}: {} The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the install only adds what is missing.", gaps.join(" ")));
         }
         ctx.set_output(VERIFIED, &format!("{vm}|{}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))?;
         Ok(format!(
@@ -462,11 +466,11 @@ mod tests {
         let all = VmCheck::parse("noise\n{\"claude\":\"1.2.3.0\",\"node\":\"v24.17.0\",\"openclaw\":\"OpenClaw 2026.12.12 (a1b2c3d)\",\"task\":true,\"gateway\":\"ok\"}\n").unwrap();
         assert!(all.gaps().is_empty(), "{:?}", all.gaps());
         let none = VmCheck::parse("{\"claude\":\"\",\"node\":\"\",\"openclaw\":\"\",\"task\":false,\"gateway\":\"\"}").unwrap();
-        assert_eq!(none.gaps(), vec!["Claude Desktop is not installed for every user", "Node.js and OpenClaw are not installed", "the sign-in task that starts both agents is missing"]);
+        assert_eq!(none.gaps(), vec!["Claude Desktop is not installed for every user.", "Node.js and OpenClaw are not installed.", "The sign-in task that starts both agents is missing."]);
         let old = VmCheck { openclaw: "OpenClaw 2026.12.14 (f00)".into(), ..VmCheck::parse("{\"claude\":\"1\",\"node\":\"v24\",\"openclaw\":\"x\",\"task\":true,\"gateway\":\"ok\"}").unwrap() };
-        assert_eq!(old.gaps(), vec!["OpenClaw 2026.12.14 (f00) is installed, not the tested release 2026.12.12"]);
+        assert_eq!(old.gaps(), vec!["OpenClaw 2026.12.14 (f00) is installed, not the tested release 2026.12.12."]);
         let broken = VmCheck { gateway: "did not start within 40 seconds: Error x".into(), ..all };
-        assert_eq!(broken.gaps(), vec!["OpenClaw is installed but its gateway did not start within 40 seconds: Error x"]);
+        assert_eq!(broken.gaps(), vec!["OpenClaw is installed, but its gateway did not start within 40 seconds. It said: Error x."]);
         assert!(VmCheck::parse("no json here").is_none());
     }
 

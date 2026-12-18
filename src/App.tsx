@@ -434,7 +434,7 @@ function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForget, onEr
         <h3>{labLabel(item)}</h3>
         <dl className="mini-facts">
           <dt>{t("Tenant")}</dt><dd>{item.tenantId || item.tenant}</dd>
-          <dt>{t("Sign-in app")}</dt><dd>{item.clientId ? t("Set up") : t("Not set up yet")}</dd>
+          <dt>{t("Sign-in app")}</dt><dd>{item.clientId ? t("Ready") : t("Not set up yet")}</dd>
           <dt>{t("Subscription")}</dt><dd>{item.subscriptionName || item.subscriptionId || t("Not chosen yet")}</dd>
           {item.continuedFrom && <><dt>{t("Continued from")}</dt><dd>{item.continuedFrom}</dd></>}
         </dl>

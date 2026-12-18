@@ -530,8 +530,12 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
     match find(api).await {
         Ok(groups) => {
             for lab in groups {
-                let last = if lab.last_machine.is_empty() { String::new() } else { format!(", last run on {}", lab.last_machine) };
-                add(&mut found.labs, &lab.lab_id, format!("lab group LAB-E7-{}{last}", lab.lab_id), &lab.subscription_id);
+                let seen = if lab.last_machine.is_empty() {
+                    format!("lab group LAB-E7-{}", lab.lab_id)
+                } else {
+                    format!("lab group LAB-E7-{}, last run on {}", lab.lab_id, lab.last_machine)
+                };
+                add(&mut found.labs, &lab.lab_id, seen, &lab.subscription_id);
                 if let Ok(Some(extension)) = read(api, &lab.group_id).await {
                     if let Some(busy) = busy_elsewhere(&extension, &me, Utc::now()) {
                         if let Some(other) = found.labs.iter_mut().find(|l| l.lab_id == lab.lab_id) {

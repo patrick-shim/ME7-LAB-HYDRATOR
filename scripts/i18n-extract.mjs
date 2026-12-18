@@ -27,7 +27,7 @@ const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 /** Rust files whose text never reaches the window. */
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
 /** Short words the engine puts into its sentences, too short to look like text. */
-const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune"]);
+const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-E7-{0}", "lab group LAB-E7-{0}, last run on {1}"]);
 
 function walk(dir, ext) {
   return readdirSync(dir).flatMap(name => {

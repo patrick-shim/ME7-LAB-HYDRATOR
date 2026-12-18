@@ -13,6 +13,8 @@ use tokio::process::Command;
 pub const SCRIPT: &str = include_str!("../templates/bootstrap.ps1");
 #[cfg(test)]
 const RESULT_PREFIX: &str = "E7LAB-RESULT:";
+/// Tenant setup's own time limit, worded for setting up (Remove tenant setup words its own).
+pub const SETUP_TIMED_OUT: &str = "Tenant setup timed out after 15 minutes. Choose Set up tenant again: it picks up what was already done.";
 #[cfg(test)]
 const ERROR_PREFIX: &str = "E7LAB-ERROR:";
 
@@ -152,7 +154,7 @@ where
     // PowerShell policy, missing PowerShell 7 or standard Mac account stops it.
     tokio::time::timeout(Duration::from_secs(15 * 60), crate::tenantsetup::run(token, graph_scopes, remove_app_id, known_app_id, &mut progress))
         .await
-        .map_err(|_| "Tenant setup timed out after 15 minutes. Choose Set up tenant again: it picks up what was already done.".to_string())?
+        .map_err(|_| SETUP_TIMED_OUT.to_string())?
 }
 
 /// Whether the shell tenant setup starts first runs a script file the way
@@ -374,8 +376,9 @@ mod tests {
         assert_eq!(nsis["languages"], serde_json::json!(["English", "Korean", "Japanese"]));
         assert_eq!(nsis["displayLanguageSelector"], true);
         assert_eq!(conf["bundle"]["resources"]["installer/prereqs-text.json"], "prereqs-text.json");
-        let nsi = include_str!("../installer/installer.nsi");
-        let page = include_str!("../installer/prereqs-page.nsh");
+        // A Windows checkout may have CRLF line endings; the checks below look across lines.
+        let (nsi, page) = (include_str!("../installer/installer.nsi").replace("\r\n", "\n"), include_str!("../installer/prereqs-page.nsh").replace("\r\n", "\n"));
+        let (nsi, page) = (nsi.as_str(), page.as_str());
         let webview = include_str!("../installer/webview2-e7.nsh");
         let universal = include_str!("../installer/universal.nsi");
         for (file, lang, languages) in [

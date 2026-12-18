@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { pickLang, setCatalogForTests, setLang, t, txIn } from ".";
+import { pickLang, relabel, setCatalogForTests, setLang, t, txIn } from ".";
 
 describe("pickLang", () => {
   it("prefers the saved choice, then the computer's Korean or Japanese, else English", () => {
@@ -47,5 +47,26 @@ describe("translation", () => {
   it("leaves no space after a Japanese full stop where the engine's value began with one", () => {
     setCatalogForTests("ja", { window: {}, engine: { "Could not delete {0}.{1}": "{0} を削除できませんでした。{1}" } });
     expect(txIn("ja", "Could not delete vm-1. Microsoft said: busy")).toBe("vm-1 を削除できませんでした。Microsoft said: busy");
+  });
+  it("names the removal's own button where the engine's advice named Continue hydrating", () => {
+    const busy = "Microsoft answered 409 because it was still busy: wait a few minutes, then choose Continue hydrating.";
+    setCatalogForTests("ko", {
+      window: { "Continue hydrating": "구축 계속", "Remove leftovers": "남은 항목 제거", "Dehydrate lab": "랩 정리", "Remove lab {lab}'s objects": "랩 {lab}의 개체 제거", "Re-check": "다시 점검" },
+      engine: { [busy]: "Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [구축 계속]을 선택하세요." },
+    });
+    setCatalogForTests("ja", {
+      window: { "Continue hydrating": "構築を続ける", "Remove leftovers": "残っている項目を削除" },
+      engine: { [busy]: "Microsoft がビジーのため 409 が返されました。数分待ってから [構築を続ける] を選択してください。" },
+    });
+    const swapped = (again: string) => busy.replace("Continue hydrating", again);
+    expect(txIn("ko", swapped("Remove leftovers again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [남은 항목 제거]를 선택하세요.");
+    expect(txIn("ko", swapped("Dehydrate lab again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [랩 정리]를 선택하세요.");
+    expect(txIn("ko", swapped("Remove lab abc123's objects again"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [랩 abc123의 개체 제거]를 선택하세요.");
+    expect(txIn("ko", busy.replace("choose Continue hydrating", "choose Re-check"))).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [다시 점검]을 선택하세요.");
+    expect(txIn("ja", swapped("Remove leftovers again"))).toBe("Microsoft がビジーのため 409 が返されました。数分待ってから [残っている項目を削除] を選択してください。");
+    // Untouched where nothing was swapped.
+    expect(txIn("ko", busy)).toBe("Microsoft가 바빠 409로 응답했습니다. 몇 분 기다린 후 [구축 계속]을 선택하세요.");
+    expect(relabel("[구축 계속]으로 다시", "구축 계속", "랩 정리", "ko")).toBe("[랩 정리]로 다시");
+    expect(relabel("[구축 계속]은", "구축 계속", "다시 점검", "ko")).toBe("[다시 점검]은");
   });
 });

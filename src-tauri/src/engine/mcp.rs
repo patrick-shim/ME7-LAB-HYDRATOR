@@ -413,7 +413,8 @@ fn same_url(a: &str, b: &str) -> bool {
 pub(super) fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Inspection, String> {
     Ok(Inspection::Done {
         evidence: if ctx.recorded(url)? {
-            format!("{NOT_CHOSEN} {what} from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.")
+            // Written out in full (not after NOT_CHOSEN) so the window finds it to translate.
+            format!("Not chosen in Lab options. {what} from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.")
         } else {
             NOT_CHOSEN.into()
         },
