@@ -375,7 +375,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
         // settings stay, and the labs saved here keep what they share.
         notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide settings stay as they are."));
         let keep: Vec<String> = engine::tenant_wide_items(journal, other, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
-        let others: Vec<String> = std::iter::once(lab.lab_id.clone()).chain(lab.other_labs.iter().cloned()).collect();
+        let others: Vec<engine::OtherLab> = std::iter::once(engine::OtherLab { lab_id: lab.lab_id.clone(), subscription_id: lab.subscription_id.clone() }).chain(lab.other_labs.iter().cloned()).collect();
         let ctx = LabContext { other_labs: others, ..ctx };
         let report = dehydrate_everything(&ctx, api.as_ref(), journal, &keep, notify).await;
         mark.end().await;
@@ -1328,7 +1328,7 @@ pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabCon
         .load()?
         .into_iter()
         .filter(|p| p.lab_id != profile.lab_id && !p.tenant_id.is_empty() && p.tenant_id == info.tenant_id)
-        .map(|p| p.lab_id)
+        .map(|p| engine::OtherLab { lab_id: p.lab_id, subscription_id: p.subscription_id })
         .collect();
     if info.default_domain.is_empty() {
         return Err("Could not read the tenant's default domain. Sign in again.".into());
@@ -1924,6 +1924,10 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
                     continue;
                 }
+                // Kept by choice, or for another lab: already said, with why.
+                if report.residuals.iter().any(|r| r.label == item.name && r.reason.starts_with("Kept")) {
+                    continue;
+                }
                 if licenses_kept && item.kind.contains("holds a license") {
                     report.residuals.push(engine::Residual {
                         label,
@@ -1940,6 +1944,8 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                     });
                 let reason = if persona {
                     "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
+                } else if item.kind == "Defender for Cloud plan" {
+                    "Still costs money for every resource it covers in the subscription. Choose Save cost or Dehydrate again: they put back the plan the subscription had before the lab."
                 } else if item.delete_url.is_some() {
                     "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again."
                 } else {
@@ -2037,6 +2043,9 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
     let mark = mark_run(&state, &lab_id, "Save cost").await?;
+    // What this lab turned on from another computer (a subscription's
+    // Defender plans): recorded here first, so Save cost turns it off too.
+    let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
     let report = engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
@@ -2044,6 +2053,9 @@ async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppH
     .await;
     mark.end().await;
     let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    if let Some(e) = unchecked {
+        report.residuals.push(engine::unchecked_billing(&e));
+    }
     nothing_billable_left(&lab, &api, &state.journal, &mut report, !remove_licenses).await;
     Ok(report)
 }

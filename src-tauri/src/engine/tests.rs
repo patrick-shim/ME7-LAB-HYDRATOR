@@ -4184,6 +4184,112 @@ async fn a_license_borrowed_on_another_computer_is_found_on_the_lab_list() {
     assert!(super::licenses::is_borrow(&open[0].change));
 }
 
+const SUB: &str = "22222222-2222-2222-2222-222222222222";
+
+/// Defender CSPM turned on by this lab on another computer is on the lab's
+/// list in the tenant: here it is recorded, Save cost turns it off again,
+/// and the list no longer names it.
+#[tokio::test]
+async fn a_defender_plan_turned_on_from_another_computer_is_turned_off_by_save_cost_here() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    // The other computer's record, as it lists it.
+    let theirs = Journal::in_memory().unwrap();
+    theirs.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    let key = super::ledger::key_of(&theirs.open_entries("abc123").unwrap()[0]).unwrap();
+    assert_eq!(key, format!("p:CloudPosture:Free:{SUB}"));
+    let api = FakeApi::lenient();
+    // A key for a plan the step never turns on, or one already back, is left alone.
+    api.expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": format!("{key} p:Containers:Free:{SUB} p:KeyVaults:Free:{SUB} l:megan:e7-sku") }))
+        .expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
+        .expect(Method::Get, "pricings/KeyVaults?", 200, json!({"properties": {"pricingTier": "Free"}}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.count, 1);
+    // The billing check names it while it is on.
+    api.expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}));
+    let billing = sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(billing.leftovers.iter().any(|l| l.kind == "Defender for Cloud plan" && l.name == format!("Defender CSPM on subscription {SUB}")), "{:?}", billing.leftovers);
+    // Save cost puts the tier back and takes the key off the list.
+    api.expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
+        .expect(Method::Put, "pricings/CloudPosture?", 200, json!({}))
+        .expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": format!("{key} l:megan:e7-sku") }))
+        .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
+    let report = crate::engine::remove_billable(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.removed, vec![format!("Defender CSPM on subscription {SUB}")]);
+    let put = api.calls_matching(Method::Put, "pricings/CloudPosture?");
+    assert_eq!(put[0].as_ref().unwrap().pointer("/properties/pricingTier").unwrap(), "Free");
+    let patched = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
+    assert_eq!(patched["made"], "l:megan:e7-sku");
+}
+
+/// A Defender plan is a setting of one subscription: a lab in another
+/// subscription of the tenant does not keep it on, and one in the same
+/// subscription does, with a line that says so.
+#[tokio::test]
+async fn save_cost_keeps_a_defender_plan_only_for_a_lab_in_the_same_subscription() {
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    journal.set_step("xyz789", scenarios::PLANS_STEP, StepState::Done, "").unwrap();
+    let mut ctx = lab();
+    ctx.other_labs = vec![crate::engine::OtherLab { lab_id: "xyz789".into(), subscription_id: SUB.into() }];
+    let api = FakeApi::lenient();
+    let report = crate::engine::remove_billable(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.removed.is_empty());
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept: lab xyz789 still uses it")), "{:?}", report.residuals);
+    assert!(api.calls_matching(Method::Put, "pricings/").is_empty());
+
+    ctx.other_labs = vec![crate::engine::OtherLab { lab_id: "xyz789".into(), subscription_id: "33333333-3333-3333-3333-333333333333".into() }];
+    api.expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
+        .expect(Method::Put, "pricings/CloudPosture?", 200, json!({}));
+    let report = crate::engine::remove_billable(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.removed, vec![format!("Defender CSPM on subscription {SUB}")]);
+}
+
+/// Steps the lab's options left out built nothing: Save cost neither prices
+/// them nor marks them as removed, and the Defender plans are never priced
+/// as part of a resource group.
+#[test]
+fn save_cost_prices_only_what_was_built() {
+    let journal = Journal::in_memory().unwrap();
+    let catalog = steps::catalog();
+    for step in ["session-host", "juice-shop", scenarios::CLOUD_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "Not chosen in Lab options.").unwrap();
+    }
+    journal.set_step("abc123", scenarios::PLANS_STEP, StepState::Done, "Defender CSPM and Defender for Key Vault are on for the subscription.").unwrap();
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    assert_eq!(preview.monthly_usd, 0, "{:?}", preview.items);
+    // With the resource group on record, a VM built in it counts; a left-out one does not.
+    journal.record("abc123", "resource-group", &Change::Created { label: "Resource group rg-e7lab-abc123".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "VM ready.").unwrap();
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    let ids: Vec<&str> = preview.items.iter().map(|i| i.step_id.as_str()).collect();
+    assert!(ids.contains(&"session-host") && !ids.contains(&"juice-shop") && !ids.contains(&scenarios::PLANS_STEP), "{ids:?}");
+}
+
+#[tokio::test]
+async fn save_cost_leaves_steps_that_were_not_chosen_as_they_are() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "juice-shop", StepState::Done, "Not chosen in Lab options.").unwrap();
+    let api = FakeApi::lenient();
+    crate::engine::remove_billable(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "juice-shop").unwrap(), StepState::Done);
+}
+
+/// Perception scenarios turned off while the Defender plans the lab turned
+/// on are still on: the step says they still bill, and how to turn them off.
+#[tokio::test]
+async fn turning_scenarios_off_says_the_defender_plans_still_bill() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::PLANS_STEP };
+    let evidence = |i: Inspection| match i { Inspection::Done { evidence } => evidence, other => panic!("{other:?}") };
+    assert_eq!(evidence(scenarios::ScenarioDefender.inspect(&ctx).await.unwrap()), "Not chosen in Lab options.");
+    journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    let text = evidence(scenarios::ScenarioDefender.inspect(&ctx).await.unwrap());
+    assert!(text.starts_with("Not chosen") && text.contains("still on for the subscription") && text.contains("Save cost or Dehydrate"), "{text}");
+}
+
 // ---- Pre-flight: your admin role and the lab's Azure subscription ----
 
 const SUB_READ: &str = "22222222-2222-2222-2222-222222222222?api-version=2022-12-01";
@@ -4563,6 +4669,7 @@ async fn a_vault_deleted_by_hand_is_made_again_under_a_new_name() {
     journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-old1").unwrap();
     // The vault GET is not scripted: Azure says it is not there (it sits in the recycle bin under its name).
     api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
         .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
         .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "new"));
     let lab = scenario_lab();
@@ -4708,6 +4815,8 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
 fn save_cost_prices_the_scenario_by_the_size_it_was_built_as() {
     let journal = Journal::in_memory().unwrap();
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let group = Change::Created { label: "Perception scenario resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None };
+    journal.record("abc123", scenarios::CLOUD_STEP, &group).unwrap();
     let catalog: Vec<Box<dyn Step>> = vec![Box::new(scenarios::ScenarioCloud)];
     let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
     assert_eq!(preview.monthly_usd, scenarios::MONTHLY_USD);

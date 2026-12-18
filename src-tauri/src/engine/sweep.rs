@@ -413,6 +413,25 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
         Ok(None) => {}
         Err(e) => unchecked.push(format!("Perception billing: {e}")),
     }
+    // A Defender plan the lab turned on for the whole subscription carries no
+    // mark Azure can search for: the lab's record names it (also when made on
+    // another computer: Save cost and Dehydrate read the lab's list first).
+    for entry in journal.open_entries(&lab.lab_id)?.iter().filter(|e| e.step_id == super::scenarios::PLANS_STEP) {
+        let Change::Patched { url, prior, label, .. } = &entry.change else { continue };
+        let before = prior.pointer("/properties/pricingTier").and_then(Value::as_str).unwrap_or("Free");
+        match api.get_opt(url).await {
+            Ok(current) if super::scenarios::tier(&current) == "Standard" && before != "Standard" => leftovers.push(Leftover {
+                kind: "Defender for Cloud plan".into(),
+                name: label.clone(),
+                delete_url: None,
+                purge_url: None,
+                billable: true,
+                held: false,
+            }),
+            Ok(_) => {}
+            Err(e) => unchecked.push(format!("{label}: {e}")),
+        }
+    }
     Ok(Findings { leftovers, unchecked, notes })
 }
 

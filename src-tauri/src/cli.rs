@@ -1782,6 +1782,8 @@ async fn run(mut args: Args) -> Result<(), String> {
                 state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect()
             };
             let mark = crate::mark_run(&state, &id, "Save cost").await?;
+            // What this lab turned on from another computer: recorded here first.
+            let unchecked = engine::adopt_lab_grants(&ctx, &api, &state.journal).await.err();
             let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
@@ -1789,6 +1791,9 @@ async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            if let Some(e) = unchecked {
+                report.residuals.push(engine::unchecked_billing(&e));
+            }
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report, args.flag("keep-licenses")).await;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);

@@ -69,7 +69,24 @@ pub struct LabContext {
     pub options: LabOptions,
     /// Other labs saved on this machine for the same tenant. Tenant-wide
     /// objects one of them still uses survive this lab's teardown.
-    pub other_labs: Vec<String>,
+    pub other_labs: Vec<OtherLab>,
+}
+
+/// Another lab of the same tenant saved on this computer, and the Azure
+/// subscription it builds in: a subscription-wide setting is shared only
+/// by labs of the same subscription.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherLab {
+    pub lab_id: String,
+    /// Empty when not known: then it may share any subscription.
+    pub subscription_id: String,
+}
+
+impl From<&str> for OtherLab {
+    fn from(lab_id: &str) -> Self {
+        OtherLab { lab_id: lab_id.to_owned(), subscription_id: String::new() }
+    }
 }
 
 impl LabContext {
@@ -429,6 +446,12 @@ pub const AZURE_STEPS: &[&str] = &[
 /// Evidence of a step that Lab options turned off.
 pub fn skipped_by_options(evidence: &str) -> bool {
     evidence.contains("skipped by choice") || evidence.starts_with("Not chosen")
+}
+
+/// The steps done by building something: done, and not because the lab's
+/// options left them out.
+fn built_steps(journal: &Journal, lab_id: &str) -> Result<Vec<String>, String> {
+    Ok(journal.steps(lab_id)?.into_iter().filter(|r| r.state == StepState::Done && !skipped_by_options(&r.message)).map(|r| r.step_id).collect())
 }
 
 /// What a run does to this step, from what the plan read found.
@@ -1155,10 +1178,16 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
         items.push(BillableItem { label: entry.change.label().to_owned(), step_id: entry.step_id, monthly_usd: cost });
     }
     // Resources deployed inside the resource group (the VM, its disk and
-    // network) have no entry of their own; they go with the group.
-    for step in catalog.iter().map(|s| s.info()).filter(|i| BILLABLE_STEPS.contains(&i.id) && !counted.iter().any(|c| c == i.id)) {
-        if journal.step_state(lab_id, step.id)? == StepState::Done && step.est_monthly_usd > 0 {
-            items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: estimate(step.clone()) });
+    // network) have no entry of their own; they go with the group, so they
+    // count only while the group is on record. A step done because it was
+    // not chosen built nothing, and the Defender plans are a subscription
+    // setting, never deleted with a group.
+    if counted.iter().any(|c| c == "resource-group") {
+        let built = built_steps(journal, lab_id)?;
+        for step in catalog.iter().map(|s| s.info()).filter(|i| BILLABLE_STEPS.contains(&i.id) && !counted.iter().any(|c| c == i.id) && i.id != scenarios::PLANS_STEP) {
+            if built.iter().any(|b| b == step.id) && step.est_monthly_usd > 0 {
+                items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: estimate(step.clone()) });
+            }
         }
     }
     let monthly_usd = items.iter().map(|i| i.monthly_usd).sum();
@@ -1175,8 +1204,12 @@ where
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     let mut halted = None;
     let mut pending = vec![];
+    // Settings put back here leave the lab's list in the tenant, which stays
+    // with the lab group for the next Hydrate.
+    let mut put_back: Vec<String> = vec![];
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
-        if still_used_by(lab, journal, &entry)?.is_some() {
+        if let Some(other) = still_used_by(lab, journal, &entry)? {
+            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off."), portal_url: None });
             continue;
         }
         if let Some(why) = halt_reason(&lab.lab_id, None) {
@@ -1190,6 +1223,7 @@ where
         match outcome {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
+                put_back.extend(ledger::key_of(&entry));
                 report.removed.push(label);
             }
             Ok(UndoOutcome::Deleting(url)) => {
@@ -1221,6 +1255,9 @@ where
         }
     }
     settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, "Choose Save cost again in 15 minutes to confirm it is gone.").await?;
+    if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
+        crate::activitylog::write(&lab.lab_id, "error", "", &e);
+    }
     if let Some(why) = &halted {
         crate::activitylog::note(&lab.lab_id, "", &format!("Save cost stopped: {why}."));
         report.residuals.push(not_tried(why, "Choose Save cost again"));
@@ -1243,7 +1280,7 @@ where
     // Licenses are shared only if another lab recorded the same persona users.
     let mut licenses_shared = false;
     for other in &lab.other_labs {
-        let theirs = journal.outputs(other)?;
+        let theirs = journal.outputs(&other.lab_id)?;
         if theirs.iter().any(|(key, value)| key.starts_with("user:") && persona_user_ids.iter().any(|id| id == value)) {
             licenses_shared = true;
         }
@@ -1292,8 +1329,10 @@ where
             journal.delete_output(&lab.lab_id, key)?;
         }
     }
+    // A step left out by the lab's options built nothing: it stays as it is.
+    let built = built_steps(journal, &lab.lab_id)?;
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
-        if journal.step_state(&lab.lab_id, step)? == StepState::Done && !still_open.iter().any(|s| s == step) {
+        if built.iter().any(|b| b == step) && !still_open.iter().any(|s| s == step) {
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
         }
     }
@@ -1321,12 +1360,30 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     if !is_tenant_wide(entry) {
         return Ok(None);
     }
+    // A setting of one Azure subscription (a Defender plan, a role on it)
+    // is shared only by a lab that builds in that subscription.
+    let subscription = subscription_of(entry);
     for other in &lab.other_labs {
-        if journal.step_state(other, &entry.step_id)? == StepState::Done {
-            return Ok(Some(other.clone()));
+        let same_place = match (&subscription, other.subscription_id.as_str()) {
+            (Some(sub), theirs) if !theirs.is_empty() => sub.eq_ignore_ascii_case(theirs),
+            _ => true,
+        };
+        if same_place && journal.step_state(&other.lab_id, &entry.step_id)? == StepState::Done {
+            return Ok(Some(other.lab_id.clone()));
         }
     }
     Ok(None)
+}
+
+/// The Azure subscription a recorded change is in, if it is in one.
+fn subscription_of(entry: &journal::Entry) -> Option<String> {
+    let url = match &entry.change {
+        Change::Patched { url, .. } => url.as_str(),
+        Change::Created { delete_url, .. } => delete_url.as_str(),
+        Change::RoleAssigned { .. } | Change::Manual { .. } | Change::Pending { .. } => return None,
+    };
+    let rest = url.strip_prefix(crate::api::ARM)?.strip_prefix("/subscriptions/")?;
+    rest.split(['/', '?']).next().filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
 /// True when everything the lab still records is a tenant-wide change you
@@ -1544,6 +1601,16 @@ pub fn unchecked_grants(error: &str) -> Residual {
         label: format!("{UNCHECKED}grants this lab may have made on another computer"),
         reason: format!("{error}. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."),
         portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade".into()),
+    }
+}
+
+/// What Save cost reports when it could not read what this lab turned on
+/// from another computer: a subscription's Defender plans may still bill.
+pub fn unchecked_billing(error: &str) -> Residual {
+    Residual {
+        label: format!("{UNCHECKED}settings this lab may have turned on from another computer"),
+        reason: format!("{error}. Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again."),
+        portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings".into()),
     }
 }
 

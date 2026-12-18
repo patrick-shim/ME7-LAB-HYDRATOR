@@ -491,12 +491,13 @@ impl Step for ScenarioCloud {
             }
         }
         // The names stay while the group stays; a new group gets new ones.
-        let (storage, mut vault) = match existing {
-            Some(_) => {
+        let (storage, mut vault) = match (&existing, ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
+            (None, _, _) => new_names(&id),
+            (Some(_), Some(storage), Some(vault)) => (storage, vault),
+            (Some(_), _, _) => {
                 let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
                 Self::names(ctx, deployment.as_ref()).await?.unwrap_or_else(|| new_names(&id))
             }
-            None => new_names(&id),
         };
         // A key vault deleted by hand keeps its name for 7 days in Azure's
         // recycle bin, so a vault made again takes a new name.
@@ -550,10 +551,40 @@ fn plans() -> [(&'static str, &'static str, Value); 2] {
 }
 
 fn pricing_url(ctx: &StepCtx<'_>, plan: &str) -> String {
-    format!("{ARM}/subscriptions/{}/providers/Microsoft.Security/pricings/{plan}?{PRICING_API}", ctx.lab.subscription_id)
+    plan_url(&ctx.lab.subscription_id, plan)
 }
 
-fn tier(pricing: &Option<Value>) -> String {
+/// Where Azure keeps a Defender plan's tier for a subscription.
+pub fn plan_url(subscription: &str, plan: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Security/pricings/{plan}?{PRICING_API}")
+}
+
+/// The subscription and plan a pricing address names, if it is one of the
+/// plans this step turns on.
+pub fn plan_of(url: &str) -> Option<(String, String)> {
+    let rest = url.strip_prefix(&format!("{ARM}/subscriptions/"))?;
+    let (subscription, rest) = rest.split_once("/providers/Microsoft.Security/pricings/")?;
+    let plan = rest.split('?').next()?;
+    plans().iter().any(|(name, _, _)| *name == plan).then(|| (subscription.to_owned(), plan.to_owned()))
+}
+
+/// The record of turning `plan` on for `subscription`: Save cost and
+/// Dehydrate put back the tier it had before (`prior`). None for a plan this
+/// step does not turn on.
+pub fn plan_change(subscription: &str, plan: &str, prior: &str) -> Option<Change> {
+    let (_, name, body) = plans().into_iter().find(|(id, _, _)| *id == plan)?;
+    Some(Change::Patched {
+        label: format!("{name} on subscription {subscription}"),
+        url: plan_url(subscription, plan),
+        restore_method: "PUT".into(),
+        prior: json!({ "properties": { "pricingTier": prior } }),
+        applied: body,
+        compare_keys: vec!["/properties/pricingTier".into()],
+    })
+}
+
+/// A plan's tier as Azure gives it; a plan never set is Free.
+pub fn tier(pricing: &Option<Value>) -> String {
     pricing.as_ref().map(|p| text(p, "/properties/pricingTier")).filter(|t| !t.is_empty()).unwrap_or_else(|| "Free".into())
 }
 
@@ -589,7 +620,15 @@ impl Step for ScenarioDefender {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return super::mcp::not_chosen(ctx, &pricing_url(ctx, "CloudPosture"), "Defender CSPM turned on by the lab");
+            // A plan the lab turned on is a setting, not an object: its record is a change.
+            let still_on = ctx.journal.open_entries(&ctx.lab.lab_id)?.iter().any(|e| e.step_id == PLANS_STEP && matches!(e.change, Change::Patched { .. }));
+            return Ok(Inspection::Done {
+                evidence: if still_on {
+                    "Not chosen in Lab options. The Defender plans an earlier run turned on are still on for the subscription and bill every server, storage account and database in it: Save cost or Dehydrate turns them off, or choose the option again to use them.".into()
+                } else {
+                    super::mcp::NOT_CHOSEN.into()
+                },
+            });
         }
         let sub = &ctx.lab.subscription_id;
         let cspm = ctx.get_opt_registered(&pricing_url(ctx, "CloudPosture")).await?;
@@ -631,14 +670,10 @@ impl Step for ScenarioDefender {
             if was == "Standard" {
                 continue;
             }
-            let entry = ctx.record_first(&Change::Patched {
-                label: format!("{name} on subscription {sub}"),
-                url: url.clone(),
-                restore_method: "PUT".into(),
-                prior: json!({ "properties": { "pricingTier": was } }),
-                applied: body.clone(),
-                compare_keys: vec!["/properties/pricingTier".into()],
-            })?;
+            // Also put on the lab's list in the tenant (ledger), so Save cost
+            // and Dehydrate on any computer put the tier back.
+            let Some(change) = plan_change(&sub, plan, &was) else { continue };
+            let entry = ctx.record_first(&change)?;
             if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
                 ctx.abandon(entry, &e)?;
                 return Err(match e {

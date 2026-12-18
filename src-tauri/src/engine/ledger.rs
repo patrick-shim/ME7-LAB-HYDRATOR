@@ -9,7 +9,7 @@
 use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
 use super::licenses::{self, Lender};
 use super::perception::{self, Grant, Holder};
-use super::{steps, sweep, LabContext, StepCtx};
+use super::{scenarios, steps, sweep, LabContext, StepCtx};
 use crate::api::{Api, ApiError, GRAPH, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -31,10 +31,16 @@ fn s(value: &Value, key: &str) -> String {
 /// The list entry for a recorded change, if it is a grant without a mark:
 /// `o:<role>:<principal>` for your directory role, `a:<id>` for an agent's
 /// Graph permission, `d:<id>` for an agent's Entra role, `l:<user>:<sku>`
-/// for a license borrowed from a sample user.
+/// for a license borrowed from a sample user, `p:<plan>:<tier>:<subscription>`
+/// for a Defender plan the lab turned on (with the tier it had before).
 pub fn key_of(entry: &Entry) -> Option<String> {
     match (&entry.change, entry.step_id.as_str()) {
         (Change::Patched { .. }, "licenses") => licenses::borrowed(entry).map(|(user, sku)| format!("l:{user}:{sku}")),
+        (Change::Patched { url, prior, .. }, scenarios::PLANS_STEP) => {
+            let (subscription, plan) = scenarios::plan_of(url)?;
+            let tier = prior.pointer("/properties/pricingTier").and_then(Value::as_str)?;
+            (is_id(&subscription) && is_id(tier)).then(|| format!("p:{plan}:{tier}:{subscription}"))
+        }
         (Change::RoleAssigned { principal_id, role_definition_id, .. }, "operator-roles") => Some(format!("o:{role_definition_id}:{principal_id}")),
         (Change::Created { delete_url, .. }, "perception-agents") => {
             let path = delete_url.strip_prefix(&format!("{GRAPH}/v1.0/"))?;
@@ -131,6 +137,23 @@ pub async fn remember(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<
     }
     .map_err(|e| format!("Could not keep the lab's list of grants in the tenant: {e}"))?;
     Ok((dropped > 0).then(|| format!("{dropped} grant(s) did not fit on the lab's list in the tenant: only Dehydrate on the computer that gave them offers to undo them.")))
+}
+
+/// Takes `keys` off the lab's list in the tenant: Save cost put them back,
+/// and the group (with the list) stays for the next Hydrate, so a later run
+/// on another computer must not undo a setting someone made since.
+pub async fn forget(lab_id: &str, api: &dyn Api, journal: &Journal, keys: &[String]) -> Result<(), String> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let Some(group) = group(lab_id, api, journal).await? else { return Ok(()) };
+    let Some(listed) = read_list(api, &group).await? else { return Ok(()) };
+    let kept: Vec<String> = listed.iter().filter(|k| !keys.contains(k)).cloned().collect();
+    if kept.len() == listed.len() {
+        return Ok(());
+    }
+    let body = json!({ "@odata.type": "microsoft.graph.openTypeExtension", "extensionName": EXTENSION, "made": kept.join(" ") });
+    api.call(Method::Patch, &extension_url(&group), Some(body)).await.map(|_| ()).map_err(|e| format!("Could not update the lab's list of grants in the tenant: {e}"))
 }
 
 /// What reading the list found: how many grants were recorded here, and
@@ -245,6 +268,33 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             Ok(_) => {}
             Err(e) => {
                 found.unchecked.push(format!("a license this lab borrowed from a sample user: {e}"));
+                retry.push(key.clone());
+            }
+        }
+    }
+    // A Defender plan turned on for a subscription on another computer and
+    // still on: recorded here so Save cost and Dehydrate put its tier back.
+    for key in list.iter().filter(|k| k.starts_with("p:")) {
+        let mut parts = key[2..].splitn(3, ':');
+        let (Some(plan), Some(prior), Some(subscription)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        if !is_id(plan) || !is_id(prior) || !is_id(subscription) || prior == "Standard" {
+            continue;
+        }
+        let Some(change) = scenarios::plan_change(subscription, plan, prior) else { continue };
+        let url = scenarios::plan_url(subscription, plan);
+        if journal.open_entries(&lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Patched { url: recorded, .. } if *recorded == url)) {
+            continue;
+        }
+        match api.get_opt(&url).await {
+            Ok(current) if scenarios::tier(&current) == "Standard" => {
+                crate::engine::activity::note(&lab.lab_id, scenarios::PLANS_STEP, &format!("{} was turned on by this lab on another computer: recorded here too, so Save cost and Dehydrate turn it off again.", change.label()));
+                journal.record(&lab.lab_id, scenarios::PLANS_STEP, &change)?;
+                found.count += 1;
+            }
+            // Back to its tier already.
+            Ok(_) => {}
+            Err(e) => {
+                found.unchecked.push(format!("{}: {e}", change.label()));
                 retry.push(key.clone());
             }
         }
