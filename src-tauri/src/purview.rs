@@ -128,8 +128,9 @@ mod tests {
         std::fs::write(&script, SCRIPT).unwrap();
         std::fs::write(&mock, include_str!("testdata/purview-mock.ps1")).unwrap();
         let run = |shell: &str, mode: &str| {
-            // Each run keeps its own once-a-day install mark.
-            let state = dir.join(format!("state-{mode}"));
+            // Each shell and mode keeps its own once-a-day install mark (a
+            // computer can have more than one PowerShell 7).
+            let state = dir.join(format!("state-{}-{mode}", shell.replace(['/', '\\', ':', '.', ' '], "_")));
             let out = std::process::Command::new(shell)
                 .env("E7LAB_STATE_DIR", &state)
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
@@ -162,7 +163,7 @@ mod tests {
             let again = run(shell, "direct");
             assert!(!again.contains("CALL: INSTALL"), "{shell}: an install is tried at most once a day: {again}");
             assert_eq!(parse(&again).map(|b| b["moduleInstallSkipped"].is_string()), Some(true), "{shell}: {again}");
-            let _ = std::fs::remove_dir_all(dir.join("state-direct"));
+            let _ = std::fs::remove_dir_all(dir.join(format!("state-{}-direct", shell.replace(['/', '\\', ':', '.', ' '], "_"))));
 
             // A module too old to sign in with a token counts as none: a newer one is looked for.
             let old = run(shell, "old");
