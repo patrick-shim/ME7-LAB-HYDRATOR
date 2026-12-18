@@ -6,7 +6,7 @@
 //! agent or any lab's own user, nor a license a group gives (removing it
 //! from the user would free nothing).
 
-use super::journal::{Change, Entry};
+use super::journal::{Change, Entry, Journal};
 use super::steps::{self, Persona, PERSONAS};
 use super::{StepCtx, UndoOutcome};
 use crate::api::{Api, ApiError, Method, GRAPH};
@@ -117,6 +117,26 @@ pub fn personas_needing(options: &super::LabOptions) -> Vec<&'static Persona> {
     let mut list: Vec<&'static Persona> = PERSONAS.iter().filter(|p| options.personas.iter().any(|a| a == p.alias) && !NO_LICENSE.contains(&p.alias)).collect();
     list.sort_by_key(|p| NEED_ORDER.iter().position(|a| *a == p.alias).unwrap_or(NEED_ORDER.len()));
     list
+}
+
+/// The licenses the lab gave a persona user, kept so Save cost returns them
+/// and a change of the license option takes the earlier one back.
+pub fn assigned_key(user_id: &str) -> String {
+    format!("license:{user_id}")
+}
+
+pub fn assigned(journal: &Journal, lab_id: &str, user_id: &str) -> Result<Vec<String>, String> {
+    Ok(journal.output(lab_id, &assigned_key(user_id))?.map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default())
+}
+
+/// The licenses to take back from a persona: those the lab gave it, and the
+/// one the lab's options name (`current`, empty for none).
+pub fn to_take_back(journal: &Journal, lab_id: &str, user_id: &str, current: &str) -> Result<Vec<String>, String> {
+    let mut skus = assigned(journal, lab_id, user_id)?;
+    if !current.is_empty() && !skus.iter().any(|s| s.eq_ignore_ascii_case(current)) {
+        skus.push(current.to_owned());
+    }
+    Ok(skus)
 }
 
 pub fn holds(user: &Value, sku: &str) -> bool {

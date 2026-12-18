@@ -648,6 +648,16 @@ where
         };
         let effect = effect_of(&info, &inspection, &state);
         let (scope, tenant_wide) = (if AZURE_STEPS.contains(&info.id) { "azure" } else { "tenant" }, TENANT_WIDE_STEPS.contains(&info.id));
+        // The price shown beside the step is the one its plan states (the
+        // scenario's server size decides it), else the one it was built at.
+        let mut info = info;
+        if let Some(cost) = planned_cost(&inspection) {
+            info.est_monthly_usd = cost;
+        } else if info.id == scenarios::CLOUD_STEP {
+            if let Some(size) = journal.output(&lab.lab_id, scenarios::SIZE_KEY)? {
+                info.est_monthly_usd = scenarios::monthly_usd(&size);
+            }
+        }
         planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });
     }
     Ok(planned)
@@ -1115,17 +1125,17 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
             Inspection::Blocked { reason } => !reason.starts_with("Waits for"),
             Inspection::Needed { .. } => true,
         })
-        .map(|p| {
-            let planned = match &p.inspection {
-                Inspection::Needed { changes } => changes.iter().find_map(|c| {
-                    let rest = c.strip_prefix("Cost:")?.trim_start().strip_prefix("about US$")?;
-                    rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|_| rest.contains(" a month"))
-                }),
-                _ => None,
-            };
-            (p.info.title.to_owned(), planned.unwrap_or(p.info.est_monthly_usd))
-        })
+        .map(|p| (p.info.title.to_owned(), planned_cost(&p.inspection).unwrap_or(p.info.est_monthly_usd)))
         .collect()
+}
+
+/// The monthly price a plan line states ("Cost: about US$75 a month…").
+fn planned_cost(inspection: &Inspection) -> Option<u32> {
+    let Inspection::Needed { changes } = inspection else { return None };
+    changes.iter().find_map(|c| {
+        let rest = c.strip_prefix("Cost:")?.trim_start().strip_prefix("about US$")?;
+        rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|_| rest.contains(" a month"))
+    })
 }
 
 /// Steps whose resources cost money every month. "Remove billable resources
@@ -1288,28 +1298,39 @@ where
     if licenses_shared && !persona_user_ids.is_empty() {
         report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
     }
-    if !sku.is_empty() && !licenses_shared && halted.is_none() {
+    if !licenses_shared && halted.is_none() {
         let mut returned_all = true;
+        let mut returned_any = false;
         for id in persona_user_ids {
-            // Only a persona that holds the license gives one back: a second
-            // Save cost, or a persona that never got one, has nothing to return.
+            // The licenses the lab gave this persona (also under an earlier
+            // license option) and the one its options name now.
+            let skus = licenses::to_take_back(journal, &lab.lab_id, id, sku)?;
+            if skus.is_empty() {
+                continue;
+            }
+            // Only a persona that holds one gives it back: a second Save
+            // cost, or a persona that never got one, has nothing to return.
             let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses")).await {
                 Ok(Some(user)) => user,
                 Ok(None) => continue,
                 Err(e) => serde_json::json!({ "userPrincipalName": id, "readError": e.to_string() }),
             };
             let name = user.get("userPrincipalName").and_then(serde_json::Value::as_str).unwrap_or(id).to_owned();
-            let holds = user.get("readError").is_some()
-                || user.get("assignedLicenses").and_then(serde_json::Value::as_array).is_some_and(|l| l.iter().any(|x| x.get("skuId").and_then(serde_json::Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(sku))));
-            if !holds {
+            let held: Vec<&String> = if user.get("readError").is_some() { skus.iter().collect() } else { skus.iter().filter(|s| licenses::holds(&user, s)).collect() };
+            if held.is_empty() {
+                journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
                 continue;
             }
             notify(format!("Returning the license of {name} to the pool…"));
             match api
-                .call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": [sku] })))
+                .call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": held })))
                 .await
             {
-                Ok(_) => report.removed.push(format!("License of {name}")),
+                Ok(_) => {
+                    journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
+                    returned_any = true;
+                    report.removed.push(format!("License of {name}"));
+                }
                 Err(e) => {
                     returned_all = false;
                     crate::activitylog::write(&lab.lab_id, "error", "licenses", &format!("Save cost: could not return the license of {name}: {e}"));
@@ -1317,7 +1338,27 @@ where
                 }
             }
         }
-        if !persona_user_ids.is_empty() && returned_all {
+        // The seats are free again: the licenses borrowed from sample users
+        // go back to them now, before their mailboxes are at risk.
+        if returned_all && !persona_user_ids.is_empty() {
+            for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| licenses::is_borrow(&e.change)) {
+                let Change::Patched { url, prior, label, .. } = &entry.change else { continue };
+                notify(format!("Giving back {label}…"));
+                match licenses::give_back(api, url, prior, true).await {
+                    Ok(UndoOutcome::Removed) => {
+                        journal.mark_undone(entry.id)?;
+                        report.removed.push(label.clone());
+                    }
+                    Ok(UndoOutcome::Drifted(reason)) | Ok(UndoOutcome::Manual(reason, _)) => {
+                        journal.mark_undone(entry.id)?;
+                        report.residuals.push(Residual { label: label.clone(), reason, portal_url: None });
+                    }
+                    Ok(UndoOutcome::Deleting(_)) => {}
+                    Err(e) => report.residuals.push(Residual { label: label.clone(), reason: format!("Not given back: {e} Choose Save cost again; Microsoft deletes a mailbox about 30 days after its license is removed."), portal_url: None }),
+                }
+            }
+        }
+        if returned_any && returned_all {
             journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Continue hydrating gives them back.")?;
         }
     }

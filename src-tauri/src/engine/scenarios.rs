@@ -122,11 +122,18 @@ fn new_names(lab_id: &str) -> (String, String) {
     (format!("ste7{lab_id}{}", &tag[..8]), format!("kv-e7lab-{lab_id}-{}", &tag[8..12]))
 }
 
-/// A public SSH key nobody holds the private key of: 32 random bytes as an
-/// Ed25519 key. Azure needs a key to make a Linux VM; this one opens nothing.
+/// A public SSH key nobody holds the private key of: the public half of a
+/// fresh Ed25519 key pair whose private half is dropped (and wiped) at once.
+/// Azure needs a valid key to make a Linux VM, and checks that it is a real
+/// point on the curve; this one opens nothing.
 pub fn unusable_ssh_key() -> String {
+    let seed: Vec<u8> = uuid::Uuid::new_v4().as_bytes().iter().chain(uuid::Uuid::new_v4().as_bytes()).copied().collect();
+    let mut secret = [0u8; 32];
+    secret.copy_from_slice(&seed);
+    let public = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key().to_bytes();
+    secret.fill(0);
     let mut blob = Vec::with_capacity(51);
-    for part in [b"ssh-ed25519".as_slice(), uuid::Uuid::new_v4().as_bytes().iter().chain(uuid::Uuid::new_v4().as_bytes()).copied().collect::<Vec<u8>>().as_slice()] {
+    for part in [b"ssh-ed25519".as_slice(), public.as_slice()] {
         blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
         blob.extend_from_slice(part);
     }

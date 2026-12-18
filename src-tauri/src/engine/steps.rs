@@ -364,18 +364,6 @@ impl Step for Personas {
 pub struct Licenses;
 
 impl Licenses {
-    /// Whether the user already holds the license.
-    async fn holds(ctx: &StepCtx<'_>, user_id: &str, sku: &str) -> Result<bool, String> {
-        // A user made moments ago may not be readable yet: it holds nothing.
-        let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{user_id}?$select=assignedLicenses")).await? else {
-            return Ok(false);
-        };
-        Ok(user
-            .get("assignedLicenses")
-            .and_then(Value::as_array)
-            .is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku))))
-    }
-
     /// The license's readable name, read once and only when a message needs it.
     async fn name(ctx: &StepCtx<'_>, sku: &str, known: &mut Option<String>) -> String {
         if known.is_none() {
@@ -406,6 +394,19 @@ impl Step for Licenses {
         if !plan.problem.is_empty() {
             return Ok(Inspection::Blocked { reason: plan.problem });
         }
+        // The lab's license option changed since a persona got its license.
+        let sku = &ctx.lab.options.license_sku_id;
+        let mut earlier = vec![];
+        for persona in super::licenses::personas_needing(&ctx.lab.options) {
+            if let Some(id) = ctx.output(&format!("user:{}", persona.alias))? {
+                if super::licenses::assigned(ctx.journal, &ctx.lab.lab_id, &id)?.iter().any(|s| !s.eq_ignore_ascii_case(sku)) {
+                    earlier.push(format!("Take the license the lab gave {} earlier back: the lab's license option changed", upn(ctx, persona)));
+                }
+            }
+        }
+        if plan.need.is_empty() && !earlier.is_empty() {
+            return Ok(Inspection::Needed { changes: earlier });
+        }
         if plan.need.is_empty() {
             let billing = if ctx.lab.options.personas.iter().any(|a| super::licenses::NO_LICENSE.contains(&a.as_str())) { " Lab Billing Admin needs none." } else { "" };
             return Ok(Inspection::Done { evidence: format!("All personas hold the selected license.{billing}") });
@@ -418,6 +419,7 @@ impl Step for Licenses {
             changes.extend(super::licenses::borrow_lines(&plan));
         }
         changes.extend(plan.need.iter().map(|upn| format!("License {upn}")));
+        changes.extend(earlier);
         Ok(Inspection::Needed { changes })
     }
 
@@ -434,11 +436,18 @@ impl Step for Licenses {
         for persona in licenses::personas_needing(&ctx.lab.options) {
             let upn = upn(ctx, persona);
             let id = ctx.require_output(&format!("user:{}", persona.alias))?;
-            if Self::holds(ctx, &id, &sku).await? {
+            // A license the lab gave under an earlier option goes back now.
+            let user = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await?.unwrap_or(Value::Null);
+            let earlier: Vec<String> = licenses::assigned(ctx.journal, &ctx.lab.lab_id, &id)?.into_iter().filter(|s| !s.eq_ignore_ascii_case(&sku) && licenses::holds(&user, s)).collect();
+            if licenses::holds(&user, &sku) {
+                if !earlier.is_empty() {
+                    call_new(ctx, Method::Post, &format!("{GRAPH}/v1.0/users/{id}/assignLicense"), Some(json!({ "addLicenses": [], "removeLicenses": earlier })), &upn).await.map_err(|e| e.to_string())?;
+                }
+                ctx.set_output(&licenses::assigned_key(&id), &sku)?;
                 held += 1;
                 continue;
             }
-            let body = json!({ "addLicenses": [{ "skuId": sku, "disabledPlans": [] }], "removeLicenses": [] });
+            let body = json!({ "addLicenses": [{ "skuId": sku, "disabledPlans": [] }], "removeLicenses": earlier });
             // After a borrow, the freed seat can take a moment to count.
             let mut waited = licenses::SEAT_WAITS.len();
             loop {
@@ -469,6 +478,7 @@ impl Step for Licenses {
                 borrowed += 1;
                 waited = 0;
             }
+            ctx.set_output(&licenses::assigned_key(&id), &sku)?;
             count += 1;
         }
         // Personas' licenses return to the pool when the users are deleted;

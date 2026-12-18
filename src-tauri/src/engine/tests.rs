@@ -4375,6 +4375,52 @@ fn a_dehydrated_lab_can_switch_subscription_unless_its_resources_remain() {
     assert_eq!(crate::engine::subscription_switch_blocker(&journal, "abc123", SUB, SUB).unwrap(), None);
 }
 
+/// Licenses given under an earlier license option are still the lab's:
+/// Save cost takes them back too, also with no license option now, and the
+/// licenses borrowed from sample users go back to them once seats are free.
+#[tokio::test]
+async fn save_cost_returns_every_license_the_lab_gave_and_gives_borrowed_ones_back() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", &super::licenses::assigned_key("u1"), "sku-a").unwrap();
+    journal.set_step("abc123", "licenses", StepState::Done, "Assigned licenses to 1 persona(s).").unwrap();
+    let lender = super::licenses::Lender { id: "megan".into(), display_name: "Megan Bowen".into(), upn: "MeganB@contoso.onmicrosoft.com".into(), enabled: true, disabled_plans: vec![] };
+    journal.record("abc123", "licenses", &super::licenses::borrow_change(&lender, "sku-a", "E5")).unwrap();
+    let mut ctx = lab();
+    ctx.options.license_sku_id = String::new();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "users/u1?$select=userPrincipalName,assignedLicenses", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": [{"skuId": "sku-a"}]}))
+        .expect(Method::Post, "users/u1/assignLicense", 200, json!({}))
+        .expect(Method::Get, "users/megan?", 200, json!({"id": "megan", "assignedLicenses": []}))
+        .expect(Method::Post, "users/megan/assignLicense", 200, json!({}));
+    let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    let posted = api.calls_matching(Method::Post, "users/u1/assignLicense");
+    assert_eq!(posted[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
+    assert!(report.removed.iter().any(|r| r.contains("Megan Bowen")), "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "the loan is closed");
+    assert_eq!(journal.output("abc123", &super::licenses::assigned_key("u1")).unwrap(), None);
+    assert_eq!(journal.step_state("abc123", "licenses").unwrap(), StepState::Pending);
+}
+
+/// A change of the license option takes the earlier license back from each
+/// persona while it gives the new one.
+#[tokio::test]
+async fn a_new_license_option_takes_the_earlier_license_back() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "user:lab-user1", "u1").unwrap();
+    journal.set_output("abc123", &super::licenses::assigned_key("u1"), "sku-a").unwrap();
+    let mut ctx = lab();
+    ctx.options.license_sku_id = "sku-b".into();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "users/u1?$select=assignedLicenses", 200, json!({"assignedLicenses": [{"skuId": "sku-a"}]}))
+        .expect(Method::Post, "users/u1/assignLicense", 200, json!({}));
+    let step_ctx = StepCtx { lab: &ctx, api: &api, journal: &journal, step_id: "licenses" };
+    steps::Licenses.apply(&step_ctx).await.unwrap();
+    let posted = api.calls_matching(Method::Post, "users/u1/assignLicense");
+    assert_eq!(posted[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
+    assert_eq!(posted[0].as_ref().unwrap()["addLicenses"][0]["skuId"], "sku-b");
+    assert_eq!(journal.output("abc123", &super::licenses::assigned_key("u1")).unwrap().as_deref(), Some("sku-b"));
+}
+
 // ---- Pre-flight: your admin role and the lab's Azure subscription ----
 
 const SUB_READ: &str = "22222222-2222-2222-2222-222222222222?api-version=2022-12-01";
@@ -5060,6 +5106,14 @@ fn the_scenario_server_key_has_no_private_key_and_is_a_valid_ed25519_key() {
     assert_eq!(&blob[15..19], &32u32.to_be_bytes());
     assert_eq!(blob.len(), 51);
     assert_ne!(key, scenarios::unusable_ssh_key(), "random each time");
+    // A real point on the curve: Azure refuses 32 random bytes (seen 2026-12-18:
+    // "The value of parameter linuxConfiguration.ssh.publicKeys.keyData is invalid").
+    let point: [u8; 32] = blob[19..51].try_into().unwrap();
+    assert!(ed25519_dalek::VerifyingKey::from_bytes(&point).is_ok());
+    for _ in 0..50 {
+        let again = base64::engine::general_purpose::STANDARD.decode(scenarios::unusable_ssh_key().split(' ').nth(1).unwrap()).unwrap();
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&again[19..51].try_into().unwrap()).is_ok());
+    }
 }
 
 #[test]

@@ -2009,20 +2009,28 @@ async fn billable_preview(lab_id: String, state: State<'_, AppState>) -> Result<
 /// The lab's personas that hold the lab's license now. One that cannot be
 /// read (not signed in, say) is counted: Save cost checks it again.
 pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
-    let ids = persona_user_ids(state, lab_id)?;
     let sku = state.profiles.get(lab_id)?.options.map(|o| o.license_sku_id).unwrap_or_default();
-    if sku.is_empty() || ids.is_empty() {
+    // Each persona with a license to give back: the ones the lab gave it
+    // (also under an earlier license option) and the one chosen now.
+    let mut ids: Vec<(String, Vec<String>)> = vec![];
+    for id in persona_user_ids(state, lab_id)? {
+        let skus = engine::licenses::to_take_back(&state.journal, lab_id, &id, &sku)?;
+        if !skus.is_empty() {
+            ids.push((id, skus));
+        }
+    }
+    if ids.is_empty() {
         return Ok(vec![]);
     }
     if signed_in(state, lab_id).await.is_err() {
-        return Ok(ids);
+        return Ok(ids.into_iter().map(|(id, _)| id).collect());
     }
     let api = engine_api(state, lab_id, false);
     let mut held = Vec::new();
-    for id in ids {
+    for (id, skus) in ids {
         match api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await {
             Ok(Some(user)) => {
-                if user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.get("skuId").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(&sku)))) {
+                if skus.iter().any(|s| engine::licenses::holds(&user, s)) {
                     held.push(id);
                 }
             }
