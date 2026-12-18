@@ -1080,7 +1080,9 @@ pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal:
 }
 
 /// Steps still to build that cost money every month, as (title, US$):
-/// everything not done, except steps only waiting for another step.
+/// everything not done, except steps only waiting for another step. A plan
+/// line "Cost: about US$<n> a month ..." gives the price for this tenant
+/// (the Perception scenario's server size); else the step's estimate.
 pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32)> {
     plan.iter()
         .filter(|p| only.is_empty() || only.iter().any(|o| o == p.info.id))
@@ -1090,7 +1092,16 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
             Inspection::Blocked { reason } => !reason.starts_with("Waits for"),
             Inspection::Needed { .. } => true,
         })
-        .map(|p| (p.info.title.to_owned(), p.info.est_monthly_usd))
+        .map(|p| {
+            let planned = match &p.inspection {
+                Inspection::Needed { changes } => changes.iter().find_map(|c| {
+                    let rest = c.strip_prefix("Cost:")?.trim_start().strip_prefix("about US$")?;
+                    rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|_| rest.contains(" a month"))
+                }),
+                _ => None,
+            };
+            (p.info.title.to_owned(), planned.unwrap_or(p.info.est_monthly_usd))
+        })
         .collect()
 }
 
@@ -1128,12 +1139,18 @@ pub struct BillablePreview {
 pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step>], licensed_personas: usize) -> Result<BillablePreview, String> {
     let mut items = vec![];
     let mut counted: Vec<String> = vec![];
+    // The Perception scenario's price follows the server size it was built as.
+    let scenario_size = journal.output(lab_id, scenarios::SIZE_KEY)?;
+    let estimate = |info: StepInfo| match (&scenario_size, info.id) {
+        (Some(size), scenarios::CLOUD_STEP) => scenarios::monthly_usd(size),
+        _ => info.est_monthly_usd,
+    };
     for entry in dehydrate_preview(journal, lab_id)? {
         if !BILLABLE_STEPS.contains(&entry.step_id.as_str()) {
             continue;
         }
         let first = !counted.contains(&entry.step_id);
-        let cost = if first { catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| s.info().est_monthly_usd) } else { 0 };
+        let cost = if first { catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| estimate(s.info())) } else { 0 };
         counted.push(entry.step_id.clone());
         items.push(BillableItem { label: entry.change.label().to_owned(), step_id: entry.step_id, monthly_usd: cost });
     }
@@ -1141,7 +1158,7 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
     // network) have no entry of their own; they go with the group.
     for step in catalog.iter().map(|s| s.info()).filter(|i| BILLABLE_STEPS.contains(&i.id) && !counted.iter().any(|c| c == i.id)) {
         if journal.step_state(lab_id, step.id)? == StepState::Done && step.est_monthly_usd > 0 {
-            items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: step.est_monthly_usd });
+            items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: estimate(step.clone()) });
         }
     }
     let monthly_usd = items.iter().map(|i| i.monthly_usd).sum();

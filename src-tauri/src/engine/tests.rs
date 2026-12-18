@@ -4479,7 +4479,6 @@ async fn the_cloud_scenario_gets_its_own_group_and_a_smaller_size_when_azure_has
         .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
         .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
         .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [{"code": "SkuNotAvailable", "message": "The requested VM size Standard_B2ats_v2 is not available in eastus2."}]}}}))
-        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Failed"}}))
         .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
         .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}}));
     let lab = scenario_lab();
@@ -4492,13 +4491,142 @@ async fn the_cloud_scenario_gets_its_own_group_and_a_smaller_size_when_azure_has
     assert!(matches!(&entries[0].change, Change::Created { delete_url, .. } if delete_url.contains("/resourceGroups/rg-e7lab-abc123-scenario?")));
     let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
     let size = |i: usize| deploys[i].as_ref().unwrap().pointer("/properties/parameters/vmSize/value").unwrap().as_str().unwrap().to_owned();
-    assert_eq!((size(0), size(1)), ("Standard_B2ats_v2".to_owned(), "Standard_B1s".to_owned()));
+    assert_eq!((size(0), size(1)), ("Standard_B2ats_v2".to_owned(), "Standard_B2ts_v2".to_owned()));
+    assert_eq!(journal.output("abc123", "scenarioServerSize").unwrap().as_deref(), Some("Standard_B2ts_v2"));
     // The storage account and vault names are made once and kept with the group.
     let storage = journal.output("abc123", "scenarioStorage").unwrap().unwrap();
     assert!(storage.starts_with("ste7abc123") && storage.len() <= 24 && storage.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{storage}");
     assert_eq!(deploys[0].as_ref().unwrap().pointer("/properties/parameters/storageName/value").unwrap(), &json!(storage));
     assert!(journal.output("abc123", "scenarioVault").unwrap().unwrap().len() <= 24);
     assert_eq!(journal.output("abc123", "scenarioPublicIp").unwrap().as_deref(), Some("20.1.2.3"));
+}
+
+/// A region's size list as Microsoft.Compute/skus gives it, from ccb502's
+/// subscription in eastus2 on 2026-12-18: every B size closed to the
+/// subscription, the AMD v6 sizes closed in zone 1 only and NVMe-only.
+fn scenario_skus() -> Value {
+    let closed = |name: &str, family: &str| json!({"resourceType": "virtualMachines", "name": name, "family": family, "restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}], "capabilities": [{"name": "vCPUs", "value": "2"}]});
+    json!({"value": [
+        closed("Standard_B2ats_v2", "standardBasv2Family"), closed("Standard_B2ts_v2", "standardBsv2Family"), closed("Standard_B1s", "standardBSFamily"),
+        closed("Standard_B1ms", "standardBSFamily"), closed("Standard_B2als_v2", "standardBasv2Family"), closed("Standard_B2ls_v2", "standardBsv2Family"),
+        closed("Standard_B2s", "standardBSFamily"), closed("Standard_B2as_v2", "standardBasv2Family"), closed("Standard_D2as_v5", "standardDASv5Family"),
+        {"resourceType": "virtualMachines", "name": "Standard_D2als_v6", "family": "standardDalv6Family", "restrictions": [{"type": "Zone", "reasonCode": "NotAvailableForSubscription", "restrictionInfo": {"zones": ["1"]}}], "capabilities": [{"name": "vCPUs", "value": "2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]},
+        {"resourceType": "virtualMachines", "name": "Standard_D2als_v7", "family": "StandardDalsv7Family", "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]},
+        {"resourceType": "virtualMachines", "name": "Standard_D2s_v3", "family": "standardDSv3Family", "restrictions": [{"type": "Zone", "reasonCode": "NotAvailableForSubscription", "restrictionInfo": {"zones": ["1", "2", "3"]}}], "capabilities": [{"name": "vCPUs", "value": "2"}]},
+    ]})
+}
+
+#[test]
+fn the_scenario_tries_every_server_size_open_here_cheapest_first() {
+    use crate::engine::steps::VmSize;
+    let prices: Vec<f64> = scenarios::SIZES.iter().map(|s| s.1).collect();
+    assert!(prices.windows(2).all(|p| p[0] <= p[1]), "cheapest first");
+    assert_eq!(scenarios::SIZES[0].1, scenarios::SERVER_USD);
+    let mut names: Vec<&str> = scenarios::SIZES.iter().map(|s| s.0).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), scenarios::SIZES.len(), "each size once");
+    assert_eq!(scenarios::monthly_usd("Standard_B2ats_v2"), scenarios::MONTHLY_USD);
+    assert_eq!(scenarios::monthly_usd("Standard_D2als_v6"), 75);
+    assert_eq!(scenarios::monthly_usd("Standard_Unknown"), scenarios::MONTHLY_USD);
+
+    let skus = scenario_skus()["value"].as_array().unwrap().clone();
+    let names = |sizes: &[VmSize]| sizes.iter().map(|s| format!("{} {}", s.name, s.disk_controller)).collect::<Vec<_>>();
+    // Closed sizes are skipped; a zone that is closed is no reason to skip: the server has no zone.
+    assert_eq!(names(&scenarios::sizes_to_try(None, Some(&skus), &[])), ["Standard_D2als_v6 NVMe", "Standard_D2als_v7 NVMe", "Standard_D2s_v3 SCSI"]);
+    // No free cores in a family: its size is skipped too.
+    let usages = [json!({"name": {"value": "standardDalv6Family"}, "currentValue": 10.0, "limit": 10.0})];
+    assert_eq!(names(&scenarios::sizes_to_try(None, Some(&skus), &usages))[0], "Standard_D2als_v7 NVMe");
+    // A server built already keeps its size, whatever the list says.
+    let built = VmSize { name: "Standard_B2ats_v2".into(), disk_controller: "SCSI" };
+    assert_eq!(names(&scenarios::sizes_to_try(Some(built), Some(&skus), &[]))[0], "Standard_B2ats_v2 SCSI");
+    // Sizes that could not be read: every size, and Azure says which fit.
+    let all = scenarios::sizes_to_try(None, None, &[]);
+    assert_eq!(all.len(), scenarios::SIZES.len());
+    assert_eq!(all.iter().find(|s| s.name == "Standard_D2als_v6").unwrap().disk_controller, "NVMe");
+    assert!(scenarios::no_room("InvalidTemplateDeployment Details: SkuNotAvailable: The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_B2ats_v2' is currently not available"));
+    assert!(!scenarios::no_room("RequestDisallowedByPolicy: Resource 'vm' was disallowed by policy."));
+}
+
+#[tokio::test]
+async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_shows_its_cost() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+    // As seen on 2026-12-18: the size check refuses the PUT itself with a 400.
+    let refused = json!({"error": {"code": "InvalidTemplateDeployment", "message": "The template deployment 'e7lab-scenario' is not valid according to the validation procedure.", "details": [{"code": "SkuNotAvailable", "message": "The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_D2als_v6' is currently not available in location 'eastus2'. Please try another size or deploy to a different location or different zone. See https://aka.ms/azureskunotavailable for details."}]}});
+    api.expect(Method::Get, "Microsoft.Compute/skus", 200, scenario_skus())
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, scenario_skus())
+        .expect(Method::Get, "/usages?", 200, json!({"value": []}))
+        .expect(Method::Get, "/usages?", 200, json!({"value": []}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(
+            changes.iter().any(|c| c.starts_with("Cost: about US$75 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6")),
+            "{changes:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    // The run's cost total takes that price, not the usual one.
+    let changes = vec!["Make resource group".to_owned(), "Cost: about US$75 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6; Save cost and Dehydrate remove it".to_owned()];
+    let planned = PlannedStep {
+        info: scenarios::ScenarioCloud.info(),
+        inspection: Inspection::Needed { changes },
+        state: StepState::Pending,
+        self_attested: false,
+        guide: vec![],
+        queries: vec![],
+        message: String::new(),
+        scope: "azure",
+        tenant_wide: false,
+        effect: Effect::Create,
+        records: vec![],
+    };
+    assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 75)]);
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 400, refused)
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}}));
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().as_str().unwrap().to_owned();
+    assert_eq!((sent(0, "vmSize"), sent(1, "vmSize"), sent(1, "diskControllerType")), ("Standard_D2als_v6".into(), "Standard_D2als_v7".into(), "NVMe".into()));
+    assert_eq!(journal.output("abc123", "scenarioServerSize").unwrap().as_deref(), Some("Standard_D2als_v7"));
+}
+
+#[test]
+fn save_cost_prices_the_scenario_by_the_size_it_was_built_as() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let catalog: Vec<Box<dyn Step>> = vec![Box::new(scenarios::ScenarioCloud)];
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    assert_eq!(preview.monthly_usd, scenarios::MONTHLY_USD);
+    journal.set_output("abc123", scenarios::SIZE_KEY, "Standard_D2als_v6").unwrap();
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    assert_eq!(preview.monthly_usd, 75);
+}
+
+#[tokio::test]
+async fn no_room_for_any_size_says_what_azure_said_last() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+    let skus = json!({"value": [{"resourceType": "virtualMachines", "name": "Standard_D2s_v3", "family": "standardDSv3Family", "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "2"}]}]});
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, skus)
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Failed", "error": {"code": "AllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."}}}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with("Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed."), "{error}");
 }
 
 #[tokio::test]
@@ -4638,7 +4766,9 @@ fn the_scenario_server_key_has_no_private_key_and_is_a_valid_ed25519_key() {
 fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
     let template: serde_json::Value = serde_json::from_str(scenarios::TEMPLATE).unwrap();
     let mut wanted: Vec<String> = template["parameters"].as_object().unwrap().keys().cloned().collect();
-    let sent = scenarios::parameters("abc123", "eastus2", "Standard_B1s", "ste7abc123aaaa", "kv-e7lab-abc123-bbbb");
+    let size = crate::engine::steps::VmSize { name: "Standard_D2als_v6".into(), disk_controller: "NVMe" };
+    let sent = scenarios::parameters("abc123", "eastus2", &size, "ste7abc123aaaa", "kv-e7lab-abc123-bbbb");
+    assert_eq!((sent["vmSize"]["value"].as_str(), sent["diskControllerType"]["value"].as_str()), (Some("Standard_D2als_v6"), Some("NVMe")));
     let mut given: Vec<String> = sent.as_object().unwrap().keys().cloned().collect();
     wanted.sort();
     given.sort();
@@ -4651,5 +4781,6 @@ fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
 fn the_window_states_the_scenario_cost_the_engine_plans() {
     let app = include_str!("../../../src/App.tsx");
     assert!(app.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
+    assert!(app.contains(&format!("const SCENARIO_MOST_USD = {};", scenarios::most_usd())), "most {}", scenarios::most_usd());
     assert!(app.contains(&format!("const CSPM_USD = \"{:.2}\";", scenarios::CSPM_USD)));
 }

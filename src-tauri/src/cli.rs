@@ -360,6 +360,9 @@ fn app_command(args: &Args) -> Option<&'static str> {
         "licenses" => "licenses",
         "readiness" => "readiness",
         "forget-lab" => "forget-lab",
+        // The window's sign-in: no sign-in saved here needed.
+        "agent-chat" => "agent-chat",
+        "perception-cost" => "perception-cost",
         _ => return None,
     })
 }
@@ -507,6 +510,8 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
         // access-pass --copy: the window copies the pass and never returns it.
         "copy": args.flag("copy"),
         "changes": command == "plan",
+        "message": args.value("message"),
+        "conversation": args.value("conversation"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
@@ -581,6 +586,21 @@ async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: 
     }
     if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
         println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
+        return Ok(());
+    }
+    // The same lines as when the command runs here.
+    if command == "agent-chat" {
+        let reply: engine::agentchat::AgentReply = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        for line in agent_lines(&reply) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    if command == "perception-cost" {
+        let cost: engine::perception_cost::PerceptionCost = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        for line in engine::perception_cost::cost_lines(&cost) {
+            println!("{line}");
+        }
         return Ok(());
     }
     if command == "tenant-wide" {
@@ -1946,7 +1966,7 @@ fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> R
 fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop"
+        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios"
     )
 }
 
@@ -2149,6 +2169,12 @@ mod tests {
         assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
         assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
         assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
+        // With the window's sign-in, no sign-in saved here needed.
+        assert_eq!(app_command(&parse_args(&v(&["agent-chat", "--lab", "abc123", "--message", "Weather in Seoul?"])).unwrap()), Some("agent-chat"));
+        assert_eq!(app_command(&parse_args(&v(&["perception-cost", "--lab", "abc123"])).unwrap()), Some("perception-cost"));
+        assert!(crate::control::COMMANDS.iter().any(|(c, _)| *c == "agent-chat") && crate::control::COMMANDS.iter().any(|(c, _)| *c == "perception-cost"));
+        // The playbook list reads only what the app recorded.
+        assert!(!needs_session("scenarios"));
     }
 
     #[test]

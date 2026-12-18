@@ -56,6 +56,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("license-plan", "Free licenses, who needs one, and who could lend one"),
     ("readiness", "The readiness scan (optional --subscription)"),
     ("forget-lab", "Forget a lab on this computer (the tenant is not changed)"),
+    ("agent-chat", "Try the agent: send a message (--message, optional --conversation)"),
+    ("perception-cost", "Perception's cost this month"),
     ("sign-out", "Sign out"),
 ];
 

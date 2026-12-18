@@ -641,6 +641,8 @@ const JUICE_MONTHLY_USD = 12;
 const JUICE_BUSY_MONTHLY_USD = 40;
 /** The Perception scenario's own resources and the CSPM price per resource (engine/scenarios.rs MONTHLY_USD, CSPM_USD). */
 const SCENARIO_MONTHLY_USD = 23;
+/** The same with the largest server size the app falls back to (engine/scenarios.rs most_usd). */
+const SCENARIO_MOST_USD = 113;
 const CSPM_USD = "5.11";
 
 /** The IANA zone this computer reports, which the app maps to a Windows ID for a new lab. */
@@ -776,6 +778,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <label className="check-line"><input type="checkbox" checked={!!options.perceptionScenarios} onChange={event => set("perceptionScenarios", event.target.checked)} />{t("Give Perception's playbooks something to find: test alerts, and a few Azure resources set up wrong on purpose")}</label>
       <p className="panel-copy">{t("Optional, for studying and demonstrating Perception. Hydrate builds a small Linux web server, a storage account and a key vault in their own resource group, {group}, each set up wrong the way real ones often are: SSH open to the internet, a public storage container, a key vault open to every network, and a managed identity with more rights than it needs. It turns on Defender CSPM and Defender for Key Vault on the subscription, then sends test alerts: Defender for Endpoint's detection test on the lab VM and Defender for Cloud's sample alerts. The Perception scenarios page lists Perception's playbooks with what to give each one.", { group: `rg-e7lab-${lab.labId}-scenario` })}</p>
       <p className="panel-copy"><strong>{t("Cost: about US${scenario} a month for the scenario's resources. Defender CSPM adds about US${cspm} a month for each server, storage account and database in the whole subscription, and Defender for Key Vault about US$0.25 a month for each key vault; the plan shows the total for your subscription. Dehydrate and Save cost remove the resources and put both plans back the way they were.", { scenario: SCENARIO_MONTHLY_USD, cspm: CSPM_USD })}</strong></p>
+      <span className="field-hint">{t("If Azure has no small server size open to your subscription in the lab's region, the app builds the next size that fits, which can raise the scenario's resources to about US${most} a month. The plan shows the price before anything is built.", { most: SCENARIO_MOST_USD })}</span>
       <span className="field-hint">{t("The web server allows no password and has a key nobody holds, so nobody can sign in to it. The storage container is empty and the key vault holds one made-up secret. Attack paths appear after Defender's first agentless scan, which runs once a day.")}</span>
     </section>
 

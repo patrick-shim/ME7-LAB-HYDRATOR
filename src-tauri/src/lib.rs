@@ -2321,6 +2321,8 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
         "license-plan" => value(license_plan(lab()?, None, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
         "forget-lab" => value(forget_lab(lab()?, state()).await),
+        "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
+        "perception-cost" => value(perception_cost(lab()?, state()).await),
         "sign-out" => value(sign_out(app.clone(), state()).await),
         "stop" => value(stop_operation(lab()?)),
         other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),

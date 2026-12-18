@@ -8,7 +8,7 @@
 
 use super::secops::{perception_entitlement_at, PerceptionEntitlement};
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 const COST_API: &str = "api-version=2025-03-01";
@@ -20,8 +20,8 @@ const MAX_LINES: usize = 8;
 const MAX_PAGES: usize = 5;
 
 /// One resource's cost this month in the resource group.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct CostLine {
     pub resource: String,
     pub service: String,
@@ -30,8 +30,8 @@ pub struct CostLine {
     pub perception: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct PerceptionCost {
     /// on: Perception pay-as-you-go bills to a resource group you can read;
     /// out-of-view: Perception answers, but its billing is somewhere you cannot read;

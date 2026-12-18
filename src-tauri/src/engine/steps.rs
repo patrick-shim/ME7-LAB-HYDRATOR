@@ -1427,35 +1427,38 @@ pub fn pick_vm_size(preferred: &str, skus: &[Value]) -> Option<VmSize> {
 /// The first size open to the subscription whose cores also fit the free
 /// quota, for the region and for the size's family. Empty usages: quota unknown.
 pub fn pick_vm_size_within(preferred: &str, skus: &[Value], usages: &[Value]) -> Option<VmSize> {
+    std::iter::once(preferred).chain(VM_SIZE_FALLBACKS.iter().copied()).find_map(|name| usable_size(name, skus, usages))
+}
+
+/// The size, when the region offers it, it is open to the subscription and
+/// its cores fit the free quota (empty usages: quota unknown).
+pub fn usable_size(name: &str, skus: &[Value], usages: &[Value]) -> Option<VmSize> {
     let free = |name: &str| {
         usages.iter().find(|u| u.pointer("/name/value").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(name))).map(|u| {
             let number = |k: &str| u.get(k).and_then(Value::as_f64).unwrap_or(0.0);
             number("limit") - number("currentValue")
         })
     };
-    let usable = |name: &str| -> Option<VmSize> {
-        let sku = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(name))?;
-        let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| s(x, "type") == "Location"));
-        if blocked {
-            return None;
-        }
-        let capability = |key: &str| {
-            sku.get("capabilities")
-                .and_then(Value::as_array)
-                .and_then(|caps| caps.iter().find(|c| s(c, "name") == key))
-                .map(|c| s(c, "value"))
-                .unwrap_or_default()
-        };
-        let cores = capability("vCPUs").parse::<f64>().unwrap_or(4.0);
-        let family = s(sku, "family");
-        if ["cores", family.as_str()].into_iter().filter(|n| !n.is_empty()).any(|n| free(n).is_some_and(|left| left < cores)) {
-            return None;
-        }
-        let controllers = capability("DiskControllerTypes");
-        let nvme_only = controllers.contains("NVMe") && !controllers.contains("SCSI");
-        Some(VmSize { name: s(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
+    let sku = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(name))?;
+    let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| s(x, "type") == "Location"));
+    if blocked {
+        return None;
+    }
+    let capability = |key: &str| {
+        sku.get("capabilities")
+            .and_then(Value::as_array)
+            .and_then(|caps| caps.iter().find(|c| s(c, "name") == key))
+            .map(|c| s(c, "value"))
+            .unwrap_or_default()
     };
-    std::iter::once(preferred).chain(VM_SIZE_FALLBACKS.iter().copied()).find_map(usable)
+    let cores = capability("vCPUs").parse::<f64>().unwrap_or(4.0);
+    let family = s(sku, "family");
+    if ["cores", family.as_str()].into_iter().filter(|n| !n.is_empty()).any(|n| free(n).is_some_and(|left| left < cores)) {
+        return None;
+    }
+    let controllers = capability("DiskControllerTypes");
+    let nvme_only = controllers.contains("NVMe") && !controllers.contains("SCSI");
+    Some(VmSize { name: s(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
 }
 
 impl SessionHost {

@@ -9,6 +9,7 @@
     "labId": { "type": "string" },
     "vmName": { "type": "string" },
     "vmSize": { "type": "string", "defaultValue": "Standard_B2ats_v2" },
+    "diskControllerType": { "type": "string", "defaultValue": "SCSI", "allowedValues": [ "SCSI", "NVMe" ] },
     "sshPublicKey": { "type": "string", "metadata": { "description": "A random public key whose private key was never made." } },
     "identityName": { "type": "string" },
     "storageName": { "type": "string", "maxLength": 24 },
@@ -145,6 +146,7 @@
           }
         },
         "storageProfile": {
+          "diskControllerType": "[parameters('diskControllerType')]",
           "imageReference": { "publisher": "Canonical", "offer": "ubuntu-24_04-lts", "sku": "server", "version": "latest" },
           "osDisk": { "createOption": "FromImage", "deleteOption": "Delete", "managedDisk": { "storageAccountType": "StandardSSD_LRS" } }
         },

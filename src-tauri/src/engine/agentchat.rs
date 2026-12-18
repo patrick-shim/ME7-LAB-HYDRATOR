@@ -9,7 +9,7 @@
 
 use super::foundry::{account_name, agent_name, project_name};
 use crate::api::{Api, ApiError, Method};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// The longest message the app sends; the agent is a lab sample, not a document reader.
@@ -26,8 +26,8 @@ pub fn agent_endpoint(lab_id: &str) -> String {
 }
 
 /// One tool call the agent made while answering.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ToolUse {
     /// The tool server's label in the agent (the lab's is "weather").
     pub server: String,
@@ -40,8 +40,8 @@ pub struct ToolUse {
 }
 
 /// The agent's answer to one message.
-#[derive(Clone, Debug, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AgentReply {
     pub agent: String,
     /// Pass it back with the next message to keep the conversation going.

@@ -200,12 +200,12 @@ fn error_message(body: &Value) -> String {
         Some(inner) => inner.split(" - Url: ").next().unwrap_or(inner).trim(),
         None => message,
     };
-    let mut message: String = message.chars().take(300).collect();
+    let mut message = clip(message, 400);
     // ARM puts the real cause in nested details (e.g. preflight validation).
     let mut inner = Vec::new();
     collect_details(error, &mut inner, 0);
     if !inner.is_empty() {
-        let joined: String = inner.join(" | ").chars().take(900).collect();
+        let joined = clip(&inner.join(" | "), 1200);
         message.push_str(" Details: ");
         message.push_str(&joined);
     }
@@ -217,13 +217,24 @@ fn error_message(body: &Value) -> String {
     }
 }
 
+/// At most `max` characters, cut after a whole word with "…", so a long
+/// message never ends mid-word.
+pub fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(max).collect();
+    let cut = head.rfind(char::is_whitespace).filter(|&at| at > max / 2).unwrap_or(head.len());
+    format!("{}…", head[..cut].trim_end())
+}
+
 fn collect_details(error: &Value, out: &mut Vec<String>, depth: usize) {
     if depth > 4 || out.len() >= 6 {
         return;
     }
     for detail in error.get("details").and_then(Value::as_array).into_iter().flatten() {
         let code = detail.get("code").and_then(Value::as_str).unwrap_or("");
-        let message: String = detail.get("message").and_then(Value::as_str).unwrap_or("").chars().take(300).collect();
+        let message = clip(detail.get("message").and_then(Value::as_str).unwrap_or(""), 600);
         if !message.is_empty() {
             out.push(if code.is_empty() { message } else { format!("{code}: {message}") });
         }
@@ -648,6 +659,18 @@ mod tests {
         assert!(app_not_authorized(403, r#"{"error":{"message":"{"Message": "Application is not authorized to perform this operation."}"}}"#));
         assert!(!app_not_authorized(403, "Insufficient privileges"));
         assert!(!app_not_authorized(200, "Application is not authorized"));
+    }
+
+    #[test]
+    fn long_azure_messages_end_on_a_whole_word() {
+        let sku = "The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_B2ats_v2' is currently not available in location 'eastus2'. Please try another size or deploy to a different location or different zone. See https://aka.ms/azureskunotavailable for details.";
+        // The whole of Azure's usual size message fits.
+        let body = json!({"error": {"code": "InvalidTemplateDeployment", "message": "The template deployment is not valid.", "details": [{"code": "SkuNotAvailable", "message": sku}]}});
+        assert!(error_message(&body).ends_with("for details."), "{}", error_message(&body));
+        let long = "word ".repeat(200);
+        let cut = clip(&long, 50);
+        assert!(cut.ends_with("word…") && cut.chars().count() <= 51, "{cut}");
+        assert_eq!(clip("short", 50), "short");
     }
 
     #[tokio::test]

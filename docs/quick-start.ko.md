@@ -63,7 +63,7 @@
 
 Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니다.
 
-1. **랩 옵션**(Lab options)에서 **Perception 시나리오**(Perception scenarios)를 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 공개 스토리지 컨테이너, 열린 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 비용은 시나리오 리소스에 월 약 US$23이고, 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
+1. **랩 옵션**(Lab options)에서 **Perception 시나리오**(Perception scenarios)를 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 공개 스토리지 컨테이너, 열린 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 비용은 시나리오 리소스에 월 약 US$23이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$113), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
 2. 사이드바의 **Perception 시나리오**(Perception scenarios) 페이지에 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요.
 3. Defender 포털에서 **Perception > Playbooks**, 플레이북, **New session**을 차례로 선택하고 값을 넣은 다음 **Start session**을 선택합니다.
 4. 데모 전에는 **신호 다시 보내기**(Send the signals again)로 새 경고를 보내고, 누군가 리소스를 고쳤다면 **시나리오 초기화**(Reset the scenario)로 다시 잘못된 상태로 되돌리세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 시나리오 리소스를 지우고 두 플랜을 원래대로 돌려놓습니다.

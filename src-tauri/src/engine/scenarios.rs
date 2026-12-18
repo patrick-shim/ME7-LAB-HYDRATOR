@@ -16,6 +16,7 @@
 //!   signals again sends a new set.
 
 use super::journal::{Change, Journal, StepState};
+use super::steps::VmSize;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, ARM};
 use async_trait::async_trait;
@@ -40,11 +41,45 @@ const IP_KEY: &str = "scenarioPublicIp";
 const DEPLOY_API: &str = "api-version=2021-04-01";
 const PRICING_API: &str = "api-version=2024-01-01";
 const DEPLOYMENT: &str = "e7lab-scenario";
-/// Small sizes, cheapest first: one is open to almost every subscription.
-const SIZES: &[&str] = &["Standard_B2ats_v2", "Standard_B1s", "Standard_B2s"];
+/// The web server's sizes, cheapest first, with what the server costs a
+/// month as that size (Linux, pay-as-you-go, eastus2, 730 hours, Azure
+/// retail 2026-12-18) and whether it takes NVMe disks only. Internal and new
+/// subscriptions often have no small size open in a region, or no room for
+/// it right now, so the app tries each in turn until Azure builds one.
+/// x64 only: the Ubuntu image is x64.
+pub const SIZES: &[(&str, f64, bool)] = &[
+    ("Standard_B2ats_v2", 6.86, false),
+    ("Standard_B2ts_v2", 7.59, false),
+    ("Standard_B1s", 7.59, false),
+    ("Standard_B1ms", 15.18, false),
+    ("Standard_B2als_v2", 27.45, false),
+    ("Standard_B2ls_v2", 30.37, false),
+    ("Standard_B2s", 30.37, false),
+    ("Standard_B2as_v2", 54.90, false),
+    ("Standard_D2als_v6", 58.69, true),
+    ("Standard_D2als_v7", 58.69, true),
+    ("Standard_D2ls_v5", 62.05, false),
+    ("Standard_D2as_v5", 62.78, false),
+    ("Standard_D2ls_v6", 65.19, true),
+    ("Standard_D2as_v6", 66.28, true),
+    ("Standard_D2as_v7", 66.28, true),
+    ("Standard_D2alds_v6", 69.50, true),
+    ("Standard_D2s_v5", 70.08, false),
+    ("Standard_D2s_v3", 70.08, false),
+    ("Standard_D2s_v6", 73.73, true),
+    ("Standard_D2ads_v6", 83.22, true),
+    ("Standard_D2ls_v7", 85.41, true),
+    ("Standard_D2s_v7", 96.36, true),
+];
+/// The web server's part of MONTHLY_USD: the first size's price.
+pub const SERVER_USD: f64 = 6.86;
 /// The web server (US$6.86), its public address (US$3.65) and disk (US$2.66),
 /// and Defender for Storage on its one account (US$9.78): Azure retail, eastus2, 2026-12-18.
 pub const MONTHLY_USD: u32 = 23;
+/// The size the web server was built as.
+pub const SIZE_KEY: &str = "scenarioServerSize";
+/// Azure's answers that mean no room for this size: another may still fit.
+const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
 /// Defender CSPM, a month, for each server, storage account and database of the subscription.
 pub const CSPM_USD: f64 = 5.11;
 const ATTACK_PATHS: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
@@ -104,14 +139,51 @@ fn text(value: &Value, pointer: &str) -> String {
 
 // ---------------------------------------------------------------- cloud resources
 
+/// What the scenario costs a month with the web server as this size.
+pub fn monthly_usd(size: &str) -> u32 {
+    let server = SIZES.iter().find(|(name, ..)| name.eq_ignore_ascii_case(size)).map_or(SERVER_USD, |s| s.1);
+    (f64::from(MONTHLY_USD) - SERVER_USD + server).round() as u32
+}
+
+/// What the scenario costs a month at most: with the last size of the list.
+pub fn most_usd() -> u32 {
+    SIZES.last().map_or(MONTHLY_USD, |(name, ..)| monthly_usd(name))
+}
+
+/// Azure refused the size for want of room or quota.
+pub fn no_room(answer: &str) -> bool {
+    NO_ROOM.iter().any(|code| answer.contains(code))
+}
+
+/// The sizes to try, in order. The web server's own size first when it is
+/// built already: a new size would make Azure resize it. Then the list,
+/// without the sizes the region does not offer, those closed to this
+/// subscription and those whose cores the free quota does not hold. When the
+/// region's sizes could not be read (None), every size: Azure then says
+/// which fit.
+pub fn sizes_to_try(existing: Option<VmSize>, skus: Option<&[Value]>, usages: &[Value]) -> Vec<VmSize> {
+    let mut sizes: Vec<VmSize> = existing.into_iter().collect();
+    for (name, _, nvme_only) in SIZES {
+        if sizes.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        sizes.extend(match skus {
+            Some(skus) => super::steps::usable_size(name, skus, usages),
+            None => Some(VmSize { name: (*name).to_owned(), disk_controller: if *nvme_only { "NVMe" } else { "SCSI" } }),
+        });
+    }
+    sizes
+}
+
 /// The template's parameters for one build.
-pub fn parameters(lab_id: &str, region: &str, size: &str, storage: &str, vault: &str) -> Value {
+pub fn parameters(lab_id: &str, region: &str, size: &VmSize, storage: &str, vault: &str) -> Value {
     let secret = format!("NotARealPassword-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     json!({
         "location": { "value": region },
         "labId": { "value": lab_id },
         "vmName": { "value": vm_name(lab_id) },
-        "vmSize": { "value": size },
+        "vmSize": { "value": size.name },
+        "diskControllerType": { "value": size.disk_controller },
         "sshPublicKey": { "value": unusable_ssh_key() },
         "identityName": { "value": identity_name(lab_id) },
         "storageName": { "value": storage },
@@ -164,58 +236,137 @@ impl ScenarioCloud {
         Ok((fixed, missing))
     }
 
-    fn build_lines(ctx: &StepCtx<'_>) -> Vec<String> {
+    fn build_lines(ctx: &StepCtx<'_>, sizes: Option<&[VmSize]>) -> Vec<String> {
         let id = &ctx.lab.lab_id;
+        let region = &ctx.lab.options.region;
+        let cost = match sizes.map(|s| s.first()) {
+            Some(None) => format!("Azure has none of the server sizes the scenario uses open to this subscription in {region}, so the build would fail: choose another region in Lab options, or turn Perception scenarios off"),
+            Some(Some(first)) if monthly_usd(&first.name) > MONTHLY_USD => format!(
+                "Cost: about US${} a month while the lab runs, because the smallest server size open to this subscription in {region} is {}; Save cost and Dehydrate remove it",
+                monthly_usd(&first.name),
+                first.name
+            ),
+            _ => format!("Cost: about US${MONTHLY_USD} a month while the lab runs; Save cost and Dehydrate remove it"),
+        };
         vec![
             format!("Make resource group {} in {} for the scenario; Dehydrate deletes it with everything in it", rg_name(id), ctx.lab.options.region),
             format!("Run a small Linux web server {} with SSH open to the internet: nobody can sign in, because its only key has no private key", vm_name(id)),
             format!("Give it managed identity {}, Contributor on the scenario's resource group and able to read the key vault's secret: over-privileged on purpose", identity_name(id)),
             "Add a storage account with a public container and Defender for Storage on it, and a key vault open to the internet with a made-up secret".into(),
-            format!("Cost: about US${MONTHLY_USD} a month while the lab runs; Save cost and Dehydrate remove it"),
+            cost,
         ]
+    }
+
+    /// The web server as built, or None.
+    async fn existing_size(ctx: &StepCtx<'_>) -> Result<Option<VmSize>, String> {
+        let url = in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(&ctx.lab.lab_id)));
+        let Some(vm) = ctx.api.get_opt(&url).await? else {
+            return Ok(None);
+        };
+        let name = text(&vm, "/properties/hardwareProfile/vmSize");
+        let nvme = text(&vm, "/properties/storageProfile/diskControllerType").eq_ignore_ascii_case("NVMe");
+        Ok((!name.is_empty()).then_some(VmSize { name, disk_controller: if nvme { "NVMe" } else { "SCSI" } }))
+    }
+
+    /// The sizes to try for this subscription and region (see sizes_to_try).
+    async fn sizes(ctx: &StepCtx<'_>) -> Result<Vec<VmSize>, String> {
+        let existing = Self::existing_size(ctx).await?;
+        let (subscription, region) = (&ctx.lab.subscription_id, &ctx.lab.options.region);
+        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.ok().filter(|s| !s.is_empty());
+        let usages = match skus {
+            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        Ok(sizes_to_try(existing, skus.as_deref(), &usages))
+    }
+
+    /// The plan's lines for a build, with what it costs here: the region's
+    /// sizes are read only for this, and a failed read plans the usual size.
+    async fn plan_build(ctx: &StepCtx<'_>) -> Vec<String> {
+        let sizes = Self::sizes(ctx).await.ok();
+        Self::build_lines(ctx, sizes.as_deref())
+    }
+
+    /// How the deployment ended: Ok when built, else Azure's code and message.
+    async fn finish(ctx: &StepCtx<'_>, url: &str) -> Result<Result<Value, (String, String)>, String> {
+        let started = tokio::time::Instant::now();
+        loop {
+            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
+            let deployment = ctx.api.get(url).await?;
+            match text(&deployment, "/properties/provisioningState").as_str() {
+                "Succeeded" => return Ok(Ok(deployment)),
+                "Failed" | "Canceled" => return Ok(Err(deployment.pointer("/properties/error").and_then(super::steps::deployment_error).unwrap_or_default())),
+                _ if started.elapsed() > Duration::from_secs(30 * 60) => {
+                    return Err("The scenario's deployment is still running after 30 minutes. Choose Continue hydrating later to check again.".into());
+                }
+                _ => ctx.note(format!("Azure is building the scenario ({} min so far)…", started.elapsed().as_secs() / 60)),
+            }
+        }
+    }
+
+    /// What to tell when Azure refused the deployment for a reason other than room.
+    fn failure(ctx: &StepCtx<'_>, code: &str, message: &str) -> String {
+        let rg = rg_name(&ctx.lab.lab_id);
+        if code.contains("RequestDisallowedByPolicy") || message.contains("RequestDisallowedByPolicy") {
+            format!("An Azure Policy on this subscription refuses a setting the scenario needs ({message}). The scenario's resources are set up wrong on purpose: ask whoever manages the subscription's policies to exempt resource group {rg}, or turn Perception scenarios off in Lab options.")
+        } else if code.is_empty() && message.is_empty() {
+            format!("The scenario's deployment failed and Azure gave no reason. Open resource group {rg} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.")
+        } else if code.is_empty() {
+            format!("The scenario's deployment failed: {message} Choose Continue hydrating to try again.")
+        } else {
+            format!("The scenario's deployment failed ({code}): {message} Choose Continue hydrating to try again.")
+        }
     }
 
     async fn deploy(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<Value, String> {
         let id = &ctx.lab.lab_id;
+        let region = &ctx.lab.options.region;
         let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
         let url = deployment_url(ctx);
-        for (n, size) in SIZES.iter().enumerate() {
-            let running = ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating"));
-            if !running {
-                let parameters = parameters(&ctx.lab.lab_id, &ctx.lab.options.region, size, storage, vault);
-                ctx.note(format!("Starting the Azure deployment of the Perception scenario ({size})."));
-                ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters } }))).await?;
-            }
-            let started = tokio::time::Instant::now();
-            loop {
-                super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
-                let deployment = ctx.api.get(&url).await?;
-                match text(&deployment, "/properties/provisioningState").as_str() {
-                    "Succeeded" => return Ok(deployment),
-                    "Failed" | "Canceled" => {
-                        let (code, message) = deployment.pointer("/properties/error").and_then(super::steps::deployment_error).unwrap_or_default();
-                        let full = format!("{code} {message}");
-                        if ["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OperationNotAllowed"].iter().any(|c| full.contains(c)) && n + 1 < SIZES.len() {
-                            ctx.note(format!("Azure has no {size} for this subscription in {} right now; trying {}.", ctx.lab.options.region, SIZES[n + 1]));
-                            break;
-                        }
-                        if full.contains("RequestDisallowedByPolicy") {
-                            return Err(format!("An Azure Policy on this subscription refuses a setting the scenario needs ({message}). The scenario's resources are set up wrong on purpose: ask whoever manages the subscription's policies to exempt resource group {}, or turn Perception scenarios off in Lab options.", rg_name(id)));
-                        }
-                        return Err(if code.is_empty() {
-                            format!("The scenario's deployment failed and Azure gave no reason. Open resource group {} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.", rg_name(id))
-                        } else {
-                            format!("The scenario's deployment failed ({code}): {message} Choose Continue hydrating to try again.")
-                        });
-                    }
-                    _ if started.elapsed() > Duration::from_secs(30 * 60) => {
-                        return Err("The scenario's deployment is still running after 30 minutes. Choose Continue hydrating later to check again.".into());
-                    }
-                    _ => ctx.note(format!("Azure is building the scenario ({} min so far)…", started.elapsed().as_secs() / 60)),
-                }
+        // A deployment an earlier run started: see how it ends first.
+        let running = ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating"));
+        if running {
+            match Self::finish(ctx, &url).await? {
+                Ok(deployment) => return Ok(deployment),
+                Err((code, message)) if !no_room(&format!("{code} {message}")) => return Err(Self::failure(ctx, &code, &message)),
+                Err(_) => {}
             }
         }
-        Err("No small VM size is open to this subscription in this region. Choose another region in Lab options, or turn Perception scenarios off.".into())
+        let sizes = Self::sizes(ctx).await?;
+        if sizes.is_empty() {
+            return Err(format!("Azure has none of the server sizes the scenario uses open to this subscription in {region}. Choose another region in Lab options, or turn Perception scenarios off."));
+        }
+        let mut last = String::new();
+        for (n, size) in sizes.iter().enumerate() {
+            let parameters = parameters(id, region, size, storage, vault);
+            ctx.note(format!("Starting the Azure deployment of the Perception scenario ({}).", size.name));
+            let ended = match ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters } }))).await {
+                // Azure checks the size before it builds anything: a 400 names it.
+                Err(e) => Err((String::new(), e.to_string())),
+                Ok(_) => Self::finish(ctx, &url).await?,
+            };
+            match ended {
+                Ok(deployment) => {
+                    ctx.set_output(SIZE_KEY, &size.name)?;
+                    let cost = monthly_usd(&size.name);
+                    if cost > MONTHLY_USD {
+                        ctx.note(format!("The web server runs as {}, the smallest size Azure had for this subscription in {region}: the scenario costs about US${cost} a month instead of US${MONTHLY_USD}.", size.name));
+                    }
+                    return Ok(deployment);
+                }
+                Err((code, message)) if no_room(&format!("{code} {message}")) => {
+                    last = message;
+                    if let Some(next) = sizes.get(n + 1) {
+                        ctx.note(format!("Azure has no {} for this subscription in {region} right now; trying {}.", size.name, next.name));
+                    }
+                }
+                Err((code, message)) => return Err(Self::failure(ctx, &code, &message)),
+            }
+        }
+        Err(format!(
+            "Azure had no room for any of the {} server sizes the scenario tries in {region} right now. It said last: {last} Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off.",
+            sizes.len()
+        ))
     }
 }
 
@@ -238,7 +389,7 @@ impl Step for ScenarioCloud {
         }
         let id = &ctx.lab.lab_id;
         if ctx.api.get_opt(&rg_url(ctx)).await?.is_none() {
-            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+            return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
         }
         let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
         let state = deployment.as_ref().map(|d| text(d, "/properties/provisioningState")).unwrap_or_default();
@@ -246,10 +397,10 @@ impl Step for ScenarioCloud {
             return Ok(Inspection::Needed { changes: vec!["Wait for Azure to finish building the scenario".into()] });
         }
         let (Some(storage), Some(vault)) = (ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) else {
-            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+            return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
         };
         if state != "Succeeded" {
-            return Ok(Inspection::Needed { changes: Self::build_lines(ctx) });
+            return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
         }
         let (fixed, missing) = Self::fixed(ctx, &storage, &vault).await?;
         if !missing.is_empty() {
