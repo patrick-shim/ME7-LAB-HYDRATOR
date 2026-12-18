@@ -59,6 +59,14 @@ The Mac app is signed, but not by an Apple Developer ID, and it is not notarized
    This removes the "downloaded from the internet" mark that makes macOS block the app. Nothing is printed when it works: the next prompt simply appears. If you see "No such file", the app is not in Applications yet: do step 1 first.
 3. Open **E7 Lab Hydrator** from Applications.
 
+**Or one Terminal line does all of it**, with no `xattr` step: it downloads the newest release, checks it against the release's `SHA256SUMS` and its signature, quits the app if it is open, and puts it in Applications, then opens it.
+
+```
+curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash
+```
+
+On a standard (not administrator) account, both ways work best with the app in the **Applications folder in your home folder** (Finder > Go > Home; make a folder named Applications there if there is none): the one-line install puts it there by itself, and updates then install without a password. In /Applications on a standard account, each update asks for an administrator's name and password, and **This computer** says so. For the `xattr` line, use `~/Applications/"E7 Lab Hydrator.app"` as the path.
+
 Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"E7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)
 
 If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, not **Move to Trash**, and run the Terminal line in step 2. Versions before 0.3.30 showed this message; the app is not damaged.

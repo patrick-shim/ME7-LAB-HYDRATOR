@@ -42,7 +42,7 @@ Designed and built by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patri
 
 ## Download and install
 
-Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.22.md).
+Get the installer for your computer from the **[latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest)** (this link always opens the newest one). What changed is in its [release notes](docs/releases/1.0.23.md).
 
 | Your computer | Download (always the newest version) |
 | --- | --- |
@@ -77,6 +77,12 @@ No **Keep anyway** in Edge, or no **Run anyway** in Windows (only **Don't run**)
 
    It removes the download mark from the app. Nothing is printed when it works: the next prompt simply appears. Then open the app. Without Terminal: open the app once, then choose **System Settings > Privacy & Security > Open Anyway**.
 3. On first start the app checks this Mac: the way through to Microsoft, and the optional PowerShell 7 and two PowerShell modules, which the app uses only to read the Purview settings itself (without PowerShell 7 you confirm that step in the portal; tenant setup and the lab do not need it). It opens **Get this computer ready** by itself only when something required is missing. To add PowerShell 7, open **This computer** at the bottom of the sidebar and choose **Fix everything**: macOS asks for your password to install Microsoft's PowerShell 7 package (the app checks that Microsoft signed it and Apple notarized it first). Installing it needs an administrator account on the Mac: on a standard account the app says so, and your IT team installs PowerShell 7 instead (for example from Self Service or Company Portal).
+
+**Or install with one Terminal line** instead of the `.dmg`, with no `xattr` step: it downloads the newest release, checks it against the release's `SHA256SUMS` and its signature, and puts the app in Applications (in the Applications folder in your home folder when your account may not write to /Applications, so updates need no password). Run it again later to reinstall the newest version.
+
+```
+curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash
+```
 
 If macOS says the app "is damaged", choose **Cancel** (not Move to Trash) and run the Terminal line in step 2. Step by step: [install guide](docs/install-for-colleagues.md#on-a-mac). To build it yourself instead, see [docs/build.md](docs/build.md).
 
@@ -563,7 +569,7 @@ npm test                 # UI tests
 npm run test:rust        # engine tests (against scripted fake Microsoft APIs)
 ```
 
-More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.22.md).
+More: [setup and permissions](docs/setup.md) · [follow-up guide for portal steps](docs/follow-up-guide.md) · [authentication](docs/authentication.md) · [lab plan](docs/e7-lab-plan.md) · [installing for colleagues](docs/install-for-colleagues.md) · [release notes](docs/releases/1.0.23.md).
 
 ---
 
