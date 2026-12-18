@@ -1,5 +1,5 @@
-//! Gets the computer ready for tenant setup: PowerShell 7 and the PowerShell
-//! modules the app uses (installer/prereqs.ps1). The Windows installer runs
+//! Gets the computer's optional extras ready: PowerShell 7 and the PowerShell
+//! modules the Purview check uses (installer/prereqs.ps1). The Windows installer runs
 //! the same script after it installs the app (installer/installer.nsi);
 //! `cli prereqs` runs it again, on Windows or a Mac.
 
@@ -39,7 +39,7 @@ where
     let mut outcome = Err(if cfg!(windows) {
         "Windows PowerShell was not found.".to_owned()
     } else {
-        "PowerShell 7 is not installed. In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package and needs an administrator account), or in Terminal run: brew install --cask powershell. Without administrator rights, ask your IT team to install PowerShell 7. Then run this again.".to_owned()
+        format!("PowerShell 7 is not installed. {} In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package; macOS asks for an administrator's name and password). Or download the Apple silicon package (osx-arm64.pkg) from {} and open it, or with Homebrew run: brew install powershell. Then run this again.", crate::computer::PWSH_PURPOSE, crate::computer::PWSH_DOWNLOAD_PAGE)
     });
     for shell in shells() {
         let mut command = Command::new(&shell);

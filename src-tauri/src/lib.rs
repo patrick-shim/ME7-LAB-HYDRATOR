@@ -424,8 +424,9 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     Ok(report)
 }
 
-/// Writes a diagnostics zip (step states, activity log, settings; no
-/// tokens) to the Desktop and returns where it went.
+/// Writes a diagnostics zip (this computer's logs, and a lab's step states,
+/// activity log and settings when one is given; no tokens) and returns
+/// where it went. An empty lab ID saves this computer's logs only.
 #[tauri::command]
 fn save_diagnostics(lab_id: String, state: State<'_, AppState>) -> Result<String, String> {
     diagnostics::save(&state.journal, &state.profiles, &lab_id, None).map(|p| p.display().to_string())
@@ -2090,7 +2091,7 @@ async fn control_command(app: tauri::AppHandle, command: String, args: Value) ->
                 .map_err(|_| "undo must be a list of step ids.".to_string())?;
             value(dehydrate_lab(lab()?, Some(undo), app.clone(), state()).await)
         }
-        "diagnostics" => value(save_diagnostics(lab()?, state())),
+        "diagnostics" => value(save_diagnostics(text("lab").unwrap_or_default(), state())),
         "sweep" => {
             let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
             if remove && args.get("yes").and_then(Value::as_bool) != Some(true) {

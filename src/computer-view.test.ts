@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockers, headline, mergeItem, progress, settledLine, sidebarStatus, warnings } from "./computer-view";
+import { blockers, extras, headline, mergeItem, progress, settledLine, sidebarStatus, warnings } from "./computer-view";
 import type { ComputerItem } from "./types";
 
 const row = (id: string, state: ComputerItem["state"], needed = true, detail = ""): ComputerItem => ({ id, label: id, state, detail, attempt: 1, of: 3, needed });
@@ -10,6 +10,13 @@ describe("computer check view", () => {
     const next = mergeItem(items, row("powershell", "ready", true, "Version 7.4.6"));
     expect(next.map(item => item.state)).toEqual(["ready", "checking"]);
     expect(mergeItem(next, row("webview2", "ready")).map(item => item.id)).toEqual(["powershell", "net:graph", "webview2"]);
+  });
+
+  it("offers to add optional PowerShell without calling the computer not ready", () => {
+    const items = [row("powershell", "missing", false), row("module:ExchangeOnlineManagement", "skipped", false), row("net:graph", "ready"), row("location", "failed", false), row("net:gallery", "failed", false)];
+    expect(blockers(items)).toEqual([]);
+    expect(extras(items).map(item => item.id)).toEqual(["powershell"]);
+    expect(sidebarStatus(items, false).text).toBe("Ready");
   });
 
   it("counts settled rows and ignores skipped ones", () => {

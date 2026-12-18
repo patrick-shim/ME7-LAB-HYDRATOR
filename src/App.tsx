@@ -539,7 +539,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
   return <>
     <Heading kicker={`Lab ${lab.labId}`} title="Connect your tenant." text="Three short steps: a one-time sign-in app for this tenant, your Microsoft sign-in, and the Azure subscription that pays for the VM and logs." />
 
-    <StepPanel n={1} done={ready} brand="powershell" icon="key" title="Set up this tenant (one time)"
+    <StepPanel n={1} done={ready} brand="entra-id" icon="key" title="Set up this tenant (one time)"
       text={<>Creates a small sign-in app (an "app registration", named E7 Lab Hydrator and tagged <code>e7-lab-hydrator</code>) in <strong>{labLabel(lab)}</strong> that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept.</>}>
       {ready && !again ? <div className="done-row"><span className="field-hint">App registration ready, client ID <code>{lab.clientId}</code></span>
         <button className="button ghost small" onClick={() => setAgain(true)} disabled={!!busy} title="Run setup again when a new version needs more permissions or the app registration was removed.">Set up this tenant again</button></div> : <>
@@ -586,10 +586,7 @@ function ConnectPage({ lab, session, log, notice, onLab, onSession, onNotice, on
 }
 
 function PowerShellNote() {
-  const mac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
-  return <p className="field-hint">{mac
-    ? <>Needs PowerShell 7 on this Mac. If <b>This computer</b> in the sidebar is not Ready, open it and choose <b>Fix everything</b>.</>
-    : <>Uses PowerShell, which is built into Windows. No PowerShell module is needed.</>}</p>;
+  return <p className="field-hint">Runs inside the app: no PowerShell and no module is needed, on Windows or a Mac.</p>;
 }
 
 // ------------------------------------------------------------------ options

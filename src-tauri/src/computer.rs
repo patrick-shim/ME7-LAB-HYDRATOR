@@ -93,16 +93,15 @@ fn module_label(module: &str) -> &str {
     }
 }
 
-/// Whether a row must be right before a lab run. Tenant setup signs in and
-/// calls Microsoft Graph without any PowerShell module (some organisations
-/// block the PowerShell Gallery), so the modules only add extras.
+/// Whether a row must be right before a lab run. Tenant setup and every lab
+/// step call Microsoft's web services from the app itself, so PowerShell, its
+/// modules and its script policy only add the optional Purview check.
 fn needed(id: &str) -> bool {
-    match id {
-        "powershell" => !cfg!(windows),
-        id if id.starts_with("module:") => false,
-        _ => true,
-    }
+    !(id == "powershell" || id == "scripts" || id.starts_with("module:"))
 }
+
+/// What PowerShell 7 is for, said on its row.
+pub const PWSH_PURPOSE: &str = "Optional: the app uses it only to check the Purview settings itself; without it you confirm that step. Tenant setup and the lab do not need it.";
 
 /// What a missing module costs.
 fn module_purpose(module: &str) -> &'static str {
@@ -138,12 +137,15 @@ pub fn last() -> Option<Report> {
 }
 
 fn starting_items() -> Vec<Item> {
-    let mut items = vec![Item::new("powershell", "PowerShell 7", !cfg!(windows))];
+    let mut items = vec![Item::new("powershell", "PowerShell 7", needed("powershell"))];
     for module in MODULES {
         items.push(Item::new(&format!("module:{module}"), module_label(module), needed(&format!("module:{module}"))));
     }
     for (id, label, _, needed) in ENDPOINTS {
         items.push(Item::new(id, label, *needed));
+    }
+    if cfg!(target_os = "macos") {
+        items.push(Item::new("location", "App location", false));
     }
     items
 }
@@ -262,6 +264,13 @@ where
     }
     run.line(if repair { "Checking this computer and fixing what is missing." } else { "Checking this computer." });
 
+    if cfg!(target_os = "macos") && redo("location") {
+        match crate::updater::mac_location_problem() {
+            Some(problem) => run.set("location", State::Failed, problem),
+            None if crate::updater::mac_update_needs_admin() => run.set("location", State::Ready, "In Applications. Updates ask for an administrator's password here; move the app once to the Applications folder in your home folder to update without one."),
+            None => run.set("location", State::Ready, "In Applications; updates install by themselves."),
+        }
+    }
     let targets: Vec<Endpoint> = ENDPOINTS.iter().copied().filter(|(id, ..)| redo(id)).collect();
     reach(client, &mut run, targets).await;
     if redo("powershell") || only.is_some_and(|only| only.starts_with("module:") || only == "scripts") {
@@ -356,17 +365,35 @@ fn auto_config_set() -> bool {
     command.output().is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("AutoConfigURL"))
 }
 
-#[cfg(not(windows))]
+/// macOS keeps it in the network settings; `scutil --proxy` prints them
+/// (its key names are not translated).
+#[cfg(target_os = "macos")]
+fn auto_config_set() -> bool {
+    std::process::Command::new("/usr/sbin/scutil").arg("--proxy").output().is_ok_and(|o| mac_pac_enabled(&String::from_utf8_lossy(&o.stdout)))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn auto_config_set() -> bool {
     false
 }
 
+/// `scutil --proxy` output with a PAC script or automatic proxy discovery on.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn mac_pac_enabled(scutil: &str) -> bool {
+    scutil.lines().any(|line| {
+        let mut parts = line.split(':').map(str::trim);
+        matches!((parts.next(), parts.next()), (Some("ProxyAutoConfigEnable" | "ProxyAutoDiscoveryEnable"), Some("1")))
+    })
+}
+
 /// Said after a failed connection when `pac_unread`: what to do about it.
 pub fn proxy_hint() -> &'static str {
-    if pac_unread() {
-        " This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app."
-    } else {
+    if !pac_unread() {
         ""
+    } else if cfg!(target_os = "macos") {
+        " This Mac gets its proxy from an automatic configuration script (PAC), which the app cannot read. Ask IT for the proxy's address, then in Terminal run: launchctl setenv HTTPS_PROXY http://<address>:<port> and quit the app (Command-Q) and open it again. Run that line again after each restart of the Mac."
+    } else {
+        " This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app."
     }
 }
 
@@ -407,9 +434,9 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
     }
     match (&pwsh, mac) {
         (Some((_, version)), _) if version_at_least(version, 7, 2) => run.set("powershell", State::Ready, format!("Version {version}")),
-        (Some((_, version)), true) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it from Microsoft; macOS asks for your password.")),
+        (Some((_, version)), true) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2. {PWSH_PURPOSE} Fix everything updates it from Microsoft; macOS asks for an administrator's name and password.")),
         // Windows: the script updates it (with the Windows administrator prompt).
-        (Some((_, version)), false) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2, which the app needs. Fix everything updates it (Windows asks for approval).")),
+        (Some((_, version)), false) => run.set("powershell", State::Missing, format!("Version {version} is older than 7.2. {PWSH_PURPOSE} Fix everything updates it (Windows asks for approval).")),
         (None, true) if repair => {
             if let Err(reason) = install_pwsh_mac(client, run).await {
                 run.set("powershell", State::Failed, reason);
@@ -421,13 +448,14 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 }
             }
         }
-        (None, true) => run.set("powershell", State::Missing, "Not installed. Fix everything installs it from Microsoft; macOS asks for your password."),
+        (None, true) if mac_pwsh_cannot_start() => run.set("powershell", State::Missing, format!("PowerShell 7 is on this Mac but cannot start (it is probably the Intel version). {PWSH_PURPOSE} Fix everything installs the Apple silicon one.")),
+        (None, true) => run.set("powershell", State::Missing, format!("Not installed. {PWSH_PURPOSE} Fix everything installs it from Microsoft; macOS asks for an administrator's name and password.")),
         // Windows: the script installs it (with the Windows administrator prompt).
         (None, false) => run.set("powershell", State::Checking, "Not found yet; checking with Windows PowerShell..."),
     }
     if mac && pwsh.is_none() {
         for module in MODULES {
-            run.set(&format!("module:{module}"), State::Skipped, "Needs PowerShell 7 first.");
+            run.set(&format!("module:{module}"), State::Skipped, format!("Needs PowerShell 7 first. {}", module_purpose(module)));
         }
         return;
     }
@@ -472,23 +500,24 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 if run.state("powershell") == Some(State::Checking) {
                     run.set("powershell", State::Failed, reason.clone());
                 }
-                // Windows PowerShell is refused, but tenant setup runs in
-                // PowerShell 7, whose policy may differ: ask that one.
+                // Windows PowerShell is refused, but the Purview check runs in
+                // PowerShell 7 first, whose policy may differ: ask that one.
                 if reason.starts_with(crate::bootstrap::SCRIPT_POLICY) && cfg!(windows) && pwsh.is_some() && crate::bootstrap::scripts_allowed().await == Some(true) {
                     for module in MODULES {
-                        run.set(&format!("module:{module}"), State::Failed, "Windows PowerShell's policy refuses the app's module check on this PC. Tenant setup runs in PowerShell 7, which runs the app's scripts here, so it is not affected; only the optional Purview read that needs this module may be.");
+                        run.set(&format!("module:{module}"), State::Failed, "Windows PowerShell's policy refuses the app's module check on this PC. PowerShell 7 runs the app's scripts here, so at most the optional Purview check is affected; the lab does not need this module.");
                     }
                     if run.items.iter().any(|item| item.id == "scripts") {
-                        run.set("scripts", State::Ready, "Allowed in PowerShell 7, which tenant setup uses");
+                        run.set("scripts", State::Ready, "Allowed in PowerShell 7, which the Purview check uses");
                     }
                     break;
                 }
-                // Tenant setup runs the same kind of script: not ready here.
+                // The Purview check runs the same kind of script: it falls back
+                // to its portal steps. Nothing else needs scripts.
                 if reason.starts_with(crate::bootstrap::SCRIPT_POLICY) {
                     if !run.items.iter().any(|item| item.id == "scripts") {
-                        run.items.push(Item::new("scripts", "PowerShell scripts allowed", true));
+                        run.items.push(Item::new("scripts", "PowerShell scripts allowed", needed("scripts")));
                     }
-                    run.set("scripts", State::Failed, reason.clone());
+                    run.set("scripts", State::Skipped, format!("{reason} Only the optional Purview check uses scripts: you confirm that step in the portal instead. Tenant setup and the lab are not affected."));
                     break;
                 }
             }
@@ -579,6 +608,9 @@ pub(crate) fn parse_item(line: &str, check_only: bool) -> Option<Item> {
 // ---- PowerShell 7 on a Mac -------------------------------------------------
 
 const METADATA: &str = "https://raw.githubusercontent.com/PowerShell/PowerShell/master/tools/metadata.json";
+const RELEASES: &str = "https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=30";
+/// Where a person downloads it by hand when the app cannot.
+pub const PWSH_DOWNLOAD_PAGE: &str = "https://aka.ms/powershell-release?tag=lts";
 /// Microsoft's Apple team id, as pkgutil shows it on the PowerShell .pkg.
 const MICROSOFT_INSTALLER: &str = "Developer ID Installer: Microsoft Corporation (UBF8T346G9)";
 
@@ -613,7 +645,55 @@ pub(crate) const ADMIN_INSTALL: &str = r#"on run argv
 do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "E7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
 end run"#;
 
-pub(crate) const MAC_NOT_ADMIN: &str = "Your Mac account is not an administrator, so it cannot install PowerShell 7. Ask your IT team to install PowerShell 7 (for example from Self Service or Company Portal), then choose Check again.";
+/// Said before the password prompt on a standard account: macOS asks for an
+/// administrator's name and password, which someone else may type.
+pub(crate) const MAC_NOT_ADMIN: &str = "Your Mac account is not an administrator, so macOS asks for an administrator's name and password (your IT team can type it, or install PowerShell 7 for you from Self Service or Company Portal). PowerShell 7 is optional: without it you confirm the Purview step yourself.";
+
+/// A PowerShell 7 that is on this Mac but does not start (an Intel build
+/// with no Rosetta, for example).
+fn mac_pwsh_cannot_start() -> bool {
+    cfg!(target_os = "macos") && ["/usr/local/microsoft/powershell/7/pwsh", "/usr/local/bin/pwsh", "/opt/homebrew/bin/pwsh"].iter().any(|path| std::path::Path::new(path).exists())
+}
+
+/// PowerShell's newest LTS tag: its release metadata, else GitHub's release
+/// list (some networks block raw.githubusercontent.com but not the API).
+async fn pwsh_tag<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<String, String> {
+    let mut last = String::new();
+    for attempt in 1..=TRIES {
+        tokio::time::sleep(backoff(attempt)).await;
+        match client.get(METADATA).timeout(Duration::from_secs(30)).send().await.and_then(|r| r.error_for_status()) {
+            Ok(response) => match response.json::<serde_json::Value>().await.ok().as_ref().and_then(lts_tag) {
+                Some(tag) => return Ok(tag),
+                None => last = "PowerShell's release information has no LTS version.".into(),
+            },
+            Err(e) => last = format!("raw.githubusercontent.com: {}", network_reason(&e)),
+        }
+    }
+    run.line(format!("PowerShell release information: {last} Trying GitHub's release list."));
+    let releases: serde_json::Value = client
+        .get(RELEASES)
+        .header("User-Agent", concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("PowerShell 7 could not be looked up. {last} api.github.com: {}", network_reason(&e)))?
+        .json()
+        .await
+        .map_err(|_| "GitHub's PowerShell release list could not be read.".to_owned())?;
+    release_tag(&releases).ok_or_else(|| "GitHub's PowerShell release list has no Apple silicon package.".to_owned())
+}
+
+/// The newest stable 7.x release with an Apple silicon package.
+pub(crate) fn release_tag(releases: &serde_json::Value) -> Option<String> {
+    releases.as_array()?.iter().find_map(|release| {
+        let tag = release["tag_name"].as_str()?;
+        let stable = !release["draft"].as_bool().unwrap_or(true) && !release["prerelease"].as_bool().unwrap_or(true);
+        let wanted = pkg_name(tag, true);
+        let has_pkg = release["assets"].as_array()?.iter().any(|a| a["name"].as_str() == Some(wanted.as_str()));
+        (stable && has_pkg && tag.starts_with("v7.")).then(|| tag.to_owned())
+    })
+}
 
 async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client, run: &mut Run<'_, F>) -> Result<(), String> {
     // GitHub serves release files through a redirect to its download host,
@@ -624,18 +704,19 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
         .https_only(true)
         .build()
         .map_err(|_| "Could not start a download.".to_owned())?;
-    // Only an administrator can install it: a standard account would get a
-    // password prompt it cannot answer.
+    // A standard account can still install it when an administrator types
+    // their name and password into macOS's own prompt: say so first.
+    let mut standard = false;
     if let Ok(user) = std::env::var("USER") {
         if let Ok(member) = tokio::process::Command::new("/usr/sbin/dseditgroup").args(["-o", "checkmember", "-m", &user, "admin"]).output().await {
-            if String::from_utf8_lossy(&member.stdout).trim_start().starts_with("no ") {
-                return Err(MAC_NOT_ADMIN.to_owned());
-            }
+            standard = String::from_utf8_lossy(&member.stdout).trim_start().starts_with("no ");
         }
     }
+    if standard {
+        run.line(MAC_NOT_ADMIN);
+    }
     run.set("powershell", State::Installing, "Looking up the latest PowerShell 7 (LTS)...");
-    let metadata: serde_json::Value = client.get(METADATA).timeout(Duration::from_secs(30)).send().await.map_err(|e| network_reason(&e))?.json().await.map_err(|_| "PowerShell's release information could not be read.".to_owned())?;
-    let tag = lts_tag(&metadata).ok_or("PowerShell's release information has no LTS version.")?;
+    let tag = pwsh_tag(client, run).await.map_err(|why| format!("{why} {}", by_hand()))?;
     let arm = cfg!(target_arch = "aarch64");
     let url = pkg_url(&tag, arm);
     let dir = std::env::temp_dir().join(format!("e7lab-pwsh-{}", uuid::Uuid::new_v4().simple()));
@@ -660,7 +741,7 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
             }
             run.line(format!("PowerShell download: {last}"));
         }
-        let bytes = bytes.ok_or(format!("The download failed {TRIES} times. {last}"))?;
+        let bytes = bytes.ok_or(format!("The download from GitHub failed {TRIES} times. {last} {}", by_hand()))?;
         tokio::fs::write(&pkg, &bytes).await.map_err(|_| "Could not save the download.")?;
         run.set("powershell", State::Verifying, "Checking that the package is Microsoft's and notarized by Apple...");
         let signature = tokio::process::Command::new("/usr/sbin/pkgutil").arg("--check-signature").arg(&pkg).output().await.map_err(|_| "pkgutil could not be run.")?;
@@ -668,14 +749,16 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
             return Err("The downloaded package is not signed by Microsoft and notarized by Apple, so it was not installed.".to_owned());
         }
         run.line("The package is signed by Microsoft Corporation and notarized by Apple.");
-        run.set("powershell", State::Installing, "Installing. macOS asks for your password...");
+        run.set("powershell", State::Installing, if standard { "Installing. macOS asks for an administrator's name and password..." } else { "Installing. macOS asks for your password..." });
         let install = tokio::process::Command::new("/usr/bin/osascript").arg("-e").arg(ADMIN_INSTALL).arg(&pkg).output().await.map_err(|_| "osascript could not be run.")?;
         if !install.status.success() {
             let text = String::from_utf8_lossy(&install.stderr);
             return Err(if text.contains("-128") || text.to_lowercase().contains("cancel") {
-                "You closed the password prompt, so PowerShell 7 was not installed. Press Try again when you are ready.".to_owned()
+                format!("The password prompt was closed, so PowerShell 7 was not installed. {PWSH_PURPOSE} Press Try again when you or an administrator can type the password.")
+            } else if std::env::var_os("SSH_CONNECTION").is_some() {
+                "Installing PowerShell 7 needs the macOS password prompt, which cannot show over SSH. Run this in Terminal on the Mac itself.".to_owned()
             } else {
-                format!("The macOS installer stopped: {}", text.trim().chars().take(200).collect::<String>())
+                format!("The macOS installer stopped: {} {}", text.trim().chars().take(200).collect::<String>(), by_hand())
             });
         }
         run.line(format!("PowerShell {} installed.", tag.trim_start_matches('v')));
@@ -684,6 +767,11 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     outcome
+}
+
+/// The way to install it without the app.
+fn by_hand() -> String {
+    format!("To install it yourself: download the Apple silicon package (powershell-<version>-osx-arm64.pkg) from {PWSH_DOWNLOAD_PAGE} and open it, or with Homebrew run: brew install powershell. Then choose Check again.")
 }
 
 /// One line for a person or the CLI.
@@ -710,6 +798,33 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn powershell_and_its_script_policy_never_hold_up_a_lab() {
+        for id in ["powershell", "scripts", "module:ExchangeOnlineManagement", "module:Microsoft.Graph.Authentication"] {
+            assert!(!needed(id), "{id}");
+        }
+        assert!(needed("net:graph"));
+        assert!(starting_items().iter().filter(|item| item.id == "powershell").all(|item| !item.needed));
+    }
+
+    #[test]
+    fn a_mac_pac_proxy_is_noticed() {
+        assert!(mac_pac_enabled("<dictionary> {\n  ProxyAutoConfigEnable : 1\n  ProxyAutoConfigURLString : http://wpad/proxy.pac\n}"));
+        assert!(mac_pac_enabled("  ProxyAutoDiscoveryEnable : 1"));
+        assert!(!mac_pac_enabled("<dictionary> {\n  HTTPEnable : 0\n  ProxyAutoConfigEnable : 0\n}"));
+    }
+
+    #[test]
+    fn the_github_release_list_gives_the_newest_stable_apple_silicon_package() {
+        let releases = serde_json::json!([
+            { "tag_name": "v7.7.0-preview.1", "draft": false, "prerelease": true, "assets": [{ "name": "powershell-7.7.0-preview.1-osx-arm64.pkg" }] },
+            { "tag_name": "v7.6.2", "draft": false, "prerelease": false, "assets": [{ "name": "powershell-7.6.2-osx-x64.pkg" }, { "name": "powershell-7.6.2-osx-arm64.pkg" }] },
+            { "tag_name": "v7.5.9", "draft": false, "prerelease": false, "assets": [{ "name": "powershell-7.5.9-osx-arm64.pkg" }] }
+        ]);
+        assert_eq!(release_tag(&releases).as_deref(), Some("v7.6.2"));
+        assert_eq!(release_tag(&serde_json::json!([])), None);
+    }
 
     #[test]
     fn script_lines_become_rows_and_a_check_shows_absent_as_missing() {

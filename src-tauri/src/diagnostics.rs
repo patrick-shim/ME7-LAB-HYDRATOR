@@ -1,5 +1,6 @@
 //! "Save diagnostics": one zip a colleague can send when a run goes wrong.
-//! It holds the lab's step states, what the lab recorded, its activity log
+//! It holds this computer's check and its install, update and crash logs,
+//! and, for a lab, the lab's step states, what it recorded, its activity log
 //! and its settings, with anything secret-looking left out. Never tokens.
 
 use serde_json::{json, Value};
@@ -30,25 +31,67 @@ pub fn status(journal: &crate::engine::journal::Journal, profiles: &crate::profi
     }))
 }
 
-/// Writes the zip to `into` (the Desktop by default) and returns its path.
+/// This computer: the app's own place, the system, and the last check.
+fn computer() -> Value {
+    let os_version = if cfg!(target_os = "macos") {
+        std::process::Command::new("/usr/bin/sw_vers").arg("-productVersion").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    } else {
+        None
+    };
+    json!({
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "osVersion": os_version,
+        "arch": std::env::consts::ARCH,
+        "appPath": std::env::current_exe().ok().map(|p| crate::activitylog::redact(&p.display().to_string())),
+        "savedAt": chrono::Local::now().to_rfc3339(),
+        "lastCheck": crate::computer::last(),
+    })
+}
+
+/// Logs about this computer rather than a lab: its check, updates, the
+/// installer's PowerShell setup, crashes and a failed start.
+const COMPUTER_LOGS: &[&str] = &["computer.jsonl", "computer.1.jsonl", "updates.jsonl", "prerequisites.log", "crash.log", "startup-error.txt"];
+
+/// Where the zip goes when the caller names no folder. On a Mac the Desktop
+/// is behind a privacy prompt (asked again after each update of an app
+/// without an Apple Developer ID), so the app's own folder is used and
+/// shown in Finder.
+pub fn default_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        crate::profiles::data_dir().join("diagnostics")
+    } else {
+        dirs::desktop_dir().unwrap_or_else(std::env::temp_dir)
+    }
+}
+
+/// Writes the zip to `into` (see `default_dir`) and returns its path. With
+/// no lab (`lab_id` empty) it holds this computer's logs only.
 pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profiles::ProfileStore, lab_id: &str, into: Option<&Path>) -> Result<PathBuf, String> {
-    if lab_id.is_empty() || !lab_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err("Pick a lab first.".into());
+    if !lab_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("That is not a lab ID.".into());
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let name = format!("E7-Lab-diagnostics-{lab_id}-{stamp}");
+    let name = if lab_id.is_empty() { format!("E7-Lab-diagnostics-computer-{stamp}") } else { format!("E7-Lab-diagnostics-{lab_id}-{stamp}") };
     let work = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&work).map_err(|e| format!("Could not prepare the diagnostics folder: {e}"))?;
-    let status = status(journal, profiles, lab_id)?;
-    // Step messages and outputs are text from Microsoft and the run: redacted like the log.
-    std::fs::write(work.join("status.json"), crate::activitylog::redact(&serde_json::to_string_pretty(&status).unwrap_or_default())).map_err(|e| e.to_string())?;
-    for file in [format!("{lab_id}.jsonl"), format!("{lab_id}.1.jsonl")] {
+    let redacted = |value: &Value| crate::activitylog::redact(&serde_json::to_string_pretty(value).unwrap_or_default());
+    std::fs::write(work.join("computer.json"), redacted(&computer())).map_err(|e| e.to_string())?;
+    let mut files: Vec<String> = COMPUTER_LOGS.iter().map(|f| (*f).to_owned()).collect();
+    if !lab_id.is_empty() {
+        // Step messages and outputs are text from Microsoft and the run: redacted like the log.
+        std::fs::write(work.join("status.json"), redacted(&status(journal, profiles, lab_id)?)).map_err(|e| e.to_string())?;
+        files.extend([format!("{lab_id}.jsonl"), format!("{lab_id}.1.jsonl")]);
+    }
+    for file in files {
         let from = crate::activitylog::dir().join(&file);
-        if from.exists() {
-            let _ = std::fs::copy(&from, work.join(&file));
+        if let Ok(text) = std::fs::read(&from) {
+            // Logs are redacted when written; again here, for older lines.
+            let _ = std::fs::write(work.join(&file), crate::activitylog::redact(&String::from_utf8_lossy(&text)));
         }
     }
-    let target_dir = into.map(Path::to_path_buf).or_else(dirs::desktop_dir).unwrap_or_else(std::env::temp_dir);
+    let target_dir = into.map(Path::to_path_buf).unwrap_or_else(default_dir);
+    let _ = std::fs::create_dir_all(&target_dir);
     let zip = target_dir.join(format!("{name}.zip"));
     // bsdtar ships with Windows 10+ and macOS; -a picks zip from the name.
     let mut tar = std::process::Command::new("tar");
@@ -57,21 +100,19 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
         use std::os::windows::process::CommandExt;
         tar.creation_flags(crate::bootstrap::CREATE_NO_WINDOW);
     }
-    let ok = tar
-        .arg("-a")
-        .arg("-c")
-        .arg("-f")
-        .arg(&zip)
-        .arg("-C")
-        .arg(&work)
-        .arg(".")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+    let outcome = tar.arg("-a").arg("-c").arg("-f").arg(&zip).arg("-C").arg(&work).arg(".").output();
     let _ = std::fs::remove_dir_all(&work);
-    if !ok {
-        return Err("Could not write the diagnostics zip.".into());
+    match outcome {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => {
+            let why: String = String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect();
+            return Err(format!("Could not write the diagnostics zip to {}: {why} Check that this folder can be written to, then try again.", target_dir.display()));
+        }
+        Err(e) => return Err(format!("Could not write the diagnostics zip: the tar program did not start ({e}).")),
     }
+    // Show it, so it is easy to attach to a message.
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&zip).status();
     Ok(zip)
 }
 

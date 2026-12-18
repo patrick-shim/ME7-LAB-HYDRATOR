@@ -250,6 +250,43 @@ fn busy_reason(app: &tauri::AppHandle) -> Option<String> {
     crate::lablock::held_elsewhere().into_iter().next().map(|(_, held)| format!("{} (another app window or the command line)", held.label))
 }
 
+/// The .app bundle this program runs from (macOS).
+fn mac_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+}
+
+/// Said when the Mac app runs from the disk image, or from the read-only
+/// copy macOS makes of an app opened where it was downloaded.
+pub const FROM_IMAGE: &str = "E7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag E7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.";
+
+pub(crate) fn location_problem_of(bundle: &str) -> Option<&'static str> {
+    (bundle.starts_with("/Volumes/") || bundle.contains("/AppTranslocation/")).then_some(FROM_IMAGE)
+}
+
+/// macOS: why this copy of the app cannot update itself where it is.
+pub fn mac_location_problem() -> Option<&'static str> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    location_problem_of(&mac_bundle()?.to_string_lossy())
+}
+
+/// macOS: replacing the app needs an administrator (a standard account
+/// with the app in /Applications). `test -w` asks the system (access(2)).
+pub fn mac_update_needs_admin() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let Some(bundle) = mac_bundle() else { return false };
+    let Some(parent) = bundle.parent() else { return false };
+    [parent, bundle.as_path()].iter().any(|p| std::process::Command::new("/bin/test").arg("-w").arg(p).status().is_ok_and(|s| !s.success()))
+}
+
+pub(crate) fn needs_admin_message(version: &str) -> String {
+    format!("Version {version} is ready, but replacing the app in Applications needs an administrator on this Mac. Choose Check for updates and an administrator types their name and password, or move E7 Lab Hydrator once to the Applications folder in your home folder (Finder > Go > Home; make a folder named Applications if there is none): from then on updates install without a password.")
+}
+
 /// The updater for this app: endpoints and key from tauri.conf.json, plus
 /// the checks above.
 fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
@@ -405,6 +442,19 @@ async fn first_check(app: &tauri::AppHandle) -> bool {
                 report(app, "skipped", text);
                 return true;
             }
+            if let Some(problem) = mac_location_problem() {
+                let text = format!("Version {} is available. {problem}", update.version);
+                log("skipped", &text);
+                report(app, "failed", text);
+                return true;
+            }
+            // No surprise administrator prompt at start: the button asks.
+            if mac_update_needs_admin() {
+                let text = needs_admin_message(&update.version);
+                log("skipped", &text);
+                report(app, "available", text);
+                return true;
+            }
             match install(app, update).await {
                 Ok(()) => return true,
                 Err(e) => e,
@@ -528,6 +578,9 @@ pub async fn check_now(app: &tauri::AppHandle) -> Result<Status, String> {
                 status.message = Some(format!("Version {} is available. It installs when {reason} ends: check again then.", update.version));
                 return Ok(status);
             }
+            if let Some(problem) = mac_location_problem() {
+                return Err(format!("Version {} is available. {problem}", update.version));
+            }
             let version = update.version.clone();
             install(app, update).await?;
             status.last = Some("installing".into());
@@ -615,7 +668,7 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
         return Err(format!("Update {} refused: its download is not this repository's release for that version.", latest.version));
     }
     if !cfg!(windows) {
-        return Err("On a Mac, open the app: it installs updates by itself when it starts.".into());
+        return Err("On a Mac, updates install from the app window: open the app (it installs them when it starts), or choose Check for updates in its sidebar.".into());
     }
     let (_, pubkey) = config();
     log("install", &format!("Command line: downloading {}", platform.url));
@@ -634,6 +687,15 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_app_run_from_the_disk_image_says_how_to_install_it() {
+        assert_eq!(location_problem_of("/Volumes/E7 Lab Hydrator/E7 Lab Hydrator.app"), Some(FROM_IMAGE));
+        assert_eq!(location_problem_of("/private/var/folders/x/T/AppTranslocation/ABC/d/E7 Lab Hydrator.app"), Some(FROM_IMAGE));
+        assert_eq!(location_problem_of("/Applications/E7 Lab Hydrator.app"), None);
+        assert_eq!(location_problem_of("/Users/a/Applications/E7 Lab Hydrator.app"), None);
+        assert!(needs_admin_message("1.2.3").contains("Applications folder in your home folder"));
+    }
 
     #[test]
     fn only_this_repositorys_release_for_the_announced_version_is_accepted() {

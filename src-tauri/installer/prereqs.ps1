@@ -517,7 +517,7 @@ try {
     } else {
         $Result.powershell = 'missing'
         if (-not $OnWindows) {
-            Say 'PowerShell 7 is not installed. On a Mac, run: brew install --cask powershell (or install the Apple silicon .pkg from https://aka.ms/powershell-release?tag=lts).'
+            Say 'PowerShell 7 is not installed. On a Mac, install the Apple silicon .pkg (osx-arm64) from https://aka.ms/powershell-release?tag=lts, or with Homebrew run: brew install powershell. It is optional: only the Purview check uses it.'
             Set-Step 'powershell' 'missing' 'Not on this Mac'
         } elseif ($CheckOnly) {
             Say 'PowerShell 7 is not installed; the app uses Windows PowerShell.'

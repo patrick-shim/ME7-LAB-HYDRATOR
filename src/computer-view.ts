@@ -27,6 +27,11 @@ export function blockers(items: ComputerItem[]): ComputerItem[] {
   return items.filter(item => item.needed && (item.state === "missing" || item.state === "failed"));
 }
 
+/** Optional software Fix everything can still add (PowerShell 7, its modules). */
+export function extras(items: ComputerItem[]): ComputerItem[] {
+  return items.filter(item => !item.needed && !isNetwork(item) && item.id !== "location" && (item.state === "missing" || item.state === "failed"));
+}
+
 /** Rows the app works without but which are not right (for example updates). */
 export function warnings(items: ComputerItem[]): ComputerItem[] {
   return items.filter(item => !item.needed && item.state === "failed");

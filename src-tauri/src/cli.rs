@@ -104,14 +104,32 @@ fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
 /// A sign-in remembered for one lab id now serves another: this computer
 /// continues the tenant's lab under that lab's id.
 pub(crate) fn move_refresh(from: &str, to: &str) {
-    if let Some(token) = load_refresh(from) {
+    if let Ok(Some(token)) = load_refresh(from) {
         if store_refresh_token(to, &token).is_ok() {
             let _ = forget_refresh(from);
         }
     }
 }
 
+/// macOS: one Keychain item, which has no size limit. The app is not signed
+/// with an Apple Developer ID, so after each update macOS asks once per item
+/// before the new version may read it: one item means one question.
+fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:mac")).map_err(|e| format!("System credential store: {e}"))
+}
+
+/// Said when the Keychain holds the sign-in but would not hand it over.
+pub(crate) const KEYCHAIN_REFUSED: &str = "macOS did not let the command line read its saved sign-in from your Keychain. After each app update macOS asks again, because the app is not signed with an Apple Developer ID. Run the command in Terminal on the Mac itself and choose Always Allow, or run cli sign-in --lab <id> --remember again.";
+
 fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        mac_entry(lab_id)?.set_password(token).map_err(|e| format!("System credential store: {e}"))?;
+        // The split form of an earlier version, if any, goes.
+        if manifest_entry(lab_id)?.get_password().is_ok() || keyring_entry(lab_id, 0)?.get_secret().is_ok() {
+            forget_chunks(lab_id)?;
+        }
+        return Ok(());
+    }
     let parts = split_secret(token);
     if parts.len() >= MAX_CHUNKS {
         return Err("The sign-in token is too large to store.".into());
@@ -135,7 +153,20 @@ fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn load_refresh(lab_id: &str) -> Option<String> {
+/// The remembered sign-in: None when there is none, an error when the
+/// credential store has one but refused it.
+fn load_refresh(lab_id: &str) -> Result<Option<String>, String> {
+    if cfg!(target_os = "macos") {
+        match mac_entry(lab_id)?.get_password() {
+            Ok(token) if !token.is_empty() => return Ok(Some(token)),
+            Ok(_) | Err(keyring::Error::NoEntry) => {}
+            Err(_) => return Err(KEYCHAIN_REFUSED.into()),
+        }
+    }
+    Ok(load_chunks(lab_id))
+}
+
+fn load_chunks(lab_id: &str) -> Option<String> {
     if let Some((generation, count, sum)) = manifest_entry(lab_id).ok()?.get_password().ok().as_deref().and_then(parse_manifest) {
         let mut bytes = Vec::new();
         for i in 0..count {
@@ -155,6 +186,13 @@ fn load_refresh(lab_id: &str) -> Option<String> {
 }
 
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        let _ = mac_entry(lab_id)?.delete_credential();
+    }
+    forget_chunks(lab_id)
+}
+
+fn forget_chunks(lab_id: &str) -> Result<(), String> {
     let _ = manifest_entry(lab_id)?.delete_credential();
     for i in 0..MAX_CHUNKS {
         let _ = keyring_entry(lab_id, i)?.delete_credential();
@@ -189,7 +227,7 @@ fn auth_config(state: &AppState, lab_id: &str) -> Result<AuthConfig, String> {
 }
 
 async fn resume(state: &AppState, lab_id: &str) -> Result<(), String> {
-    let token = load_refresh(lab_id).ok_or("No stored sign-in for this lab. Run: cli sign-in --lab <id> --remember")?;
+    let token = load_refresh(lab_id)?.ok_or("No stored sign-in for this lab. Run: cli sign-in --lab <id> --remember")?;
     let auth = AuthSession::resume(auth_config(state, lab_id)?, token).await?;
     connect(state, lab_id, auth, true).await.map(|_| ())
 }
@@ -1450,7 +1488,8 @@ async fn run(mut args: Args) -> Result<(), String> {
         }
         "open" => crate::open_external(args.require("url")?.to_owned())?,
         "diagnostics" => {
-            let id = lab_id()?;
+            // Without --lab: this computer's check, install and update logs.
+            let id = lab.clone().unwrap_or_default();
             let path = crate::diagnostics::save(&state.journal, &state.profiles, &id, None)?;
             println!("Saved {}", path.display());
         }
@@ -1574,7 +1613,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             // What still bills is read from Azure, with the remembered sign-in.
-            if load_refresh(&id).is_none() {
+            if load_refresh(&id)?.is_none() {
                 println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept. remove-setup also checks that nothing of the lab still bills.");
                 return Ok(());
             }
