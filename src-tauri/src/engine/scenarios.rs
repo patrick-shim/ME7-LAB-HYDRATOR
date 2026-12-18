@@ -332,13 +332,25 @@ impl ScenarioCloud {
             let deployment = ctx.api.get(url).await?;
             match text(&deployment, "/properties/provisioningState").as_str() {
                 "Succeeded" => return Ok(Ok(deployment)),
-                "Failed" | "Canceled" => return Ok(Err(deployment.pointer("/properties/error").and_then(super::steps::deployment_error).unwrap_or_default())),
+                "Failed" | "Canceled" => return Ok(Err(Self::reasons(&deployment))),
                 _ if started.elapsed() > Duration::from_secs(30 * 60) => {
                     return Err("The scenario's deployment is still running after 30 minutes. Choose Continue hydrating later to check again.".into());
                 }
                 _ => ctx.note(format!("Azure is building the scenario ({} min so far)…", started.elapsed().as_secs() / 60)),
             }
         }
+    }
+
+    /// Why the deployment failed: the first code, and every resource's reason.
+    fn reasons(deployment: &Value) -> (String, String) {
+        let errors = deployment.pointer("/properties/error").map(super::steps::deployment_errors).unwrap_or_default();
+        let code = errors.first().map(|(c, _)| c.clone()).unwrap_or_default();
+        let message = match errors.as_slice() {
+            [] => String::new(),
+            [(_, one)] => one.clone(),
+            many => many.iter().map(|(c, m)| format!("{c}: {m}")).collect::<Vec<_>>().join(" Also "),
+        };
+        (code, message)
     }
 
     /// What to tell when Azure refused the deployment for a reason other than room.

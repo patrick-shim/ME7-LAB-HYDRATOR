@@ -1860,6 +1860,16 @@ impl Step for SessionHost {
         }
         if !running {
             let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+            // A VM Azure never got running (no room for its size) is rebuilt
+            // at the size Lab options asks for now, as the advice said.
+            let vm_name = ctx.vm_name()?;
+            let failed = ctx.api.get_opt(&Self::vm_url(ctx, &vm_name)).await?.is_some_and(|vm| {
+                vm.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Failed")
+                    && !vm.pointer("/properties/hardwareProfile/vmSize").and_then(Value::as_str).unwrap_or_default().eq_ignore_ascii_case(&ctx.lab.options.vm_size)
+            });
+            if failed {
+                Self::delete_vm(ctx, &vm_name).await?;
+            }
             let size = match Self::existing_size(ctx).await? {
                 Some(size) => {
                     if !size.name.eq_ignore_ascii_case(&ctx.lab.options.vm_size) {
@@ -2312,6 +2322,18 @@ pub fn edr_package_of(settings: &[Value]) -> Option<String> {
 
 /// The innermost code and message of an ARM deployment error: Azure wraps
 /// the cause in layers of details, sometimes as JSON inside a message.
+/// Every failure a deployment's error holds, deepest first: a deployment
+/// that failed for two resources names both.
+pub fn deployment_errors(error: &Value) -> Vec<(String, String)> {
+    let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut found: Vec<(String, String)> = details.iter().filter_map(deployment_error).collect();
+    found.dedup();
+    if found.is_empty() {
+        found.extend(deployment_error(error));
+    }
+    found
+}
+
 pub fn deployment_error(error: &Value) -> Option<(String, String)> {
     let parsed;
     let error = match error.get("message").and_then(Value::as_str).map(str::trim) {
