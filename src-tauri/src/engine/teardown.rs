@@ -81,18 +81,29 @@ pub struct DehydrateReport {
 /// so Remove the tenant setup waits for a clean one, in any window or the
 /// command line.
 pub const NOT_REMOVED_KEY: &str = "lastDehydrateNotRemoved";
+/// How many of those Azure was only still deleting.
+pub const STILL_DELETING_KEY: &str = "lastDehydrateStillDeleting";
+
+/// Keeps what the last Dehydrate could not remove, for Remove the tenant setup.
+pub fn record_not_removed(journal: &Journal, lab_id: &str, report: &DehydrateReport) -> Result<(), String> {
+    let deleting = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Pending).count();
+    journal.set_output(lab_id, NOT_REMOVED_KEY, &not_removed(report).to_string())?;
+    journal.set_output(lab_id, STILL_DELETING_KEY, &deleting.to_string())
+}
 
 /// How many items a cleanup could not remove (not what was kept, left as is,
 /// only a portal can undo, or a billing line): what makes it "Not clean".
 pub fn not_removed(report: &DehydrateReport) -> usize {
     // Still being deleted, or a place not searched, counts too: Remove the
-    // tenant setup waits until it is gone or searched.
+    // tenant setup waits until it is gone or searched. Grants only you can
+    // check in Entra (they carry its link) do not: the setup is not needed
+    // to remove them.
     report
         .residuals
         .iter()
         .filter(|r| match r.kind() {
             ResidualKind::Failed | ResidualKind::Pending => true,
-            ResidualKind::Unknown => r.label.starts_with(UNCHECKED),
+            ResidualKind::Unknown => r.label.starts_with(UNCHECKED) && r.portal_url.is_none(),
             _ => false,
         })
         .count()
@@ -147,9 +158,15 @@ pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<S
 /// Why the tenant setup must stay: the last Dehydrate left items it could
 /// not remove, and removing the setup takes away the access that needs.
 pub fn not_clean(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
-    Ok(match journal.output(lab_id, NOT_REMOVED_KEY)?.and_then(|n| n.parse::<usize>().ok()) {
-        Some(n) if n > 0 => Some(format!("The last Dehydrate was not clean: {n} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs.")),
-        _ => None,
+    let count = |key: &str| -> Result<usize, String> { Ok(journal.output(lab_id, key)?.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)) };
+    let (left, deleting) = (count(NOT_REMOVED_KEY)?, count(STILL_DELETING_KEY)?);
+    let failed = left.saturating_sub(deleting);
+    Ok(if failed > 0 {
+        Some(format!("The last Dehydrate was not clean: {failed} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs."))
+    } else if left > 0 {
+        Some(format!("Azure is still deleting {left} item(s) from the last Dehydrate. Wait about 15 minutes, choose Dehydrate lab again so the app sees they are gone, then remove the tenant setup."))
+    } else {
+        None
     })
 }
 
@@ -185,10 +202,14 @@ async fn keep_for_other_lab(lab: &LabContext, api: &dyn Api, journal: &Journal, 
     Ok(true)
 }
 
-/// Reverse every recorded change, newest first. Failures don't stop the run;
-/// they come back as residuals with the object and the next action.
-/// Undoes the lab, newest change first. Tenant-wide changes whose step is in
-/// `keep` are left as they are (the user chose so) and closed in the record.
+/// The engine's part of Dehydrate, for the engine's tests: undoes the lab,
+/// newest change first, in the passes the app runs. Tenant-wide changes whose
+/// step is in `keep` are left as they are (the user chose so) and closed in
+/// the record. Failures don't stop the run; they come back as residuals with
+/// the object and the next action. The app runs the same passes through
+/// commands::dehydrate::dehydrate_everything, which also removes what
+/// carries the lab's marker between them; a commands test covers that order.
+#[cfg(test)]
 pub async fn dehydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], mut notify: F) -> Result<DehydrateReport, String>
 where
     F: FnMut(String) + Send,

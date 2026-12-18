@@ -6,7 +6,6 @@ use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use std::time::Duration;
 
 fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
@@ -219,9 +218,12 @@ impl Step for LocalAgents {
         })
     }
 
+    fn apply_asks(&self) -> bool {
+        true
+    }
+
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        // Nothing to create: the instruction is on the step until Defender reports an agent.
-        let _ = Duration::ZERO;
+        // Nothing to create: what the person does is asked until Defender reports an agent.
         Ok(match Self::prerequisite_gap(ctx).await? {
             Some(gap) => gap,
             None => Self::what_to_do(ctx).into(),

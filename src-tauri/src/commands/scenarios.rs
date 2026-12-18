@@ -49,7 +49,7 @@ pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
 /// Makes the step run again: new signals, or the resources set up wrong again.
 pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
     match action {
-        "signals" => journal.delete_output(lab_id, engine::scenarios::SIGNALS_AT),
+        "signals" => engine::scenarios::forget_signal_set(journal, lab_id),
         _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
     }
 }

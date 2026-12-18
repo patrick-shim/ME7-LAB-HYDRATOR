@@ -123,14 +123,14 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
     Ok(result)
 }
 
-/// Signs the admin in, then sets the tenant up. `progress` receives each step.
-/// `known_app_id`: the app this lab set up before (its profile's client ID).
-/// It is checked like any other; when it carries the lab tag and you own it
-/// but it fails a check, setup stops and names what to undo.
 /// Said once the browser sign-in is done: from here the setup changes the
 /// tenant, and Cancel no longer applies.
 pub const SIGNED_IN: &str = "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.";
 
+/// Signs the admin in, then sets the tenant up. `progress` receives each step.
+/// `known_app_id`: the app this lab set up before (its profile's client ID).
+/// It is checked like any other; when it carries the lab tag and you own it
+/// but it fails a check, setup stops and names what to undo.
 pub async fn run<F>(
     tenant: &str,
     graph_scopes: &[&str],

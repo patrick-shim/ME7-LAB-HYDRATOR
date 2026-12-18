@@ -28,7 +28,7 @@ pub const PRINCIPAL_KEY: &str = "scenarioIdentityPrincipalId";
 /// The managed identity's client id, from the deployment.
 pub const CLIENT_KEY: &str = "scenarioIdentityClientId";
 
-const CONTRIBUTOR: &str = "b24988ac-6180-42a0-ab88-20f7382dd24c";
+use super::steps::azure_role::CONTRIBUTOR;
 const SECRET: &str = "payments-db-password";
 
 /// One thing the scenario sets up wrong on purpose, as Defender for Cloud
@@ -90,10 +90,6 @@ impl Finding {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Finding> {
-        Finding::ALL.into_iter().find(|f| f.id() == id)
-    }
-
     /// Set up on the web server by the set-up run, not by the template.
     fn on_server(self) -> bool {
         matches!(self, Finding::VulnerableLibrary | Finding::SensitiveData)
@@ -141,6 +137,8 @@ pub struct Observed {
     pub missing: Vec<String>,
     /// The web server's Azure id (vmId): a server built again is set up again.
     pub vm_id: Option<String>,
+    /// The key vault has purge protection, which Azure never turns off again.
+    pub purge_protected: bool,
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -180,7 +178,8 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     let mut secret = None;
     if let Some(kv) = &vault {
         found(Finding::VaultAccessPolicies, flag(kv, "/properties/enableRbacAuthorization") != Some(true));
-        found(Finding::VaultNoPurgeProtection, flag(kv, "/properties/enablePurgeProtection") != Some(true));
+        seen.purge_protected = flag(kv, "/properties/enablePurgeProtection") == Some(true);
+        found(Finding::VaultNoPurgeProtection, !seen.purge_protected);
         found(Finding::VaultOpen, open_to_internet(kv));
         secret = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}/secrets/{SECRET}?api-version=2023-07-01", names.vault))).await?;
         if let Some(secret) = &secret {
@@ -198,7 +197,8 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
             "{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'{principal}'",
             in_rg(ctx, "").trim_end_matches("/providers/")
         );
-        let assignments = ctx.api.list(&url).await.unwrap_or_default();
+        // A failed read is not an absent role: never stored as refused by Azure Policy.
+        let assignments = ctx.api.list(&url).await?;
         found(Finding::OverPrivilegedIdentity, assignments.iter().any(|a| text(a, "/properties/roleDefinitionId").ends_with(CONTRIBUTOR)));
     }
     seen.vm_id = vm.as_ref().map(|v| text(v, "/properties/vmId")).filter(|v| !v.is_empty());
@@ -418,6 +418,9 @@ pub fn record_blocked(ctx: &StepCtx<'_>, seen: &Observed, server: Option<&Server
             (Finding::VulnerableLibrary, Some(run)) if run.library != "ok" => sentence(&run.library),
             (Finding::SensitiveData, Some(run)) if run.data != "ok" => sentence(&run.data),
             (f, _) if f.on_server() => "The web server was not set up for it.".into(),
+            // Turned on as Azure made the vault, or since (Reset keeps the vault):
+            // either way it stays on.
+            (Finding::VaultNoPurgeProtection, _) if seen.purge_protected => PURGE_PROTECTED.into(),
             _ => "Azure turned this off as it made the resource: an Azure Policy of this subscription does not allow it.".into(),
         };
         blocked.insert(finding.id().to_owned(), why);
@@ -425,6 +428,8 @@ pub fn record_blocked(ctx: &StepCtx<'_>, seen: &Observed, server: Option<&Server
     ctx.set_output(BLOCKED_KEY, &serde_json::to_string(&blocked).map_err(|e| e.to_string())?)?;
     Ok(blocked)
 }
+
+pub const PURGE_PROTECTED: &str = "The key vault has purge protection, and Azure never lets anyone turn it off again, so this vault cannot show this finding.";
 
 fn sentence(reason: &str) -> String {
     let mut s = reason.trim().to_owned();

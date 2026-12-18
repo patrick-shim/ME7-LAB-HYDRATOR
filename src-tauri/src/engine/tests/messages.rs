@@ -55,6 +55,12 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
         "Defender for Cloud did not take the request. Azure does not offer this in the location the app asked for. Microsoft answered 400 (NoRegisteredProviderFound): No registered resource provider found for location 'westcentralus' and API version '2022-01-01' for type 'locations/alerts'."
     );
 
+    // Azure names the API version in both cases: only one it no longer takes is the app's to fix.
+    let both = "GET /subscriptions/s/providers/Microsoft.Security/locations returned 400 (NoRegisteredProviderFound): No registered resource provider found for location 'koreacentral' and API version '2022-01-01' for type 'locations'. The supported api-versions are '2015-06-01-preview, 2022-01-01'. The supported locations are 'centralus, westeurope'.";
+    assert!(summarize_error(both).starts_with("Azure does not offer this in the location the app asked for."), "{}", summarize_error(both));
+    let retired = "GET /subscriptions/s/providers/Microsoft.Security/locations returned 400 (NoRegisteredProviderFound): No registered resource provider found for location 'koreacentral' and API version '2015-06-01-preview' for type 'locations'. The supported api-versions are '2020-01-01, 2022-01-01'. The supported locations are 'koreacentral'.";
+    assert!(summarize_error(retired).starts_with("Azure no longer takes the API version this version of the app uses for it: choose Check for updates, then try again. Microsoft answered 400"), "{}", summarize_error(retired));
+
     // A 403 that is not a missing permission keeps Microsoft's reason and Details.
     let policy = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy. Details: Policy 'Allowed locations' denies eastus2";
     let text = summarize_error(policy);

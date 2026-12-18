@@ -848,8 +848,18 @@ pub fn forget_signals(journal: &Journal, lab_id: &str) -> Result<(), String> {
     // A set sent before 1.0.29 named no kinds; it ran the detection test when there was a VM.
     let tested_vm = journal.output(lab_id, SIGNAL_KINDS)?.is_none_or(|kinds| kinds.split(',').any(|k| k == "endpoint"));
     if journal.step_state(lab_id, SIGNALS_STEP)? == StepState::Done && (gone(CLOUD_STEP)? || (tested_vm && gone("session-host")?)) {
-        journal.delete_output(lab_id, SIGNALS_AT)?;
+        forget_signal_set(journal, lab_id)?;
         journal.set_step(lab_id, SIGNALS_STEP, StepState::Pending, "Sent again once the scenario is built again.")?;
+    }
+    Ok(())
+}
+
+/// Forgets everything the app recorded about the last set of signals, so
+/// nothing describes a set that is history: before Send the signals again,
+/// and once what the set was sent to is gone.
+pub fn forget_signal_set(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    for key in [SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SIGNAL_KINDS, scenario_phish::PHISH_TO, scenario_phish::PHISH_SUBJECT_KEY, scenario_phish::PHISH_AT] {
+        journal.delete_output(lab_id, key)?;
     }
     Ok(())
 }
@@ -1056,7 +1066,6 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let cloud = chosen && done(CLOUD_STEP)?;
     let plans = chosen && done(PLANS_STEP)?;
     let signals_at = if chosen { output(SIGNALS_AT)? } else { None };
-    let signals = chosen && signals_at.is_some();
     let host = super::juice::host_name(options).unwrap_or_default();
     let web = done("juice-domain")? && !host.is_empty();
     let identity = identity_name(lab_id);
@@ -1065,6 +1074,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     // What the last set gave Perception; a set sent before 1.0.29 named no kinds.
     let kinds = output(SIGNAL_KINDS)?.unwrap_or_else(|| "endpoint,cloud".into());
     let sent = |kind: &str| kinds.split(',').any(|k| k == kind);
+    // A set where nothing that raises an alert went out gives the playbooks nothing.
+    let signals = signals_at.is_some() && !kinds.is_empty();
     let phish = match (output(scenario_phish::PHISH_TO)?, output(scenario_phish::PHISH_SUBJECT_KEY)?) {
         (Some(to), Some(subject)) if sent("phish") => Some(scenario_phish::how(&to, &subject)),
         _ => None,
@@ -1092,7 +1103,11 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     };
 
     let need_option = "Turn on Perception scenarios in Lab options, then choose Continue hydrating.";
-    let need_signals = "Hydrate sends the signals once the scenario is built; then choose Send the signals again for each demo.";
+    let need_signals = if signals_at.is_some() {
+        "Nothing in the last set raises an alert (see what did not go out above): fix that, then choose Send the signals again."
+    } else {
+        "Hydrate sends the signals once the scenario is built; then choose Send the signals again for each demo."
+    };
     let pick = |ok: bool, ready: String, waiting: &str| -> (&'static str, String) {
         if ok { ("ready", ready) } else { ("waiting", if chosen { waiting.to_owned() } else { need_option.to_owned() }) }
     };
@@ -1159,7 +1174,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let vms = if options.include_vm { Some(super::hunting::LabVms::of(journal, lab_id)?) } else { None };
     let queries = if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { Vec::new() };
     let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
-    let (signals, signal_problems) = if chosen { (output(SIGNALS_SENT)?, output(SIGNALS_PROBLEMS)?) } else { (None, None) };
+    // Only the set the app still counts as sent: a forgotten one is history.
+    let (signals, signal_problems) = if signals_at.is_some() { (output(SIGNALS_SENT)?, output(SIGNALS_PROBLEMS)?) } else { (None, None) };
     Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals, signal_problems, playbooks: list, findings, queries })
 }
 

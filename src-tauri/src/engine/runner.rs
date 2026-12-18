@@ -153,9 +153,12 @@ where
             Inspection::Needed { .. } => {}
         }
         if info.mode == StepMode::Guided {
-            if journal.step_state(&lab.lab_id, info.id)? != StepState::WaitingForUser {
-                // Record once so dehydration can remind the user to reverse it.
-                if let Err(e) = step.apply(&ctx).await {
+            // Applied on every pass: it records the reminder Dehydrate gives
+            // (once, since record() keeps one of each, and current when Lab
+            // options changed it), and may work out from the tenant what to ask.
+            let said = match step.apply(&ctx).await {
+                Ok(said) => said,
+                Err(e) => {
                     update(StepState::Failed, e.clone())?;
                     if stop::is_stopped(&e) {
                         return Err(e);
@@ -163,15 +166,17 @@ where
                     failures.push(format!("{}: {}", info.title, readable_message(&e)));
                     continue;
                 }
-            }
-            let ask = if let Some(ask) = step.waiting_text() {
-                ask
-            } else if step.self_attested() {
-                "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it."
-            } else {
-                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once."
             };
-            update(StepState::WaitingForUser, ask.into())?;
+            let ask = if step.apply_asks() && !said.is_empty() {
+                said
+            } else if let Some(ask) = step.waiting_text() {
+                ask.to_owned()
+            } else if step.self_attested() {
+                "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it.".to_owned()
+            } else {
+                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once.".to_owned()
+            };
+            update(StepState::WaitingForUser, ask)?;
             continue;
         }
         update(StepState::Running, "Applying…".into())?;

@@ -87,9 +87,6 @@ fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-#[cfg(test)]
-mod tests;
-
 /// The session host of the lab's host pool, as the Windows App sees it.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -176,3 +173,6 @@ pub async fn lab_vm_name(api: &dyn Api, lab: &crate::engine::LabContext, journal
     }
     Ok(lab.vm_name())
 }
+
+#[cfg(test)]
+mod tests;

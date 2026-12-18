@@ -64,9 +64,11 @@ pub use errors::{cleanup_reason, readable_message, summarize_error};
 pub use plan::{change_summary, effect_of, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
 pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
 use teardown::halt_reason;
+#[cfg(test)]
+pub use teardown::dehydrate;
 pub use teardown::{
-    adopt_lab_grants, dehydrate, dehydrate_preview, not_clean, not_removed, only_kept_left, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
-    ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
+    adopt_lab_grants, dehydrate_preview, not_clean, not_removed, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
+    ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
 pub use tenant_wide::{is_tenant_wide, kept_steps, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
 use undo::{remove_object, UndoOutcome, POLL};
@@ -410,6 +412,11 @@ pub trait Step: Send + Sync {
     /// What the step asks while it waits for the user, when not a portal task.
     fn waiting_text(&self) -> Option<&'static str> {
         None
+    }
+    /// A guided step whose apply says what the person does now, worked out
+    /// from the tenant: that is what it asks while it waits.
+    fn apply_asks(&self) -> bool {
+        false
     }
 }
 

@@ -298,7 +298,13 @@ fn remove_the_tenant_setup_waits_for_a_clean_dehydrate() {
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", super::NOT_REMOVED_KEY, "2").unwrap();
     assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().contains("not clean: 2 item(s)"));
+    // Azure only still deleting them: said so, with when to look again.
+    journal.set_output("abc123", super::STILL_DELETING_KEY, "2").unwrap();
+    assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().starts_with("Azure is still deleting 2 item(s)"));
+    journal.set_output("abc123", super::NOT_REMOVED_KEY, "3").unwrap();
+    assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().contains("not clean: 1 item(s)"));
     journal.set_output("abc123", super::NOT_REMOVED_KEY, "0").unwrap();
+    journal.set_output("abc123", super::STILL_DELETING_KEY, "0").unwrap();
     assert!(crate::refuse_if_not_clean(&journal, "abc123").is_ok());
 }
 

@@ -116,6 +116,12 @@ fn db<E: std::fmt::Display>(e: E) -> String {
 }
 
 impl Journal {
+    /// The database, also after a panic elsewhere held it: SQLite keeps its
+    /// own state whole, so the record stays usable.
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(db)?;
@@ -148,7 +154,7 @@ impl Journal {
     }
 
     pub fn record(&self, lab_id: &str, step_id: &str, change: &Change) -> Result<i64, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO entries (lab_id, step_id, change, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![lab_id, step_id, serde_json::to_string(change).map_err(db)?, now()],
@@ -159,7 +165,7 @@ impl Journal {
 
     /// Entries not yet undone, oldest first.
     pub fn open_entries(&self, lab_id: &str) -> Result<Vec<Entry>, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         let mut stmt = conn
             .prepare("SELECT id, step_id, change, created_at FROM entries WHERE lab_id = ?1 AND undone = 0 ORDER BY id")
             .map_err(db)?;
@@ -180,9 +186,7 @@ impl Journal {
     /// Replaces a recorded change, for example a pending create once
     /// Microsoft has answered with the new object's id.
     pub fn replace(&self, entry_id: i64, change: &Change) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.conn()
             .execute("UPDATE entries SET change = ?2 WHERE id = ?1", params![entry_id, serde_json::to_string(change).map_err(db)?])
             .map_err(db)?;
         Ok(())
@@ -191,27 +195,21 @@ impl Journal {
     /// Closes an entry whose change Microsoft refused, so it was never made.
     /// Kept apart from undone entries (state 2) so the record stays truthful.
     pub fn discard(&self, entry_id: i64) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.conn()
             .execute("UPDATE entries SET undone = 2 WHERE id = ?1", params![entry_id])
             .map_err(db)?;
         Ok(())
     }
 
     pub fn mark_undone(&self, entry_id: i64) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute("UPDATE entries SET undone = 1 WHERE id = ?1", params![entry_id])
             .map_err(db)?;
         Ok(())
     }
 
     pub fn set_step(&self, lab_id: &str, step_id: &str, state: StepState, message: &str) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute(
                 "INSERT INTO steps (lab_id, step_id, state, message, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(lab_id, step_id) DO UPDATE SET state = ?3, message = ?4, updated_at = ?5",
@@ -222,7 +220,7 @@ impl Journal {
     }
 
     pub fn steps(&self, lab_id: &str) -> Result<Vec<StepRecord>, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         let mut stmt = conn
             .prepare("SELECT step_id, state, message, updated_at FROM steps WHERE lab_id = ?1")
             .map_err(db)?;
@@ -240,7 +238,7 @@ impl Journal {
     }
 
     pub fn step_state(&self, lab_id: &str, step_id: &str) -> Result<StepState, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         let state: Option<String> = conn
             .query_row("SELECT state FROM steps WHERE lab_id = ?1 AND step_id = ?2", params![lab_id, step_id], |r| r.get(0))
             .optional()
@@ -249,9 +247,7 @@ impl Journal {
     }
 
     pub fn set_output(&self, lab_id: &str, key: &str, value: &str) -> Result<(), String> {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute(
                 "INSERT INTO outputs (lab_id, key, value) VALUES (?1, ?2, ?3)
                  ON CONFLICT(lab_id, key) DO UPDATE SET value = ?3",
@@ -262,21 +258,19 @@ impl Journal {
     }
 
     pub fn delete_output(&self, lab_id: &str, key: &str) -> Result<(), String> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute("DELETE FROM outputs WHERE lab_id = ?1 AND key = ?2", params![lab_id, key]).map_err(db)?;
+        self.conn().execute("DELETE FROM outputs WHERE lab_id = ?1 AND key = ?2", params![lab_id, key]).map_err(db)?;
         Ok(())
     }
 
     pub fn output(&self, lab_id: &str, key: &str) -> Result<Option<String>, String> {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .query_row("SELECT value FROM outputs WHERE lab_id = ?1 AND key = ?2", params![lab_id, key], |r| r.get(0))
             .optional()
             .map_err(db)
     }
 
     pub fn outputs(&self, lab_id: &str) -> Result<Vec<(String, String)>, String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         let mut stmt = conn.prepare("SELECT key, value FROM outputs WHERE lab_id = ?1 ORDER BY key").map_err(db)?;
         let rows = stmt.query_map(params![lab_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
@@ -285,14 +279,14 @@ impl Journal {
     /// Hand a recorded change over to another lab, so that lab's dehydrate
     /// removes it later instead of this one removing it now.
     pub fn transfer(&self, entry_id: i64, to_lab: &str) -> Result<(), String> {
-        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute("UPDATE entries SET lab_id = ?1 WHERE id = ?2", params![to_lab, entry_id]).map_err(db)?;
+        self.conn().execute("UPDATE entries SET lab_id = ?1 WHERE id = ?2", params![to_lab, entry_id]).map_err(db)?;
         Ok(())
     }
 
     /// Removes step and output state after a full dehydration, except the
     /// grants still to check. Entries stay as history.
     pub fn reset_lab(&self, lab_id: &str) -> Result<(), String> {
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = self.conn();
         conn.execute("DELETE FROM steps WHERE lab_id = ?1", params![lab_id]).map_err(db)?;
         conn.execute("DELETE FROM outputs WHERE lab_id = ?1 AND key <> ?2", params![lab_id, GRANTS_TO_CHECK]).map_err(db)?;
         Ok(())

@@ -446,11 +446,8 @@ async fn arm_checks(client: &Client, token: &str, session: &SessionInfo, subscri
         (Ok(assignments),Ok(principals)) => {
             let relevant: Vec<_> = assignments.iter().filter(|a| principals.iter().any(|p| p.eq_ignore_ascii_case(field(&a["properties"],"principalId")))).collect();
             let definitions: BTreeSet<_> = relevant.iter().map(|a| field(&a["properties"],"roleDefinitionId").rsplit('/').next().unwrap_or("").to_lowercase()).collect();
-            let owner = definitions.contains("8e3af657-a8ff-443c-a75c-2fe8c4bcb635");
-            let contributor = definitions.contains("b24988ac-6180-42a0-ab88-20f7382dd24c");
-            let role_admin = definitions.contains("18d7d88d-d35e-4fb3-a5c3-7773c20a72d9") || definitions.contains("f1a07417-d97a-45cb-824c-7a7467783830");
             let conditional = relevant.iter().any(|a| !field(&a["properties"],"condition").is_empty());
-            roles.status = if !conditional && (owner || (contributor && role_admin)) { CheckStatus::Ready } else { CheckStatus::ManualCheck };
+            roles.status = if !conditional && broad_azure_roles(&definitions) { CheckStatus::Ready } else { CheckStatus::ManualCheck };
             roles.summary = if matches!(roles.status,CheckStatus::Ready) { "An unconditional broad provisioning and access-management role combination was observed. Resource policy and specific deployment requirements still apply." } else { "No unconditional broad role combination was proven. Scoped/custom roles may suffice and need action-level review; no extra role is assigned." }.into();
             roles.evidence = relevant.iter().map(|a| format!("{} at {}{}",field(&a["properties"],"roleDefinitionId"),field(&a["properties"],"scope"),if !field(&a["properties"],"condition").is_empty() { " (conditional)" } else { "" })).collect();
             roles.remediation = "Review effective Azure permissions at the intended lab resource group. Tenant Global Administrator does not automatically grant Azure access.".into();
@@ -546,10 +543,31 @@ pub async fn scan(client: &Client, graph_token: &str, arm_token: Result<String,S
     Ok(ScanReport { scanned_at: chrono::Utc::now().to_rfc3339(), tenant_id: session.tenant_id.clone(), subscription_id: subscription_id.map(str::to_owned), checks, warnings })
 }
 
+/// Owner, or Contributor with a role that gives roles: what the lab needs on
+/// the subscription. Takes role definition ids, lowercase.
+fn broad_azure_roles(definitions: &BTreeSet<String>) -> bool {
+    use crate::engine::steps::azure_role::{CONTRIBUTOR, OWNER, RBAC_ADMIN, USER_ACCESS_ADMIN};
+    let has = |role: &str| definitions.contains(role);
+    has(OWNER) || (has(CONTRIBUTOR) && (has(USER_ACCESS_ADMIN) || has(RBAC_ADMIN)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn contributor_with_a_role_that_gives_roles_is_broad_enough() {
+        use crate::engine::steps::azure_role::{CONTRIBUTOR, OWNER, RBAC_ADMIN, USER_ACCESS_ADMIN};
+        let set = |roles: &[&str]| roles.iter().map(|r| r.to_string()).collect::<BTreeSet<String>>();
+        assert!(broad_azure_roles(&set(&[OWNER])));
+        assert!(broad_azure_roles(&set(&[CONTRIBUTOR, USER_ACCESS_ADMIN])));
+        assert!(broad_azure_roles(&set(&[CONTRIBUTOR, RBAC_ADMIN])));
+        assert!(!broad_azure_roles(&set(&[CONTRIBUTOR])));
+        // Managed Identity Operator gives no roles.
+        assert!(!broad_azure_roles(&set(&[CONTRIBUTOR, "f1a07417-d97a-45cb-824c-7a7467783830"])));
+        assert!(!broad_azure_roles(&set(&[USER_ACCESS_ADMIN])));
+    }
 
     #[test]
     fn denied_read_never_becomes_missing() {

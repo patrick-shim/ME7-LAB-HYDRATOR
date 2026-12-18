@@ -307,6 +307,39 @@ fn policy_world(api: &FakeApi, https_only: bool) {
 }
 
 #[tokio::test]
+async fn a_role_read_that_failed_is_never_taken_for_a_role_azure_policy_refused() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", crate::engine::scenario_findings::PRINCIPAL_KEY, "p1").unwrap();
+    api.expect(Method::Get, "storageAccounts/ste7abc123aaaa", 200, json!({"properties": {"allowBlobPublicAccess": true, "supportsHttpsTrafficOnly": false}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({"properties": {}}))
+        .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": []}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Get, "roleAssignments", 500, json!({"error": {"code": "InternalServerError", "message": "Encountered an internal server error."}}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let names = crate::engine::scenario_findings::Names { lab_id: "abc123", storage: "ste7abc123aaaa", vault: "kv-e7lab-abc123-bbbb" };
+    let error = crate::engine::scenario_findings::observe(&ctx, &names).await.unwrap_err();
+    assert!(error.contains("internal server error"), "{error}");
+    assert!(journal.output("abc123", crate::engine::scenario_findings::BLOCKED_KEY).unwrap().is_none());
+}
+
+#[test]
+fn a_vault_with_purge_protection_is_not_blamed_on_azure_policy() {
+    use crate::engine::scenario_findings::{self as findings, Finding, Observed};
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    // Reset keeps the vault, and someone turned purge protection on during a demo.
+    let present = Finding::ALL.into_iter().filter(|f| !matches!(f, Finding::VaultNoPurgeProtection | Finding::SharedKey)).collect();
+    let seen = Observed { present, purge_protected: true, ..Default::default() };
+    let blocked = findings::record_blocked(&ctx, &seen, None).unwrap();
+    assert_eq!(blocked[Finding::VaultNoPurgeProtection.id()], findings::PURGE_PROTECTED);
+    assert!(blocked[Finding::SharedKey.id()].contains("Azure Policy"));
+}
+
+#[tokio::test]
 async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_not_set_up() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
@@ -561,14 +594,54 @@ fn signals_sent_to_a_removed_scenario_are_sent_again_after_the_next_build() {
     for step in [scenarios::CLOUD_STEP, "session-host", scenarios::SIGNALS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
-    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
+    let set = [
+        (scenarios::SIGNALS_AT, "2026-12-18 18:00"),
+        (scenarios::SIGNALS_SENT, "Ran Defender for Endpoint's detection test on vm-e7lab-abc123."),
+        (scenarios::SIGNALS_PROBLEMS, "The test phish was not sent."),
+        (scenarios::SIGNAL_KINDS, "endpoint"),
+        (scenario_phish::PHISH_TO, "admin@contoso.com"),
+        (scenario_phish::PHISH_SUBJECT_KEY, "Your parcel"),
+        (scenario_phish::PHISH_AT, "2026-12-18 18:00"),
+    ];
+    for (key, value) in set {
+        journal.set_output("abc123", key, value).unwrap();
+    }
     scenarios::forget_signals(&journal, "abc123").unwrap();
     assert_eq!(journal.step_state("abc123", scenarios::SIGNALS_STEP).unwrap(), StepState::Done, "nothing was removed");
     // Save cost removed the scenario's resource group.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Pending, "").unwrap();
     scenarios::forget_signals(&journal, "abc123").unwrap();
     assert_eq!(journal.step_state("abc123", scenarios::SIGNALS_STEP).unwrap(), StepState::Pending);
-    assert!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().is_none());
+    // Nothing describes the set that is history: no 'not sent yet' next to its sentences.
+    for (key, _) in set {
+        assert!(journal.output("abc123", key).unwrap().is_none(), "{key} forgotten");
+    }
+    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    assert_eq!((view.signals_at, view.signals, view.signal_problems), (None, None, None));
+}
+
+#[test]
+fn a_set_that_raised_no_alert_leaves_the_alert_playbooks_waiting() {
+    let journal = Journal::in_memory().unwrap();
+    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    // The detection test ran before the sensor did, and the rest did not go.
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
+    journal.set_output("abc123", scenarios::SIGNALS_SENT, "Ran Defender for Endpoint's detection test on vm-e7lab-abc123.").unwrap();
+    journal.set_output("abc123", scenarios::SIGNALS_PROBLEMS, "The test phish was not sent.").unwrap();
+    journal.set_output("abc123", scenarios::SIGNAL_KINDS, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    for name in ["Triage alert", "Investigate attack"] {
+        let playbook = view.playbooks.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(playbook.state, "waiting", "{name}");
+        assert!(playbook.how.starts_with("Nothing in the last set raises an alert"), "{}", playbook.how);
+    }
+    assert!(view.signal_problems.is_some(), "what did not go out still shows");
+    // A set from before 1.0.29 named no kinds and counts as the test alert and sample alerts.
+    journal.delete_output("abc123", scenarios::SIGNAL_KINDS).unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    assert_eq!(view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap().state, "ready");
 }
 
 #[test]

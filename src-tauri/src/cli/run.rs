@@ -823,12 +823,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             let report = crate::dehydrate_everything(&ctx, &api, &state.journal, &keep, progress).await;
             mark.end().await;
             save_rotated(&state, &id).await?;
-            let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
-            if let Some(e) = &unchecked {
-                report.residuals.push(engine::unchecked_grants(e));
-            }
-            crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report, false).await;
-            state.journal.set_output(&id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
+            let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            let report = crate::after_dehydrate(&ctx, &api, &state.journal, report, unchecked.as_deref()).await?;
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             headlines("dehydrate", &value)?;

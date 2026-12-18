@@ -12,14 +12,12 @@ use crate::state::{engine_api, ensure_idle, take_busy, AppState};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
 
-/// After Dehydrate: what still carries this lab's name and marker but is
-/// not on this computer's record (made while another computer ran the lab,
-/// or left by an interrupted run) is removed too, the way Find leftovers
-/// removes it. What only the portal can remove is left to Find leftovers
-/// and the billing check.
 /// Dehydrate in order: the lab's recorded changes, then what carries its
-/// marker but is not on this computer's record, then your own admin roles
-/// and subscription Owner, which the deletes before may need.
+/// marker but is not on this computer's record (made while another computer
+/// ran the lab, or left by an interrupted run, removed the way Find
+/// leftovers removes it), then your own admin roles and subscription Owner,
+/// which the deletes before may need. What only the portal can remove is
+/// left to Find leftovers and the billing check.
 pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], progress: F) -> Result<DehydrateReport, String> {
     let mut notify = progress;
     let mut teardown = engine::Teardown::start(journal, &lab.lab_id)?;
@@ -138,12 +136,19 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app
     }
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
     mark.end().await;
-    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
-    if let Some(e) = &unchecked {
+    let report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    after_dehydrate(&lab, &api, &state.journal, report, unchecked.as_deref()).await
+}
+
+/// After a Dehydrate, in the window and on the command line alike: the
+/// grants it could not check, what still costs money, and what it could not
+/// remove, kept for Remove the tenant setup.
+pub(crate) async fn after_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, mut report: DehydrateReport, unchecked: Option<&str>) -> Result<DehydrateReport, String> {
+    if let Some(e) = unchecked {
         report.residuals.push(engine::unchecked_grants(e));
     }
-    nothing_billable_left(&lab, &api, &state.journal, &mut report, false).await;
-    state.journal.set_output(&lab_id, engine::NOT_REMOVED_KEY, &engine::not_removed(&report).to_string())?;
+    nothing_billable_left(lab, api, journal, &mut report, false).await;
+    engine::record_not_removed(journal, &lab.lab_id, &report)?;
     Ok(report)
 }
 
@@ -244,8 +249,8 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
 }
 
 /// Last step of a full teardown: delete the tenant's lab app registration.
-#[tauri::command]
 /// Returns why the app registration was left in place, or nothing when it was deleted.
+#[tauri::command]
 pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     ensure_idle(&state)?;
     let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;

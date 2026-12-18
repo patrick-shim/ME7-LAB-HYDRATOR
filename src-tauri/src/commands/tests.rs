@@ -89,6 +89,31 @@ async fn dehydrate_also_removes_the_labs_objects_made_on_another_computer_but_no
     assert_eq!(engine::not_removed(&report), 1, "{report:?}");
 }
 
+#[tokio::test]
+async fn dehydrate_removes_the_labs_changes_then_its_unrecorded_objects_then_your_own_roles() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "personas", &Change::Created { label: "User lab-user1".into(), delete_url: "https://graph.microsoft.com/v1.0/users/u9".into(), purge_url: None }).unwrap();
+    let owner = "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Authorization/roleAssignments/ra1?api-version=2022-04-01";
+    journal.record("abc123", "operator-roles", &Change::Created { label: "Your Owner role on the subscription".into(), delete_url: owner.into(), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "/users/u9", 204, json!(null))
+        .expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": []}))
+        .expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g5", "displayName": "LAB-E7-abc123", "description": engine::sweep::group_marker("abc123")}]}))
+        .expect(Method::Delete, "/groups/g5", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g5", 204, json!(null))
+        .expect(Method::Delete, "roleAssignments/ra1", 200, json!(null));
+    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.removed.iter().any(|r| r.contains("LAB-E7-abc123")), "{:?}", report.removed);
+    assert_eq!(engine::not_removed(&report), 0, "{:?}", report.residuals);
+    let calls = api.calls.lock().unwrap();
+    let at = |part: &str| calls.iter().position(|(method, url, _)| *method == Method::Delete && url.contains(part)).unwrap_or_else(|| panic!("never deleted {part}: {calls:?}"));
+    // Your own roles go last: the deletes before them may need them.
+    assert!(at("/users/u9") < at("/groups/g5") && at("/groups/g5") < at("roleAssignments/ra1"));
+}
+
 fn contoso_lab() -> LabContext {
     LabContext {
         lab_id: "abc123".into(),

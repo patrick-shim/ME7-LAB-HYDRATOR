@@ -72,6 +72,21 @@ pub(crate) fn known_reason(code: &str) -> Option<&'static str> {
     })
 }
 
+/// Azure answers NoRegisteredProviderFound both for a location it does not
+/// offer and for an API version it no longer takes; its message always names
+/// the version and the versions it takes. Only a version missing from that
+/// list is the app's to fix.
+fn api_version_retired(code: &str, message: &str) -> bool {
+    let quoted = |after: &str| message.split_once(after).and_then(|(_, rest)| rest.split('\'').next()).map(str::trim);
+    code == "NoRegisteredProviderFound"
+        && match (quoted("API version '"), quoted("supported api-versions are '")) {
+            (Some(asked), Some(taken)) if !asked.is_empty() => !taken.split(',').any(|v| v.trim().eq_ignore_ascii_case(asked)),
+            _ => false,
+        }
+}
+
+const RETIRED_API: &str = "Azure no longer takes the API version this version of the app uses for it: choose Check for updates, then try again.";
+
 /// One readable sentence from an API error, without URLs, paths or JSON,
 /// and with the next action for a refused sign-in, a missing permission or
 /// throttling.
@@ -94,7 +109,7 @@ pub fn summarize_error(error: &str) -> String {
         let permission = status == 403 && code != crate::api::NOT_FROM_MICROSOFT && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
         // Azure often names the real reason in Details ("Details: SkuNotAvailable: ...").
         let inner = details.and_then(|d| d.split_once(':')).map(|(c, _)| c.trim()).filter(|c| !c.contains(' '));
-        let reason = known_reason(code).or_else(|| inner.and_then(known_reason));
+        let reason = if api_version_retired(code, message) { Some(RETIRED_API) } else { known_reason(code).or_else(|| inner.and_then(known_reason)) };
         // The API layer adds its advice once it has tried again; an older
         // record carries only Microsoft's words.
         let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));

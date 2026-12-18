@@ -490,15 +490,16 @@ impl Step for SessionHost {
         }
         if !running {
             let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
-            // A VM Azure never got running (no room for its size) is rebuilt
-            // at the size Lab options asks for now, as the advice said.
+            // A VM Azure never got running (no room for its size) is rebuilt,
+            // trying the sizes again. One that ran keeps its name and Entra
+            // device: the deployment below only finishes what failed on it.
             let vm_name = ctx.vm_name()?;
-            let failed = ctx.api.get_opt(&Self::vm_url(ctx, &vm_name)).await?.is_some_and(|vm| {
-                vm.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Failed")
-                    && !vm.pointer("/properties/hardwareProfile/vmSize").and_then(Value::as_str).unwrap_or_default().eq_ignore_ascii_case(&ctx.lab.options.vm_size)
-            });
+            let failed = ctx.api.get_opt(&Self::vm_url(ctx, &vm_name)).await?.is_some_and(|vm| vm.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Failed"));
             if failed {
-                Self::delete_vm(ctx, &vm_name).await?;
+                let view = Self::vm_url(ctx, &vm_name).replace("?api-version", "/instanceView?api-version");
+                if ctx.api.get_opt(&view).await?.is_none_or(|iv| never_ran(&iv)) {
+                    Self::delete_vm(ctx, &vm_name).await?;
+                }
             }
             let size = match Self::existing_size(ctx).await? {
                 Some(size) => {
@@ -562,6 +563,16 @@ impl Step for SessionHost {
 /// the cause in layers of details, sometimes as JSON inside a message.
 /// Every failure a deployment's error holds, deepest first: a deployment
 /// that failed for two resources names both.
+/// From a failed VM's instance view: Azure never got it running (no room
+/// for its size, or it never booted), so nothing of it reached Entra.
+pub fn never_ran(view: &Value) -> bool {
+    let list = |key: &str| view.pointer(key).and_then(Value::as_array).cloned().unwrap_or_default();
+    let codes: Vec<String> = list("/statuses").iter().filter_map(|s| s.get("code").and_then(Value::as_str)).map(str::to_ascii_lowercase).collect();
+    let no_room = ["allocationfailed", "zonalallocationfailed", "skunotavailable", "overconstrained"].iter().any(|c| codes.iter().any(|code| code.contains(c)));
+    let booted = codes.iter().any(|c| c == "powerstate/running" || c == "powerstate/stopped") || !list("/vmAgent/statuses").is_empty() || !list("/extensions").is_empty();
+    no_room || !booted
+}
+
 pub fn deployment_errors(error: &Value) -> Vec<(String, String)> {
     let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
     let mut found: Vec<(String, String)> = details.iter().filter_map(deployment_error).collect();

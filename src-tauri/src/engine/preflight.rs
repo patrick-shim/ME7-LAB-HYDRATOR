@@ -18,8 +18,7 @@ pub const STOP: &str = "Hydrate does not go on until this is fixed; this check c
 
 /// Global Administrator's role template (the same in every tenant).
 pub const GLOBAL_ADMIN: &str = "62e90394-69f5-4237-9190-012177145e10";
-const OWNER: &str = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
-const USER_ACCESS_ADMIN: &str = "18d7d88d-d35e-4fb5-a5c3-7773c20a72d9";
+use super::steps::azure_role::{OWNER, USER_ACCESS_ADMIN};
 
 /// A full Hydrate takes about an hour: an activation ending sooner is worth a note.
 const ROLE_MINUTES_NEEDED: i64 = 120;

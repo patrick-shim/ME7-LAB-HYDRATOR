@@ -11,10 +11,10 @@ use serde_json::json;
 use std::sync::Arc;
 use tauri::{Emitter, State};
 
-/// Before the app forgets a lab: read the tenant once more, and refuse while
-/// anything of the lab still bills or a place could not be read. Once the
-/// lab is forgotten, nothing on this PC would remind you of it.
-/// Before removing the tenant setup: refuses while anything of the lab still costs money.
+/// Before removing the tenant setup: reads the tenant once more, and refuses
+/// while anything of the lab still costs money or a place could not be read,
+/// since without the setup the app can no longer remove it. (Forgetting a lab
+/// keeps its record, so it needs no such check.)
 pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str) -> Result<(), String> {
     let lab = lab_context(state, lab_id).await.map_err(|e| format!("Sign in to the lab first: before removing the tenant setup, the app checks that nothing of it still costs money ({e})."))?;
     let api = engine_api(state, lab_id, false);

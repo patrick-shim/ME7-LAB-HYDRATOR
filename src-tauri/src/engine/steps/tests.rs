@@ -83,3 +83,16 @@ fn avd_template_is_valid_json_with_required_parameters() {
         assert!(template.pointer(&format!("/parameters/{p}")).is_some(), "missing parameter {p}");
     }
 }
+
+#[test]
+fn only_a_vm_azure_never_got_running_is_rebuilt() {
+    use super::session_host::never_ran;
+    let no_room = json!({"statuses": [{"code": "ProvisioningState/failed/AllocationFailed"}]});
+    assert!(never_ran(&no_room));
+    assert!(never_ran(&json!({"statuses": [{"code": "ProvisioningState/failed/InternalError"}]})), "never booted");
+    // It ran and joined Entra; an extension failed: kept, the deployment finishes it.
+    let ran = json!({"statuses": [{"code": "ProvisioningState/failed/VMExtensionProvisioningError"}, {"code": "PowerState/running"}], "vmAgent": {"statuses": [{"code": "ProvisioningState/succeeded"}]}, "extensions": [{"name": "DSC"}]});
+    assert!(!never_ran(&ran));
+    let stopped = json!({"statuses": [{"code": "ProvisioningState/failed/VMExtensionProvisioningError"}, {"code": "PowerState/deallocated"}], "extensions": [{"name": "AADLoginForWindows"}]});
+    assert!(!never_ran(&stopped));
+}
