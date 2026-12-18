@@ -1,0 +1,373 @@
+//! One lab, several computers: what another computer made is continued, and its grants are found for Dehydrate.
+
+use super::*;
+
+fn marked_group(id: &str) -> serde_json::Value {
+    json!({"value": [{"id": id, "displayName": "LAB-E7-abc123", "description": super::sweep::group_marker("abc123")}]})
+}
+
+#[tokio::test]
+async fn a_lab_group_made_on_another_computer_is_continued_and_recorded_not_created_again() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Get, "/groups?$filter", 200, marked_group("g7")).expect(Method::Get, "/groups?$filter", 200, marked_group("g7"));
+    let Inspection::Needed { changes } = LabGroup.inspect(&ctx).await.unwrap() else { panic!("continue it") };
+    assert!(changes[0].starts_with("Continue with group LAB-E7-abc123"), "{changes:?}");
+    LabGroup.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/groups").len(), 0, "never created twice");
+    assert_eq!(journal.output("abc123", "groupId").unwrap().as_deref(), Some("g7"));
+    let open = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&open[0].change, Change::Created { delete_url, purge_url: Some(_), .. } if delete_url.ends_with("/groups/g7")), "{open:?}");
+    // Applied again (a retry): recorded once.
+    api.expect(Method::Get, "/groups?$filter", 200, marked_group("g7"));
+    LabGroup.apply(&ctx).await.unwrap();
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_lab_group_without_the_labs_marker_still_blocks() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g8", "displayName": "LAB-E7-abc123", "description": "Someone's group"}]}));
+    assert!(matches!(LabGroup.inspect(&ctx).await.unwrap(), Inspection::Blocked { .. }));
+}
+
+#[tokio::test]
+async fn personas_of_this_lab_are_continued_and_another_labs_personas_name_that_lab() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "personas" };
+    let mine = json!({"id": "u1", "employeeType": "E7 Lab abc123"});
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, mine.clone());
+    let Inspection::Needed { changes } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("continue them") };
+    assert!(changes[0].starts_with("Continue with lab-user1@contoso"), "{changes:?}");
+    api.expect(Method::Get, "/organization", 200, json!({"value": [{"countryLetterCode": "KR"}]}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, mine)
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users").len(), 0, "never created twice");
+    assert_eq!(journal.output("abc123", "user:lab-user1").unwrap().as_deref(), Some("u1"));
+    let open = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&open[0].change, Change::Created { delete_url, .. } if delete_url.ends_with("/users/u1")), "{open:?}");
+
+    let other = Journal::in_memory().unwrap();
+    other.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &other, step_id: "personas" };
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u2", "employeeType": "E7 Lab zzz999"}));
+    let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("another lab's user") };
+    assert!(reason.contains("belongs to lab zzz999") && reason.contains("Sign in again"), "{reason}");
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u3"}));
+    let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("someone's account") };
+    assert!(reason.contains("not created by this lab"), "{reason}");
+}
+
+#[tokio::test]
+async fn personas_keep_their_domain_when_the_tenants_default_domain_changes() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "user:lab-user1", "u1").unwrap();
+    let mut moved = lab();
+    moved.default_domain = "lab.example.com".into();
+    let ctx = StepCtx { lab: &moved, api: &api, journal: &journal, step_id: "personas" };
+    // A lab from before the domain was kept reads it from its persona.
+    api.expect(Method::Get, "/users/u1?$select=userPrincipalName", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com"}))
+        .expect(Method::Get, "/organization", 200, json!({"value": [{"countryLetterCode": "KR"}]}))
+        .expect(Method::Get, "/users/lab-user1%40contoso.onmicrosoft.com", 200, json!({"id": "u1", "employeeType": "E7 Lab abc123"}))
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users").len(), 0, "no second user in the new domain");
+    assert_eq!(journal.output("abc123", "personaDomain").unwrap().as_deref(), Some("contoso.onmicrosoft.com"));
+    assert_eq!(super::steps::upn(&ctx, &super::steps::PERSONAS[6]), "lab-user1@contoso.onmicrosoft.com");
+    // With no persona left, new ones are made in today's default domain.
+    let fresh = Journal::in_memory().unwrap();
+    fresh.set_output("abc123", "personaDomain", "contoso.onmicrosoft.com").unwrap();
+    fresh.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &moved, api: &api, journal: &fresh, step_id: "personas" };
+    api.expect(Method::Get, "/organization", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40lab.example.com", 404, json!({}))
+        .expect(Method::Post, "/v1.0/users", 201, json!({"id": "u9"}))
+        .expect(Method::Post, "/groups/g1/members/$ref", 204, json!(null));
+    super::steps::Personas.apply(&ctx).await.unwrap();
+    assert_eq!(fresh.output("abc123", "personaDomain").unwrap().as_deref(), Some("lab.example.com"));
+    assert_eq!(api.calls_matching(Method::Post, "/v1.0/users")[0].as_ref().unwrap()["userPrincipalName"], "lab-user1@lab.example.com");
+}
+
+#[tokio::test]
+async fn a_tagged_resource_group_not_on_this_computers_record_is_continued() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "resource-group" };
+    let rg = json!({"location": "eastus2", "tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg.clone()).expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg.clone());
+    assert!(matches!(super::steps::ResourceGroup.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    super::steps::ResourceGroup.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "rg-e7lab-abc123").len(), 0);
+    api.expect(Method::Get, "resourcegroups/rg-e7lab-abc123", 200, rg);
+    assert!(matches!(super::steps::ResourceGroup.inspect(&ctx).await.unwrap(), Inspection::Done { .. }), "recorded now");
+}
+
+#[tokio::test]
+async fn the_owner_this_lab_gave_you_on_another_computer_is_recorded_here_for_dehydrate() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let name = super::steps::role_assignment_name("abc123", "me1", "8e3af657-a8ff-443c-a75c-2fe8c4bcb635");
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": name, "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(matches!(&entries[0].change, Change::Created { delete_url, .. } if delete_url.contains(&name)));
+    // A second read records nothing more, and Dehydrate offers it as a tenant-wide change.
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": name, "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap();
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().any(|i| i.step_id == "operator-roles" && !i.default_undo), "{items:?}");
+    // Owner held some other way is never recorded as the lab's.
+    let other = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"name": "someone-elses", "properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &other, step_id: "operator-roles" };
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    assert!(other.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn roles_this_lab_gave_on_the_subscription_are_found_by_their_names() {
+    use super::perception::AZ_READER;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let owner = "8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+    let mine = super::steps::role_assignment_name("abc123", "me1", owner);
+    let recon = super::steps::role_assignment_name("abc123", "id-recon", AZ_READER);
+    let other_lab = super::steps::role_assignment_name("xyz789", "me1", owner);
+    let assignment = |name: &str, principal: &str, role: &str, scope: &str| json!({"name": name, "properties": {"principalId": principal, "roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [
+        assignment(&mine, "me1", owner, sub),
+        assignment(&recon, "id-recon", AZ_READER, sub),
+        assignment(&other_lab, "me1", owner, sub),
+        assignment("someone-elses", "me1", owner, sub),
+        assignment(&mine, "me1", owner, "/providers/Microsoft.Management/managementGroups/root"),
+    ]}));
+    let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(adopted, 2);
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| e.step_id == "operator-roles" && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(&mine))), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == "perception-agents" && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(&recon))), "{entries:?}");
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().all(|i| !i.default_undo), "both are offered, left as is by default: {items:?}");
+    // Read again: nothing recorded twice.
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [assignment(&mine, "me1", owner, sub)]}));
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
+    let graph = crate::api::GRAPH;
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "role-sec".into() }).unwrap();
+    journal.record("abc123", "perception-agents", &Change::Created { label: "Microsoft Graph User.Read.All for Perception's Recon Agent".into(), delete_url: format!("{graph}/v1.0/servicePrincipals/sp-recon/appRoleAssignments/ara1"), purge_url: None }).unwrap();
+    journal.record("abc123", "perception-agents", &Change::Created { label: "Entra Security Reader for Perception's Risk Reduction Agent".into(), delete_url: format!("{graph}/v1.0/roleManagement/directory/roleAssignments/dra1"), purge_url: None }).unwrap();
+    // An Azure role has a lab-made name already: it is not listed.
+    journal.record("abc123", "perception-agents", &Change::Created { label: "Reader".into(), delete_url: "https://management.azure.com/subscriptions/s/providers/Microsoft.Authorization/roleAssignments/x?api-version=2022-04-01".into(), purge_url: None }).unwrap();
+    let keys: Vec<String> = journal.open_entries("abc123").unwrap().iter().filter_map(super::ledger::key_of).collect();
+    assert_eq!(keys, vec!["o:role-sec:me1", "a:ara1", "d:dra1"]);
+
+    // First time (or a rebuilt group): no list yet, so it is made, with no
+    // change tried first on a list that is not there (a 404 in the log).
+    let api = FakeApi::new();
+    api.expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 404, json!({"error": {"code": "Request_ResourceNotFound"}}))
+        .expect(Method::Post, "groups/g1/extensions", 201, json!({}));
+    assert_eq!(super::ledger::remember("abc123", &api, &journal).await.unwrap(), None);
+    let made = api.calls_matching(Method::Post, "groups/g1/extensions")[0].clone().unwrap();
+    assert_eq!(made["made"], "o:role-sec:me1 a:ara1 d:dra1");
+    assert_eq!(made["extensionName"], "com.e7labhydrator.grants");
+
+    // This computer's grants first, then another computer's, also those this
+    // computer undid: another computer may have given the same again since.
+    let undone = journal.record("abc123", "perception-agents", &Change::Created { label: "old".into(), delete_url: format!("{graph}/v1.0/servicePrincipals/sp-old/appRoleAssignments/ara-old"), purge_url: None }).unwrap();
+    journal.mark_undone(undone).unwrap();
+    let undone = journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "AI Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "role-ai".into() }).unwrap();
+    journal.mark_undone(undone).unwrap();
+    let api = FakeApi::new();
+    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "a:ara9 a:ara-old o:role-ai:me1 d:dra1"}))
+        .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
+    super::ledger::remember("abc123", &api, &journal).await.unwrap();
+    let patched = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
+    assert_eq!(patched["made"], "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1");
+
+    // Nothing new: nothing written.
+    let api = FakeApi::new();
+    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1"}));
+    super::ledger::remember("abc123", &api, &journal).await.unwrap();
+    assert!(api.calls_matching(Method::Patch, "").is_empty());
+
+    // A list too long for one extension keeps whole entries and says how many did not fit.
+    let crowded: Vec<String> = (0..40).map(|i| format!("a:{i:0>43}")).collect();
+    let api = FakeApi::new();
+    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": crowded.join(" ")}))
+        .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
+    let note = super::ledger::remember("abc123", &api, &journal).await.unwrap().expect("a note");
+    let written = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
+    let written = written["made"].as_str().unwrap();
+    assert!(written.len() <= 1800 && written.starts_with("o:role-sec:me1 a:ara1 d:dra1 "), "{written}");
+    assert!(written.split(' ').all(|k| ["o:role-sec:me1", "a:ara1", "d:dra1"].contains(&k) || crowded.iter().any(|c| c == k)), "whole entries only: {written}");
+    assert!(note.contains("did not fit"), "{note}");
+}
+
+/// The tenant as another computer sees it: the lab group with its list,
+/// Perception's agents and the grants that exist now.
+fn tenant_with_listed_grants(api: &FakeApi, list: &str) {
+    api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": [{"id": "g1", "description": super::sweep::group_marker("abc123")}]}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": list}))
+        .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [
+            {"id": "id-recon", "displayName": "Recon Agent"},
+            {"id": "id-risk", "displayName": "Risk Reduction Agent"}
+        ]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": []}))
+        .expect(Method::Get, "servicePrincipals(appId=", 200, json!({"id": "graph-sp", "appRoles": [{"value": "User.Read.All", "id": "app-user-read"}, {"value": "Directory.ReadWrite.All", "id": "app-dir-write"}]}));
+}
+
+#[tokio::test]
+async fn dehydrate_on_another_computer_finds_your_directory_roles_and_the_agents_graph_permissions() {
+    let graph = crate::api::GRAPH;
+    let api = FakeApi::lenient();
+    // This computer never ran the lab: no group id, no record.
+    let journal = Journal::in_memory().unwrap();
+    tenant_with_listed_grants(&api, "o:role-sec:me1 o:role-gone:me1 a:ara1 a:ara-gone d:dra1 d:dra-gone");
+    api.expect(Method::Get, "roleDefinitions/role-sec", 200, json!({"displayName": "Security Administrator"}))
+        .expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'me1'%20and%20roleDefinitionId%20eq%20'role-sec'", 200, json!({"value": [{"id": "s1", "createdUsing": "req1"}]}))
+        .expect(Method::Get, "roleAssignmentScheduleRequests/req1", 200, json!({"id": "req1", "justification": "E7 lab abc123 operator"}))
+        .expect(Method::Get, "/me?$select=id", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "roleDefinitions/role-gone", 200, json!({"displayName": "AI Administrator"}))
+        .expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'me1'%20and%20roleDefinitionId%20eq%20'role-gone'", 200, json!({"value": []}))
+        .expect(Method::Get, "servicePrincipals/id-recon/appRoleAssignments", 200, json!({"value": [{"id": "ara1", "appRoleId": "app-user-read", "resourceId": "graph-sp"}]}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'id-risk'", 200, json!({"value": [{"id": "dra1", "roleDefinitionId": super::perception::ENTRA_SECURITY_READER, "principalId": "id-risk"}]}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.count, 3, "the stale entries are skipped: {found:?}");
+    assert!(found.unchecked.is_empty(), "{found:?}");
+    assert_eq!(api.calls_matching(Method::Get, "servicePrincipals/id-recon/appRoleAssignments").len(), 1, "each agent's permissions are read once");
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| e.step_id == "operator-roles" && matches!(&e.change, Change::RoleAssigned { label, principal_id, role_definition_id } if label == "Security Administrator for you (operator)" && principal_id == "me1" && role_definition_id == "role-sec")), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == "perception-agents" && matches!(&e.change, Change::Created { label, delete_url, .. } if label == "Microsoft Graph User.Read.All for Perception's Recon Agent" && *delete_url == format!("{graph}/v1.0/servicePrincipals/id-recon/appRoleAssignments/ara1"))), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == "perception-agents" && matches!(&e.change, Change::Created { label, delete_url, .. } if label == "Entra Security Reader for Perception's Risk Reduction Agent" && *delete_url == format!("{graph}/v1.0/roleManagement/directory/roleAssignments/dra1"))), "{entries:?}");
+    // What it recorded reads back as the same keys, so it is never recorded twice.
+    let keys: Vec<String> = entries.iter().filter_map(super::ledger::key_of).collect();
+    assert_eq!(keys, vec!["o:role-sec:me1", "a:ara1", "d:dra1"]);
+    // Both are offered at Dehydrate, left as is unless you choose Undo, with what Undo removes.
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().any(|i| i.step_id == "operator-roles") && items.iter().any(|i| i.step_id == "perception-agents"), "{items:?}");
+    assert!(items.iter().all(|i| !i.default_undo), "{items:?}");
+}
+
+#[tokio::test]
+async fn a_listed_grant_that_is_not_the_labs_is_never_recorded() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // Global Administrator (not a role the lab gives), Security Administrator
+    // you held before (its PIM request has another note), a Graph permission
+    // the lab never gives, one held by something that is not a Perception
+    // agent, and a directory role of the right agent but another role.
+    tenant_with_listed_grants(&api, "o:role-ga:me1 o:role-sec:me1 a:ara-write a:ara-other d:dra-admin");
+    api.expect(Method::Get, "roleDefinitions/role-ga", 200, json!({"displayName": "Global Administrator"}))
+        .expect(Method::Get, "roleDefinitions/role-sec", 200, json!({"displayName": "Security Administrator"}))
+        .expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'me1'%20and%20roleDefinitionId%20eq%20'role-sec'", 200, json!({"value": [{"id": "s1", "createdUsing": "req-own"}]}))
+        .expect(Method::Get, "roleAssignmentScheduleRequests/req-own", 200, json!({"id": "req-own", "justification": "Needed for incident work"}))
+        .expect(Method::Get, "servicePrincipals/id-recon/appRoleAssignments", 200, json!({"value": [{"id": "ara-write", "appRoleId": "app-dir-write", "resourceId": "graph-sp"}]}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'id-risk'", 200, json!({"value": [{"id": "dra-admin", "roleDefinitionId": "62e90394-69f5-4237-9190-012177145e10", "principalId": "id-risk"}]}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.count, 0, "{found:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    assert!(api.calls_matching(Method::Get, "servicePrincipals/sp-other").is_empty(), "only Perception's agents are read");
+}
+
+#[tokio::test]
+async fn a_grant_that_cannot_be_checked_is_reported_and_the_rest_go_on() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    tenant_with_listed_grants(&api, "o:role-sec:me1 a:ara1 d:dra1");
+    api.expect(Method::Get, "roleDefinitions/role-sec", 503, json!({"error": {"code": "ServiceUnavailable", "message": "try later"}}))
+        .expect(Method::Get, "servicePrincipals/id-recon/appRoleAssignments", 200, json!({"value": [{"id": "ara1", "appRoleId": "app-user-read", "resourceId": "graph-sp"}]}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'id-risk'", 200, json!({"value": [{"id": "dra1", "roleDefinitionId": super::perception::ENTRA_SECURITY_READER, "principalId": "id-risk"}]}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.count, 2, "{found:?}");
+    assert_eq!(found.unchecked.len(), 1, "{found:?}");
+    // Dehydrate then reports it, and the result is Not confirmed clean, not Clean.
+    let residual = super::unchecked_grants("Could not check a directory role");
+    assert!(residual.label.starts_with(super::UNCHECKED));
+    assert_eq!(super::not_removed(&super::DehydrateReport { removed: vec![], residuals: vec![residual.clone()] }), 0, "it does not hold back Remove the tenant setup");
+    let value = serde_json::to_value(super::DehydrateReport { removed: vec![], residuals: vec![residual] }).unwrap();
+    let err = crate::cli::headlines("dehydrate", &value).unwrap_err();
+    assert!(err.contains("Could not check every grant"), "{err}");
+
+    // The grant not checked is kept on this computer, also after a full
+    // dehydration removed the group and its list, and checked again next time.
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap().as_deref(), Some("o:role-sec:me1"));
+    journal.reset_lab("abc123").unwrap();
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap().as_deref(), Some("o:role-sec:me1"));
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": []}))
+        .expect(Method::Get, "roleDefinitions/role-sec", 200, json!({"displayName": "Security Administrator"}))
+        .expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'me1'%20and%20roleDefinitionId%20eq%20'role-sec'", 200, json!({"value": [{"id": "s1", "createdUsing": "req1"}]}))
+        .expect(Method::Get, "roleAssignmentScheduleRequests/req1", 200, json!({"id": "req1", "justification": "E7 lab abc123 operator"}))
+        .expect(Method::Get, "/me?$select=id", 200, json!({"id": "me1"}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!((found.count, found.unchecked.len()), (1, 0), "{found:?}");
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap(), None, "checked: no longer kept");
+
+    // An agent's grant whose read failed is kept too; one Microsoft cannot
+    // tell apart (its request is gone) is reported but not kept, because
+    // asking again changes nothing.
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    tenant_with_listed_grants(&api, "o:role-old:me1 a:ara1 d:dra1");
+    api.expect(Method::Get, "roleDefinitions/role-old", 200, json!({"displayName": "Security Administrator"}))
+        .expect(Method::Get, "roleAssignmentSchedules?$filter=principalId%20eq%20'me1'%20and%20roleDefinitionId%20eq%20'role-old'", 200, json!({"value": [{"id": "s9", "createdUsing": "req-gone"}]}))
+        .expect(Method::Get, "roleAssignmentScheduleRequests/req-gone", 404, json!({"error": {"code": "NotFound"}}))
+        .expect(Method::Get, "servicePrincipals/id-recon/appRoleAssignments", 429, json!({"error": {"code": "TooManyRequests"}}))
+        .expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'id-risk'", 200, json!({"value": [{"id": "dra1", "roleDefinitionId": super::perception::ENTRA_SECURITY_READER, "principalId": "id-risk"}]}));
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.count, 1, "{found:?}");
+    assert_eq!(found.unchecked.len(), 2, "{found:?}");
+    assert!(found.unchecked.iter().any(|u| u.contains("no longer keeps the request")), "{found:?}");
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap().as_deref(), Some("a:ara1"));
+
+    // A list that could not be read is remembered: once Dehydrate removed the
+    // group, every later Dehydrate here says it could not check, until a new
+    // build of the lab makes the group and its list is read.
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": [{"id": "g1", "description": super::sweep::group_marker("abc123")}]}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}}));
+    assert!(super::ledger::adopt(&lab(), &api, &journal).await.is_err());
+    journal.reset_lab("abc123").unwrap();
+    for _ in 0..2 {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": []}));
+        let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+        assert!(found.unchecked.iter().any(|u| u.contains("could not be read before Dehydrate removed the lab group")), "{found:?}");
+    }
+    let api = FakeApi::lenient();
+    tenant_with_listed_grants(&api, "");
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert!(found.unchecked.is_empty(), "{found:?}");
+    assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap(), None);
+
+    // A tampered entry that is not two ids never reaches a Graph address.
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    tenant_with_listed_grants(&api, "o:role'x:me1");
+    let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
+    assert_eq!((found.count, found.unchecked.len()), (0, 0), "{found:?}");
+    assert!(api.calls_matching(Method::Get, "roleDefinitions").is_empty());
+}

@@ -1,0 +1,248 @@
+//! Foundry: the resource, the project, the sample and its publishing.
+
+use super::*;
+
+#[tokio::test]
+async fn a_foundry_agent_from_an_earlier_try_is_reused_not_posted_again() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent.clone())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "agents").is_empty(), "no second POST");
+    assert!(message.contains("helpdesk identity"));
+    assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().as_deref(), Some("sp1"));
+}
+
+#[tokio::test]
+async fn creating_the_foundry_agent_waits_while_the_role_can_read_but_not_yet_write() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        // Reading already works; creating is still refused for a while.
+        .expect(Method::Post, "agents?", 403, json!({"error": {"code": "UserError", "message": "does not have permissions for Microsoft.CognitiveServices/accounts/AIServices/agents/write actions"}}))
+        .expect(Method::Post, "agents?", 201, json!({"name": "e7lab-abc123-helpdesk"}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 2, "the refused create is sent again");
+    assert!(message.contains("helpdesk identity"), "{message}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded once");
+}
+
+#[tokio::test]
+async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
+    use super::foundry::FoundryAgent;
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    let built = json!({"properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, built.clone())
+        .expect(Method::Get, "agents/", 403, json!({"error": {"code": "PermissionDenied"}}))
+        .expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, built)
+        .expect(Method::Get, "agents/", 401, json!({"error": {"code": "Unauthorized"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("take effect")));
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Blocked { reason } if reason.contains("Set up this tenant again")));
+}
+
+#[tokio::test]
+async fn the_agent_step_waits_for_its_foundry_resource_and_its_new_address() {
+    use super::foundry::FoundryAgent;
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::new();
+    // No Foundry project yet: the resource's own address is never asked.
+    api.expect(Method::Get, "projects/lab-abc123?api-version=2025", 404, json!(null))
+        .expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("once the Foundry project is ready")));
+    assert!(api.calls_matching(Method::Get, "services.ai.azure.com").is_empty());
+    // Built, but its new name has not reached DNS: a wait, not a lost network.
+    struct NoDns<'a>(&'a FakeApi);
+    #[async_trait::async_trait]
+    impl crate::api::Api for NoDns<'_> {
+        async fn send(&self, method: Method, url: &str, body: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+            if url.contains("services.ai.azure.com") {
+                return Err(crate::api::ApiError::Failed(format!("Microsoft could not be reached (could not connect) at {}.", "https://aif-e7lab-abc123.services.ai.azure.com")));
+            }
+            self.0.send(method, url, body).await
+        }
+    }
+    let no_dns = NoDns(&api);
+    let ctx = StepCtx { lab: &lab(), api: &no_dns, journal: &journal, step_id: "foundry-agent" };
+    let Inspection::Needed { changes } = FoundryAgent.inspect(&ctx).await.unwrap() else { panic!("a wait") };
+    assert!(changes[0].contains("does not answer yet") && !changes[0].contains("Microsoft could not be reached"), "{changes:?}");
+}
+
+#[tokio::test]
+async fn a_soft_deleted_foundry_resource_is_purged_before_it_is_created_again() {
+    use super::foundry::FoundryAccount;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "NotRegistered"}))
+        .expect(Method::Post, "providers/Microsoft.CognitiveServices/register", 200, json!({}))
+        .expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 200, json!({"id": "x"}))
+        .expect(Method::Delete, "deletedAccounts/aif-e7lab-abc123", 202, json!(null))
+        .expect(Method::Get, "deletedAccounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 404, json!(null))
+        .expect(Method::Put, "accounts/aif-e7lab-abc123", 201, json!({}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
+    FoundryAccount.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "deletedAccounts").len(), 1);
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_foundry_resource_an_interrupted_run_is_still_building_is_waited_for_not_sent_again() {
+    use super::foundry::FoundryAccount;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Creating"}}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Creating"}}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
+    FoundryAccount.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Put, "accounts").is_empty(), "no second create while Azure builds the first");
+    // On the record once, so Dehydrate removes it.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
+}
+
+#[tokio::test]
+async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry_resource() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "foundry-access" };
+    ctx.set_output("groupId", "g1").unwrap();
+    api.expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}));
+    for _ in 0..4 {
+        api.expect(Method::Get, "roleAssignments/", 404, json!({"error": {"code": "RoleAssignmentNotFound"}}))
+            .expect(Method::Put, "roleAssignments/", 201, json!({}));
+    }
+    super::foundry::FoundryAccess.apply(&ctx).await.unwrap();
+    let puts: Vec<(String, Value)> = api
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _, _)| *m == Method::Put)
+        .map(|(_, u, b)| (u.clone(), b.clone().unwrap()))
+        .collect();
+    let mine: Vec<&(String, Value)> = puts
+        .iter()
+        .filter(|(_, b)| b["properties"]["principalId"] == "me1" && b["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(super::foundry::FOUNDRY_USER))
+        .collect();
+    assert_eq!(mine.len(), 2, "{puts:?}");
+    assert!(mine.iter().any(|(u, _)| u.contains("/projects/lab-abc123/providers/Microsoft.Authorization")), "on the project");
+    assert!(mine.iter().any(|(u, _)| u.contains("/accounts/aif-e7lab-abc123/providers/Microsoft.Authorization")), "on the Foundry resource");
+    let name = |u: &str| u.split("roleAssignments/").nth(1).unwrap().split('?').next().unwrap().to_owned();
+    assert_ne!(name(&mine[0].0), name(&mine[1].0), "the same role at two scopes needs two assignment names");
+    let labels: Vec<String> = journal.open_entries("abc123").unwrap().iter().map(|e| e.change.label().to_owned()).collect();
+    assert!(labels.contains(&"Foundry User on the Foundry resource for you (operator)".to_string()), "{labels:?}");
+}
+
+#[tokio::test]
+async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_organization() {
+    use super::foundry::{AgentApproval, AgentPublish, PUBLISHED_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "agent-sp-1").unwrap();
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("not published yet") };
+    assert!(changes[0].contains("for you"), "{changes:?}");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/agents/e7lab-abc123-helpdesk/microsoft365/publish?api-version=v1", 400, json!({"error": {"code": "BadRequest", "message": "The version already exists."}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Your agents") && message.contains("E7 Lab helpdesk abc123"), "{message}");
+    let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
+    assert_eq!(sent[1].as_ref().unwrap()["publishScope"], "Shared");
+    assert_ne!(sent[0].as_ref().unwrap()["appVersion"], sent[1].as_ref().unwrap()["appVersion"], "a version Microsoft has seen is not sent again");
+    assert!(journal.output("abc123", PUBLISHED_KEY).unwrap().unwrap().starts_with("Shared|agent-sp-1|T_1|1."));
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published") };
+    assert!(evidence.contains("for you"), "{evidence}");
+    let reminders = journal.open_entries("abc123").unwrap();
+    assert!(matches!(&reminders[0].change, Change::Manual { undo_hint, .. } if undo_hint.contains("no way for an app to take a published agent back")));
+    // Not chosen: the approval step has nothing to do.
+    let approval = StepCtx { step_id: "agent-approval", ..ctx };
+    assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Done { .. }));
+
+    lab.options.agent_org_share = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("shared with the organization now") };
+    assert!(changes[0].contains("everyone in your organization"), "{changes:?}");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    assert!(AgentPublish.apply(&ctx).await.unwrap().contains("approval"));
+    assert_eq!(api.calls_matching(Method::Post, "/microsoft365/publish")[2].as_ref().unwrap()["publishScope"], "Tenant");
+    let approval = StepCtx { step_id: "agent-approval", ..ctx };
+    let Inspection::Needed { changes } = AgentApproval.inspect(&approval).await.unwrap() else { panic!("waits for your approval") };
+    assert!(changes[0].contains("Agents > Requests"), "{changes:?}");
+    // A new agent (new identity) is published again.
+    ctx.set_output("agentIdentityId", "agent-sp-2").unwrap();
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("made again")));
+}
+
+#[tokio::test]
+async fn a_refused_publish_names_the_role_and_how_to_publish_by_hand() {
+    use super::foundry::AgentPublish;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/microsoft365/publish", 403, json!({"error": {"code": "PermissionDenied"}}));
+    let error = AgentPublish.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("Foundry User") && error.contains("Publish > Microsoft 365 Copilot and Teams"), "{error}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing published, nothing to remind about");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 404, json!({}));
+    assert!(AgentPublish.apply(&ctx).await.unwrap_err().contains("not there yet"));
+}
+
+#[tokio::test]
+async fn creating_the_foundry_agent_waits_for_a_new_project_to_reach_the_agent_service() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        // Seen live: the project was made seconds before and the agent service did not know it yet.
+        .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
+        .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
+        .expect(Method::Post, "agents?", 201, json!({"name": "e7lab-abc123-helpdesk"}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 3, "the create is sent again until the project is known");
+    assert!(message.contains("helpdesk identity"), "{message}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded once");
+}
+
+#[tokio::test]
+async fn a_foundry_project_that_never_reaches_the_agent_service_says_to_continue_later() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}));
+    for _ in 0..40 {
+        api.expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}));
+    }
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let error = FoundryAgent.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("not ready for agents yet") && error.contains("Continue hydrating"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 31, "about five minutes of tries, then a clear message");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing recorded when nothing was made");
+}

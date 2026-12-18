@@ -1,0 +1,591 @@
+//! Plans and runs: what a plan reads, how a run goes step by step, stops, blocked steps and the cost a run accepts.
+
+use super::*;
+
+#[tokio::test]
+async fn plan_reads_only_and_marks_dependent_inputs_as_needed() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}));
+    let journal = Journal::in_memory().unwrap();
+    let planned = plan(&lab(), &api, &journal, &catalog()).await.unwrap();
+    assert!(matches!(planned[0].inspection, Inspection::Needed { .. }));
+    // TapPolicy needs the group id, which only exists after the group step runs.
+    assert!(matches!(planned[1].inspection, Inspection::Needed { .. }));
+    assert!(api.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn second_hydrate_creates_no_duplicates() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "g1"}]}))
+        .expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "enabled", "includeTargets": [{"id": "all_users"}]}));
+    hydrate(&lab(), &api, &journal, &catalog(), &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "/groups").is_empty());
+    assert!(api.calls_matching(Method::Patch, "").is_empty());
+}
+
+#[tokio::test]
+async fn self_attested_step_waits_then_is_done_after_confirmation() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    // Without RoleManagement.Read.Defender the step falls back to the user's confirmation.
+    for _ in 0..4 {
+        api.expect(Method::Get, "roleManagement/defender", 403, json!({"error": {"code": "Forbidden"}}));
+    }
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(secops::DefenderUrbac)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::WaitingForUser);
+    assert!(!confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap(), "Check now never takes your word for it");
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.is_err(), "no longer waiting");
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(planned[0].inspection, Inspection::Done { .. }));
+    // The portal change can only be undone by the user, so dehydrate lists it.
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.residuals.len(), 1);
+    assert!(api.calls.lock().unwrap().iter().all(|(_, u, _)| u.contains("roleManagement/defender")));
+}
+
+#[tokio::test]
+async fn a_built_step_that_no_longer_matches_shows_as_changed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Done, "Verified.").unwrap();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(LabGroup)];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert!(planned[0].message.starts_with("Changed since it was built"), "{}", planned[0].message);
+}
+
+/// Tenant-wide configuration that already exists is reused: inspect finds it,
+/// apply never runs, nothing is journaled, so dehydrate never removes it.
+#[tokio::test]
+async fn pre_existing_tenant_configuration_is_reused_and_never_journaled() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", "/subscriptions/x/ws").unwrap();
+    // Unified RBAC was confirmed earlier: only a confirmation proves it.
+    journal.set_output("abc123", "attested:defender-urbac", "2026-12-01").unwrap();
+    for step in ["lab-group", "sentinel", "perception-readiness"] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    api.expect(Method::Get, "mobileThreatDefenseConnectors", 200, json!({"partnerState": "enabled", "windowsEnabled": true}))
+        .expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "theirs", "name": "Company EDR", "templateReference": {"templateFamily": "endpointSecurityEndpointDetectionAndResponse"}, "assignments": [{"target": {"@odata.type": "#microsoft.graph.allDevicesAssignmentTarget"}}]}]}))
+        .expect(Method::Get, "configurationPolicies/theirs/settings", 200, json!({"value": [{"settingInstance": {
+            "settingDefinitionId": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype",
+            "choiceSettingValue": {"value": "device_vendor_msft_windowsadvancedthreatprotection_configurationtype_onboard"}}}]}))
+        .expect(Method::Get, "dataConnectors", 200, json!({"value": [{"kind": "MicrosoftThreatProtection"}]}))
+        // Seen connected: kept for later checks (an output, not a change).
+        .expect(Method::Get, "/subscriptions/x/ws", 200, json!({"properties": {"customerId": "c1"}}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "s", "resourceGroup": "rg"}]}));
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(DefenderIntuneConnection),
+        Box::new(MdeOnboardingPolicy),
+        Box::new(secops::DefenderPortalConnect),
+        Box::new(secops::DefenderUrbac),
+        Box::new(secops::Perception),
+    ];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    for id in ["defender-intune", "mde-onboarding", "defender-portal", "defender-urbac", "perception"] {
+        assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::Done, "{id}");
+    }
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing pre-existing may be journaled");
+    for method in [Method::Post, Method::Patch, Method::Put, Method::Delete] {
+        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m != method || u.contains("ResourceGraph")), "no writes for reused config");
+    }
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.is_empty());
+}
+
+#[tokio::test]
+async fn the_plan_reports_each_step_as_it_is_read() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let catalog = steps::catalog();
+    let seen = std::sync::Mutex::new(Vec::new());
+    let plan = crate::engine::plan_with_progress(&lab(), &api, &journal, &catalog, |n, total, _| seen.lock().unwrap().push((n, total))).await.unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(plan.len(), catalog.len());
+    assert_eq!(seen.len(), catalog.len());
+    assert_eq!(seen.last(), Some(&(catalog.len(), catalog.len())));
+}
+
+#[tokio::test]
+async fn a_step_whose_prerequisite_is_still_to_do_is_never_your_turn() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "defender-portal", StepState::WaitingForUser, "Finish this step in the portal").unwrap();
+    let catalog = steps::catalog();
+    let plan = crate::engine::plan(&lab(), &api, &journal, &catalog).await.unwrap();
+    let step = plan.iter().find(|p| p.info.id == "defender-portal").unwrap();
+    assert_eq!(step.state, StepState::Pending);
+    match &step.inspection {
+        Inspection::Needed { changes } => assert!(changes[0].starts_with("Runs after"), "{changes:?}"),
+        other => panic!("expected Needed, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn verify_keeps_the_steps_own_instruction() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "defender-urbac", StepState::WaitingForUser, "Ask a subscription Owner to grant you Owner.").unwrap();
+    for _ in 0..4 {
+        api.expect(Method::Get, "roleManagement/defender", 403, json!({"error": {"code": "Forbidden"}}));
+    }
+    struct NeverVisible;
+    #[async_trait::async_trait]
+    impl Step for NeverVisible {
+        fn info(&self) -> StepInfo { secops::DefenderUrbac.info() }
+        async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> { Ok(Inspection::Needed { changes: vec![] }) }
+        async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> { Ok(String::new()) }
+    }
+    assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible, false).await.unwrap());
+    let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
+    assert_eq!(row.message, "Ask a subscription Owner to grant you Owner.");
+}
+
+#[tokio::test]
+async fn cli_and_window_count_the_same_remaining_cost() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    let mut ctx = lab();
+    ctx.options.include_vm = true;
+    let plan = plan(&ctx, &api, &journal, &steps::catalog()).await.unwrap();
+    let cost = remaining_cost(&plan, &[]);
+    assert!(cost.iter().any(|(t, usd)| *usd == 1 && t.contains("model")), "the Foundry model is priced: {cost:?}");
+    assert!(remaining_cost(&plan, &["lab-group".to_string()]).is_empty());
+}
+
+/// A test step: fixed id and dependencies, a fixed inspection, and an
+/// optional verify error.
+struct Probe {
+    id: &'static str,
+    deps: &'static [&'static str],
+    mode: StepMode,
+    done: bool,
+    verify_error: bool,
+}
+
+#[async_trait::async_trait]
+impl Step for Probe {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, mode: self.mode, depends_on: self.deps, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(if self.done { Inspection::Done { evidence: "built".into() } } else { Inspection::Needed { changes: vec![] } })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        if self.verify_error { Err("verify blew up".into()) } else { Ok(true) }
+    }
+}
+
+#[tokio::test]
+async fn a_done_dependent_of_a_waiting_step_stays_done() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "later", StepState::Done, "built earlier").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Probe { id: "first", deps: &[], mode: StepMode::Guided, done: false, verify_error: false }),
+        Box::new(Probe { id: "later", deps: &["first"], mode: StepMode::Auto, done: true, verify_error: false }),
+        Box::new(Probe { id: "fresh", deps: &["first"], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "first").unwrap(), StepState::WaitingForUser);
+    assert_eq!(journal.step_state("abc123", "later").unwrap(), StepState::Done, "a built step is never downgraded");
+    assert_eq!(journal.step_state("abc123", "fresh").unwrap(), StepState::Pending);
+}
+
+#[tokio::test]
+async fn a_verify_error_marks_the_step_failed_not_left_running() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "x", deps: &[], mode: StepMode::Auto, done: false, verify_error: true })];
+    assert!(hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.is_err());
+    assert_eq!(journal.step_state("abc123", "x").unwrap(), StepState::Failed);
+}
+
+#[tokio::test]
+async fn i_have_done_it_is_refused_on_automatic_steps_and_steps_not_waiting() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let auto = Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: false, verify_error: false };
+    assert!(confirm_guided(&lab(), &api, &journal, &auto, true).await.is_err());
+    let guided = Probe { id: "guided", deps: &[], mode: StepMode::Guided, done: false, verify_error: false };
+    assert!(confirm_guided(&lab(), &api, &journal, &guided, true).await.is_err(), "never asked of the user yet");
+    assert!(journal.output("abc123", "attested:guided").unwrap().is_none());
+    assert!(api.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_tenant_change_is_recorded_before_it_is_made_and_dropped_when_it_fails() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "tap-policy" };
+    api.expect(Method::Get, "TemporaryAccessPass", 200, json!({"state": "disabled", "includeTargets": []}))
+        .expect(Method::Patch, "TemporaryAccessPass", 400, json!({"error": {"message": "Bad request"}}));
+    assert!(TapPolicy.apply(&ctx).await.is_err());
+    // The change was not made: nothing is left to undo.
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_step_left_running_by_a_stopped_app_is_shown_as_interrupted() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "lab-group", StepState::Running, "Applying…").unwrap();
+    super::mark_interrupted(&journal, "abc123").unwrap();
+    assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Failed);
+    assert!(journal.steps("abc123").unwrap()[0].message.starts_with("Interrupted"));
+}
+
+#[tokio::test]
+async fn a_refused_create_leaves_nothing_to_undo() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "lab-group" };
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}))
+        .expect(Method::Post, "/v1.0/groups", 400, json!({"error": {"code": "Request_BadRequest"}}));
+    assert!(LabGroup.apply(&ctx).await.is_err());
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+struct AsksToStop;
+
+#[async_trait::async_trait]
+impl Step for AsksToStop {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "asks", mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        // The person presses Stop while this step works.
+        super::stop::request(&ctx.lab.lab_id)?;
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn stop_finishes_the_current_step_and_builds_no_more() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = format!("stoprun{}", std::process::id());
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(AsksToStop),
+        Box::new(Probe { id: "next", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let err = hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(super::stop::is_stopped(&err), "{err}");
+    assert_eq!(journal.step_state(&lab.lab_id, "asks").unwrap(), StepState::Done, "the step under way is finished, not cut");
+    assert_ne!(journal.step_state(&lab.lab_id, "next").unwrap(), StepState::Done);
+    assert!(!super::stop::requested(&lab.lab_id), "the request is used up");
+}
+
+struct NeedsLicense;
+
+#[async_trait::async_trait]
+impl Step for NeedsLicense {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "licensed", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Blocked { reason: "License missing.".into() })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Err("a blocked step is never applied".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_step_is_your_turn_not_a_failure() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(NeedsLicense),
+        Box::new(Probe { id: "needs-license", deps: &["licensed"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "independent", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let mut updates = Vec::new();
+    // Continue hydrating ends without an error: the rest was built.
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| updates.push(u)).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "licensed").unwrap(), StepState::Pending, "still to do, not failed");
+    assert_eq!(super::blocked_steps(&journal, "abc123").unwrap(), vec![("licensed".to_owned(), "License missing.".to_owned())]);
+    assert!(updates.iter().any(|u| u.step_id == "licensed" && u.state == StepState::Pending && u.message == "Blocked: License missing."));
+    assert!(updates.iter().all(|u| u.state != StepState::Failed));
+    assert_eq!(journal.step_state("abc123", "needs-license").unwrap(), StepState::Pending, "waits for it");
+    assert_eq!(journal.step_state("abc123", "independent").unwrap(), StepState::Done, "built although an earlier step is blocked");
+    // The plan shows it blocked again, with its reason, and no stale message.
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Blocked { reason } if reason == "License missing."));
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert_eq!(planned[0].message, "");
+    // A failure alongside it still fails the run, and only the failure is named.
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(NeedsLicense), Box::new(Probe { id: "broken", deps: &[], mode: StepMode::Auto, done: false, verify_error: true })];
+    let err = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(err.contains("verify blew up") && !err.contains("License missing"), "{err}");
+}
+
+#[tokio::test]
+async fn a_failed_step_holds_back_only_its_dependants() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Probe { id: "broken", deps: &[], mode: StepMode::Auto, done: false, verify_error: true }),
+        Box::new(Probe { id: "needs-broken", deps: &["broken"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "independent", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let err = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(err.contains("verify blew up"), "{err}");
+    assert_eq!(journal.step_state("abc123", "broken").unwrap(), StepState::Failed);
+    assert_eq!(journal.step_state("abc123", "needs-broken").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "independent").unwrap(), StepState::Done, "built although an earlier step failed");
+}
+
+#[tokio::test]
+async fn an_app_built_step_waiting_for_you_is_done_once_the_tenant_shows_it() {
+    // operator-roles waits for a subscription Owner: Check now (and the
+    // 20-second check) must be able to finish it, and the plan must not keep
+    // showing it as your turn.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "auto", StepState::WaitingForUser, "Ask a subscription Owner to add you.").unwrap();
+    let waiting = Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: false, verify_error: false };
+    assert!(!confirm_guided(&lab(), &api, &journal, &waiting, false).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "auto").unwrap(), StepState::WaitingForUser);
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "auto", deps: &[], mode: StepMode::Auto, done: true, verify_error: false })];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Done, "the tenant shows it: no longer your turn");
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "auto").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
+async fn the_plan_says_where_each_change_lands_and_what_the_run_does_there() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": []}));
+    let journal = Journal::in_memory().unwrap();
+    let planned = plan(&lab(), &api, &journal, &catalog()).await.unwrap();
+    let group = &planned[0];
+    assert_eq!((group.scope, group.tenant_wide, group.effect), ("tenant", false, Effect::Create), "a new lab group is the lab's own");
+    let tap = &planned[1];
+    assert_eq!((tap.scope, tap.tenant_wide, tap.effect), ("tenant", true, Effect::TenantWide), "the access pass policy is a tenant setting");
+    let shown = serde_json::to_value(group).unwrap();
+    assert_eq!((shown["scope"].as_str(), shown["tenantWide"].as_bool(), shown["effect"].as_str()), (Some("tenant"), Some(false), Some("create")));
+}
+
+#[test]
+fn each_effect_follows_what_the_plan_read_found() {
+    let info = |id: &'static str, mode: StepMode| StepInfo { id, mode, ..secops::DefenderUrbac.info() };
+    let done = |evidence: &str| Inspection::Done { evidence: evidence.into() };
+    let needed = Inspection::Needed { changes: vec!["x".into()] };
+    let auto = info("lab-group", StepMode::Auto);
+    assert_eq!(effect_of(&auto, &done("Group exists."), &StepState::Pending), Effect::Reused);
+    assert_eq!(effect_of(&auto, &done("Group exists."), &StepState::Done), Effect::Built);
+    for skipped in ["VM skipped by choice.", "Licensing skipped by choice.", "Not chosen in Lab options.", "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off."] {
+        assert_eq!(effect_of(&auto, &done(skipped), &StepState::Pending), Effect::Skipped, "{skipped}");
+    }
+    assert_eq!(effect_of(&auto, &needed, &StepState::Pending), Effect::Create);
+    assert_eq!(effect_of(&auto, &needed, &StepState::WaitingForUser), Effect::You, "the app handed you a task");
+    assert_eq!(effect_of(&info("perception", StepMode::Guided), &needed, &StepState::Pending), Effect::You);
+    assert_eq!(effect_of(&info("gsa-tenant", StepMode::Auto), &needed, &StepState::Pending), Effect::TenantWide);
+    assert_eq!(effect_of(&auto, &Inspection::Blocked { reason: "Waits for 'Create the lab resource group'.".into() }, &StepState::Pending), Effect::Waits);
+    assert_eq!(effect_of(&auto, &Inspection::Blocked { reason: "No free cores.".into() }, &StepState::Pending), Effect::Blocked);
+}
+
+#[test]
+fn every_azure_and_tenant_wide_step_is_a_real_step_and_azure_stages_are_azure() {
+    let all = steps::catalog();
+    let ids: Vec<&str> = all.iter().map(|s| s.info().id).collect();
+    for id in AZURE_STEPS.iter().chain(TENANT_WIDE_STEPS) {
+        assert!(ids.contains(id), "{id} is not a step");
+    }
+    for step in &all {
+        let info = step.info();
+        if matches!(info.stage, "Azure" | "Microsoft Foundry") || info.est_monthly_usd > 0 {
+            assert!(AZURE_STEPS.contains(&info.id), "{} changes the subscription", info.id);
+        }
+        // Only a subscription-wide setting that bills is both: Azure's, and asked about by Dehydrate.
+        assert!(!(AZURE_STEPS.contains(&info.id) && TENANT_WIDE_STEPS.contains(&info.id)) || affects(info.id).1, "{} is in both lists", info.id);
+    }
+}
+
+#[test]
+fn the_command_line_summary_counts_each_place_and_never_deletes() {
+    let step = |id: &'static str, scope: &'static str, effect: Effect, usd: u32, inspection: Inspection| PlannedStep {
+        info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
+        inspection,
+        state: StepState::Pending,
+        self_attested: false,
+        guide: vec![],
+        queries: vec![],
+        message: String::new(),
+        scope,
+        tenant_wide: effect == Effect::TenantWide,
+        effect,
+        records: vec![],
+    };
+    let needed = || Inspection::Needed { changes: vec!["x".into()] };
+    let plan = vec![
+        step("lab-group", "tenant", Effect::Create, 0, needed()),
+        step("tap-policy", "tenant", Effect::TenantWide, 0, needed()),
+        step("mdm-scope", "tenant", Effect::Reused, 0, Inspection::Done { evidence: "on".into() }),
+        step("perception", "tenant", Effect::You, 0, needed()),
+        step("session-host", "azure", Effect::Create, 60, needed()),
+        step("log-analytics", "azure", Effect::Create, 10, needed()),
+        step("foundry-account", "azure", Effect::Blocked, 0, Inspection::Blocked { reason: "quota".into() }),
+        step("foundry-project", "azure", Effect::Waits, 0, Inspection::Blocked { reason: "Waits for 'x'.".into() }),
+    ];
+    let lines = change_summary(&plan);
+    assert_eq!(lines[0], "CHANGES Microsoft 365 tenant: 1 new for the lab, 1 tenant-wide setting(s) changed, 1 portal task(s) for you, 1 already there, used as is");
+    assert_eq!(lines[1], "CHANGES Azure subscription: 2 new for the lab, 0 already there, used as is, about US$70 a month until you dehydrate");
+    assert_eq!(lines[2], "CHANGES blocked: 1 step(s) cannot start yet, 1 more wait for them");
+    assert!(lines.last().unwrap().contains("nothing that was there before the lab"));
+}
+
+/// A step Microsoft did not answer for while planning.
+struct Unreadable;
+
+#[async_trait::async_trait]
+impl Step for Unreadable {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "flaky", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Err("Microsoft did not answer within 45 seconds.".into())
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// A billable step that needs the unreadable one.
+struct CostlyAfterFlaky;
+
+#[async_trait::async_trait]
+impl Step for CostlyAfterFlaky {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "costly", depends_on: &["flaky"], mode: StepMode::Auto, est_monthly_usd: 60, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec!["Build it".into()] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_step_after_one_that_could_not_be_read_still_counts_in_the_cost() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Unreadable), Box::new(CostlyAfterFlaky)];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Blocked { .. }), "{:?}", planned[0].inspection);
+    // The run may well build it (the read can succeed then), so the user sees its cost first.
+    assert!(matches!(&planned[1].inspection, Inspection::Needed { changes } if changes[0].starts_with("Runs after")), "{:?}", planned[1].inspection);
+    assert_eq!(remaining_cost(&planned, &[]).iter().map(|(_, usd)| usd).sum::<u32>(), 60);
+}
+
+/// A step whose read fails with `error`, and counts how often it is built.
+struct FailsToRead {
+    id: &'static str,
+    error: &'static str,
+    applied: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Step for FailsToRead {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        if self.error.is_empty() {
+            Ok(Inspection::Needed { changes: vec!["Build it".into()] })
+        } else {
+            Err(self.error.into())
+        }
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        self.applied.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_built_step_stays_built_when_only_its_check_fails() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "built", StepState::Done, "ok").unwrap();
+    let applied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(FailsToRead { id: "built", error: "Microsoft answered 503 Service Unavailable.", applied: applied.clone() })];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "built").unwrap(), StepState::Done);
+    assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_lost_network_ends_the_run_at_once_with_one_message() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let applied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(FailsToRead { id: "first", error: "Microsoft could not be reached: Check the network connection (Wi-Fi, VPN or proxy), then run it again.", applied: applied.clone() }),
+        Box::new(FailsToRead { id: "second", error: "", applied: applied.clone() }),
+    ];
+    let error = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(error.contains("nothing after it was tried"), "{error}");
+    // The next step was not tried, so it is not marked failed either.
+    assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_ne!(journal.step_state("abc123", "second").unwrap(), StepState::Failed);
+}
+
+/// Only Microsoft Graph's sign-in ends a run: a sign-in that ended for
+/// Foundry fails just what needs it, so a Dehydrate still removes the rest.
+#[test]
+fn only_a_lost_graph_sign_in_stops_everything() {
+    assert!(super::access_lost("Microsoft asks you to sign in again for Microsoft Graph (extra verification, or the sign-in ended)."));
+    assert!(super::access_lost("Microsoft asks you to sign in again for Microsoft Graph (write) (extra verification, or the sign-in ended)."));
+    assert!(!super::access_lost("Microsoft asks you to sign in again for Microsoft Foundry (extra verification, or the sign-in ended)."));
+    assert!(super::access_lost("DELETE /v1.0/groups/g returned 401: Microsoft refused the sign-in token for https://graph.microsoft.com, also a fresh one."));
+    assert!(!super::access_lost("GET /api/projects/p/assistants returned 401: Microsoft refused the sign-in token for https://lab.services.ai.azure.com, also a fresh one."));
+    assert!(super::access_lost("Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network."));
+    assert!(!super::access_lost("Microsoft could not be reached (could not connect) at https://management.azure.com. Check the network."));
+}
+
+#[tokio::test]
+async fn an_unregistered_provider_reads_as_not_there_so_apply_can_register_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "workspaces/law-e7lab-abc123", 409, json!({"error": {"code": "MissingSubscriptionRegistration", "message": "The subscription is not registered to use namespace 'Microsoft.OperationalInsights'."}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "log-analytics" };
+    let inspection = steps::LogAnalytics.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].starts_with("Create workspace")), "{inspection:?}");
+}

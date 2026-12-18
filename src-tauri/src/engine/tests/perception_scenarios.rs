@@ -1,0 +1,539 @@
+//! Perception scenarios: the cloud resources, the Defender plans, the signals and the playbook list.
+
+use super::*;
+
+/// Perception scenarios turned off while the Defender plans the lab turned
+/// on are still on: the step says they still bill, and how to turn them off.
+#[tokio::test]
+async fn turning_scenarios_off_says_the_defender_plans_still_bill() {
+    let journal = Journal::in_memory().unwrap();
+    let api = FakeApi::lenient();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::PLANS_STEP };
+    let evidence = |i: Inspection| match i { Inspection::Done { evidence } => evidence, other => panic!("{other:?}") };
+    assert_eq!(evidence(scenarios::ScenarioDefender.inspect(&ctx).await.unwrap()), "Not chosen in Lab options.");
+    journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    let text = evidence(scenarios::ScenarioDefender.inspect(&ctx).await.unwrap());
+    assert!(text.starts_with("Not chosen") && text.contains("still on for the subscription") && text.contains("Save cost or Dehydrate"), "{text}");
+}
+
+fn scenario_lab() -> LabContext {
+    let mut lab = lab();
+    lab.options.perception_scenarios = true;
+    lab
+}
+
+fn scenario_steps() -> Vec<Box<dyn Step>> {
+    vec![Box::new(scenarios::ScenarioCloud), Box::new(scenarios::ScenarioDefender), Box::new(scenarios::ScenarioSignals)]
+}
+
+#[tokio::test]
+async fn perception_scenarios_change_nothing_when_not_chosen() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "resource-group", StepState::Done, "").unwrap();
+    hydrate(&lab(), &api, &journal, &scenario_steps(), &[], |_| {}).await.unwrap();
+    for id in [scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
+        assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::Done, "{id}");
+    }
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")));
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_cloud_scenario_gets_its_own_group_and_a_smaller_size_when_azure_has_none() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [{"code": "SkuNotAvailable", "message": "The requested VM size Standard_B2ats_v2 is not available in eastus2."}]}}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert!(message.contains("rg-e7lab-abc123-scenario") && message.contains("20.1.2.3"), "{message}");
+    // Recorded before it was made, so Dehydrate and Save cost delete the group.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(matches!(&entries[0].change, Change::Created { delete_url, .. } if delete_url.contains("/resourceGroups/rg-e7lab-abc123-scenario?")));
+    let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    let size = |i: usize| deploys[i].as_ref().unwrap().pointer("/properties/parameters/vmSize/value").unwrap().as_str().unwrap().to_owned();
+    assert_eq!((size(0), size(1)), ("Standard_B2ats_v2".to_owned(), "Standard_B2ts_v2".to_owned()));
+    assert_eq!(journal.output("abc123", "scenarioServerSize").unwrap().as_deref(), Some("Standard_B2ts_v2"));
+    // The storage account and vault names are made once and kept with the group.
+    let storage = journal.output("abc123", "scenarioStorage").unwrap().unwrap();
+    assert!(storage.starts_with("ste7abc123") && storage.len() <= 24 && storage.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()), "{storage}");
+    assert_eq!(deploys[0].as_ref().unwrap().pointer("/properties/parameters/storageName/value").unwrap(), &json!(storage));
+    assert!(journal.output("abc123", "scenarioVault").unwrap().unwrap().len() <= 24);
+    assert_eq!(journal.output("abc123", "scenarioPublicIp").unwrap().as_deref(), Some("20.1.2.3"));
+}
+
+fn scenario_providers(api: &FakeApi) {
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+}
+
+fn built_scenario(storage: &str, vault: &str) -> Value {
+    json!({"properties": {"provisioningState": "Succeeded",
+        "parameters": {"storageName": {"value": storage}, "vaultName": {"value": vault}, "vmSize": {"value": "Standard_D2als_v6"}},
+        "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}})
+}
+
+#[tokio::test]
+async fn a_scenario_built_on_another_computer_keeps_its_storage_account_and_vault() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-old1?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    // No second storage account or vault with new names: the ones Azure has stay.
+    assert_eq!(journal.output("abc123", "scenarioStorage").unwrap().as_deref(), Some("ste7abc123old00001"));
+    assert_eq!(journal.output("abc123", "scenarioVault").unwrap().as_deref(), Some("kv-e7lab-abc123-old1"));
+    let put = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    assert_eq!(put[0].as_ref().unwrap().pointer("/properties/parameters/vaultName/value").unwrap(), &json!("kv-e7lab-abc123-old1"));
+    // The group is the lab's now on this computer too, so Dehydrate removes it.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains("/resourceGroups/rg-e7lab-abc123-scenario?"))));
+}
+
+#[tokio::test]
+async fn a_vault_deleted_by_hand_is_made_again_under_a_new_name() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123old00001").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-old1").unwrap();
+    // The vault GET is not scripted: Azure says it is not there (it sits in the recycle bin under its name).
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "new"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    let vault = journal.output("abc123", "scenarioVault").unwrap().unwrap();
+    assert!(vault.starts_with("kv-e7lab-abc123-") && vault != "kv-e7lab-abc123-old1" && vault.len() <= 24, "{vault}");
+    assert_eq!(journal.output("abc123", "scenarioStorage").unwrap().as_deref(), Some("ste7abc123old00001"));
+}
+
+#[tokio::test]
+async fn a_scenario_group_azure_is_still_deleting_waits_instead_of_failing_the_build() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let deleting = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Deleting"}});
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone());
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes[0].contains("finish deleting resource group rg-e7lab-abc123-scenario"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting);
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("still being deleted") && error.contains("Continue hydrating"), "{error}");
+    assert!(api.calls_matching(Method::Put, "rg-e7lab-abc123-scenario").is_empty(), "nothing is built into a group being deleted");
+}
+
+#[tokio::test]
+async fn a_scenario_found_built_keeps_its_names_address_and_size() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.found_done(&ctx, "").await.unwrap();
+    let output = |key: &str| journal.output("abc123", key).unwrap();
+    assert_eq!(output("scenarioStorage").as_deref(), Some("ste7abc123old00001"));
+    assert_eq!(output("scenarioVault").as_deref(), Some("kv-e7lab-abc123-old1"));
+    assert_eq!(output("scenarioPublicIp").as_deref(), Some("20.1.2.3"));
+    assert_eq!(output("scenarioServerSize").as_deref(), Some("Standard_D2als_v6"));
+}
+
+/// A region's size list as Microsoft.Compute/skus gives it, from ccb502's
+/// subscription in eastus2 on 2026-12-18: every B size closed to the
+/// subscription, the AMD v6 sizes closed in zone 1 only and NVMe-only.
+fn scenario_skus() -> Value {
+    let closed = |name: &str, family: &str| json!({"resourceType": "virtualMachines", "name": name, "family": family, "restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}], "capabilities": [{"name": "vCPUs", "value": "2"}]});
+    json!({"value": [
+        closed("Standard_B2ats_v2", "standardBasv2Family"), closed("Standard_B2ts_v2", "standardBsv2Family"), closed("Standard_B1s", "standardBSFamily"),
+        closed("Standard_B1ms", "standardBSFamily"), closed("Standard_B2als_v2", "standardBasv2Family"), closed("Standard_B2ls_v2", "standardBsv2Family"),
+        closed("Standard_B2s", "standardBSFamily"), closed("Standard_B2as_v2", "standardBasv2Family"), closed("Standard_D2as_v5", "standardDASv5Family"),
+        {"resourceType": "virtualMachines", "name": "Standard_D2als_v6", "family": "standardDalv6Family", "restrictions": [{"type": "Zone", "reasonCode": "NotAvailableForSubscription", "restrictionInfo": {"zones": ["1"]}}], "capabilities": [{"name": "vCPUs", "value": "2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]},
+        {"resourceType": "virtualMachines", "name": "Standard_D2als_v7", "family": "StandardDalsv7Family", "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "2"}, {"name": "DiskControllerTypes", "value": "NVMe"}]},
+        {"resourceType": "virtualMachines", "name": "Standard_D2s_v3", "family": "standardDSv3Family", "restrictions": [{"type": "Zone", "reasonCode": "NotAvailableForSubscription", "restrictionInfo": {"zones": ["1", "2", "3"]}}], "capabilities": [{"name": "vCPUs", "value": "2"}]},
+    ]})
+}
+
+#[test]
+fn the_scenario_tries_every_server_size_open_here_cheapest_first() {
+    use crate::engine::steps::VmSize;
+    let prices: Vec<f64> = scenarios::SIZES.iter().map(|s| s.1).collect();
+    assert!(prices.windows(2).all(|p| p[0] <= p[1]), "cheapest first");
+    assert_eq!(scenarios::SIZES[0].1, scenarios::SERVER_USD);
+    let mut names: Vec<&str> = scenarios::SIZES.iter().map(|s| s.0).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), scenarios::SIZES.len(), "each size once");
+    assert_eq!(scenarios::monthly_usd("Standard_B2ats_v2"), scenarios::MONTHLY_USD);
+    assert_eq!(scenarios::monthly_usd("Standard_D2als_v6"), 91);
+    assert_eq!(scenarios::monthly_usd("Standard_Unknown"), scenarios::MONTHLY_USD);
+
+    let skus = scenario_skus()["value"].as_array().unwrap().clone();
+    let names = |sizes: &[VmSize]| sizes.iter().map(|s| format!("{} {}", s.name, s.disk_controller)).collect::<Vec<_>>();
+    // Closed sizes are skipped; a zone that is closed is no reason to skip: the server has no zone.
+    assert_eq!(names(&scenarios::sizes_to_try(None, Some(&skus), &[])), ["Standard_D2als_v6 NVMe", "Standard_D2als_v7 NVMe", "Standard_D2s_v3 SCSI"]);
+    // No free cores in a family: its size is skipped too.
+    let usages = [json!({"name": {"value": "standardDalv6Family"}, "currentValue": 10.0, "limit": 10.0})];
+    assert_eq!(names(&scenarios::sizes_to_try(None, Some(&skus), &usages))[0], "Standard_D2als_v7 NVMe");
+    // A server built already keeps its size, whatever the list says.
+    let built = VmSize { name: "Standard_B2ats_v2".into(), disk_controller: "SCSI" };
+    assert_eq!(names(&scenarios::sizes_to_try(Some(built), Some(&skus), &[]))[0], "Standard_B2ats_v2 SCSI");
+    // Sizes that could not be read: every size, and Azure says which fit.
+    let all = scenarios::sizes_to_try(None, None, &[]);
+    assert_eq!(all.len(), scenarios::SIZES.len());
+    assert_eq!(all.iter().find(|s| s.name == "Standard_D2als_v6").unwrap().disk_controller, "NVMe");
+    assert!(scenarios::no_room("InvalidTemplateDeployment Details: SkuNotAvailable: The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_B2ats_v2' is currently not available"));
+    assert!(!scenarios::no_room("RequestDisallowedByPolicy: Resource 'vm' was disallowed by policy."));
+}
+
+#[tokio::test]
+async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_shows_its_cost() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+    // As seen on 2026-12-18: the size check refuses the PUT itself with a 400.
+    let refused = json!({"error": {"code": "InvalidTemplateDeployment", "message": "The template deployment 'e7lab-scenario' is not valid according to the validation procedure.", "details": [{"code": "SkuNotAvailable", "message": "The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_D2als_v6' is currently not available in location 'eastus2'. Please try another size or deploy to a different location or different zone. See https://aka.ms/azureskunotavailable for details."}]}});
+    api.expect(Method::Get, "Microsoft.Compute/skus", 200, scenario_skus())
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, scenario_skus())
+        .expect(Method::Get, "/usages?", 200, json!({"value": []}))
+        .expect(Method::Get, "/usages?", 200, json!({"value": []}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(
+            changes.iter().any(|c| c.starts_with("Cost: about US$91 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6")),
+            "{changes:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    // The run's cost total takes that price, not the usual one.
+    let changes = vec!["Make resource group".to_owned(), "Cost: about US$91 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6; Save cost and Dehydrate remove it".to_owned()];
+    let planned = PlannedStep {
+        info: scenarios::ScenarioCloud.info(),
+        inspection: Inspection::Needed { changes },
+        state: StepState::Pending,
+        self_attested: false,
+        guide: vec![],
+        queries: vec![],
+        message: String::new(),
+        scope: "azure",
+        tenant_wide: false,
+        effect: Effect::Create,
+        records: vec![],
+    };
+    assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 91)]);
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 400, refused)
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "client-1"}}}}));
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().as_str().unwrap().to_owned();
+    assert_eq!((sent(0, "vmSize"), sent(1, "vmSize"), sent(1, "diskControllerType")), ("Standard_D2als_v6".into(), "Standard_D2als_v7".into(), "NVMe".into()));
+    assert_eq!(journal.output("abc123", "scenarioServerSize").unwrap().as_deref(), Some("Standard_D2als_v7"));
+}
+
+#[test]
+fn save_cost_prices_the_scenario_by_the_size_it_was_built_as() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let group = Change::Created { label: "Perception scenario resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None };
+    journal.record("abc123", scenarios::CLOUD_STEP, &group).unwrap();
+    let catalog: Vec<Box<dyn Step>> = vec![Box::new(scenarios::ScenarioCloud)];
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    assert_eq!(preview.monthly_usd, scenarios::MONTHLY_USD);
+    journal.set_output("abc123", scenarios::SIZE_KEY, "Standard_D2als_v6").unwrap();
+    let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
+    assert_eq!(preview.monthly_usd, 91);
+}
+
+#[tokio::test]
+async fn no_room_for_any_size_says_what_azure_said_last() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
+        api.expect(Method::Get, &format!("/providers/{namespace}?"), 200, json!({"registrationState": "Registered"}));
+    }
+    let skus = json!({"value": [{"resourceType": "virtualMachines", "name": "Standard_D2s_v3", "family": "standardDSv3Family", "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "2"}]}]});
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, skus)
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Failed", "error": {"code": "AllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."}}}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with("Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed."), "{error}");
+}
+
+/// The scenario's resources as Azure makes them under a policy like an
+/// internal tenant's (ccb502, read 2026-12-18): storage and vault off the
+/// internet, no shared keys, no public containers.
+fn policy_world(api: &FakeApi, https_only: bool) {
+    api.expect(Method::Get, "storageAccounts/ste7abc123aaaa", 200, json!({"properties": {"allowBlobPublicAccess": false, "allowSharedKeyAccess": false, "supportsHttpsTrafficOnly": https_only, "publicNetworkAccess": "Disabled", "networkAcls": {"defaultAction": "Allow"}}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({"properties": {"enableRbacAuthorization": false, "publicNetworkAccess": "Disabled"}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb/secrets/payments-db-password", 200, json!({"properties": {"attributes": {"enabled": true}}}))
+        .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": {"access": "Allow"}}]}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1", "hardwareProfile": {"vmSize": "Standard_B2ats_v2"}}}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"roleDefinitionId": "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c"}}]}));
+}
+
+#[tokio::test]
+async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_not_set_up() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
+    scenario_providers(&api);
+    let refused = json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [
+        {"code": "PublicAccessNotPermitted", "message": "Public access is not permitted on this storage account."},
+        {"code": "InvalidParameter", "message": "The value of parameter linuxConfiguration.ssh.publicKeys.keyData is invalid."}]}}});
+    let built = json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "0f1e2d3c-1111-2222-3333-444455556666"}, "identityPrincipalId": {"value": "p1"}}}});
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 404, json!({"error": {"code": "ResourceNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, refused)
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built)
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Get, "vm-e7lab-abc123-web/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "preparing", r#"{"library": "ok", "data": "ok", "vault": "ok"}"#);
+    policy_world(&api, false);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert!(message.contains("with 8 findings") && message.contains("Of the 12 findings, 4 were not set up here"), "{message}");
+    // Refused a public container: the same size again, with a private one.
+    let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().clone();
+    assert_eq!((sent(0, "containerAccess"), sent(1, "containerAccess")), (json!("Blob"), json!("None")));
+    assert_eq!(sent(0, "vmSize"), sent(1, "vmSize"));
+    assert_eq!(sent(0, "sshPublicKey"), sent(1, "sshPublicKey"), "a server Azure has keeps its key");
+    assert!(journal.output("abc123", "scenarioPrivateContainer").unwrap().is_some());
+    // The web server was set up with the scenario's own names.
+    let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
+    assert!(script.contains("STORAGE = \"ste7abc123aaaa\"") && script.contains("0f1e2d3c-1111-2222-3333-444455556666") && !script.contains("@STORAGE@"));
+    assert!(script.contains("ade7402a70667a727635d5c4c29495f4ff96f061f12539763f6f123973b465b0"), "the library is checked against its published checksum");
+    // The page shows what policy kept out as not set up, never as fixed.
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    assert!(view.findings.is_empty(), "the step is not Done yet");
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
+    use crate::engine::scenario_findings::FindingState as S;
+    assert_eq!((state("ssh-open"), state("vulnerable-library"), state("sensitive-data"), state("storage-http")), (S::Present, S::Present, S::Present, S::Present));
+    assert_eq!((state("public-container"), state("storage-open"), state("shared-key"), state("vault-open")), (S::Blocked, S::Blocked, S::Blocked, S::Blocked));
+    assert!(view.findings.iter().filter(|f| f.state == S::Blocked).all(|f| f.note.contains("Azure Policy")));
+    assert!(scenarios::view_lines(&view).iter().any(|l| l.starts_with("FINDING  NOT SET UP") && l.contains("reachable from the whole internet")));
+
+    // Later Perception turns HTTPS-only on: that one is fixed; the blocked ones stay blocked.
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, true);
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => {
+            assert!(evidence.contains("Fixed since it was built (1): Storage account ste7abc123aaaa accepts plain HTTP"), "{evidence}");
+            assert!(evidence.contains("Not set up here (4)") && evidence.contains("Reset the scenario"), "{evidence}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Reset sets it up wrong again.
+    crate::scenario_prepare(&journal, "abc123", "reset").unwrap();
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, true);
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes.iter().any(|c| c.contains("Set up again: Storage account ste7abc123aaaa accepts plain HTTP")), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+    // Send the signals again clears when they were sent, so the step runs again.
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
+    crate::scenario_prepare(&journal, "abc123", "signals").unwrap();
+    assert!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_web_server_built_again_is_set_up_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
+    journal.set_output("abc123", "scenarioIdentityPrincipalId", "p1").unwrap();
+    journal.set_output("abc123", "scenarioServer", r#"{"vmId": "vm-old", "library": "ok", "data": "ok", "vault": "ok"}"#).unwrap();
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, false);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes[0].starts_with("Put the vulnerable library"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn defender_plans_are_recorded_with_what_was_there_and_put_back() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "/providers/Microsoft.Security?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Free"}}))
+        .expect(Method::Put, "pricings/CloudPosture", 200, json!({}))
+        .expect(Method::Get, "pricings/KeyVaults", 200, json!({"properties": {"pricingTier": "Standard"}}));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::PLANS_STEP };
+    let message = scenarios::ScenarioDefender.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Turned on Defender CSPM for subscription"), "{message}");
+    let put = api.calls_matching(Method::Put, "pricings/CloudPosture")[0].clone().unwrap();
+    assert_eq!(put.pointer("/properties/extensions/0/name"), Some(&json!("AgentlessVmScanning")));
+    // A plan that was on already is not the lab's: nothing recorded for Key Vault.
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
+    // Dehydrate asks about it, and turns it off unless you keep it: it bills.
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert!(items.iter().any(|i| i.step_id == scenarios::PLANS_STEP && i.billing && i.default_undo), "{items:?}");
+    // Undo: Azure answers with more than the lab set; only the tier counts.
+    api.expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Standard", "freeTrialRemainingTime": "P29D", "extensions": []}}))
+        .expect(Method::Put, "pricings/CloudPosture", 200, json!({}));
+    assert!(matches!(super::undo(&api, Some("abc123"), &entries[0].change, false).await.unwrap(), UndoOutcome::Removed));
+    let restored = api.calls_matching(Method::Put, "pricings/CloudPosture").last().cloned().unwrap().unwrap();
+    assert_eq!(restored, json!({"properties": {"pricingTier": "Free"}}));
+    // Someone turned it off already: nothing to put back.
+    api.expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Free"}}));
+    assert!(matches!(super::undo(&api, Some("abc123"), &entries[0].change, false).await.unwrap(), UndoOutcome::Removed));
+    assert_eq!(api.calls_matching(Method::Put, "pricings/CloudPosture").len(), 2);
+}
+
+#[tokio::test]
+async fn signals_ask_for_sample_alerts_of_the_plans_that_are_on_and_are_sent_once() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": [
+            {"name": "CloudPosture", "properties": {"pricingTier": "Standard"}},
+            {"name": "KeyVaults", "properties": {"pricingTier": "Standard"}},
+            {"name": "VirtualMachines", "properties": {"pricingTier": "Free"}}
+        ]}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "centralus"}]}))
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    assert!(matches!(scenarios::ScenarioSignals.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("Asked Defender for Cloud for sample alerts (KeyVaults, StorageAccounts)."), "{message}");
+    let body = api.calls_matching(Method::Post, "simulate")[0].clone().unwrap();
+    assert_eq!(body, json!({"properties": {"kind": "Bundles", "bundles": ["KeyVaults", "StorageAccounts"]}}));
+    match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.starts_with("Signals last sent on ") && evidence.contains("Send the signals again"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
+    let journal = Journal::in_memory().unwrap();
+    let mut options = scenario_lab().options;
+    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert_eq!(view.playbooks.len(), 13);
+    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
+    assert_eq!(get(&view, "Identify attack paths").state, "ready");
+    assert_eq!(get(&view, "Identify attack paths").value, "sub-1");
+    assert_eq!(get(&view, "Assess identity risks").value, "sub-1 / id-e7lab-abc123-web");
+    assert_eq!(get(&view, "Triage alert").state, "ready");
+    assert_eq!(get(&view, "Close identity attack paths used in your environment").state, "unavailable");
+    assert_eq!(get(&view, "Run web pen test").state, "waiting");
+    // With Juice Shop on your domain, the web playbooks get its address.
+    options.juice_shop = true;
+    options.juice_domain = "contoso.com".into();
+    options.juice_host = "juice".into();
+    journal.set_step("abc123", "juice-domain", StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert_eq!((get(&view, "Run web pen test").state, get(&view, "Run web pen test").value.as_str()), ("ready", "juice.contoso.com"));
+    assert_eq!(get(&view, "Protect web app").state, "partly");
+    // Before Perception is set up, everything the lab could give waits for it.
+    journal.set_step("abc123", "perception-ready", StepState::Pending, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert!(view.playbooks.iter().all(|p| p.state == "waiting" || p.state == "unavailable"));
+    // Every line reads as whole sentences the window can translate.
+    assert!(view.playbooks.iter().all(|p| p.how.ends_with('.')));
+}
+
+#[test]
+fn the_scenario_server_key_has_no_private_key_and_is_a_valid_ed25519_key() {
+    use base64::Engine as _;
+    let key = scenarios::unusable_ssh_key();
+    let parts: Vec<&str> = key.split(' ').collect();
+    assert_eq!(parts[0], "ssh-ed25519");
+    let blob = base64::engine::general_purpose::STANDARD.decode(parts[1]).unwrap();
+    assert_eq!(&blob[..4], &11u32.to_be_bytes());
+    assert_eq!(&blob[4..15], b"ssh-ed25519");
+    assert_eq!(&blob[15..19], &32u32.to_be_bytes());
+    assert_eq!(blob.len(), 51);
+    assert_ne!(key, scenarios::unusable_ssh_key(), "random each time");
+    // A real point on the curve: Azure refuses 32 random bytes (seen 2026-12-18:
+    // "The value of parameter linuxConfiguration.ssh.publicKeys.keyData is invalid").
+    let point: [u8; 32] = blob[19..51].try_into().unwrap();
+    assert!(ed25519_dalek::VerifyingKey::from_bytes(&point).is_ok());
+    for _ in 0..50 {
+        let again = base64::engine::general_purpose::STANDARD.decode(scenarios::unusable_ssh_key().split(' ').nth(1).unwrap()).unwrap();
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(&again[19..51].try_into().unwrap()).is_ok());
+    }
+}
+
+#[test]
+fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
+    let template: serde_json::Value = serde_json::from_str(scenarios::TEMPLATE).unwrap();
+    let mut wanted: Vec<String> = template["parameters"].as_object().unwrap().keys().cloned().collect();
+    let size = crate::engine::steps::VmSize { name: "Standard_D2als_v6".into(), disk_controller: "NVMe" };
+    let key = scenarios::unusable_ssh_key();
+    let build = scenarios::Build { size: &size, storage: "ste7abc123aaaa", vault: "kv-e7lab-abc123-bbbb", ssh_key: &key, public_container: false };
+    let sent = scenarios::parameters("abc123", "eastus2", &build);
+    assert_eq!(sent["containerAccess"]["value"], "None");
+    assert_eq!(sent["sshPublicKey"]["value"], json!(key));
+    assert_eq!((sent["vmSize"]["value"].as_str(), sent["diskControllerType"]["value"].as_str()), (Some("Standard_D2als_v6"), Some("NVMe")));
+    let mut given: Vec<String> = sent.as_object().unwrap().keys().cloned().collect();
+    wanted.sort();
+    given.sort();
+    assert_eq!(wanted, given);
+    // Nothing in it is a secret anyone needs: the vault's value is made up.
+    assert!(sent["fakeSecret"]["value"].as_str().unwrap().starts_with("NotARealPassword-"));
+}
+
+#[test]
+fn the_window_states_the_scenario_cost_the_engine_plans() {
+    let app = include_str!("../../../../src/App.tsx");
+    assert!(app.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
+    assert!(app.contains(&format!("const SCENARIO_MOST_USD = {};", scenarios::most_usd())), "most {}", scenarios::most_usd());
+    assert!(app.contains(&format!("const CSPM_USD = \"{:.2}\";", scenarios::CSPM_USD)));
+}

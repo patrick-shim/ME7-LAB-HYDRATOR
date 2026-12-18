@@ -1,0 +1,86 @@
+//! Identity steps: the lab group, your roles and the personas' roles.
+
+use super::*;
+
+#[tokio::test]
+async fn foreign_group_with_same_name_blocks_instead_of_adopting() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "/groups?$filter", 200, json!({"value": [{"id": "someone-elses"}]}));
+    let journal = Journal::in_memory().unwrap();
+    // Blocked for you to sort out (rename or remove it), not taken over and not a failure.
+    hydrate(&lab(), &api, &journal, &catalog(), &["lab-group".to_owned()], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Pending);
+    let blocked = super::blocked_steps(&journal, "abc123").unwrap();
+    assert!(blocked.len() == 1 && blocked[0].0 == "lab-group" && blocked[0].1.contains("not created by this lab"), "{blocked:?}");
+    assert!(api.calls_matching(Method::Post, "/groups").is_empty());
+}
+
+#[tokio::test]
+async fn operator_roles_keep_what_you_hold_and_record_only_what_the_app_adds() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let role = |id: &str| json!({"value": [{"id": id}]});
+    let none = json!({"value": []});
+    // inspect
+    api.expect(Method::Get, "/me", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "Billing+Administrator", 200, role("billing"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
+        .expect(Method::Get, "Security+Administrator", 200, role("sec"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, none.clone())
+        .expect(Method::Get, "'AI+Administrator", 200, none.clone())
+        .expect(Method::Get, "Agent+ID+Administrator", 200, role("agent"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    // apply
+    api.expect(Method::Get, "/me", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "Billing+Administrator", 200, role("billing"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
+        .expect(Method::Get, "Security+Administrator", 200, role("sec"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, none.clone())
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({}))
+        .expect(Method::Get, "'AI+Administrator", 200, none.clone())
+        .expect(Method::Get, "Agent+ID+Administrator", 200, role("agent"))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, role("held"))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    let needed = OperatorRoles.inspect(&ctx).await.unwrap();
+    assert!(matches!(&needed, Inspection::Needed { changes } if changes == &vec!["Assign Security Administrator to you".to_string()]), "{needed:?}");
+    let message = OperatorRoles.apply(&ctx).await.unwrap();
+    assert!(message.contains("Security Administrator: assigned for 365 days") && message.contains("AI Administrator: not offered") && message.contains("Owner on the subscription: already held"), "{message}");
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1, "only the role the app added is recorded");
+}
+
+#[tokio::test]
+async fn owner_on_one_resource_group_is_not_owner_of_the_subscription() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let owner = "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635";
+    api.expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-other", "roleDefinitionId": owner}}]}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/providers/Microsoft.Management/managementGroups/root", "roleDefinitionId": owner}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    assert!(!steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap());
+    assert!(steps::OperatorRoles::owns_subscription(&ctx, "me1").await.unwrap(), "a management group above counts");
+}
+
+#[tokio::test]
+async fn a_new_user_not_yet_in_pim_is_waited_for_not_failed() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.personas = vec!["lab-secadmin".into()];
+    journal.set_output("abc123", "user:lab-secadmin", "u-sec").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "directory-roles" };
+    let missing = json!({"error": {"code": "RoleAssignmentDoesNotExist", "message": "The Role assignment does not exist."}});
+    api.expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec", "displayName": "Security Administrator"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 404, missing.clone())
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 404, missing)
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({}));
+    let message = steps::DirectoryRoles.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Granted 1 role assignment"), "{message}");
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(matches!(&entries[0].change, Change::RoleAssigned { principal_id, .. } if principal_id == "u-sec"));
+    assert_eq!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").len(), 3);
+}

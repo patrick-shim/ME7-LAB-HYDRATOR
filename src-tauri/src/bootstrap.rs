@@ -258,7 +258,9 @@ mod tests {
             for entry in std::fs::read_dir(dir).unwrap().flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if path.file_name().is_some_and(|n| n != "tests") {
+                        dirs.push(path);
+                    }
                 } else if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "tests.rs") {
                     files.push(path);
                 }

@@ -1,0 +1,72 @@
+//! What the engine says: Microsoft's errors as one readable sentence with the next action.
+
+use super::*;
+
+#[test]
+fn api_errors_become_one_readable_sentence() {
+    let raw = r#"GET /subscriptions/x/dataConnectors returned 400 (BadRequest): {"error":{"code":"BadRequest","message":"Workspace 'law' is not onboarded to Microsoft Sentinel. Please onboard through the portal (https://learn.microsoft.com/x)"}}"#;
+    assert_eq!(crate::engine::summarize_error(raw), "Microsoft answered 400: Workspace 'law' is not onboarded to Microsoft Sentinel.");
+    assert_eq!(crate::engine::summarize_error("Choose a subscription first."), "Choose a subscription first.");
+}
+
+#[test]
+fn a_proxy_page_and_intune_json_read_as_plain_sentences() {
+    use crate::api::{classify, ApiError, ApiResponse};
+    // A proxy's own 403 page: the network, not a missing permission.
+    let blocked = ApiResponse { status: 403, body: json!({"error": {"code": crate::api::NOT_FROM_MICROSOFT, "message": "The answer came from this network, not from Microsoft (a web page without Microsoft's request id): a proxy, firewall or TLS inspection may be blocking https://management.azure.com. Try another network, or ask IT to allow it, then run it again."}}) };
+    let error = classify(Method::Put, "https://management.azure.com/subscriptions/s/resourcegroups/rg", blocked).unwrap_err();
+    assert!(matches!(error, ApiError::Failed(_)), "{error:?}");
+    let text = crate::engine::readable_message(&error.to_string());
+    assert!(text.contains("proxy, firewall or TLS inspection") && !text.contains("Set up this tenant again") && !text.contains("refused"), "{text}");
+
+    // Intune's JSON inside the message: its words and Activity ID, no JSON, no internal URL.
+    let intune = ApiResponse { status: 400, body: json!({"error": {"code": "BadRequest", "message": "{\r\n  \"_version\": 3,\r\n  \"Message\": \"An error has occurred - Operation ID (for customer support): 00000000-0000-0000-0000-000000000000 - Activity ID: 1111 - Url: https://fef.msua06.manage.microsoft.com/x - CustomApiErrorPhrase: \"\r\n}"}}) };
+    let error = classify(Method::Post, "https://graph.microsoft.com/beta/deviceManagement/configurationPolicies", intune).unwrap_err().to_string();
+    assert!(error.contains("Activity ID: 1111") && !error.contains("fef.msua06") && !error.contains("_version"), "{error}");
+}
+
+#[test]
+fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
+    use crate::engine::{readable_message, summarize_error};
+    let refused = "Permission required: DELETE /v1.0/devices/abc returned 403 (Authorization_RequestDenied): Insufficient privileges to complete the operation.";
+    let text = readable_message(refused);
+    assert!(text.starts_with("Microsoft refused this (403): Insufficient privileges to complete the operation."), "{text}");
+    assert!(text.contains("Set up this tenant again"), "{text}");
+    assert!(!text.contains("/v1.0/") && !text.contains("DELETE"), "{text}");
+
+    let missing = "Could not read the lab group: Not found: GET /v1.0/groups/x returned 404 (Request_ResourceNotFound): Resource 'x' does not exist. Check the id.";
+    assert_eq!(summarize_error(missing), "Could not read the lab group Microsoft answered 404: Resource 'x' does not exist.");
+
+    let throttled = "GET /v1.0/users returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then choose Continue hydrating.";
+    assert_eq!(summarize_error(throttled), "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.");
+
+    let expired = "Permission required: GET /v1.0/me returned 401 (InvalidAuthenticationToken): Access token has expired or is not yet valid.";
+    assert!(summarize_error(expired).starts_with("Microsoft refused the sign-in (401): Access token has expired or is not yet valid. Choose Sign in again on Connect"));
+
+    let arm = "PUT /subscriptions/s/resourcegroups/rg/providers/Microsoft.Resources/deployments/vm returned 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2";
+    assert_eq!(summarize_error(arm), "Microsoft answered 400: The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2.");
+
+    // A 403 that is not a missing permission keeps Microsoft's reason and Details.
+    let policy = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy. Details: Policy 'Allowed locations' denies eastus2";
+    let text = summarize_error(policy);
+    assert!(text.starts_with("Microsoft refused this (403, RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy."), "{text}");
+    assert!(text.contains("Allowed locations") && !text.contains("Set up this tenant again"), "{text}");
+    let bare = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy)";
+    assert_eq!(summarize_error(bare), "Microsoft refused this (403, RequestDisallowedByPolicy).");
+    // The app's own words, with their next step, stay whole.
+    let own = "Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.";
+    assert_eq!(summarize_error(own), own);
+    // The license message reads in order, without stray brackets.
+    let license = format!("No free license left for a@contoso.com (0 persona(s) licensed so far). {} Free up licenses, then choose Continue hydrating.", summarize_error("POST /v1.0/users/u/assignLicense returned 400 (Request_BadRequest): License assignment failed because service plans are not available. Details: x"));
+    assert_eq!(readable_message(&license), license);
+    assert!(!license.contains("(POST") && !license.contains(".."), "{license}");
+
+    // Plain messages are left as they are.
+    assert_eq!(readable_message("Intune returned 0 devices so far."), "Intune returned 0 devices so far.");
+}
+
+#[test]
+fn a_stored_vm_join_failure_reads_as_a_next_step() {
+    let raw = "VM deployment failed: ... 'AAD Join failed ... The hostname is already used by another device in this tenant, please change the VM name to redeploy the extension.'";
+    assert!(crate::engine::readable_message(raw).contains("Choose Continue hydrating"));
+}

@@ -1,0 +1,106 @@
+//! Global Secure Access: the tenant, its traffic profiles and the client on the VM.
+
+use super::*;
+
+#[tokio::test]
+async fn gsa_client_is_skipped_not_fatal_on_a_multi_session_desktop() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "gsa-profiles", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "intune-enrollment", StepState::Done, "").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient)];
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let planned = plan(&with_vm, &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Not chosen") && evidence.contains("multi-session")), "{:?}", planned[0].inspection);
+    // A full run passes over it and reaches the steps after it.
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient), Box::new(super::ai_agents::DefenderAiProtection)];
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": [{"id": "p1", "name": "E7 Lab abc123 AI agent protection", "assignments": [{"target": {"groupId": "g1"}}]}]}));
+    journal.set_step("abc123", "lab-group", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "defender-intune", StepState::Done, "").unwrap();
+    let _ = hydrate(&with_vm, &api, &journal, &steps, &[], |_| {}).await;
+    assert_eq!(journal.step_state("abc123", "gsa-client").unwrap(), StepState::Done);
+    assert_eq!(journal.step_state("abc123", "defender-ai-protection").unwrap(), StepState::Done, "the run went past gsa-client");
+    assert!(!api.calls_matching(Method::Get, "configurationPolicies").is_empty(), "defender-ai-protection was inspected");
+}
+
+#[tokio::test]
+async fn gsa_activation_reports_its_real_states() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "onboardingInProgress"}))
+        .expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "onboardingErrorOccurred", "onboardingErrorMessage": "License missing"}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaTenant)];
+    let first = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&first[0].inspection, Inspection::Needed { changes } if changes[0].contains("Wait")));
+    let second = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&second[0].inspection, Inspection::Blocked { reason } if reason.contains("License missing")));
+}
+
+#[tokio::test]
+async fn gsa_client_installs_on_a_single_session_desktop() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "gsa-profiles", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "intune-enrollment", StepState::Done, "").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts", 200, json!({"value": []}));
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(super::gsa::GsaClient)];
+    let planned = plan(&single, &api, &journal, &steps).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Needed { changes } if changes[0].contains("platform script")), "{:?}", planned[0].inspection);
+}
+
+#[tokio::test]
+async fn an_assigned_gsa_script_is_done_before_the_vm_has_run_it() {
+    // Intune runs it at the VM's next check-in, up to an hour later: the run must not fail on that.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts?", 200, json!({"value": [{"id": "s1", "displayName": "E7 Lab abc123 Global Secure Access client", "assignments": [{"target": {"groupId": "g1"}}]}]}))
+        .expect(Method::Get, "deviceRunStates", 200, json!({"value": []}));
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "gsa-client" };
+    let inspection = super::gsa::GsaClient.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("next check-in") && evidence.contains("not reported yet")), "{inspection:?}");
+}
+
+#[tokio::test]
+async fn a_failed_gsa_script_is_installed_with_run_command_instead_of_blocking() {
+    // Intune does not run a failed script again: the app installs the client itself.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    journal.set_output("abc123", "vmBuiltAt", "2026-12-18T10:00:00+00:00").unwrap();
+    let script = json!({"value": [{"id": "s1", "displayName": "E7 Lab abc123 Global Secure Access client", "assignments": [{"target": {"groupId": "g1"}}]}]});
+    let failed = json!({"value": [{"runState": "fail", "managedDevice": {"deviceName": "E7LAB-ABC123"}}]});
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "gsa-client" };
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script.clone()).expect(Method::Get, "s1/deviceRunStates", 200, failed.clone());
+    let inspection = super::gsa::GsaClient.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].contains("Run Command")), "{inspection:?}");
+    api.expect(Method::Get, "deviceManagementScripts?$select=id,displayName", 200, script.clone())
+        .expect(Method::Post, "s1/assign", 200, json!({}))
+        .expect(Method::Get, "s1/deviceRunStates", 200, failed.clone())
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "installing", "Global Secure Access client installed");
+    let message = super::gsa::GsaClient.apply(&ctx).await.unwrap();
+    assert!(message.contains("Run Command") && message.contains("client installed"), "{message}");
+    assert!(api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().contains("GlobalSecureAccessEngineService"));
+    // Intune still says failed; the app's own install counts for this VM build.
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script.clone()).expect(Method::Get, "s1/deviceRunStates", 200, failed.clone());
+    assert!(matches!(super::gsa::GsaClient.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // A VM built again needs the client again.
+    journal.set_output("abc123", "vmBuiltAt", "2026-12-19T10:00:00+00:00").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script).expect(Method::Get, "s1/deviceRunStates", 200, failed);
+    assert!(matches!(super::gsa::GsaClient.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert_eq!(api.remaining(), 0);
+}

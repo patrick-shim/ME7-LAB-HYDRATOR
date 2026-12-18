@@ -24,8 +24,9 @@ const OUT = join(root, "src", "i18n", "en.json");
 const PS1 = join(root, "src-tauri", "installer", "prereqs.ps1");
 const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 
-/** Rust files whose text never reaches the window. */
+/** Rust files whose text never reaches the window, by name or by folder. */
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
+const SKIP_RUST_DIRS = new Set(["cli", "tests"]);
 /** Short words the engine puts into its sentences, too short to look like text. */
 const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-E7-{0}", "lab group LAB-E7-{0}, last run on {1}"]);
 
@@ -139,9 +140,10 @@ export function isProse(text) {
 
 export function engineTemplates() {
   const found = new Set();
-  for (const file of walk(join(root, "src-tauri", "src"), ".rs")) {
-    const name = file.split(sep).pop();
-    if (SKIP_RUST.has(name)) continue;
+  const rustRoot = join(root, "src-tauri", "src");
+  for (const file of walk(rustRoot, ".rs")) {
+    const [name, ...dirs] = relative(rustRoot, file).split(sep).reverse();
+    if (SKIP_RUST.has(name) || dirs.some(dir => SKIP_RUST_DIRS.has(dir))) continue;
     let source = readFileSync(file, "utf8");
     // The first test module ends the text; a test-only timing module does not.
     const tests = source.search(/#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))? )?mod (?!timing\b)/);
