@@ -97,6 +97,17 @@ export interface Playbook {
   how: string;
 }
 
+/** Something the cloud scenario sets up wrong on purpose (engine/scenario_findings.rs FindingView). */
+export interface ScenarioFinding {
+  id: string;
+  /** What it is, in a whole sentence. */
+  text: string;
+  /** present: there to find; fixed: gone since the build; blocked: never set up here (Azure Policy, or the server could not be set up). */
+  state: "present" | "fixed" | "blocked";
+  /** Why it is blocked; empty otherwise. */
+  note: string;
+}
+
 /** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
 export interface ScenarioView {
   chosen: boolean;
@@ -106,6 +117,8 @@ export interface ScenarioView {
   /** What was sent, in whole sentences. */
   signals: string | null;
   playbooks: Playbook[];
+  /** What the cloud scenario set up, as the last run saw it. */
+  findings: ScenarioFinding[];
   queries: HuntingQuery[];
 }
 

@@ -39,6 +39,7 @@ pub mod mcp;
 pub mod perception;
 pub mod perception_cost;
 pub mod scenarios;
+pub mod scenario_findings;
 pub mod gsa;
 pub mod secops;
 pub mod steps;

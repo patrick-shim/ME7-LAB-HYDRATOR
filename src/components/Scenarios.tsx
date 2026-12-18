@@ -4,7 +4,7 @@ import { mark, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, desktop, openLink, type IconName } from "../ui";
 import type { CommandResult } from "../lab-view";
-import type { LabProfile, Operation, Playbook, ScenarioView } from "../types";
+import type { LabProfile, Operation, Playbook, ScenarioFinding, ScenarioView } from "../types";
 
 /** Defender portal > Investigation & response > Alerts. */
 export const ALERTS_URL = "https://security.microsoft.com/alerts";
@@ -18,6 +18,20 @@ const STATES: Record<Playbook["state"], { label: string; tone: string; icon: Ico
   waiting: { label: mark("Waiting"), tone: "", icon: "hourglass" },
   unavailable: { label: mark("Not in this lab"), tone: "", icon: "cross" },
 };
+
+/** The finding states, in English: translated with t() where they are shown. */
+const FINDING_STATES: Record<ScenarioFinding["state"], { label: string; tone: string; icon: IconName }> = {
+  present: { label: mark("There to find"), tone: "ok", icon: "check" },
+  fixed: { label: mark("Fixed"), tone: "turn", icon: "undo" },
+  blocked: { label: mark("Not set up here"), tone: "", icon: "cross" },
+};
+
+/** The order the findings are listed in: what Defender can find first. */
+const FINDING_ORDER: ScenarioFinding["state"][] = ["present", "fixed", "blocked"];
+
+export function sortedFindings(list: ScenarioFinding[]): ScenarioFinding[] {
+  return [...list].sort((a, b) => FINDING_ORDER.indexOf(a.state) - FINDING_ORDER.indexOf(b.state));
+}
 
 /** The order the playbooks are listed in: what you can run now comes first. */
 const ORDER: Playbook["state"][] = ["ready", "partly", "waiting", "unavailable"];
@@ -88,7 +102,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
       <p className="panel-copy">{t("Each set raises a test alert on the lab VM and sample alerts from Defender for Cloud. They reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
       {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
         {asking === "reset"
-          ? t("Reset sets the scenario's resources wrong again (open SSH port, public storage, open key vault), undoing any fix you or Perception made. It takes 3 to 10 minutes and costs nothing extra.")
+          ? t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra.")
           : t("This runs the detection test on the lab VM again (starting it if it is stopped) and asks Defender for Cloud for new sample alerts. It takes 2 to 5 minutes.")}
         <div className="form-actions">
           <button className="button primary small" onClick={() => run(asking)} disabled={locked}><Icon name={asking === "reset" ? "undo" : "play"} size={13} />{asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}</button>
@@ -104,8 +118,30 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, onOption
       {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
     </section>
 
+    {view && view.findings.length > 0 && <FindingList findings={view.findings} />}
     {view ? <PlaybookList view={view} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;
+}
+
+/** What the cloud scenario set up wrong, as the last run saw it. */
+export function FindingList({ findings }: { findings: ScenarioFinding[] }) {
+  const present = findings.filter(item => item.state === "present").length;
+  const blocked = findings.filter(item => item.state === "blocked").length;
+  return <section className="panel form-panel">
+    <div className="panel-title"><span className="brand-chip"><Icon name="shield" size={20} /></span><h2>{t("What Defender for Cloud can find")}</h2></div>
+    <p className="panel-copy">{sentences(t("{present} of {total} findings are there to find. Defender for Cloud lists them within a few hours of the build, and attack paths after its daily scan.", { present, total: findings.length }),
+      blocked > 0 && t("The ones marked Not set up here are not allowed in this subscription, mostly by its Azure Policy; Perception works on the others."))}</p>
+    <ul className="playbooks">{sortedFindings(findings).map(item => {
+      const state = FINDING_STATES[item.state];
+      return <li key={item.id} className={`playbook finding ${item.state}`}>
+        <div className="playbook-head">
+          <span>{tx(item.text)}</span>
+          <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
+        </div>
+        {item.note && <p>{tx(item.note)}</p>}
+      </li>;
+    })}</ul>
+  </section>;
 }
 
 export function PlaybookList({ view, onError }: { view: ScenarioView; onError: (value: unknown) => void }) {

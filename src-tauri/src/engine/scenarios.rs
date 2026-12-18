@@ -4,10 +4,13 @@
 //!
 //! Three steps, all behind the Lab options choice "Perception scenarios":
 //! - `scenario-cloud`: its own resource group with a small Linux web server
-//!   (SSH open to the internet, nobody holds a key), an over-privileged
-//!   managed identity, a storage account with a public container (Defender
-//!   for Storage on that account only) and a key vault open to the internet
-//!   with a made-up secret. Dehydrate deletes the group.
+//!   (SSH open to the internet, nobody holds a key, a library with a known
+//!   critical vulnerability on disk), an over-privileged managed identity, a
+//!   storage account holding a made-up customer export (Defender for Storage
+//!   on that account only) and a key vault with a made-up secret, both
+//!   reached through private endpoints. Built within the subscription's
+//!   Azure Policy: see [`super::scenario_findings`]. Dehydrate deletes the
+//!   group.
 //! - `scenario-defender`: Defender CSPM (with agentless machine scanning) and
 //!   Defender for Key Vault on the subscription, recorded with what was there
 //!   before, so Save cost and Dehydrate can put that back.
@@ -16,6 +19,7 @@
 //!   signals again sends a new set.
 
 use super::journal::{Change, Journal, StepState};
+use super::scenario_findings::{self as findings, FindingView, Names};
 use super::steps::VmSize;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, ARM};
@@ -74,10 +78,20 @@ pub const SIZES: &[(&str, f64, bool)] = &[
 /// The web server's part of MONTHLY_USD: the first size's price.
 pub const SERVER_USD: f64 = 6.86;
 /// The web server (US$6.86), its public address (US$3.65) and disk (US$2.66),
-/// and Defender for Storage on its one account (US$9.78): Azure retail, eastus2, 2026-12-18.
-pub const MONTHLY_USD: u32 = 23;
+/// Defender for Storage on its one account (US$9.78), two private endpoints
+/// (US$7.30 each) and their two private DNS zones (US$0.50 each): Azure
+/// retail, eastus2, 2026-12-18.
+pub const MONTHLY_USD: u32 = 39;
 /// The size the web server was built as.
 pub const SIZE_KEY: &str = "scenarioServerSize";
+/// The web server's public SSH key: Azure refuses a new one for a server it
+/// has, so every later build sends the same.
+const SSH_KEY: &str = "scenarioSshKey";
+/// Set when Azure Policy refused a public container: later builds ask for a
+/// private one.
+const PRIVATE_CONTAINER_KEY: &str = "scenarioPrivateContainer";
+/// Azure's answer when a policy keeps storage containers private.
+const PUBLIC_ACCESS_REFUSED: &str = "PublicAccessNotPermitted";
 /// Azure's answers that mean no room for this size: another may still fit.
 const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
 /// Defender CSPM, a month, for each server, storage account and database of the subscription.
@@ -98,7 +112,7 @@ fn rg_url(ctx: &StepCtx<'_>) -> String {
 }
 
 /// A path under the scenario's resource group, without the api-version.
-fn in_rg(ctx: &StepCtx<'_>, path: &str) -> String {
+pub(super) fn in_rg(ctx: &StepCtx<'_>, path: &str) -> String {
     format!("{ARM}/subscriptions/{}/resourceGroups/{}/providers/{path}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
 }
 
@@ -187,67 +201,37 @@ pub fn sizes_to_try(existing: Option<VmSize>, skus: Option<&[Value]>, usages: &[
     sizes
 }
 
+/// What one build of the scenario is made of.
+pub struct Build<'a> {
+    pub size: &'a VmSize,
+    pub storage: &'a str,
+    pub vault: &'a str,
+    pub ssh_key: &'a str,
+    /// Ask for a public container; false where Azure Policy refuses one.
+    pub public_container: bool,
+}
+
 /// The template's parameters for one build.
-pub fn parameters(lab_id: &str, region: &str, size: &VmSize, storage: &str, vault: &str) -> Value {
+pub fn parameters(lab_id: &str, region: &str, build: &Build<'_>) -> Value {
     let secret = format!("NotARealPassword-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     json!({
         "location": { "value": region },
         "labId": { "value": lab_id },
         "vmName": { "value": vm_name(lab_id) },
-        "vmSize": { "value": size.name },
-        "diskControllerType": { "value": size.disk_controller },
-        "sshPublicKey": { "value": unusable_ssh_key() },
+        "vmSize": { "value": build.size.name },
+        "diskControllerType": { "value": build.size.disk_controller },
+        "sshPublicKey": { "value": build.ssh_key },
         "identityName": { "value": identity_name(lab_id) },
-        "storageName": { "value": storage },
-        "vaultName": { "value": vault },
+        "storageName": { "value": build.storage },
+        "vaultName": { "value": build.vault },
         "fakeSecret": { "value": secret },
+        "containerAccess": { "value": if build.public_container { "Blob" } else { "None" } },
     })
 }
 
 pub struct ScenarioCloud;
 
 impl ScenarioCloud {
-    /// What a person fixed since the build (Perception's remediation, or by hand).
-    async fn fixed(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<(Vec<String>, Vec<String>), String> {
-        let id = &ctx.lab.lab_id;
-        let mut fixed = Vec::new();
-        let mut missing = Vec::new();
-        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{storage}?api-version=2023-05-01"))).await? {
-            None => missing.push(format!("Build storage account {storage} again: it is missing")),
-            Some(account) => {
-                if account.pointer("/properties/allowBlobPublicAccess").and_then(Value::as_bool) != Some(true) {
-                    fixed.push(format!("Public blob access on {storage} is off."));
-                }
-                if account.pointer("/properties/supportsHttpsTrafficOnly").and_then(Value::as_bool) == Some(true) {
-                    fixed.push(format!("Storage account {storage} now takes HTTPS only."));
-                }
-            }
-        }
-        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await? {
-            None => missing.push(format!("Build key vault {vault} again: it is missing")),
-            Some(kv) => {
-                if text(&kv, "/properties/publicNetworkAccess").eq_ignore_ascii_case("Disabled") || text(&kv, "/properties/networkAcls/defaultAction").eq_ignore_ascii_case("Deny") {
-                    fixed.push(format!("Key vault {vault} is closed to the internet."));
-                }
-            }
-        }
-        match ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Network/networkSecurityGroups/nsg-e7lab-{id}-web?api-version=2023-09-01"))).await? {
-            None => missing.push(format!("Build network security group nsg-e7lab-{id}-web again: it is missing")),
-            Some(nsg) => {
-                let open = nsg.pointer("/properties/securityRules").and_then(Value::as_array).is_some_and(|rules| {
-                    rules.iter().any(|r| text(r, "/name") == "allow-ssh-from-internet" && text(r, "/properties/access").eq_ignore_ascii_case("Allow"))
-                });
-                if !open {
-                    fixed.push(format!("The SSH port of {} is closed to the internet.", vm_name(id)));
-                }
-            }
-        }
-        if ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?.is_none() {
-            missing.push(format!("Build web server {} again: it is missing", vm_name(id)));
-        }
-        Ok((fixed, missing))
-    }
-
     fn build_lines(ctx: &StepCtx<'_>, sizes: Option<&[VmSize]>) -> Vec<String> {
         let id = &ctx.lab.lab_id;
         let region = &ctx.lab.options.region;
@@ -263,26 +247,41 @@ impl ScenarioCloud {
         vec![
             format!("Make resource group {} in {} for the scenario; Dehydrate deletes it with everything in it", rg_name(id), ctx.lab.options.region),
             format!("Run a small Linux web server {} with SSH open to the internet: nobody can sign in, because its only key has no private key", vm_name(id)),
-            format!("Give it managed identity {}, Contributor on the scenario's resource group and able to read the key vault's secret: over-privileged on purpose", identity_name(id)),
-            "Add a storage account with a public container and Defender for Storage on it, and a key vault open to the internet with a made-up secret".into(),
+            "Put a library with a known critical vulnerability on it (Log4Shell, a file only: nothing runs it), so Defender for Cloud finds attack paths from it".into(),
+            format!("Give it managed identity {}, Contributor on the scenario's resource group, able to read the key vault's secret and write to the storage account: over-privileged on purpose", identity_name(id)),
+            "Add a storage account holding a made-up customer export, with Defender for Storage on it, and a key vault with a made-up secret, both reached through private endpoints".into(),
+            "Set up only what the subscription's Azure Policy allows: what it turns off is shown as not set up, and Defender works on the rest".into(),
             cost,
         ]
     }
 
-    /// The web server as built, or None.
-    async fn existing_size(ctx: &StepCtx<'_>) -> Result<Option<VmSize>, String> {
-        let url = in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(&ctx.lab.lab_id)));
-        let Some(vm) = ctx.api.get_opt(&url).await? else {
-            return Ok(None);
+    /// The web server as Azure has it, or None.
+    async fn existing_vm(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(&ctx.lab.lab_id)))).await.map_err(|e| e.to_string())
+    }
+
+    /// The size a built web server runs as.
+    fn size_of(vm: &Value) -> Option<VmSize> {
+        let name = text(vm, "/properties/hardwareProfile/vmSize");
+        let nvme = text(vm, "/properties/storageProfile/diskControllerType").eq_ignore_ascii_case("NVMe");
+        (!name.is_empty()).then_some(VmSize { name, disk_controller: if nvme { "NVMe" } else { "SCSI" } })
+    }
+
+    /// The public SSH key to send: the one the server has (Azure refuses a
+    /// new one for a server it has), else a new one, kept for later builds.
+    fn ssh_key(ctx: &StepCtx<'_>, vm: Option<&Value>) -> Result<String, String> {
+        let built = vm.and_then(|v| v.pointer("/properties/osProfile/linuxConfiguration/ssh/publicKeys/0/keyData")).and_then(Value::as_str).map(str::to_owned);
+        let key = match built {
+            Some(key) => key,
+            None => ctx.output(SSH_KEY)?.unwrap_or_else(unusable_ssh_key),
         };
-        let name = text(&vm, "/properties/hardwareProfile/vmSize");
-        let nvme = text(&vm, "/properties/storageProfile/diskControllerType").eq_ignore_ascii_case("NVMe");
-        Ok((!name.is_empty()).then_some(VmSize { name, disk_controller: if nvme { "NVMe" } else { "SCSI" } }))
+        ctx.set_output(SSH_KEY, &key)?;
+        Ok(key)
     }
 
     /// The sizes to try for this subscription and region (see sizes_to_try).
-    async fn sizes(ctx: &StepCtx<'_>) -> Result<Vec<VmSize>, String> {
-        let existing = Self::existing_size(ctx).await?;
+    async fn sizes(ctx: &StepCtx<'_>, vm: Option<&Value>) -> Result<Vec<VmSize>, String> {
+        let existing = vm.and_then(Self::size_of);
         let (subscription, region) = (&ctx.lab.subscription_id, &ctx.lab.options.region);
         let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.ok().filter(|s| !s.is_empty());
         let usages = match skus {
@@ -295,7 +294,8 @@ impl ScenarioCloud {
     /// The plan's lines for a build, with what it costs here: the region's
     /// sizes are read only for this, and a failed read plans the usual size.
     async fn plan_build(ctx: &StepCtx<'_>) -> Vec<String> {
-        let sizes = Self::sizes(ctx).await.ok();
+        let vm = Self::existing_vm(ctx).await.ok().flatten();
+        let sizes = Self::sizes(ctx, vm.as_ref()).await.ok();
         Self::build_lines(ctx, sizes.as_deref())
     }
 
@@ -322,6 +322,18 @@ impl ScenarioCloud {
             (Some(storage), Some(vault)) => Some((storage, vault)),
             _ => None,
         })
+    }
+
+    /// Keeps what the deployment made known: the server's address and its
+    /// identity's ids.
+    fn keep_outputs(ctx: &StepCtx<'_>, deployment: &Value) -> Result<(), String> {
+        for (key, output) in [(IP_KEY, "publicIp"), (findings::CLIENT_KEY, "identityClientId"), (findings::PRINCIPAL_KEY, "identityPrincipalId")] {
+            let value = text(deployment, &format!("/properties/outputs/{output}/value"));
+            if !value.is_empty() {
+                ctx.set_output(key, &value)?;
+            }
+        }
+        Ok(())
     }
 
     /// How the deployment ended: Ok when built, else Azure's code and message.
@@ -357,7 +369,7 @@ impl ScenarioCloud {
     fn failure(ctx: &StepCtx<'_>, code: &str, message: &str) -> String {
         let rg = rg_name(&ctx.lab.lab_id);
         if code.contains("RequestDisallowedByPolicy") || message.contains("RequestDisallowedByPolicy") {
-            format!("An Azure Policy on this subscription refuses a setting the scenario needs ({message}). The scenario's resources are set up wrong on purpose: ask whoever manages the subscription's policies to exempt resource group {rg}, or turn Perception scenarios off in Lab options.")
+            format!("An Azure Policy on this subscription refuses a resource the scenario needs ({message}). Ask whoever manages the subscription's policies which one, or turn Perception scenarios off in Lab options.")
         } else if code.is_empty() && message.is_empty() {
             format!("The scenario's deployment failed and Azure gave no reason. Open resource group {rg} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.")
         } else if code.is_empty() {
@@ -377,19 +389,24 @@ impl ScenarioCloud {
         if running {
             match Self::finish(ctx, &url).await? {
                 Ok(deployment) => return Ok(deployment),
-                Err((code, message)) if !no_room(&format!("{code} {message}")) => return Err(Self::failure(ctx, &code, &message)),
+                Err((code, message)) if !no_room(&format!("{code} {message}")) && !message.contains(PUBLIC_ACCESS_REFUSED) => return Err(Self::failure(ctx, &code, &message)),
                 Err(_) => {}
             }
         }
-        let sizes = Self::sizes(ctx).await?;
+        let vm = Self::existing_vm(ctx).await?;
+        let ssh_key = Self::ssh_key(ctx, vm.as_ref())?;
+        let sizes = Self::sizes(ctx, vm.as_ref()).await?;
         if sizes.is_empty() {
             return Err(format!("Azure has none of the server sizes the scenario uses open to this subscription in {region}. Choose another region in Lab options, or turn Perception scenarios off."));
         }
+        let mut public_container = ctx.output(PRIVATE_CONTAINER_KEY)?.is_none();
         let mut last = String::new();
-        for (n, size) in sizes.iter().enumerate() {
-            let parameters = parameters(id, region, size, storage, vault);
+        let mut n = 0;
+        while let Some(size) = sizes.get(n) {
+            let build = Build { size, storage, vault, ssh_key: &ssh_key, public_container };
             ctx.note(format!("Starting the Azure deployment of the Perception scenario ({}).", size.name));
-            let ended = match ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters } }))).await {
+            let body = json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters(id, region, &build) } });
+            let ended = match ctx.api.call(Method::Put, &url, Some(body)).await {
                 // Azure checks the size before it builds anything: a 400 names it.
                 Err(e) => Err((String::new(), e.to_string())),
                 Ok(_) => Self::finish(ctx, &url).await?,
@@ -403,11 +420,19 @@ impl ScenarioCloud {
                     }
                     return Ok(deployment);
                 }
+                // The subscription's policy keeps containers private: the
+                // same size again, with a private container.
+                Err((code, message)) if public_container && format!("{code} {message}").contains(PUBLIC_ACCESS_REFUSED) => {
+                    ctx.note("This subscription's Azure Policy keeps storage containers private: building the scenario with a private container.");
+                    ctx.set_output(PRIVATE_CONTAINER_KEY, "policy")?;
+                    public_container = false;
+                }
                 Err((code, message)) if no_room(&format!("{code} {message}")) => {
                     last = message;
                     if let Some(next) = sizes.get(n + 1) {
                         ctx.note(format!("Azure has no {} for this subscription in {region} right now; trying {}.", size.name, next.name));
                     }
+                    n += 1;
                 }
                 Err((code, message)) => return Err(Self::failure(ctx, &code, &message)),
             }
@@ -417,6 +442,14 @@ impl ScenarioCloud {
             sizes.len()
         ))
     }
+
+    /// The scenario's findings now, kept for the scenarios page.
+    async fn findings(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<(findings::Observed, Vec<FindingView>), String> {
+        let names = Names { lab_id: &ctx.lab.lab_id, storage, vault };
+        let seen = findings::observe(ctx, &names).await?;
+        let list = findings::report(&seen, &findings::blocked(ctx)?, &names);
+        Ok((seen, list))
+    }
 }
 
 #[async_trait]
@@ -424,7 +457,7 @@ impl Step for ScenarioCloud {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: CLOUD_STEP, stage: "Perception scenarios", title: "Build the cloud scenario for Perception",
-            why: "Perception's posture and attack path playbooks need findings to work on. This builds a few Azure resources set up wrong on purpose, as a careless team might: a web server with SSH open to the internet, a managed identity with more access than it needs, a storage account with a public container and a key vault open to the internet. Defender for Cloud finds them within hours, and the playbooks then recommend and fix. Nobody can sign in to the server, and the vault's secret is made up.",
+            why: "Perception's posture, attack path and identity playbooks need findings to work on. This builds a few Azure resources set up wrong on purpose, as a careless team might: a web server with SSH open to the internet and a vulnerable library on disk, a managed identity with more access than it needs, and a key vault and storage account it reaches. Defender for Cloud finds them within hours, and the playbooks then recommend and fix. It is built within the subscription's Azure Policy: what the policy turns off is shown as not set up. Nobody can sign in to the server, the library never runs, and the vault's secret and the customer data are made up.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: ATTACK_PATHS,
             portal_url: None,
@@ -455,27 +488,25 @@ impl Step for ScenarioCloud {
         if state != "Succeeded" {
             return Ok(Inspection::Needed { changes: Self::plan_build(ctx).await });
         }
-        let (fixed, missing) = Self::fixed(ctx, &storage, &vault).await?;
-        if !missing.is_empty() {
-            return Ok(Inspection::Needed { changes: missing });
+        let (seen, list) = Self::findings(ctx, &storage, &vault).await?;
+        if !seen.missing.is_empty() {
+            return Ok(Inspection::Needed { changes: seen.missing });
         }
+        let fixed = list.iter().filter(|f| f.state == findings::FindingState::Fixed).map(|f| format!("Set up again: {}", f.text));
         if ctx.output(RESET)?.is_some() {
             let mut changes = vec!["Set the scenario's resources up wrong again, as they were at first (Reset the scenario)".into()];
             changes.extend(fixed);
             return Ok(Inspection::Needed { changes });
         }
-        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
-        let mut evidence = vec![format!(
-            "The scenario is in {}: web server {} with SSH open to the internet at {ip}, managed identity {}, storage account {storage} with a public container, and key vault {vault} open to the internet.",
-            rg_name(id),
-            vm_name(id),
-            identity_name(id)
-        )];
-        if !fixed.is_empty() {
-            evidence.push("Fixed since it was built:".into());
-            evidence.extend(fixed);
-            evidence.push("To show it again from the start, choose Reset the scenario on Perception scenarios.".into());
+        let set_up = findings::server_run(ctx)?.is_some_and(|run| run.vm_id.is_some() && run.vm_id == seen.vm_id);
+        if !set_up {
+            return Ok(Inspection::Needed {
+                changes: vec![format!("Put the vulnerable library (a file only) and the made-up customer export on web server {}", vm_name(id))],
+            });
         }
+        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
+        let mut evidence = vec![format!("The scenario is in {} (web server {} at {ip}).", rg_name(id), vm_name(id))];
+        evidence.extend(findings::evidence(&list));
         Ok(Inspection::Done { evidence: evidence.join(" ") })
     }
 
@@ -500,6 +531,10 @@ impl Step for ScenarioCloud {
             // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
             Some(_) => ctx.adopt(&label, &rg, None)?,
             None => {
+                // A new group: nothing of an earlier one is kept.
+                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY] {
+                    ctx.journal.delete_output(&id, key)?;
+                }
                 let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
                 if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
                     if let Some(entry) = entry {
@@ -525,35 +560,63 @@ impl Step for ScenarioCloud {
         }
         ctx.set_output(STORAGE_KEY, &storage)?;
         ctx.set_output(VAULT_KEY, &vault)?;
-        let names = (storage, vault);
-        let deployment = Self::deploy(ctx, &names.0, &names.1).await?;
-        let ip = text(&deployment, "/properties/outputs/publicIp/value");
-        ctx.set_output(IP_KEY, &ip)?;
-        ctx.set_output("scenarioIdentityClientId", &text(&deployment, "/properties/outputs/identityClientId/value"))?;
+        let deployment = Self::deploy(ctx, &storage, &vault).await?;
+        Self::keep_outputs(ctx, &deployment)?;
         let reset = ctx.output(RESET)?.is_some();
-        ctx.journal.delete_output(&ctx.lab.lab_id, RESET)?;
+        if reset {
+            ctx.journal.delete_output(&id, findings::SERVER_KEY)?;
+        }
+        // The web server: set up once for each server Azure builds.
+        let names = Names { lab_id: &id, storage: &storage, vault: &vault };
+        let vm_id = Self::existing_vm(ctx).await?.map(|v| text(&v, "/properties/vmId")).filter(|v| !v.is_empty());
+        let mut server = findings::server_run(ctx)?.filter(|run| run.vm_id.is_some() && run.vm_id == vm_id);
+        if let (None, Some(vm_id)) = (&server, &vm_id) {
+            server = Some(findings::set_up_server(ctx, &names, vm_id).await?);
+        }
+        // Just built: whatever is not there, Azure refused.
+        let seen = findings::observe(ctx, &names).await?;
+        let blocked = findings::record_blocked(ctx, &seen, server.as_ref())?;
+        let list = findings::report(&seen, &blocked, &names);
+        findings::keep(ctx, &list)?;
+        ctx.journal.delete_output(&id, RESET)?;
+        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
+        let present = list.iter().filter(|f| f.state == findings::FindingState::Present).count();
+        let not_set_up = match blocked.len() {
+            0 => String::new(),
+            n => format!(" {n} of the {} findings were not set up here (see Perception scenarios for why); Defender works on the others.", list.len()),
+        };
         Ok(if reset {
-            format!("The scenario in {} is set up wrong again, as at first. Defender for Cloud shows the findings again after its next scan, within a few hours.", rg_name(&id))
+            format!("The scenario in {} is set up wrong again, as at first: {present} findings.{not_set_up} Defender for Cloud shows them again after its next scan, within a few hours.", rg_name(&id))
         } else {
-            format!("Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {} and key vault {}. Defender for Cloud lists the findings within a few hours.", rg_name(&id), vm_name(&id), identity_name(&id), names.0, names.1)
+            format!(
+                "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.{not_set_up} Defender for Cloud lists them within a few hours.",
+                rg_name(&id),
+                vm_name(&id),
+                identity_name(&id)
+            )
         })
     }
 
     /// Built already, by another computer or before this record was cleared:
-    /// keep its names and address, for the scenarios page and later runs.
+    /// keep its names, address and findings, for the scenarios page and
+    /// later runs.
     async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
-        if ctx.output(STORAGE_KEY)?.is_some() && ctx.output(VAULT_KEY)?.is_some() && ctx.output(IP_KEY)?.is_some() {
-            return Ok(());
-        }
         let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
-        if let Some((storage, vault)) = Self::names(ctx, deployment.as_ref()).await? {
-            ctx.set_output(STORAGE_KEY, &storage)?;
-            ctx.set_output(VAULT_KEY, &vault)?;
+        if ctx.output(STORAGE_KEY)?.is_none() || ctx.output(VAULT_KEY)?.is_none() {
+            if let Some((storage, vault)) = Self::names(ctx, deployment.as_ref()).await? {
+                ctx.set_output(STORAGE_KEY, &storage)?;
+                ctx.set_output(VAULT_KEY, &vault)?;
+            }
         }
-        if let Some(deployment) = deployment {
-            ctx.set_output(IP_KEY, &text(&deployment, "/properties/outputs/publicIp/value"))?;
-            ctx.set_output("scenarioIdentityClientId", &text(&deployment, "/properties/outputs/identityClientId/value"))?;
-            ctx.set_output(SIZE_KEY, &text(&deployment, "/properties/parameters/vmSize/value"))?;
+        if let Some(deployment) = &deployment {
+            Self::keep_outputs(ctx, deployment)?;
+            if ctx.output(SIZE_KEY)?.is_none() {
+                ctx.set_output(SIZE_KEY, &text(deployment, "/properties/parameters/vmSize/value"))?;
+            }
+        }
+        if let (Some(storage), Some(vault)) = (ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
+            let (_, list) = Self::findings(ctx, &storage, &vault).await?;
+            findings::keep(ctx, &list)?;
         }
         Ok(())
     }
@@ -870,6 +933,8 @@ pub struct ScenarioView {
     pub signals_at: Option<String>,
     pub signals: Option<String>,
     pub playbooks: Vec<Playbook>,
+    /// What the cloud scenario set up wrong, as the last run saw it.
+    pub findings: Vec<FindingView>,
     /// Queries to paste into Defender advanced hunting to see the signals arrive.
     pub queries: Vec<super::hunting::HuntingQuery>,
 }
@@ -915,11 +980,11 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     add(
         "Identify attack paths",
         "An Azure subscription",
-        pick(cloud && plans, format!("Defender CSPM finds paths from the web server in {rg} after its first agentless scan, which runs once a day: allow up to 24 hours after Hydrate."), "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
+        pick(cloud && plans, format!("Defender CSPM finds paths from the web server in {rg}, open to the internet with a critically vulnerable library, to the key vault and storage account its identity reaches. It needs the first agentless scan, which runs once a day: allow up to 24 hours after Hydrate."), "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
         subscription_id.to_owned(),
     );
     add("Plan for posture remediation", "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
-    add("Reduce exposures risk", "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the public storage container."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add("Reduce exposures risk", "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the storage account that accepts plain HTTP."), "Waits for the cloud scenario on Hydrate."), String::new());
     add(
         "Reduce credential phishing risk",
         "Nothing to choose",
@@ -935,7 +1000,7 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     add(
         "Assess identity risks",
         "A subscription and a managed identity",
-        pick(cloud, format!("Choose managed identity {identity}: Contributor on {rg} and able to read the key vault's secret, more than a web server needs."), "Waits for the cloud scenario on Hydrate."),
+        pick(cloud, format!("Choose managed identity {identity}: Contributor on {rg}, able to read the key vault's secret and write to the storage account, more than a web server needs."), "Waits for the cloud scenario on Hydrate."),
         if cloud { format!("{subscription_id} / {identity}") } else { String::new() },
     );
     let juice = if options.juice_shop { "Waits for Juice Shop's domain on Hydrate (Add Juice Shop's DNS records at your DNS provider)." } else { "Turn on Juice Shop with your own domain in Lab options." };
@@ -959,7 +1024,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     }
     let vms = if options.include_vm { Some(super::hunting::LabVms::of(journal, lab_id)?) } else { None };
     let queries = if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { Vec::new() };
-    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals: if chosen { output(SIGNALS_SENT)? } else { None }, playbooks: list, queries })
+    let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
+    Ok(ScenarioView { chosen, resource_group: rg, signals_at, signals: if chosen { output(SIGNALS_SENT)? } else { None }, playbooks: list, findings, queries })
 }
 
 /// The scenario's lines for the command line.
@@ -969,6 +1035,15 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     } else {
         "SCENARIO off: turn on Perception scenarios in Lab options (options --scenarios on), then hydrate.".into()
     }];
+    for f in &view.findings {
+        let state = match f.state {
+            findings::FindingState::Present => "PRESENT",
+            findings::FindingState::Fixed => "FIXED",
+            findings::FindingState::Blocked => "NOT SET UP",
+        };
+        let note = if f.note.is_empty() { String::new() } else { format!(" | {}", f.note) };
+        lines.push(format!("FINDING  {state:<11} {}{note}", f.text));
+    }
     for p in &view.playbooks {
         let value = if p.value.is_empty() { String::new() } else { format!(" | {}", p.value) };
         lines.push(format!("PLAYBOOK {:<11} {} ({}){value} | {}", p.state.to_uppercase(), p.name, p.input, p.how));

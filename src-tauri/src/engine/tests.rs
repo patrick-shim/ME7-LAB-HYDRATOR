@@ -4945,7 +4945,7 @@ fn the_scenario_tries_every_server_size_open_here_cheapest_first() {
     names.dedup();
     assert_eq!(names.len(), scenarios::SIZES.len(), "each size once");
     assert_eq!(scenarios::monthly_usd("Standard_B2ats_v2"), scenarios::MONTHLY_USD);
-    assert_eq!(scenarios::monthly_usd("Standard_D2als_v6"), 75);
+    assert_eq!(scenarios::monthly_usd("Standard_D2als_v6"), 91);
     assert_eq!(scenarios::monthly_usd("Standard_Unknown"), scenarios::MONTHLY_USD);
 
     let skus = scenario_skus()["value"].as_array().unwrap().clone();
@@ -4983,13 +4983,13 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
     match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
         Inspection::Needed { changes } => assert!(
-            changes.iter().any(|c| c.starts_with("Cost: about US$75 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6")),
+            changes.iter().any(|c| c.starts_with("Cost: about US$91 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6")),
             "{changes:?}"
         ),
         other => panic!("{other:?}"),
     }
     // The run's cost total takes that price, not the usual one.
-    let changes = vec!["Make resource group".to_owned(), "Cost: about US$75 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6; Save cost and Dehydrate remove it".to_owned()];
+    let changes = vec!["Make resource group".to_owned(), "Cost: about US$91 a month while the lab runs, because the smallest server size open to this subscription in eastus2 is Standard_D2als_v6; Save cost and Dehydrate remove it".to_owned()];
     let planned = PlannedStep {
         info: scenarios::ScenarioCloud.info(),
         inspection: Inspection::Needed { changes },
@@ -5003,7 +5003,7 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
         effect: Effect::Create,
         records: vec![],
     };
-    assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 75)]);
+    assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 91)]);
     api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
         .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
         .expect(Method::Put, "deployments/e7lab-scenario", 400, refused)
@@ -5027,7 +5027,7 @@ fn save_cost_prices_the_scenario_by_the_size_it_was_built_as() {
     assert_eq!(preview.monthly_usd, scenarios::MONTHLY_USD);
     journal.set_output("abc123", scenarios::SIZE_KEY, "Standard_D2als_v6").unwrap();
     let preview = crate::engine::billable_preview(&journal, "abc123", &catalog, 0).unwrap();
-    assert_eq!(preview.monthly_usd, 75);
+    assert_eq!(preview.monthly_usd, 91);
 }
 
 #[tokio::test]
@@ -5049,34 +5049,111 @@ async fn no_room_for_any_size_says_what_azure_said_last() {
     assert!(error.starts_with("Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed."), "{error}");
 }
 
+/// The scenario's resources as Azure makes them under a policy like an
+/// internal tenant's (ccb502, read 2026-12-18): storage and vault off the
+/// internet, no shared keys, no public containers.
+fn policy_world(api: &FakeApi, https_only: bool) {
+    api.expect(Method::Get, "storageAccounts/ste7abc123aaaa", 200, json!({"properties": {"allowBlobPublicAccess": false, "allowSharedKeyAccess": false, "supportsHttpsTrafficOnly": https_only, "publicNetworkAccess": "Disabled", "networkAcls": {"defaultAction": "Allow"}}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({"properties": {"enableRbacAuthorization": false, "publicNetworkAccess": "Disabled"}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb/secrets/payments-db-password", 200, json!({"properties": {"attributes": {"enabled": true}}}))
+        .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": {"access": "Allow"}}]}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1", "hardwareProfile": {"vmSize": "Standard_B2ats_v2"}}}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"roleDefinitionId": "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c"}}]}));
+}
+
 #[tokio::test]
-async fn a_scenario_someone_fixed_is_still_done_and_reset_sets_it_wrong_again() {
+async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_not_set_up() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
     journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
-    let fixed_world = |api: &FakeApi| {
-        api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
-            .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
-            .expect(Method::Get, "storageAccounts/ste7abc123aaaa", 200, json!({"properties": {"allowBlobPublicAccess": false, "supportsHttpsTrafficOnly": false}}))
-            .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb", 200, json!({"properties": {"publicNetworkAccess": "Enabled"}}))
-            .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": {"access": "Allow"}}]}}))
-            .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web", 200, json!({}));
-    };
+    scenario_providers(&api);
+    let refused = json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [
+        {"code": "PublicAccessNotPermitted", "message": "Public access is not permitted on this storage account."},
+        {"code": "InvalidParameter", "message": "The value of parameter linuxConfiguration.ssh.publicKeys.keyData is invalid."}]}}});
+    let built = json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "0f1e2d3c-1111-2222-3333-444455556666"}, "identityPrincipalId": {"value": "p1"}}}});
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 404, json!({"error": {"code": "ResourceNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, refused)
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built)
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Get, "vm-e7lab-abc123-web/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "preparing", r#"{"library": "ok", "data": "ok", "vault": "ok"}"#);
+    policy_world(&api, false);
     let lab = scenario_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
-    fixed_world(&api);
+    let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert!(message.contains("with 8 findings") && message.contains("4 of the 12 findings were not set up here"), "{message}");
+    // Refused a public container: the same size again, with a private one.
+    let deploys = api.calls_matching(Method::Put, "deployments/e7lab-scenario");
+    let sent = |i: usize, key: &str| deploys[i].as_ref().unwrap().pointer(&format!("/properties/parameters/{key}/value")).unwrap().clone();
+    assert_eq!((sent(0, "containerAccess"), sent(1, "containerAccess")), (json!("Blob"), json!("None")));
+    assert_eq!(sent(0, "vmSize"), sent(1, "vmSize"));
+    assert_eq!(sent(0, "sshPublicKey"), sent(1, "sshPublicKey"), "a server Azure has keeps its key");
+    assert!(journal.output("abc123", "scenarioPrivateContainer").unwrap().is_some());
+    // The web server was set up with the scenario's own names.
+    let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
+    assert!(script.contains("STORAGE = \"ste7abc123aaaa\"") && script.contains("0f1e2d3c-1111-2222-3333-444455556666") && !script.contains("@STORAGE@"));
+    assert!(script.contains("ade7402a70667a727635d5c4c29495f4ff96f061f12539763f6f123973b465b0"), "the library is checked against its published checksum");
+    // The page shows what policy kept out as not set up, never as fixed.
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    assert!(view.findings.is_empty(), "the step is not Done yet");
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
+    use crate::engine::scenario_findings::FindingState as S;
+    assert_eq!((state("ssh-open"), state("vulnerable-library"), state("sensitive-data"), state("storage-http")), (S::Present, S::Present, S::Present, S::Present));
+    assert_eq!((state("public-container"), state("storage-open"), state("shared-key"), state("vault-open")), (S::Blocked, S::Blocked, S::Blocked, S::Blocked));
+    assert!(view.findings.iter().filter(|f| f.state == S::Blocked).all(|f| f.note.contains("Azure Policy")));
+    assert!(scenarios::view_lines(&view).iter().any(|l| l.starts_with("FINDING  NOT SET UP") && l.contains("reachable from the whole internet")));
+
+    // Later Perception turns HTTPS-only on: that one is fixed; the blocked ones stay blocked.
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, true);
     match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
-        Inspection::Done { evidence } => assert!(evidence.contains("Public blob access on ste7abc123aaaa is off.") && evidence.contains("Reset the scenario"), "{evidence}"),
+        Inspection::Done { evidence } => {
+            assert!(evidence.contains("Fixed since it was built (1): Storage account ste7abc123aaaa accepts plain HTTP"), "{evidence}");
+            assert!(evidence.contains("Not set up here (4)") && evidence.contains("Reset the scenario"), "{evidence}");
+        }
         other => panic!("{other:?}"),
     }
+    // Reset sets it up wrong again.
     crate::scenario_prepare(&journal, "abc123", "reset").unwrap();
-    fixed_world(&api);
-    assert!(matches!(scenarios::ScenarioCloud.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, true);
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes.iter().any(|c| c.contains("Set up again: Storage account ste7abc123aaaa accepts plain HTTP")), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
     // Send the signals again clears when they were sent, so the step runs again.
     journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
     crate::scenario_prepare(&journal, "abc123", "signals").unwrap();
     assert!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_web_server_built_again_is_set_up_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
+    journal.set_output("abc123", "scenarioIdentityPrincipalId", "p1").unwrap();
+    journal.set_output("abc123", "scenarioServer", r#"{"vmId": "vm-old", "library": "ok", "data": "ok", "vault": "ok"}"#).unwrap();
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    policy_world(&api, false);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    match scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes[0].starts_with("Put the vulnerable library"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -5195,7 +5272,11 @@ fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
     let template: serde_json::Value = serde_json::from_str(scenarios::TEMPLATE).unwrap();
     let mut wanted: Vec<String> = template["parameters"].as_object().unwrap().keys().cloned().collect();
     let size = crate::engine::steps::VmSize { name: "Standard_D2als_v6".into(), disk_controller: "NVMe" };
-    let sent = scenarios::parameters("abc123", "eastus2", &size, "ste7abc123aaaa", "kv-e7lab-abc123-bbbb");
+    let key = scenarios::unusable_ssh_key();
+    let build = scenarios::Build { size: &size, storage: "ste7abc123aaaa", vault: "kv-e7lab-abc123-bbbb", ssh_key: &key, public_container: false };
+    let sent = scenarios::parameters("abc123", "eastus2", &build);
+    assert_eq!(sent["containerAccess"]["value"], "None");
+    assert_eq!(sent["sshPublicKey"]["value"], json!(key));
     assert_eq!((sent["vmSize"]["value"].as_str(), sent["diskControllerType"]["value"].as_str()), (Some("Standard_D2als_v6"), Some("NVMe")));
     let mut given: Vec<String> = sent.as_object().unwrap().keys().cloned().collect();
     wanted.sort();

@@ -262,7 +262,13 @@ impl VmAgents {
     /// Starts the VM if it is stopped, and waits until its Azure agent can
     /// take a Run Command.
     pub(super) async fn ensure_running(ctx: &StepCtx<'_>, vm: &str, starting: String) -> Result<(), String> {
-        let view = format!("{}/instanceView?api-version=2024-03-01", Self::vm_url(ctx, vm));
+        Self::ensure_running_at(ctx, &Self::vm_url(ctx, vm), vm, starting).await
+    }
+
+    /// As [`Self::ensure_running`], for the VM at `vm_url` (its ARM address
+    /// without api-version), which may be in another resource group.
+    pub(super) async fn ensure_running_at(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, starting: String) -> Result<(), String> {
+        let view = format!("{vm_url}/instanceView?api-version=2024-03-01");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15 * 60);
         let mut started = false;
         loop {
@@ -276,7 +282,7 @@ impl VmAgents {
             let stopped = codes.iter().any(|c| c == "PowerState/deallocated" || c == "PowerState/stopped");
             if stopped && !started {
                 ctx.note(&starting);
-                ctx.api.call(Method::Post, &format!("{}/start?api-version=2024-03-01", Self::vm_url(ctx, vm)), None).await?;
+                ctx.api.call(Method::Post, &format!("{vm_url}/start?api-version=2024-03-01"), None).await?;
                 started = true;
             }
             if tokio::time::Instant::now() > deadline {
@@ -290,8 +296,14 @@ impl VmAgents {
     /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
     /// its output. The command is removed afterwards.
     pub(super) async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
+        Self::run_at(ctx, &Self::vm_url(ctx, vm), vm, what, script, timeout, again).await
+    }
+
+    /// As [`Self::run_on_vm`], for the VM at `vm_url` (its ARM address
+    /// without api-version), which may be in another resource group.
+    pub(super) async fn run_at(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
         let name = format!("e7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S"));
-        let url = format!("{}/runCommands/{name}?api-version=2024-07-01", Self::vm_url(ctx, vm));
+        let url = format!("{vm_url}/runCommands/{name}?api-version=2024-07-01");
         ctx.api
             .call(Method::Put, &url, Some(json!({
                 "location": ctx.lab.options.region,

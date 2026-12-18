@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "E7 Lab Hydrator: Perception scenario. A small web server, storage account and key vault set up wrong on purpose, so Defender for Cloud and Perception have real findings to work on. Nobody can sign in to the server: its only SSH key has no private key anywhere."
+    "description": "E7 Lab Hydrator: Perception scenario. A small web server, storage account and key vault set up wrong on purpose, so Defender for Cloud and Perception have real findings to work on. Nobody can sign in to the server: its only SSH key has no private key anywhere. The vault and the storage account are reached through private endpoints, so the scenario works where Azure Policy keeps them off the internet."
   },
   "parameters": {
     "location": { "type": "string" },
@@ -14,7 +14,8 @@
     "identityName": { "type": "string" },
     "storageName": { "type": "string", "maxLength": 24 },
     "vaultName": { "type": "string", "maxLength": 24 },
-    "fakeSecret": { "type": "securestring", "metadata": { "description": "A made-up value, so the vault holds something to find." } }
+    "fakeSecret": { "type": "securestring", "metadata": { "description": "A made-up value, so the vault holds something to find." } },
+    "containerAccess": { "type": "string", "defaultValue": "Blob", "allowedValues": [ "Blob", "None" ], "metadata": { "description": "None where Azure Policy keeps storage containers private." } }
   },
   "variables": {
     "tags": { "e7lab": "[parameters('labId')]", "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" },
@@ -22,7 +23,12 @@
     "vnetName": "[format('vnet-e7lab-{0}-scenario', parameters('labId'))]",
     "pipName": "[format('pip-e7lab-{0}-web', parameters('labId'))]",
     "nicName": "[format('nic-e7lab-{0}-web', parameters('labId'))]",
-    "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c"
+    "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c",
+    "blobDataContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+    "blobZone": "privatelink.blob.core.windows.net",
+    "vaultZone": "privatelink.vaultcore.azure.net",
+    "blobEndpoint": "[format('pe-e7lab-{0}-blob', parameters('labId'))]",
+    "vaultEndpoint": "[format('pe-e7lab-{0}-vault', parameters('labId'))]"
   },
   "resources": [
     {
@@ -85,6 +91,10 @@
               "addressPrefix": "10.90.0.0/26",
               "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" }
             }
+          },
+          {
+            "name": "endpoints",
+            "properties": { "addressPrefix": "10.90.0.64/26" }
           }
         ]
       }
@@ -177,7 +187,7 @@
       "apiVersion": "2023-05-01",
       "name": "[format('{0}/default/customer-exports', parameters('storageName'))]",
       "dependsOn": [ "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageName'))]" ],
-      "properties": { "publicAccess": "Blob" }
+      "properties": { "publicAccess": "[parameters('containerAccess')]" }
     },
     {
       "type": "Microsoft.Security/defenderForStorageSettings",
@@ -189,7 +199,7 @@
         "isEnabled": true,
         "overrideSubscriptionLevelSettings": true,
         "malwareScanning": { "onUpload": { "isEnabled": false, "capGBPerMonth": -1 } },
-        "sensitiveDataDiscovery": { "isEnabled": false }
+        "sensitiveDataDiscovery": { "isEnabled": true }
       }
     },
     {
@@ -222,10 +232,123 @@
       "name": "[format('{0}/payments-db-password', parameters('vaultName'))]",
       "dependsOn": [ "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]" ],
       "properties": { "value": "[parameters('fakeSecret')]", "contentType": "Made-up value for the E7 lab's Perception scenario" }
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts', parameters('storageName')), parameters('identityName'), variables('blobDataContributor'))]",
+      "scope": "[format('Microsoft.Storage/storageAccounts/{0}', parameters('storageName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageName'))]",
+        "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributor'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[format('E7 lab {0} Perception scenario: the web server writes the made-up customer export', parameters('labId'))]"
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('blobZone')]",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2020-06-01",
+      "name": "[variables('vaultZone')]",
+      "location": "global",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}/scenario', variables('blobZone'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('blobZone'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]"
+      ],
+      "properties": { "registrationEnabled": false, "virtualNetwork": { "id": "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]" } }
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}/scenario', variables('vaultZone'))]",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('vaultZone'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]"
+      ],
+      "properties": { "registrationEnabled": false, "virtualNetwork": { "id": "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]" } }
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('blobEndpoint')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]",
+        "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageName'))]"
+      ],
+      "properties": {
+        "subnet": { "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'endpoints')]" },
+        "privateLinkServiceConnections": [
+          { "name": "blob", "properties": { "privateLinkServiceId": "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageName'))]", "groupIds": [ "blob" ] } }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}/default', variables('blobEndpoint'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateEndpoints', variables('blobEndpoint'))]",
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('blobZone'))]"
+      ],
+      "properties": {
+        "privateDnsZoneConfigs": [ { "name": "blob", "properties": { "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('blobZone'))]" } } ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('vaultEndpoint')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]",
+        "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]"
+      ],
+      "properties": {
+        "subnet": { "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'endpoints')]" },
+        "privateLinkServiceConnections": [
+          { "name": "vault", "properties": { "privateLinkServiceId": "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]", "groupIds": [ "vault" ] } }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[format('{0}/default', variables('vaultEndpoint'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/privateEndpoints', variables('vaultEndpoint'))]",
+        "[resourceId('Microsoft.Network/privateDnsZones', variables('vaultZone'))]"
+      ],
+      "properties": {
+        "privateDnsZoneConfigs": [ { "name": "vault", "properties": { "privateDnsZoneId": "[resourceId('Microsoft.Network/privateDnsZones', variables('vaultZone'))]" } } ]
+      }
     }
   ],
   "outputs": {
     "publicIp": { "type": "string", "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('pipName')), '2023-09-01').ipAddress]" },
-    "identityClientId": { "type": "string", "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').clientId]" }
+    "identityClientId": { "type": "string", "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').clientId]" },
+    "identityPrincipalId": { "type": "string", "value": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').principalId]" }
   }
 }
