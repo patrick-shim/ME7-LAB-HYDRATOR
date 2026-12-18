@@ -16,7 +16,7 @@ pub(crate) mod session;
 pub(crate) mod status;
 
 use app::{check_for_updates, current_operation, save_diagnostics, update_status};
-use dehydrate::{dehydrate_lab, dehydrate_preview, tenant_wide_preview};
+use dehydrate::{dehydrate_lab, dehydrate_preview, remove_tenant_setup, tenant_wide_preview};
 use labs::{forget_lab, setup_tenant};
 use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
@@ -29,7 +29,7 @@ use crate::{control, engine, secretclip};
 use crate::state::AppState;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
     result.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
@@ -126,7 +126,15 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "licenses" => value(list_license_skus(lab()?, state()).await),
         "license-plan" => value(license_plan(lab()?, None, state()).await),
         "readiness" => value(scan_readiness(text("subscription"), state()).await),
-        "forget-lab" => value(forget_lab(lab()?, state()).await),
+        // The window's lab list follows (see "lab-forgotten" in App.tsx).
+        "forget-lab" | "remove-setup" => {
+            let id = lab()?;
+            let done = if command == "forget-lab" { forget_lab(id.clone(), state()).await } else { remove_tenant_setup(id.clone(), app.clone(), state()).await };
+            if done.is_ok() {
+                let _ = app.emit("lab-forgotten", &id);
+            }
+            value(done)
+        }
         "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
         "perception-cost" => value(perception_cost(lab()?, state()).await),
         "scenario-alerts" => value(scenario_alerts(lab()?, state()).await),

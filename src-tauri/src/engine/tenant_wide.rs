@@ -168,4 +168,10 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 }
 
 /// Steps whose changes are tenant settings every lab relies on.
+/// Whether `id` names a tenant-wide change any lab can have (including
+/// Juice Shop's home), whether or not this lab still has it.
+pub fn is_tenant_wide_step(id: &str) -> bool {
+    TENANT_WIDE_STEPS.contains(&id) || id == juice::HOME_STEP
+}
+
 pub(super) const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm", "scenario-defender"];

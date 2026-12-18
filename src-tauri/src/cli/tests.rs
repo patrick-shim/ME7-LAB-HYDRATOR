@@ -299,3 +299,20 @@ fn browser_profile_takes_a_value() {
     let args: Vec<String> = ["sign-in", "--lab", "l1", "--browser-profile", "Profile 1"].iter().map(|s| s.to_string()).collect();
     assert_eq!(parse_args(&args).unwrap().value("browser-profile"), Some("Profile 1"));
 }
+
+#[test]
+fn remove_setup_runs_in_the_open_window_and_a_repeated_dehydrate_names_what_is_already_undone() {
+    use super::through_app::tenant_choice;
+    // The window has the sign-in; --check-only stays here (it reads only this computer's record).
+    assert_eq!(app_command(&parse_args(&v(&["remove-setup", "--lab", "abc123"])).unwrap()), Some("remove-setup"));
+    assert_eq!(app_command(&parse_args(&v(&["remove-setup", "--lab", "abc123", "--check-only"])).unwrap()), None);
+    assert!(crate::control::COMMANDS.iter().any(|(c, _)| *c == "remove-setup"));
+
+    let home = engine::TenantWideItem { step_id: "juice-home".into(), title: "Juice Shop home".into(), affects: String::new(), billing: false, default_undo: false, changes: vec![] };
+    let args = parse_args(&v(&["dehydrate", "--lab", "abc123", "--yes", "--undo-tenant-wide", "mdm-scope,perception-agents"])).unwrap();
+    assert_eq!(tenant_choice(&args, std::slice::from_ref(&home)).unwrap(), Vec::<String>::new(), "undone by the last Dehydrate: run again, keep the rest");
+    let args = parse_args(&v(&["dehydrate", "--lab", "abc123", "--yes", "--undo-tenant-wide", "mdm-scope,juice-home"])).unwrap();
+    assert_eq!(tenant_choice(&args, std::slice::from_ref(&home)).unwrap(), vec!["juice-home"]);
+    let args = parse_args(&v(&["dehydrate", "--lab", "abc123", "--yes", "--undo-tenant-wide", "mdm-scop"])).unwrap();
+    assert!(tenant_choice(&args, std::slice::from_ref(&home)).unwrap_err().starts_with("'mdm-scop' is not one of"), "a typo is still refused");
+}

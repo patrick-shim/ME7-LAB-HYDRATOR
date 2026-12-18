@@ -57,6 +57,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("license-plan", "Free licenses, who needs one, and who could lend one"),
     ("readiness", "The readiness scan (optional --subscription)"),
     ("forget-lab", "Forget a lab on this computer (the tenant is not changed)"),
+    ("remove-setup", "Dehydrate > Remove tenant setup and forget this lab (a Global Administrator signs in in the browser)"),
     ("agent-chat", "Try the agent: send a message (--message, optional --conversation)"),
     ("perception-cost", "Perception's cost this month"),
     ("scenario-alerts", "Perception scenarios > Check the alerts: what the last set of signals raised so far"),

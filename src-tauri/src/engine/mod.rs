@@ -71,7 +71,7 @@ pub use teardown::{
     adopt_lab_grants, dehydrate_preview, not_clean, not_removed, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
     ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
-pub use tenant_wide::{is_tenant_wide, kept_steps, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
+pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
 use undo::{remove_object, UndoOutcome, POLL};
 pub use undo::{DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 

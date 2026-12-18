@@ -236,6 +236,12 @@ export default function App() {
     const active = await invoke<ActiveSession | null>("get_session");
     if (active) setSession(active);
   }, [refreshLabs, setLabId]);
+  // The command line forgot a lab through this window (forget-lab, remove-setup):
+  // the list follows, and a window on that lab goes back to Labs.
+  useEvent<string>("lab-forgotten", useCallback(gone => {
+    if (gone === labId) { setSession(null); setLabId(null); setPage("labs"); }
+    refreshLabs().catch(fail);
+  }, [labId, setLabId, refreshLabs, fail]));
   useEvent<TenantLabNotice>("lab-continued", useCallback(notice => { continueLab(notice).catch(fail); }, [continueLab, fail]));
 
   useEffect(() => {

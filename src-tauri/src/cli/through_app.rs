@@ -42,6 +42,8 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "perception-cost" => "perception-cost",
         "scenario-alerts" => "scenario-alerts",
         "permissions" => "permissions",
+        // Dehydrate > Remove tenant setup and forget this lab, with the window's sign-in.
+        "remove-setup" if !args.flag("check-only") => "remove-setup",
         _ => return None,
     })
 }
@@ -61,10 +63,18 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
         return Ok(items.iter().map(|i| i.step_id.clone()).collect());
     }
     if let Some(list) = args.value("undo-tenant-wide") {
-        let chosen: Vec<String> = list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
-        if let Some(unknown) = chosen.iter().find(|s| !items.iter().any(|i| &i.step_id == *s)) {
+        let mut chosen: Vec<String> = list.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect();
+        if let Some(unknown) = chosen.iter().find(|s| !items.iter().any(|i| &i.step_id == *s) && !engine::is_tenant_wide_step(s)) {
             return Err(format!("'{unknown}' is not one of this lab's tenant-wide changes: {}.", items.iter().map(|i| i.step_id.as_str()).collect::<Vec<_>>().join(", ")));
         }
+        // Undone by an earlier Dehydrate: the same command can run again.
+        chosen.retain(|id| {
+            let left = items.iter().any(|i| &i.step_id == id);
+            if !left {
+                println!("NOTE {id}: already undone, nothing of it is left in this lab.");
+            }
+            left
+        });
         return Ok(chosen);
     }
     for item in items {
@@ -174,6 +184,16 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         for line in changes {
             println!("{}", line.as_str().unwrap_or_default());
         }
+        return Ok(());
+    }
+    // The same lines as when remove-setup runs here.
+    if let (true, Some(kept)) = (command == "remove-setup", value.as_str()) {
+        if kept.is_empty() {
+            println!("Tenant setup removed.");
+        } else {
+            println!("KEPT {kept}");
+        }
+        println!("FORGOTTEN {}", lab.as_deref().unwrap_or_default());
         return Ok(());
     }
     if let (true, Some(message)) = (command == "forget-lab", value.as_str()) {

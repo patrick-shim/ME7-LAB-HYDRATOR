@@ -527,6 +527,7 @@
   "Defender unified RBAC and Perception agent access",
   "Defender unified RBAC on all workloads",
   "Defender's built-in alert tuning may close that alert at once (Resolved, assigned to Suppression rule): to triage it, open it, choose Manage alert and set its status back to New.",
+  "Dehydrate > Remove tenant setup and forget this lab (a Global Administrator signs in in the browser)",
   "Dehydrate again",
   "Dehydrate found tenant-wide changes this lab made on another computer: {0}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.",
   "Dehydrate lab again",

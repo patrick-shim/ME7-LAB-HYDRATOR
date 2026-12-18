@@ -1375,6 +1375,7 @@
   "Defender unified RBAC and Perception agent access": "Defender 統合 RBAC と Perception エージェントのアクセス",
   "Defender unified RBAC on all workloads": "すべてのワークロードでの Defender 統合 RBAC",
   "Defender's built-in alert tuning may close that alert at once (Resolved, assigned to Suppression rule): to triage it, open it, choose Manage alert and set its status back to New.": "Defender の組み込みのアラート チューニングが、このアラートをすぐに閉じることがあります (Resolved、割り当て先 Suppression rule)。トリアージするには、アラートを開いて [Manage alert] を選択し、状態を New に戻してください。",
+  "Dehydrate > Remove tenant setup and forget this lab (a Global Administrator signs in in the browser)": "撤去 > テナントのセットアップを削除し、このラボを一覧から削除 (ブラウザーでグローバル管理者がサインイン)",
   "Dehydrate again": "もう一度撤去",
   "Dehydrate found tenant-wide changes this lab made on another computer: {0}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.": "撤去中に、このラボが別のコンピューターで行ったテナント全体の変更が見つかりました: {0}。何も削除されていません。それらに対して [元に戻す] または [そのままにする] を選んでから、もう一度 [撤去] を実行してください。",
   "Dehydrate lab again": "ラボを再度撤去",
