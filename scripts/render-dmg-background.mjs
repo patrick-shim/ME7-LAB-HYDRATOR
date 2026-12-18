@@ -1,5 +1,5 @@
-// Renders src-tauri/dmg/background.html to background.png (660 x 400) and
-// background@2x.png (1320 x 800). dmgbuild joins the two into one image, so
+// Renders src-tauri/dmg/background.html to background.png (660 x 540) and
+// background@2x.png (1320 x 1080). dmgbuild joins the two into one image, so
 // the window is sharp on Retina screens. Needs `npm ci` (fonts) and Playwright.
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,7 +11,7 @@ const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src-t
 const page = pathToFileURL(path.join(dir, "background.html")).href;
 const browser = await chromium.launch();
 for (const [scale, name] of [[1, "background.png"], [2, "background@2x.png"]]) {
-  const context = await browser.newContext({ viewport: { width: 660, height: 400 }, deviceScaleFactor: scale });
+  const context = await browser.newContext({ viewport: { width: 660, height: 540 }, deviceScaleFactor: scale });
   const tab = await context.newPage();
   await tab.goto(page);
   await tab.evaluate(() => document.fonts.ready);

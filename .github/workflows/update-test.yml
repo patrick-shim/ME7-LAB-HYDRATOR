@@ -111,6 +111,63 @@ jobs:
           Get-ChildItem (Join-Path $env:LOCALAPPDATA "E7LabHydrator") -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length
           Get-Process | Where-Object { $_.ProcessName -match 'e7|hydrator|setup' } | Format-Table ProcessName, Id, StartTime
 
+  mac-first-install:
+    # The two ways the guide installs the newest published version on a Mac:
+    # the disk image with its Terminal line, and the one-line install, also
+    # for a standard (non-administrator) account.
+    name: macos first install
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk image, marked as a browser marks it, then the guide's Terminal line
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o app.dmg "$REPO_URL/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg"
+          mark="0083;$(printf %x "$(date +%s)");Microsoft Edge;"
+          xattr -w com.apple.quarantine "$mark" app.dmg
+          mnt=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" app.dmg
+          ls -la "$mnt"
+          ditto "$mnt/E7 Lab Hydrator.app" "/Applications/E7 Lab Hydrator.app"
+          hdiutil detach "$mnt"
+          xattr -w com.apple.quarantine "$mark" "/Applications/E7 Lab Hydrator.app"
+          xattr -cr "/Applications/E7 Lab Hydrator.app"
+          if xattr -p com.apple.quarantine "/Applications/E7 Lab Hydrator.app" 2>/dev/null; then echo "The guide's line left the mark"; exit 1; fi
+          codesign --verify --deep --strict "/Applications/E7 Lab Hydrator.app"
+          open "/Applications/E7 Lab Hydrator.app"
+          sleep 20
+          pgrep -x e7-lab-hydrator || { echo "The app did not start."; exit 1; }
+          osascript -e 'quit app "E7 Lab Hydrator"' || true
+          sleep 5
+          pkill -x e7-lab-hydrator || true
+          rm -rf "/Applications/E7 Lab Hydrator.app"
+
+      - name: One-line install (administrator account, /Applications)
+        run: |
+          set -euo pipefail
+          bash scripts/install-mac.sh
+          test -d "/Applications/E7 Lab Hydrator.app"
+          if xattr -p com.apple.quarantine "/Applications/E7 Lab Hydrator.app" 2>/dev/null; then echo "The installed app carries the download mark"; exit 1; fi
+          codesign --verify --deep --strict "/Applications/E7 Lab Hydrator.app"
+          sleep 20
+          pgrep -x e7-lab-hydrator || { echo "The app did not start."; exit 1; }
+          osascript -e 'quit app "E7 Lab Hydrator"' || true
+          sleep 5
+          pkill -x e7-lab-hydrator || true
+
+      - name: One-line install as a standard account (~/Applications)
+        run: |
+          set -euo pipefail
+          sudo sysadminctl -addUser e7std -fullName "E7 standard" -password "$(openssl rand -hex 16)"
+          sudo mkdir -p /Users/e7std && sudo chown e7std /Users/e7std
+          sudo -u e7std -H env E7LAB_NO_OPEN=1 bash "$PWD/scripts/install-mac.sh" | tee out.txt
+          sudo test -d "/Users/e7std/Applications/E7 Lab Hydrator.app"
+          grep -q "Applications folder in your home folder" out.txt
+          grep -q "An older copy stays in /Applications" out.txt
+
   mac:
     name: macos-apple-silicon
     runs-on: macos-latest

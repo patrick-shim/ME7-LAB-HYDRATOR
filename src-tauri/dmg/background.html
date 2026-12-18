@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <!--
   Source of the disk image background (background.png, background@2x.png).
-  The window is 660 x 400 points. Finder draws the two icons (128 points)
-  centered at (170, 205) and (490, 205) with their names below them, so
-  nothing is drawn there. A window with a background picture always shows
+  The window is 660 x 540 points. Finder draws the app and Applications
+  (128 points) centered at (170, 170) and (490, 170), and "Open me first"
+  at (330, 420), with their names below them, so nothing is drawn there. A window with a background picture always shows
   dark names, so the art stays light. The base is white: if Finder shows a
   few points more than the picture, the edge does not show.
 
@@ -16,32 +16,32 @@
   @font-face { font-family: "Barlow Semi Condensed"; font-weight: 500; src: url("../../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-500-normal.woff2") format("woff2"); }
   @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; src: url("../../node_modules/@fontsource/barlow-semi-condensed/files/barlow-semi-condensed-latin-600-normal.woff2") format("woff2"); }
   html, body { margin: 0; padding: 0; }
-  body { width: 660px; height: 400px; position: relative; overflow: hidden; background: #ffffff; font-family: "Barlow Semi Condensed", sans-serif; color: #0d1b33; }
+  body { width: 660px; height: 540px; position: relative; overflow: hidden; background: #ffffff; font-family: "Barlow Semi Condensed", sans-serif; color: #0d1b33; }
   .track { position: absolute; left: 0; top: 0; }
-  .foot { position: absolute; left: 0; right: 0; top: 314px; text-align: center; }
+  .foot { position: absolute; left: 40px; right: 40px; top: 272px; text-align: center; }
   .foot .do { font-size: 18px; font-weight: 600; }
-  .foot .then { font-size: 14px; font-weight: 500; color: #5b6b85; margin-top: 6px; }
+  .foot .then { font-size: 14px; font-weight: 500; color: #5b6b85; margin-top: 6px; line-height: 1.35; }
 </style>
 </head>
 <body>
   <!-- A dotted arrow leads from the app to Applications. -->
-  <svg class="track" width="660" height="400" viewBox="0 0 660 400" aria-hidden="true">
+  <svg class="track" width="660" height="540" viewBox="0 0 660 540" aria-hidden="true">
     <g stroke-width="7" stroke-linecap="round" fill="none">
-      <line x1="256" y1="205" x2="262" y2="205" stroke="#3d8bff"/>
-      <line x1="274" y1="205" x2="280" y2="205" stroke="#39a4f2"/>
-      <line x1="292" y1="205" x2="298" y2="205" stroke="#4fb8d9"/>
-      <line x1="310" y1="205" x2="316" y2="205" stroke="#7f8cff"/>
-      <line x1="328" y1="205" x2="334" y2="205" stroke="#9d7bff"/>
-      <line x1="346" y1="205" x2="352" y2="205" stroke="#b86bf0"/>
-      <line x1="364" y1="205" x2="370" y2="205" stroke="#d86ac4"/>
-      <line x1="382" y1="205" x2="388" y2="205" stroke="#f0865e"/>
-      <path d="M396 192 L410 205 L396 218" stroke="#f5b32e" stroke-linejoin="round"/>
+      <line x1="256" y1="170" x2="262" y2="170" stroke="#3d8bff"/>
+      <line x1="274" y1="170" x2="280" y2="170" stroke="#39a4f2"/>
+      <line x1="292" y1="170" x2="298" y2="170" stroke="#4fb8d9"/>
+      <line x1="310" y1="170" x2="316" y2="170" stroke="#7f8cff"/>
+      <line x1="328" y1="170" x2="334" y2="170" stroke="#9d7bff"/>
+      <line x1="346" y1="170" x2="352" y2="170" stroke="#b86bf0"/>
+      <line x1="364" y1="170" x2="370" y2="170" stroke="#d86ac4"/>
+      <line x1="382" y1="170" x2="388" y2="170" stroke="#f0865e"/>
+      <path d="M396 157 L410 170 L396 183" stroke="#f5b32e" stroke-linejoin="round"/>
     </g>
   </svg>
 
   <div class="foot">
-    <div class="do">Drag the app onto Applications to install it</div>
-    <div class="then">After this first install, updates install themselves.</div>
+    <div class="do">Drag the app onto Applications, then open “Open me first”</div>
+    <div class="then">macOS needs one line in Terminal before the app opens the first time. If macOS says the app is damaged or cannot be verified, choose Done or Cancel, never Move to Trash. Updates install themselves after that.</div>
   </div>
 </body>
 </html>
