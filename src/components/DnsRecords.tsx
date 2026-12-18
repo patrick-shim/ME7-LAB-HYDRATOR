@@ -36,11 +36,19 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
     try { await onSaveToken(draft.trim()); } catch (value) { onError(value); } finally { setSaving(false); }
   }
   const ready = records.filter(record => record.required).every(record => record.status === "found");
+  const caa = records.some(record => record.kind === "CAA");
   return <section className="dns" aria-label={`DNS records for ${host}`}>
     <div className="dns-head">
       <strong>Records for {host}</strong>
       <span>Add them where the DNS of {domain} is kept. The names are relative to {domain}, because most DNS providers add the domain themselves; the full name is under each one.</span>
     </div>
+    <ol className="dns-howto" aria-label="How to add them">
+      <li>Open the DNS records of {domain} at your DNS provider. In Cloudflare: {domain} &gt; DNS &gt; Records &gt; Add record.</li>
+      <li>For each row below, choose its Type, then copy its Name and its Value. Cloudflare calls the value Target for a CNAME and Content for a TXT{caa ? "; for the CAA row, see its note" : ""}. Leave TTL at Auto.</li>
+      <li>For the CNAME, set Proxy status to DNS only (grey cloud): Azure can't give a certificate through Cloudflare's proxy.</li>
+      <li>Save. Each row turns Found here, usually within a minute or two.</li>
+    </ol>
+    <p className="dns-next"><Icon name="info" size={14} /><span>Then choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.</span></p>
     <div className="dns-rows" role="table" aria-label="DNS records">
       <div className="dns-row head" role="row"><span role="columnheader">Status</span><span role="columnheader">Type</span><span role="columnheader">Name</span><span role="columnheader">Value</span></div>
       {records.map(record => {
@@ -73,6 +81,6 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
       </label>
       <button className="button small" type="submit" disabled={locked || saving || !!tokenProblem || draft.trim() === token}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />Save token</button>
     </form>
-    {ready && <p className="dns-ready"><Icon name="check" size={14} />The required records are there. The next step connects {host} with Azure's free certificate.</p>}
+    {ready && <p className="dns-ready"><Icon name="check" size={14} />The required records are there. Choose Continue hydrating: the next step connects {host} with Azure's free certificate.</p>}
   </section>;
 }

@@ -3693,6 +3693,100 @@ async fn dehydrate_removes_juice_shop_but_keeps_its_home_and_dns_records() {
     assert!(report.residuals.iter().any(|r| r.reason.contains("remove the CNAME") && r.reason.contains("juice.contoso.com")), "{:?}", report.residuals);
 }
 
+fn juice_host_lab() -> LabContext {
+    let mut lab = juice_lab();
+    lab.options.juice_domain = "contoso.com".into();
+    lab.options.juice_host = "juice".into();
+    lab
+}
+
+/// After Dehydrate keeps the home, the next Hydrate reads Juice Shop's DNS
+/// records as they are, even before Juice Shop is back: its address is fixed
+/// in the home, so nothing is asked of you again.
+#[tokio::test]
+async fn juice_shop_records_come_from_its_home_before_juice_shop_is_back() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "cae-e7lab-juice-home?", 200, json!({ "properties": { "provisioningState": "Succeeded", "defaultDomain": "happy-sky.koreacentral.azurecontainerapps.io", "customDomainConfiguration": { "customDomainVerificationId": "ABC" } } }));
+    let lab = juice_host_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-dns" };
+    let records = super::juice::current_records(&ctx).await.unwrap();
+    assert_eq!(records[0].value, "e7lab-juice-shop.happy-sky.koreacentral.azurecontainerapps.io");
+    assert_eq!(records[1].value, "ABC");
+    assert_eq!(api.calls_matching(Method::Get, "containerApps/e7lab-juice-shop").len(), 1, "Juice Shop first, then its home");
+}
+
+/// Connecting the host name waits while Azure's DNS still shows the old
+/// answer, and a Hydrate after Dehydrate reuses the certificate kept in the
+/// home instead of asking for a new one.
+#[tokio::test]
+async fn connecting_the_host_name_waits_for_azure_and_reuses_the_kept_certificate() {
+    use super::juice::JuiceDomain;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let analysis = "e7lab-juice-shop/listCustomHostNameAnalysis";
+    let cert = "managedCertificates/e7lab-juice-contoso-com?";
+    let issued = json!({ "id": "/certs/e7lab-juice-contoso-com", "properties": { "provisioningState": "Succeeded", "subjectName": "juice.contoso.com" } });
+    for _ in 0..3 {
+        api.expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, running_app("abc123"));
+    }
+    api.expect(Method::Post, analysis, 200, json!({ "customDomainVerificationTest": "Failed", "customDomainVerificationFailureInfo": { "message": "The CNAME points elsewhere." } }))
+        .expect(Method::Post, analysis, 200, json!({ "customDomainVerificationTest": "Passed" }))
+        .expect(Method::Put, "containerApps/e7lab-juice-shop?", 200, json!({}))
+        .expect(Method::Put, "containerApps/e7lab-juice-shop?", 200, json!({}))
+        .expect(Method::Get, cert, 200, issued.clone())
+        .expect(Method::Get, cert, 200, issued);
+    let lab = juice_host_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-domain" };
+    let message = JuiceDomain.apply(&ctx).await.unwrap();
+    assert!(message.contains("https://juice.contoso.com serves OWASP Juice Shop"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, analysis).len(), 2, "checked again until Azure saw the records");
+    let puts = api.calls_matching(Method::Put, "containerApps/e7lab-juice-shop?");
+    let domain = |i: usize| puts[i].clone().unwrap()["properties"]["configuration"]["ingress"]["customDomains"][0].clone();
+    assert_eq!(domain(0)["bindingType"], "Disabled", "the host name first, without a certificate");
+    assert_eq!((domain(1)["bindingType"].clone(), domain(1)["certificateId"].clone()), (json!("SniEnabled"), json!("/certs/e7lab-juice-contoso-com")));
+    assert!(api.calls_matching(Method::Put, "managedCertificates").is_empty(), "the kept certificate is used, not a new one");
+}
+
+/// A host name another container app uses: waiting would not help, so the
+/// step says so at once.
+#[tokio::test]
+async fn a_host_name_another_app_uses_fails_at_once() {
+    use super::juice::JuiceDomain;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, running_app("abc123"))
+        .expect(Method::Post, "listCustomHostNameAnalysis", 200, json!({ "customDomainVerificationTest": "Passed", "conflictingContainerAppResourceId": "/other" }));
+    let lab = juice_host_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-domain" };
+    let error = JuiceDomain.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("another container app") && error.contains("Lab options"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "listCustomHostNameAnalysis").len(), 1);
+}
+
+/// Records found by the DNS step (added for an earlier lab) are not on this
+/// lab's record, yet removing the home still lists them to remove.
+#[tokio::test]
+async fn removing_the_home_lists_the_dns_records_even_when_this_lab_did_not_record_them() {
+    use super::juice::HOME_STEP;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let base = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/";
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    let report = dehydrate(&juice_host_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, HOME_ENV_URL).len(), 1);
+    let dns: Vec<_> = report.residuals.iter().filter(|r| r.label == "DNS records for juice.contoso.com").collect();
+    assert_eq!(dns.len(), 1, "{:?}", report.residuals);
+    assert!(dns[0].reason.contains("remove the CNAME") && dns[0].portal_url.is_some());
+
+    // Kept: nothing to remove at the DNS provider.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    let report = dehydrate(&juice_host_lab(), &api, &journal, &[HOME_STEP.to_owned()], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().all(|r| !r.label.starts_with("DNS records")), "{:?}", report.residuals);
+}
+
 /// A lab from 1.0.20 to 1.0.22 ran Juice Shop in its own resource group: the
 /// first Hydrate after the update moves it to the home and says the address
 /// changes one last time.

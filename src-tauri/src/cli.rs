@@ -1553,7 +1553,7 @@ async fn run(mut args: Args) -> Result<(), String> {
                     println!("{line}");
                 }
                 if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
-                    println!("READY: the required records are there. Continue hydrating connects the host name.");
+                    println!("READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done.");
                     break;
                 }
                 if !args.flag("wait") {

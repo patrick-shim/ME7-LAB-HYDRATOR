@@ -33,5 +33,23 @@ describe("Juice Shop", () => {
     expect(html.match(/Copy/g)?.length).toBeGreaterThanOrEqual(5);
     expect(html).toContain("Save token");
     expect(html).not.toContain("The required records are there");
+    // How to add them, and what to expect after: the host name opens only once the next step is done.
+    expect(html).toContain("DNS &gt; Records &gt; Add record");
+    expect(html).toContain("DNS only (grey cloud)");
+    expect(html).toContain("Then choose Continue hydrating");
+    expect(html).toContain("ERR_CONNECTION_RESET is expected");
+    expect(html).not.toContain("for the CAA row");
+  });
+
+  it("shows a CAA row to add when the domain leaves out DigiCert", () => {
+    const html = renderToStaticMarkup(<DnsRecords host="juice.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
+      record({ status: "found", note: "Found." }),
+      record({ kind: "CAA", name: "@", fqdn: "contoso.com", value: "0 issue \"digicert.com\"", seen: ["letsencrypt.org"], note: "Your domain's CAA records let only letsencrypt.org issue certificates." }),
+    ]} />);
+    expect(html).toContain("CAA");
+    expect(html).toContain("0 issue &quot;digicert.com&quot;");
+    expect(html).toContain("for the CAA row, see its note");
+    expect(html).toContain("let only letsencrypt.org");
+    expect(html).not.toContain("The required records are there");
   });
 });

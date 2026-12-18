@@ -68,8 +68,11 @@ The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says
 - **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty) and once when a lab from 1.0.20 to 1.0.22 moves Juice Shop to its home; the step says so.
 - **Not a CNAME**: the name answers with addresses. In Cloudflare, set the record to **DNS only**; elsewhere, delete the A record and add the CNAME.
 - **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
+- A **CAA** row: your domain has CAA records that leave out DigiCert, which issues Azure's free certificate. Add the CAA record the row shows next to the ones you have.
 
-If the certificate step says Azure could not issue the certificate, check the same CNAME, then choose **Continue hydrating**.
+**The host name gives a connection error in the browser** (such as ERR_CONNECTION_RESET) right after the records show **Found**: that is expected until the step **Connect your host name to Juice Shop with a free certificate** is done. Choose **Continue hydrating**; the step usually takes 5 to 15 minutes and says what it is doing. If you just changed the CNAME, Azure's DNS can keep the old answer for a few minutes: the step waits for it, up to 10 minutes.
+
+If the certificate step says Azure could not issue the certificate, check the same CNAME (pointing straight at Juice Shop, **DNS only**) and any CAA records, then choose **Continue hydrating**.
 
 ## If the sample agent does not answer
 

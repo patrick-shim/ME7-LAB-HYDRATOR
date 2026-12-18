@@ -1601,6 +1601,9 @@ impl Teardown {
                 });
             }
         }
+        // Records added before this lab (found by the DNS step, so not on its
+        // record) still need removing once the Juice Shop home goes.
+        let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
         for entry in order {
         if let Some(why) = halt_reason(&lab.lab_id, None) {
             report.residuals.push(not_tried(&why, "Dehydrate lab again"));
@@ -1694,6 +1697,12 @@ impl Teardown {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
                 report.removed.push(if licenses::is_borrow(&entry.change) { format!("Gave back: {label}") } else { label });
+                if entry.step_id == juice::HOME_STEP && !dns_on_record {
+                    if let Some(host) = juice::host_name(&lab.options) {
+                        let label = format!("DNS records for {host}");
+                        report.residuals.push(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
+                    }
+                }
             }
             Ok(UndoOutcome::Drifted(reason)) => {
                 journal.mark_undone(entry.id)?;

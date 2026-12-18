@@ -65,6 +65,16 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     liveAt.current[update.stepId] = Date.now();
     setLive(previous => ({ ...previous, [update.stepId]: { state: update.state, message: update.message } }));
   }, []));
+  // What a running step says it is doing (waiting for Azure, a certificate, a VM)
+  // replaces its "Applying…", so the deck and the step say it too, not only the log.
+  useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => {
+    if (!note.stepId) return;
+    setLive(previous => {
+      if (previous[note.stepId]?.state !== "running") return previous;
+      liveAt.current[note.stepId] = Date.now();
+      return { ...previous, [note.stepId]: { state: "running", message: note.message } };
+    });
+  }, []));
   useEvent<PlanProgress>("plan-progress", useCallback(update => setProgress(update), []));
 
   const loadPlan = useCallback(async () => {

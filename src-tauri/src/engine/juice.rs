@@ -37,7 +37,7 @@ pub const MONTHLY_USD: u32 = 12;
 pub const BUSY_MONTHLY_USD: u32 = 40;
 /// Where Juice Shop tells its version (served by retrieveAppVersion).
 pub const VERSION_PATH: &str = "/rest/admin/application-version";
-const CUSTOM_DOMAINS_DOC: &str = "https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-managed-certificates";
+pub const CUSTOM_DOMAINS_DOC: &str = "https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-managed-certificates";
 pub const PEN_TEST_DOC: &str = "https://learn.microsoft.com/en-us/security/agentic-security/web-app-pen-test-agent-setup";
 const NO_HOST: &str = "Not chosen in Lab options: no host name, so Juice Shop answers only at its Azure address.";
 
@@ -254,12 +254,24 @@ pub fn expected_records(options: &LabOptions, app_fqdn: &str, verification_id: &
 /// Plain words for a record's status.
 pub fn note(record: &DnsRecord) -> String {
     let perception = record.name.starts_with("_msft-verify.");
+    if record.kind == "CAA" {
+        let allowed: Vec<&str> = record.seen.iter().map(String::as_str).filter(|s| !s.is_empty()).collect();
+        let who = if allowed.is_empty() { "no certificate authority".to_owned() } else { allowed.join(", ") };
+        return format!(
+            "Your domain's CAA records let only {who} issue certificates, and Azure's free certificate comes from DigiCert. Add one more CAA record and keep the ones you have: name {}, flags 0, tag issue (Cloudflare calls it \"Only allow specific hostnames\"), value digicert.com.",
+            record.name
+        );
+    }
     match record.status {
         RecordStatus::Found if perception && record.value.is_empty() => "A TXT record is there. Paste Perception's token to check its value.".into(),
         RecordStatus::Found => "Found.".into(),
-        RecordStatus::Missing => "Not found yet. Add it at your DNS provider; new records can take a few minutes to show.".into(),
-        RecordStatus::Wrong => format!("Wrong value: DNS has {} now. Change it to the value shown.", record.seen.join(", ")),
-        RecordStatus::Addresses => "The name answers with addresses instead of a CNAME. In Cloudflare, set this record to DNS only (grey cloud); elsewhere, replace the A record with this CNAME.".into(),
+        RecordStatus::Missing => "Not found yet. Add it at your DNS provider; a new record usually shows here within a minute or two.".into(),
+        RecordStatus::Wrong if record.kind == "CNAME" => format!(
+            "Points at {} now, not at Juice Shop. At your DNS provider, edit this CNAME and replace its value with the one shown (keep it DNS only).",
+            record.seen.join(", ")
+        ),
+        RecordStatus::Wrong => format!("Has {} now. At your DNS provider, change its value to the one shown.", record.seen.join(", ")),
+        RecordStatus::Addresses => "The name answers with addresses instead of a CNAME. In Cloudflare, edit this record and set Proxy status to DNS only (grey cloud); elsewhere, delete the A record and add this CNAME.".into(),
         RecordStatus::Unchecked => "Couldn't ask public DNS from this network. Azure's own check still decides when the host name can be connected.".into(),
         RecordStatus::Waiting if record.kind == "CNAME" || record.name.starts_with("asuid.") => "Shown once Juice Shop runs.".into(),
         RecordStatus::Waiting => "Optional here: in Perception > Approved targets, add the host name and copy its token, then paste it in the box below.".into(),
@@ -272,6 +284,8 @@ pub struct Answer {
     pub cnames: Vec<String>,
     pub addresses: Vec<String>,
     pub texts: Vec<String>,
+    /// CAA records as text, such as `0 issue "digicert.com"`.
+    pub caa: Vec<String>,
 }
 
 /// Reads a DNS-over-HTTPS JSON answer (Cloudflare and Google use the same form).
@@ -284,6 +298,7 @@ pub fn parse_answer(body: &Value) -> Answer {
             Some(1) | Some(28) => answer.addresses.push(data),
             // A TXT value can come as several quoted strings that make one value.
             Some(16) => answer.texts.push(data.split('"').enumerate().filter(|(i, _)| i % 2 == 1).map(|(_, s)| s).collect::<String>().trim().to_owned()),
+            Some(257) => answer.caa.push(data.trim().to_owned()),
             _ => {}
         }
     }
@@ -358,32 +373,167 @@ pub async fn look_up(records: &mut [DnsRecord]) {
     }
 }
 
+/// Certificate authority names in CAA records that let DigiCert issue.
+/// Azure's free certificate comes from DigiCert.
+const DIGICERT_CAA: &[&str] = &["digicert.com", "www.digicert.com", "digicert.ne.jp", "cybertrust.ne.jp", "geotrust.com", "rapidssl.com", "thawte.com", "symantec.com"];
+/// The CAA record to add when a domain's CAA records leave DigiCert out.
+pub const CAA_VALUE: &str = "0 issue \"digicert.com\"";
+
+/// The authorities a CAA record set lets issue ordinary certificates: the
+/// `issue` values (`0 issue "digicert.com"` gives digicert.com; an empty
+/// value lets none issue).
+pub fn caa_issuers(set: &[String]) -> Vec<String> {
+    set.iter()
+        .filter_map(|data| {
+            let mut parts = data.trim().splitn(3, char::is_whitespace);
+            let (_flags, tag, value) = (parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+            tag.eq_ignore_ascii_case("issue").then(|| value.trim().trim_matches('"').split(';').next().unwrap_or("").trim().to_ascii_lowercase())
+        })
+        .collect()
+}
+
+/// Whether a CAA record set keeps DigiCert from issuing: it names who may
+/// issue, and DigiCert is not among them. A set with no `issue` record
+/// limits nothing.
+pub fn caa_blocks_digicert(set: &[String]) -> bool {
+    let issuers = caa_issuers(set);
+    !issuers.is_empty() && !issuers.iter().any(|i| DIGICERT_CAA.contains(&i.as_str()))
+}
+
+/// The names a certificate authority reads CAA records at, nearest first:
+/// the host name, then each parent down to just above the top-level domain.
+pub fn caa_names(host: &str) -> Vec<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    (0..labels.len().saturating_sub(1)).map(|i| labels[i..].join(".")).collect()
+}
+
+/// The row for a CAA record to add, from the CAA record sets found at each
+/// name (nearest first): the first set found decides. None when nothing
+/// keeps DigiCert from issuing.
+pub fn caa_row(domain: &str, sets: &[(String, Vec<String>)]) -> Option<DnsRecord> {
+    let (name, set) = sets.iter().find(|(_, set)| !set.is_empty())?;
+    if !caa_blocks_digicert(set) {
+        return None;
+    }
+    let relative = if name == domain {
+        "@".to_owned()
+    } else {
+        name.strip_suffix(&format!(".{domain}")).map(str::to_owned).unwrap_or_else(|| name.clone())
+    };
+    let mut row = DnsRecord { kind: "CAA", name: relative, fqdn: name.clone(), value: CAA_VALUE.into(), required: true, status: RecordStatus::Missing, seen: caa_issuers(set), note: String::new() };
+    row.note = note(&row);
+    Some(row)
+}
+
+/// Reads the CAA records for `host` from public DNS, stopping at the first
+/// name that has any. A network that can't ask public DNS shows no row:
+/// Azure's own check still decides.
+async fn caa_check(host: &str, domain: &str) -> Option<DnsRecord> {
+    let mut sets = Vec::new();
+    for name in caa_names(host) {
+        let answer = resolve(&name, "CAA").await?;
+        let found = !answer.caa.is_empty();
+        sets.push((name, answer.caa));
+        if found {
+            break;
+        }
+    }
+    caa_row(domain, &sets)
+}
+
+/// Juice Shop's address and Azure's domain verification ID: from Juice Shop
+/// when it runs, otherwise from its home, where the address is fixed (the
+/// app's name on the home's domain) and the ID is the same. So a Hydrate
+/// after Dehydrate reads the records as they are before Juice Shop is back.
+async fn address(ctx: &StepCtx<'_>) -> Result<(String, String), String> {
+    if let Some(app) = ctx.api.get_opt(&app_url(ctx)).await? {
+        let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
+        if !fqdn.is_empty() {
+            return Ok((fqdn, text(&app, "/properties/customDomainVerificationId")));
+        }
+    }
+    Ok(match ctx.api.get_opt(&environment_url(ctx)).await? {
+        Some(env) if state(&env) == "Succeeded" => home_address(&env),
+        _ => (String::new(), String::new()),
+    })
+}
+
+/// The address Juice Shop has in a home, and the home's verification ID.
+pub fn home_address(env: &Value) -> (String, String) {
+    let domain = text(env, "/properties/defaultDomain");
+    let fqdn = if domain.is_empty() { String::new() } else { format!("{APP_NAME}.{domain}") };
+    (fqdn, text(env, "/properties/customDomainConfiguration/customDomainVerificationId"))
+}
+
 /// The lab's records and their state now; empty when Juice Shop has no host name.
 pub async fn current_records(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
-    if !chosen(ctx) || host_name(&ctx.lab.options).is_none() {
-        return Ok(Vec::new());
-    }
-    let app = ctx.api.get_opt(&app_url(ctx)).await?;
-    let fqdn = app.as_ref().map(|a| text(a, "/properties/configuration/ingress/fqdn")).unwrap_or_default();
-    let verification = app.as_ref().map(|a| text(a, "/properties/customDomainVerificationId")).unwrap_or_default();
+    let Some(host) = host_name(&ctx.lab.options).filter(|_| chosen(ctx)) else { return Ok(Vec::new()) };
+    let (fqdn, verification) = address(ctx).await?;
     let mut records = expected_records(&ctx.lab.options, &fqdn, &verification);
     if !fqdn.is_empty() {
-        look_up(&mut records).await;
+        let domain = ctx.lab.options.juice_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        let (_, caa) = futures_util::future::join(look_up(&mut records), caa_check(&host, &domain)).await;
+        records.extend(caa);
     }
     Ok(records)
 }
 
-/// Azure's own check of the host name: (accepted, what it says when not).
-async fn azure_accepts(ctx: &StepCtx<'_>, host: &str) -> Result<(bool, String), String> {
-    let url = format!("{}/listCustomHostNameAnalysis?customHostname={host}&{APP_API}", app_base(ctx));
-    let analysis = ctx.api.call(Method::Post, &url, None).await.map_err(|e| e.to_string())?;
-    let passed = text(&analysis, "/customDomainVerificationTest") == "Passed" && analysis.get("hasConflictOnManagedEnvironment").and_then(Value::as_bool) != Some(true);
-    let why = match text(&analysis, "/customDomainVerificationFailureInfo/message") {
+/// Azure's own check of the host name.
+pub struct Analysis {
+    pub accepted: bool,
+    /// Another container app already uses the host name: waiting does not help.
+    pub conflict: bool,
+    /// What Azure says when it does not accept it.
+    pub why: String,
+}
+
+pub fn analysis(body: &Value) -> Analysis {
+    let conflict = body.get("hasConflictOnManagedEnvironment").and_then(Value::as_bool) == Some(true) || !text(body, "/conflictingContainerAppResourceId").is_empty();
+    let why = match text(body, "/customDomainVerificationFailureInfo/message") {
         m if !m.is_empty() => m,
-        _ if !text(&analysis, "/conflictingContainerAppResourceId").is_empty() => "another container app already uses this host name".into(),
+        _ if conflict => "another container app already uses this host name".into(),
         _ => "the CNAME or asuid record is not visible to Azure yet".into(),
     };
-    Ok((passed, why))
+    Analysis { accepted: text(body, "/customDomainVerificationTest") == "Passed" && !conflict, conflict, why }
+}
+
+async fn azure_accepts(ctx: &StepCtx<'_>, host: &str) -> Result<Analysis, String> {
+    let url = format!("{}/listCustomHostNameAnalysis?customHostname={host}&{APP_API}", app_base(ctx));
+    let body = ctx.api.call(Method::Post, &url, None).await.map_err(|e| e.to_string())?;
+    Ok(analysis(&body))
+}
+
+/// How long to wait for Azure to see new DNS records: public DNS shows a
+/// change at once, Azure's DNS can keep the old answer for a few minutes.
+const ACCEPT_TRIES: u32 = 20;
+
+/// Waits until Azure accepts the host name, up to about 10 minutes.
+async fn wait_accepted(ctx: &StepCtx<'_>, host: &str) -> Result<(), String> {
+    let mut why = String::new();
+    for attempt in 0..ACCEPT_TRIES {
+        let check = azure_accepts(ctx, host).await?;
+        if check.accepted {
+            return Ok(());
+        }
+        if check.conflict {
+            return Err(format!("Azure can't connect {host}: {}. Remove the host name from the other container app, or choose another host name in Lab options, then choose Continue hydrating.", check.why));
+        }
+        why = check.why;
+        if attempt % 2 == 0 {
+            ctx.note(format!(
+                "Azure doesn't see the records for {host} yet ({why}). A DNS change can take a few minutes to reach Azure; the app checks every 30 seconds, for up to 10 minutes."
+            ));
+        }
+        super::stop::pause(&ctx.lab.lab_id, super::POLL * 3).await?;
+    }
+    Err(format!(
+        "Azure still can't connect {host} after 10 minutes: {why}. Check the records on the step before: the CNAME must point straight at Juice Shop and be DNS only (not proxied). Then choose Continue hydrating."
+    ))
+}
+
+/// Whether the home keeps a certificate for `host` that Azure issued.
+async fn kept_certificate(ctx: &StepCtx<'_>, host: &str) -> Result<bool, String> {
+    Ok(ctx.api.get_opt(&certificate_url(ctx, host)).await?.is_some_and(|c| state(&c) == "Succeeded"))
 }
 
 // ------------------------------------------------------------ helpers
@@ -658,11 +808,11 @@ impl Step for JuiceShop {
 /// What a person needs to know about the address after Juice Shop starts.
 pub fn where_it_runs(made: bool, moved: bool, previous: Option<&str>, fqdn: &str) -> String {
     if moved {
-        return "Juice Shop moved to your Juice Shop home, so its address changed one last time: update the CNAME at your DNS provider (the next step shows it). From now on it stays the same.".into();
+        return "Juice Shop moved to your Juice Shop home, so its address changed one last time: at your DNS provider, change the CNAME's value to the new one the next step shows. From now on it stays the same.".into();
     }
     match (made, previous) {
         (true, Some(old)) if !old.eq_ignore_ascii_case(fqdn) => format!(
-            "Your Juice Shop home from before was gone (Azure removes one that stays empty for 90 days, or it was deleted), so the app made a new one and the address changed from {old}: update the CNAME at your DNS provider (the next step shows it)."
+            "Your Juice Shop home from before was gone (Azure removes one that stays empty for 90 days, or it was deleted), so the app made a new one and the address changed from {old}: at your DNS provider, change the CNAME's value to the new one the next step shows."
         ),
         (true, _) => "This is your new Juice Shop home: Dehydrate keeps it, so Juice Shop comes back at this address and the DNS records you add keep working.".into(),
         (false, _) => "Found your Juice Shop home from earlier: Juice Shop is back at the same address, so your DNS records keep working.".into(),
@@ -695,11 +845,11 @@ impl Step for JuiceDns {
         }
         let missing: Vec<&DnsRecord> = records.iter().filter(|r| r.required && r.status != RecordStatus::Found).collect();
         if missing.is_empty() {
-            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}.") });
+            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}.{}", what_next(ctx, &host).await) });
         }
         // Public DNS can't be asked from here: Azure's own check decides.
-        if missing.iter().all(|r| r.status == RecordStatus::Unchecked) && azure_accepts(ctx, &host).await?.0 {
-            return Ok(Inspection::Done { evidence: format!("Azure sees the records for {host}.") });
+        if missing.iter().all(|r| r.status == RecordStatus::Unchecked) && ctx.api.get_opt(&app_url(ctx)).await?.is_some() && azure_accepts(ctx, &host).await?.accepted {
+            return Ok(Inspection::Done { evidence: format!("Azure sees the records for {host}.{}", what_next(ctx, &host).await) });
         }
         Ok(Inspection::Needed {
             changes: missing.iter().map(|r| format!("{} {} → {}: {}", r.kind, r.name, r.value, r.note.trim_end_matches('.'))).collect(),
@@ -723,7 +873,7 @@ impl Step for JuiceDns {
     }
 
     fn waiting_text(&self) -> Option<&'static str> {
-        Some("Add the records below at your DNS provider. The app reads public DNS every 20 seconds and marks this step done once they are there; then choose Continue hydrating to connect your host name. Check now checks at once.")
+        Some(DNS_WAITING)
     }
 
     fn verify_timeout(&self) -> std::time::Duration {
@@ -738,7 +888,7 @@ impl Step for JuiceDomain {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "juice-domain", stage: "Security operations", title: "Connect your host name to Juice Shop with a free certificate",
-            why: "Azure connects your host name to Juice Shop and gives it a free managed certificate, so Perception can test https://your-host-name. The certificate takes a few minutes, at most about 20. It stays in the Juice Shop home, so the next Hydrate connects your host name again at once (or asks for a new certificate if the kept one ran out).",
+            why: "Azure connects your host name to Juice Shop and gives it a free managed certificate, so Perception can test https://your-host-name. The certificate usually takes 5 to 15 minutes, at most about 20. Until this step is done, your host name does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected. The certificate stays in the Juice Shop home, so the next Hydrate connects your host name again in about a minute (or asks for a new certificate if the kept one ran out).",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: CUSTOM_DOMAINS_DOC,
             portal_url: None,
@@ -751,16 +901,19 @@ impl Step for JuiceDomain {
             return Ok(Inspection::Done { evidence: "Not chosen in Lab options.".into() });
         }
         let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NO_HOST.into() }) };
-        let Some(app) = ctx.api.get_opt(&app_url(ctx)).await? else {
-            return Ok(Inspection::Needed { changes: vec![format!("Connect {host} to Juice Shop with Azure's free certificate")] });
-        };
-        let others: Vec<String> = custom_domains(&app).iter().map(|d| text(d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
-        if host_bound(&app, &host) && others.is_empty() {
+        let app = ctx.api.get_opt(&app_url(ctx)).await?;
+        let others: Vec<String> = app.iter().flat_map(custom_domains).map(|d| text(&d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
+        let bound = app.as_ref().is_some_and(|a| host_bound(a, &host));
+        if bound && others.is_empty() {
             return Ok(Inspection::Done { evidence: format!("https://{host} serves Juice Shop with Azure's free certificate. In Perception > Approved targets, use the Verify button on {host}, then start the pen test.") });
         }
         let mut changes: Vec<String> = others.iter().map(|o| format!("Disconnect the earlier host name {o}")).collect();
-        if !host_bound(&app, &host) {
-            changes.push(format!("Connect {host} to Juice Shop and get Azure's free certificate (a few minutes, at most about 20)"));
+        if !bound {
+            changes.push(if kept_certificate(ctx, &host).await? {
+                format!("Connect {host} to Juice Shop again, with the certificate kept in your Juice Shop home (about a minute)")
+            } else {
+                format!("Connect {host} to Juice Shop and get Azure's free certificate (usually 5 to 15 minutes, at most about 20; until then https://{host} does not open in a browser)")
+            });
         }
         Ok(Inspection::Needed { changes })
     }
@@ -789,12 +942,11 @@ impl Step for JuiceDomain {
 
         let mut issued = false;
         if !host_bound(&app, &host) || !earlier.is_empty() {
-            let (accepted, why) = azure_accepts(ctx, &host).await?;
-            if !accepted && domains.is_empty() {
-                return Err(format!("Azure can't connect {host} yet: {why}. Check the records on the step before, then choose Continue hydrating."));
-            }
-            // 1. The host name, without a certificate yet.
+            // 1. The host name, without a certificate yet, once Azure sees the records.
             if domains.is_empty() {
+                ctx.note(format!("Checking that Azure sees the DNS records for {host}…"));
+                wait_accepted(ctx, &host).await?;
+                ctx.note(format!("Azure sees the records. Connecting {host} to Juice Shop…"));
                 domains = vec![json!({ "name": host, "bindingType": "Disabled" })];
                 ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &domains))).await.map_err(|e| e.to_string())?;
                 wait_ready(ctx, &url, "Juice Shop", 10).await?;
@@ -806,10 +958,16 @@ impl Step for JuiceDomain {
             let cert_url = certificate_url(ctx, &host);
             let existing = ctx.api.get_opt(&cert_url).await?;
             if needs_put(existing.as_ref()) {
+                ctx.note(issuing_note(&host));
                 ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&id, &region, &host))).await.map_err(|e| e.to_string())?;
                 issued = true;
+            } else if existing.as_ref().is_some_and(|c| state(c) == "Succeeded") {
+                ctx.note(format!("Using the certificate for {host} kept in your Juice Shop home."));
+            } else {
+                ctx.note(issuing_note(&host));
             }
             let cert = wait_certificate(ctx, &cert_url, &host).await?;
+            ctx.note(format!("The certificate for {host} is ready. Serving {host} with it…"));
             // 3. Serve the host name with it.
             domains = vec![json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&cert, "/id") })];
             ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &domains))).await.map_err(|e| e.to_string())?;
@@ -882,19 +1040,42 @@ async fn wait_certificate(ctx: &StepCtx<'_>, url: &str, host: &str) -> Result<Va
                 // Removed so the next run asks for a new one.
                 ctx.api.delete(url).await.map_err(|e| e.to_string())?;
                 return Err(format!(
-                    "Azure could not issue the certificate for {host}{}. Check that the CNAME is set to DNS only (not proxied) and points at Juice Shop, then choose Continue hydrating.",
+                    "Azure could not issue the certificate for {host}{}. Check that the CNAME points straight at Juice Shop and is DNS only (not proxied), and that no CAA record at your domain leaves out digicert.com. Then choose Continue hydrating: the app asks for a new certificate.",
                     if why.is_empty() { String::new() } else { format!(" ({why})") }
                 ));
             }
             _ => {
+                // About once a minute (the app checks every 10 seconds).
                 if attempt % 6 == 5 {
-                    ctx.note(format!("Azure is still issuing the certificate for {host} (this can take up to about 20 minutes)."));
+                    ctx.note(still_issuing_note(host, (attempt + 1) / 6));
                 }
                 super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
             }
         }
     }
-    Err(format!("The certificate for {host} is still being issued. Choose Continue hydrating in a few minutes."))
+    Err(format!("The certificate for {host} is still being issued after 25 minutes. Choose Continue hydrating in a few minutes: the app picks up where it left off."))
+}
+
+/// Said when the app asks Azure for the certificate.
+pub fn issuing_note(host: &str) -> String {
+    format!("Asking Azure for a free certificate for {host}. This usually takes 5 to 15 minutes, at most about 20. Until it is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.")
+}
+
+/// Said about once a minute while Azure issues the certificate.
+pub fn still_issuing_note(host: &str, minutes: u32) -> String {
+    format!("Azure is still issuing the certificate for {host}: {minutes} min so far, usually 5 to 15, at most about 20. https://{host} opens once this step is done.")
+}
+
+/// What the DNS step says while it waits for you.
+pub const DNS_WAITING: &str = "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS every 20 seconds and marks this step done once the records are there. Then choose Continue hydrating: the next step connects your host name and gets its certificate, usually 5 to 15 minutes. Until that step is done, your host name does not open in a browser; a connection error there is expected. Check now checks at once.";
+
+/// What happens after the DNS records are there, when the host name is not
+/// connected yet (empty once it is).
+async fn what_next(ctx: &StepCtx<'_>, host: &str) -> String {
+    match ctx.api.get_opt(&app_url(ctx)).await {
+        Ok(Some(app)) if host_bound(&app, host) => String::new(),
+        _ => format!(" Next, Continue hydrating connects {host} and gets its free certificate (usually 5 to 15 minutes); https://{host} opens only once that step is done."),
+    }
 }
 
 #[cfg(test)]
@@ -995,6 +1176,60 @@ mod tests {
         let app = include_str!("../../../src/App.tsx");
         assert!(app.contains(&format!("const JUICE_MONTHLY_USD = {MONTHLY_USD};")));
         assert!(app.contains(&format!("const JUICE_BUSY_MONTHLY_USD = {BUSY_MONTHLY_USD};")));
+    }
+
+    #[test]
+    fn a_caa_record_that_leaves_out_digicert_asks_for_one_more() {
+        let set = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(caa_names("juice.contoso.co.kr"), ["juice.contoso.co.kr", "contoso.co.kr", "co.kr"]);
+        assert!(!caa_blocks_digicert(&set(&[])));
+        assert!(!caa_blocks_digicert(&set(&["0 issue \"digicert.com\"", "0 issue \"letsencrypt.org\""])));
+        assert!(!caa_blocks_digicert(&set(&["0 issuewild \"letsencrypt.org\"", "0 iodef \"mailto:a@contoso.com\""])), "no issue record limits nothing");
+        assert!(!caa_blocks_digicert(&set(&["0 issue \"DigiCert.com; cansignhttpexchanges=yes\""])));
+        assert!(caa_blocks_digicert(&set(&["0 issue \"letsencrypt.org\""])));
+        assert!(caa_blocks_digicert(&set(&["0 issue \";\""])), "an empty value lets none issue");
+        // The nearest set decides; the name is relative to the domain.
+        let sets = vec![("juice.contoso.com".to_owned(), vec![]), ("contoso.com".to_owned(), set(&["0 issue \"letsencrypt.org\""]))];
+        let row = caa_row("contoso.com", &sets).expect("a CAA row");
+        assert_eq!((row.kind, row.name.as_str(), row.value.as_str(), row.required, row.status), ("CAA", "@", CAA_VALUE, true, RecordStatus::Missing));
+        assert!(row.note.contains("letsencrypt.org") && row.note.contains("digicert.com") && row.note.contains("keep the ones you have"), "{}", row.note);
+        let near = vec![("juice.contoso.com".to_owned(), set(&["0 issue \"digicert.com\""])), ("contoso.com".to_owned(), set(&["0 issue \"letsencrypt.org\""]))];
+        assert!(caa_row("contoso.com", &near).is_none(), "the nearest set decides");
+        assert_eq!(caa_row("contoso.com", &[("juice.contoso.com".to_owned(), set(&["0 issue \"pki.goog\""]))]).unwrap().name, "juice");
+        assert!(caa_row("contoso.com", &[("juice.contoso.com".to_owned(), vec![]), ("contoso.com".to_owned(), vec![])]).is_none(), "no CAA records limit nothing");
+        let answer = parse_answer(&json!({ "Status": 0, "Answer": [{ "type": 5, "data": "app.azurecontainerapps.io." }, { "type": 257, "data": "0 issue \"pki.goog\"" }] }));
+        assert_eq!(answer.caa, ["0 issue \"pki.goog\""]);
+    }
+
+    #[test]
+    fn juice_shop_keeps_the_address_and_verification_id_of_its_home() {
+        let env = json!({ "properties": { "provisioningState": "Succeeded", "defaultDomain": "happy-sky.eastus2.azurecontainerapps.io", "customDomainConfiguration": { "customDomainVerificationId": "ABC" } } });
+        assert_eq!(home_address(&env), ("e7lab-juice-shop.happy-sky.eastus2.azurecontainerapps.io".to_owned(), "ABC".to_owned()));
+        assert_eq!(home_address(&json!({})), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn azure_check_tells_a_conflict_from_records_it_does_not_see_yet() {
+        let ok = analysis(&json!({ "customDomainVerificationTest": "Passed", "hasConflictOnManagedEnvironment": false }));
+        assert!(ok.accepted && !ok.conflict);
+        let not_yet = analysis(&json!({ "customDomainVerificationTest": "Failed", "customDomainVerificationFailureInfo": { "message": "A CNAME record pointing from juice.contoso.com to app was not found." } }));
+        assert!(!not_yet.accepted && !not_yet.conflict && not_yet.why.contains("CNAME"));
+        let taken = analysis(&json!({ "customDomainVerificationTest": "Passed", "hasConflictOnManagedEnvironment": true }));
+        assert!(!taken.accepted && taken.conflict && taken.why.contains("another container app"));
+    }
+
+    #[test]
+    fn the_dns_and_certificate_steps_say_what_to_expect() {
+        let issuing = issuing_note("juice.contoso.com");
+        assert!(issuing.contains("5 to 15 minutes") && issuing.contains("connection error such as ERR_CONNECTION_RESET is expected"), "{issuing}");
+        assert!(still_issuing_note("juice.contoso.com", 3).contains("3 min so far"));
+        for needed in ["Add record", "DNS only", "Continue hydrating", "5 to 15 minutes", "connection error"] {
+            assert!(DNS_WAITING.contains(needed), "{needed}");
+        }
+        let mut row = expected_records(&options("contoso.com", "juice", ""), "app.azurecontainerapps.io", "ABC").remove(0);
+        row.status = RecordStatus::Wrong;
+        row.seen = vec!["old.azurecontainerapps.io".into()];
+        assert!(note(&row).contains("Points at old.azurecontainerapps.io now") && note(&row).contains("replace its value"), "{}", note(&row));
     }
 
     #[test]

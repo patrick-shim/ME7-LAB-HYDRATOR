@@ -402,6 +402,9 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .dns { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--panel); margin-bottom: 10px; }
 .dns-head { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
 .dns-head span { font-size: 12.5px; color: var(--muted); }
+.dns-howto { margin: 10px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.dns-next { display: flex; align-items: flex-start; gap: 6px; margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+.dns-next svg { flex: none; margin-top: 2px; }
 .dns-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .dns-row { display: grid; grid-template-columns: 128px 52px minmax(0, 1fr) minmax(0, 1.4fr); gap: 4px 10px; align-items: start; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; font-size: 12.5px; }
 .dns-row.head { border: 0; padding: 0 10px; font-size: 11.5px; color: var(--muted); }

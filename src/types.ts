@@ -249,7 +249,7 @@ export interface PlannedStep {
 
 /** One DNS record for Juice Shop (engine/juice.rs DnsRecord). */
 export interface DnsRecord {
-  kind: "CNAME" | "TXT";
+  kind: "CNAME" | "TXT" | "CAA";
   /** The name as most DNS providers want it, relative to the domain. */
   name: string;
   fqdn: string;
