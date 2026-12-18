@@ -1,18 +1,22 @@
-//! First-run setup for a tenant: runs the bundled PowerShell script that
-//! creates the tenant's own "E7 Lab Hydrator" app registration and consents
-//! to its permissions for the signed-in Global Admin only.
+//! First-run setup for a tenant: signs the Global Admin in and creates the
+//! tenant's own "E7 Lab Hydrator" app registration, with consent to its
+//! permissions for that admin only. The Graph calls are in tenantsetup.rs;
+//! templates/bootstrap.ps1 makes the same calls for people who set a tenant up
+//! by hand, and the tests below keep that script working.
 
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
+#[cfg(test)]
 pub const SCRIPT: &str = include_str!("../templates/bootstrap.ps1");
+#[cfg(test)]
 const RESULT_PREFIX: &str = "E7LAB-RESULT:";
-const STEP_PREFIX: &str = "E7LAB-STEP:";
+#[cfg(test)]
 const ERROR_PREFIX: &str = "E7LAB-ERROR:";
 
+#[cfg(test)]
 /// Removes terminal colour codes (ESC [ ... letter) that PowerShell 7 adds.
 pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -34,6 +38,7 @@ pub fn strip_ansi(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 /// The message to show for a failed run: the script's own error line if it
 /// wrote one, otherwise the last lines PowerShell printed, without colour codes.
 pub fn failure_detail(lines: &[String]) -> String {
@@ -45,7 +50,7 @@ pub fn failure_detail(lines: &[String]) -> String {
     tail.chars().take(900).collect()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapResult {
     #[serde(default)]
@@ -102,6 +107,7 @@ pub(crate) fn shells() -> Vec<String> {
     found
 }
 
+#[cfg(test)]
 pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
     let line = stdout
         .lines()
@@ -115,7 +121,7 @@ pub fn parse_output(stdout: &str) -> Result<BootstrapResult, String> {
     Ok(result)
 }
 
-/// Runs the script. `progress` receives the script's step messages.
+/// Signs the admin in, then sets the tenant up. `progress` receives each step.
 /// `known_app_id`: the app this lab set up before (its profile's client ID).
 /// It is checked like any other; when it carries the lab tag and you own it
 /// but it fails a check, setup stops and names what to undo.
@@ -142,93 +148,11 @@ where
         token = crate::auth::admin_setup_token(tenant, crate::browser::open) => token?,
     };
     progress(SIGNED_IN.into());
-    let dir = std::env::temp_dir().join(format!("e7lab-{}", uuid::Uuid::new_v4().simple()));
-    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder for tenant setup.")?;
-    let script = dir.join("bootstrap.ps1");
-    tokio::fs::write(&script, SCRIPT).await.map_err(|_| "Could not write the tenant setup script.")?;
-    let mut last_error = String::from(if cfg!(windows) {
-        "PowerShell was not found. Install PowerShell 7 (winget install Microsoft.PowerShell) and try again."
-    } else {
-        "PowerShell 7 was not found. Open This computer in the sidebar and choose Fix everything (it installs Microsoft's signed PowerShell 7 package), then try again."
-    });
-    for shell in shells() {
-        let mut command = Command::new(shell);
-        command
-            .arg("-NoProfile")
-            .arg("-ExecutionPolicy")
-            .arg("Bypass")
-            .arg("-File")
-            .arg(&script)
-            .arg("-TenantId")
-            .arg(tenant)
-            .arg("-GraphScopes")
-            .arg(graph_scopes.join(" "))
-            .env("NO_COLOR", "1")
-            // Passed in the environment, never on the command line.
-            .env("E7LAB_GRAPH_TOKEN", &token)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // The app signs in itself and passes the token: the script needs no
-        // console, so none flashes up (closing it would stop the setup).
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        if let Some(app_id) = remove_app_id {
-            command.arg("-RemoveAppId").arg(app_id);
-        }
-        if let Some(app_id) = known_app_id.filter(|id| !id.is_empty()) {
-            command.arg("-KnownAppId").arg(app_id);
-        }
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(_) => continue,
-        };
-        let stderr = child.stderr.take().expect("piped stderr");
-        let mut stderr = BufReader::new(stderr);
-        let mut errors = Vec::new();
-        let reader = async {
-            // Bytes, not text: a refusal printed before the script sets UTF-8
-            // comes in the console's code page.
-            let mut raw = Vec::new();
-            loop {
-                raw.clear();
-                match stderr.read_until(b'\n', &mut raw).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-                let line = String::from_utf8_lossy(&raw).trim_end().to_owned();
-                if let Some(step) = line.trim().strip_prefix(STEP_PREFIX) {
-                    progress(step.trim().to_owned());
-                } else if !strip_ansi(&line).trim().is_empty() {
-                    errors.push(line);
-                }
-            }
-        };
-        let output = tokio::time::timeout(Duration::from_secs(15 * 60), async {
-            reader.await;
-            child.wait_with_output().await
-        })
+    // The Graph calls are made here, in the app: no PowerShell, so no
+    // PowerShell policy, missing PowerShell 7 or standard Mac account stops it.
+    tokio::time::timeout(Duration::from_secs(15 * 60), crate::tenantsetup::run(token, graph_scopes, remove_app_id, known_app_id, &mut progress))
         .await
-        .map_err(|_| "Tenant setup timed out after 15 minutes.".to_string())?
-        .map_err(|_| "Tenant setup stopped unexpectedly.".to_string())?;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if output.status.success() {
-            return parse_output(&stdout);
-        }
-        let detail = failure_detail(&errors);
-        last_error = if script_policy_block(&errors.join("\n")) {
-            script_policy_message("tenant setup", USE_AN_APP_REGISTRATION)
-        } else if detail.trim().is_empty() {
-            "Tenant setup stopped before it finished, without saying why. Choose Set up tenant again. If it stops again, open This computer in the sidebar and check that PowerShell shows Ready.".to_owned()
-        } else {
-            format!("Tenant setup failed: {detail}")
-        };
-        break;
-    }
-    let _ = tokio::fs::remove_dir_all(&dir).await;
-    Err(last_error)
+        .map_err(|_| "Tenant setup timed out after 15 minutes. Choose Set up tenant again: it picks up what was already done.".to_string())?
 }
 
 /// Whether the shell tenant setup starts first runs a script file the way

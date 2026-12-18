@@ -13,6 +13,7 @@ pub mod control;
 mod diagnostics;
 mod lablock;
 mod tenantlab;
+mod tenantsetup;
 mod prereqs;
 mod purview;
 mod readiness;

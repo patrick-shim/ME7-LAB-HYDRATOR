@@ -1,0 +1,587 @@
+//! Tenant setup in the app itself: the Microsoft Graph calls that
+//! templates/bootstrap.ps1 makes, sent with the admin's own sign-in. No
+//! PowerShell is needed on any computer, so a PowerShell policy, a missing
+//! PowerShell 7 or a standard Mac account cannot stop it. The script stays for
+//! people who set a tenant up by hand; both follow the same rules, and a test
+//! keeps their wording in step.
+
+use crate::api::{Api, ApiError, Audience, HttpApi, TokenSource, GRAPH};
+use crate::bootstrap::BootstrapResult;
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const TAG: &str = "e7-lab-hydrator";
+const GRAPH_APP: &str = "00000003-0000-0000-c000-000000000000";
+const ARM_APP: &str = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
+const FOUNDRY_APP: &str = "18a66f5f-dbdf-4c17-9dd7-1634712a9cbe";
+const EXCHANGE_APP: &str = "00000002-0000-0ff1-ce00-000000000000";
+const APP_SELECT: &str = "id,appId,displayName,tags,passwordCredentials,keyCredentials,publicClient,web,spa";
+
+/// The admin's setup token, for Microsoft Graph only.
+struct SetupToken(String);
+
+#[async_trait]
+impl TokenSource for SetupToken {
+    async fn token(&self, audience: Audience) -> Result<String, ApiError> {
+        match audience {
+            Audience::Graph => Ok(self.0.clone()),
+            _ => Err(ApiError::Failed("Tenant setup only calls Microsoft Graph.".into())),
+        }
+    }
+}
+
+/// Who signed in, from the token's own claims (no Graph call needed).
+#[derive(Clone, Debug, Default)]
+pub struct Admin {
+    pub id: String,
+    pub upn: String,
+    pub tenant_id: String,
+}
+
+impl Admin {
+    pub fn from_token(token: &str) -> Self {
+        let claim = |c: &str| crate::auth::token_claim(token, c).unwrap_or_default();
+        let upn = crate::auth::token_claim(token, "upn").or_else(|| crate::auth::token_claim(token, "preferred_username")).unwrap_or_default();
+        Self { id: claim("oid"), upn, tenant_id: claim("tid") }
+    }
+}
+
+/// Sets the tenant up (or, with `remove_app_id`, removes the lab's app
+/// registration) with the admin's Graph token. `progress` gets the same step
+/// lines the script writes.
+pub async fn run<F>(token: String, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, progress: &mut F) -> Result<BootstrapResult, String>
+where
+    F: FnMut(String) + Send,
+{
+    let admin = Admin::from_token(&token);
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| "Could not start a secure connection for tenant setup.".to_string())?;
+    let api = HttpApi::new(client, Arc::new(SetupToken(token)), "");
+    let pause = Duration::from_secs(3);
+    match remove_app_id {
+        Some(app_id) => remove(&api, &admin, app_id, pause, progress).await,
+        None => set_up(&api, &admin, graph_scopes, known_app_id.filter(|id| !id.is_empty()), pause, progress).await,
+    }
+    .map_err(|e| format!("Tenant setup failed: {e}"))
+}
+
+fn url(path: &str) -> String {
+    format!("{GRAPH}/v1.0/{path}")
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+    value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
+}
+
+fn first(page: Value) -> Option<Value> {
+    page.get("value").and_then(Value::as_array).and_then(|v| v.first().cloned())
+}
+
+async fn get_sp(api: &dyn Api, app_id: &str) -> Result<Option<Value>, ApiError> {
+    Ok(first(api.get(&url(&format!("servicePrincipals?$filter=appId eq '{app_id}'&$select=id,appId,oauth2PermissionScopes"))).await?))
+}
+
+/// Adds a Microsoft service principal to the tenant. A new one may not be
+/// readable at once, so the answer to the add is kept, and read again for up
+/// to 30 seconds only if it lacks its permissions.
+async fn add_sp(api: &dyn Api, app_id: &str, pause: Duration) -> Result<Value, ApiError> {
+    let mut sp = api.call(crate::api::Method::Post, &url("servicePrincipals"), Some(json!({ "appId": app_id }))).await?;
+    for _ in 0..10 {
+        if !array(&sp, "oauth2PermissionScopes").is_empty() {
+            break;
+        }
+        tokio::time::sleep(pause).await;
+        if let Some(read) = get_sp(api, app_id).await? {
+            sp = read;
+        }
+    }
+    Ok(sp)
+}
+
+fn scope<'a>(sp: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+    sp.and_then(|sp| array(sp, "oauth2PermissionScopes").iter().find(|s| text(s, "value") == name))
+}
+
+async fn owner_ids(api: &dyn Api, object_id: &str) -> Result<Vec<String>, ApiError> {
+    Ok(api.list(&url(&format!("applications/{object_id}/owners?$select=id"))).await?.iter().map(|o| text(o, "id")).collect())
+}
+
+/// Why an existing app registration may not be reused (empty: it may). The
+/// tag is public: anyone who can register apps can carry it. So an app is
+/// reused only when the signed-in admin alone owns it, it has no secrets,
+/// certificates or federated credentials, and its only redirect is the
+/// public-client http://localhost. Same rules as Select-LabApp in the script.
+pub fn reuse_refusal(app: &Value, owners: &[String], federated: usize, me: &str) -> &'static str {
+    if !array(app, "tags").iter().any(|t| t.as_str() == Some(TAG)) {
+        return "tenant setup did not create it (it has no e7-lab-hydrator tag)";
+    }
+    if !owners.iter().any(|o| o == me) {
+        return "you are not an owner";
+    }
+    if owners.iter().any(|o| o != me) {
+        return "other accounts also own it";
+    }
+    if !array(app, "passwordCredentials").is_empty() || !array(app, "keyCredentials").is_empty() {
+        return "it has secrets or certificates";
+    }
+    if federated > 0 {
+        return "it has federated credentials";
+    }
+    let redirects = ["publicClient", "web", "spa"]
+        .iter()
+        .flat_map(|k| app.get(*k).map(|v| array(v, "redirectUris")).unwrap_or(&[]))
+        .filter_map(Value::as_str)
+        .filter(|r| !r.is_empty());
+    if redirects.into_iter().any(|r| r != "http://localhost") {
+        return "it has other redirect addresses";
+    }
+    ""
+}
+
+async fn refusal_for(api: &dyn Api, app: &Value, me: &str) -> Result<&'static str, ApiError> {
+    let id = text(app, "id");
+    let owners = owner_ids(api, &id).await?;
+    let federated = api.list(&url(&format!("applications/{id}/federatedIdentityCredentials"))).await?.len();
+    Ok(reuse_refusal(app, &owners, federated, me))
+}
+
+async fn remove<F>(api: &dyn Api, admin: &Admin, app_id: &str, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    let app = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select=id,appId,displayName,tags"))).await?);
+    let mut kept = String::new();
+    if let Some(app) = app.filter(|a| array(a, "tags").iter().any(|t| t.as_str() == Some(TAG))) {
+        let me = admin.id.as_str();
+        let owners = owner_ids(api, &text(&app, "id")).await?;
+        let why = if !owners.iter().any(|o| o == me) {
+            "you are not an owner, so another admin set it up and may still use it"
+        } else if owners.iter().any(|o| o != me) {
+            "other accounts also own it"
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            // Left for its other owners, but nothing of yours stays granted on it.
+            let revoked = async {
+                if let Some(sp) = get_sp(api, &text(&app, "appId")).await? {
+                    let filter = format!("oauth2PermissionGrants?$filter=clientId eq '{}' and principalId eq '{me}'", text(&sp, "id"));
+                    for grant in api.list(&url(&filter)).await? {
+                        api.delete(&url(&format!("oauth2PermissionGrants/{}", text(&grant, "id")))).await?;
+                    }
+                }
+                Ok::<_, ApiError>(())
+            }
+            .await;
+            let revoked = match revoked {
+                Ok(()) => "Your own consent to it was removed.".to_owned(),
+                Err(e) => format!("Your own consent to it could not be removed ({e}): remove it under Enterprise applications > Permissions."),
+            };
+            kept = format!(
+                "The app registration {} ({}) was left in place: {why}. {revoked} Delete it under App registrations in the Entra admin center once nobody uses it.",
+                text(&app, "appId"),
+                text(&app, "displayName")
+            );
+            progress(kept.clone());
+        } else {
+            progress("Deleting the lab app registration...".into());
+            let id = text(&app, "id");
+            api.delete(&url(&format!("applications/{id}"))).await?;
+            tokio::time::sleep(pause + pause).await;
+            // Also from the recycle bin, so the name is free again. Optional.
+            let _ = api.delete(&url(&format!("directory/deletedItems/{id}"))).await;
+        }
+    }
+    Ok(BootstrapResult { removed: true, tenant_id: admin.tenant_id.clone(), kept, ..Default::default() })
+}
+
+async fn set_up<F>(api: &dyn Api, admin: &Admin, graph_scopes: &[&str], known_app_id: Option<&str>, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    if admin.id.is_empty() {
+        return Err(ApiError::Failed("The sign-in did not say who you are. Sign in again with a work account of the lab tenant.".into()));
+    }
+    let me = admin.id.as_str();
+    let graph_sp = get_sp(api, GRAPH_APP).await?;
+    let arm_sp = match get_sp(api, ARM_APP).await? {
+        Some(sp) => sp,
+        None => {
+            progress("Adding the Azure Service Management service principal to the tenant...".into());
+            add_sp(api, ARM_APP, pause).await?
+        }
+    };
+
+    // Microsoft Foundry agents (data plane https://ai.azure.com). Optional.
+    let foundry_sp = match get_sp(api, FOUNDRY_APP).await? {
+        Some(sp) => Some(sp),
+        None => match add_sp(api, FOUNDRY_APP, pause).await {
+            Ok(sp) => Some(sp),
+            Err(_) => {
+                progress("Microsoft Foundry is not available in this tenant; skipping its permission.".into());
+                None
+            }
+        },
+    };
+    let foundry_scope = scope(foundry_sp.as_ref(), "user_impersonation").cloned();
+    if foundry_sp.is_some() && foundry_scope.is_none() {
+        progress("Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.".into());
+    }
+
+    // Office 365 Exchange Online, Exchange.Manage: read-only checks of the
+    // audit log and the Purview DSPM policies. Optional.
+    let exchange_sp = get_sp(api, EXCHANGE_APP).await?;
+    let exchange_scope = scope(exchange_sp.as_ref(), "Exchange.Manage").cloned();
+    if exchange_scope.is_none() {
+        progress("Exchange Online is not available in this tenant; the app will ask you to confirm the Purview step instead.".into());
+    }
+
+    let graph_sp = graph_sp.ok_or_else(|| ApiError::Failed("Could not read the Microsoft Graph service principal in this tenant.".into()))?;
+    let known: Vec<(String, String)> = array(&graph_sp, "oauth2PermissionScopes")
+        .iter()
+        .map(|s| (text(s, "value"), text(s, "id")))
+        .filter(|(value, _)| !value.is_empty())
+        .collect();
+    let id_of = |name: &str| known.iter().find(|(value, _)| value == name).map(|(_, id)| id.clone());
+    let mut wanted: Vec<&str> = Vec::new();
+    for name in graph_scopes.iter().flat_map(|s| s.split_whitespace()) {
+        if !wanted.contains(&name) {
+            wanted.push(name);
+        }
+    }
+    let (offered, skipped): (Vec<&str>, Vec<&str>) = wanted.iter().partition(|name| id_of(name).is_some());
+    if !skipped.is_empty() {
+        progress(format!(
+            "Skipped permissions this tenant does not offer yet: {}. The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.",
+            skipped.join(", ")
+        ));
+    }
+    if offered.is_empty() {
+        return Err(ApiError::Failed(format!("None of the requested Microsoft Graph permissions were found ({} known in this tenant).", known.len())));
+    }
+    let graph_access: Vec<Value> = offered.iter().map(|name| json!({ "id": id_of(name), "type": "Scope" })).collect();
+    let arm_scope = scope(Some(&arm_sp), "user_impersonation")
+        .cloned()
+        .ok_or_else(|| ApiError::Failed("Could not find the Azure Service Management user_impersonation permission in this tenant.".into()))?;
+
+    let mut access = vec![
+        json!({ "resourceAppId": GRAPH_APP, "resourceAccess": graph_access }),
+        json!({ "resourceAppId": ARM_APP, "resourceAccess": [{ "id": text(&arm_scope, "id"), "type": "Scope" }] }),
+    ];
+    if let Some(s) = &exchange_scope {
+        access.push(json!({ "resourceAppId": EXCHANGE_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
+    }
+    if let Some(s) = &foundry_scope {
+        access.push(json!({ "resourceAppId": FOUNDRY_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
+    }
+    let body = json!({
+        "displayName": "E7 Lab Hydrator",
+        "signInAudience": "AzureADMyOrg",
+        "isFallbackPublicClient": true,
+        "tags": [TAG],
+        "publicClient": { "redirectUris": ["http://localhost"] },
+        "requiredResourceAccess": access,
+    });
+
+    let mut existing: Option<Value> = None;
+    let mut known_app: Option<Value> = None;
+    if let Some(known_id) = known_app_id {
+        // The client ID this computer used. It may be an app registration the
+        // user entered by hand: that one is never renamed, re-tagged or given consent.
+        known_app = first(api.get(&url(&format!("applications?$filter=appId eq '{known_id}'&$select={APP_SELECT}"))).await?);
+        if let Some(app) = &known_app {
+            let why = refusal_for(api, app, me).await?;
+            let tagged = array(app, "tags").iter().any(|t| t.as_str() == Some(TAG));
+            if !why.is_empty() && tagged && why != "you are not an owner" {
+                // The lab's own registration, changed since: a second one would
+                // leave this one (and your consent to it) behind.
+                return Err(ApiError::Failed(format!(
+                    "The lab's app registration {} ({}) was changed after tenant setup made it: {why}. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again.",
+                    text(app, "appId"),
+                    text(app, "displayName")
+                )));
+            }
+            if why.is_empty() {
+                existing = Some(app.clone());
+            } else {
+                progress(format!("Leaving the app registration {} ({}) unchanged: {why}. The lab uses its own app registration instead.", text(app, "appId"), text(app, "displayName")));
+            }
+        }
+    }
+    if existing.is_none() {
+        for candidate in api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await? {
+            if known_app.as_ref().is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
+                continue;
+            }
+            let why = refusal_for(api, &candidate, me).await?;
+            if why.is_empty() {
+                existing = Some(candidate);
+                break;
+            }
+            progress(format!("Not reusing the app registration {} ({}): {why}. A new one is created.", text(&candidate, "appId"), text(&candidate, "displayName")));
+        }
+    }
+    let app_id = match &existing {
+        Some(app) => {
+            progress("Updating the existing lab app registration...".into());
+            api.call(crate::api::Method::Patch, &url(&format!("applications/{}", text(app, "id"))), Some(body)).await?;
+            text(app, "appId")
+        }
+        None => {
+            progress("Creating the lab app registration...".into());
+            text(&api.call(crate::api::Method::Post, &url("applications"), Some(body)).await?, "appId")
+        }
+    };
+    if uuid::Uuid::parse_str(&app_id).is_err() {
+        return Err(ApiError::Failed("Microsoft Graph did not return the new app registration's ID.".into()));
+    }
+
+    let mut sp = get_sp(api, &app_id).await?;
+    let mut posted = false;
+    for _ in 0..10 {
+        if sp.is_some() {
+            break;
+        }
+        if !posted {
+            // Right after the app is created, the directory may not know it yet.
+            match api.call(crate::api::Method::Post, &url("servicePrincipals"), Some(json!({ "appId": app_id, "tags": [TAG] }))).await {
+                Ok(_) => posted = true,
+                Err(e) if e.to_string().contains("valid application object") => {}
+                Err(e) => return Err(e),
+            }
+        }
+        tokio::time::sleep(pause).await;
+        sp = get_sp(api, &app_id).await?;
+    }
+    let sp = sp.ok_or_else(|| ApiError::Failed("The service principal for the lab app did not appear. Run setup again.".into()))?;
+    let sp_id = text(&sp, "id");
+
+    progress(format!("Granting permissions to {} only...", if admin.upn.is_empty() { "you" } else { admin.upn.as_str() }));
+    let mut grant_scopes: Vec<&str> = offered.clone();
+    for name in ["offline_access", "openid", "profile"] {
+        if id_of(name).is_some() && !grant_scopes.contains(&name) {
+            grant_scopes.push(name);
+        }
+    }
+    set_grant(api, &sp_id, &text(&graph_sp, "id"), me, &grant_scopes.join(" ")).await?;
+    set_grant(api, &sp_id, &text(&arm_sp, "id"), me, "user_impersonation").await?;
+    if let (Some(sp), Some(_)) = (&foundry_sp, &foundry_scope) {
+        set_grant(api, &sp_id, &text(sp, "id"), me, "user_impersonation").await?;
+    }
+    if let (Some(sp), Some(_)) = (&exchange_sp, &exchange_scope) {
+        set_grant(api, &sp_id, &text(sp, "id"), me, "Exchange.Manage").await?;
+    }
+
+    // The tenant's name is only shown; without it the tenant ID from the sign-in does.
+    let org = match api.get(&url("organization?$select=id,displayName")).await {
+        Ok(page) => first(page),
+        Err(e) if admin.tenant_id.is_empty() => return Err(e),
+        Err(_) => None,
+    };
+    let (tenant_id, tenant_name) = match org {
+        Some(org) => (text(&org, "id"), text(&org, "displayName")),
+        None => (admin.tenant_id.clone(), String::new()),
+    };
+    Ok(BootstrapResult { app_id, tenant_id, tenant_name, ..Default::default() })
+}
+
+/// Consent for the admin only (consentType Principal), never for the whole tenant.
+async fn set_grant(api: &dyn Api, client_id: &str, resource_id: &str, me: &str, scope: &str) -> Result<(), ApiError> {
+    let filter = format!("oauth2PermissionGrants?$filter=clientId eq '{client_id}' and resourceId eq '{resource_id}' and principalId eq '{me}'");
+    match first(api.get(&url(&filter)).await?) {
+        Some(grant) => {
+            api.call(crate::api::Method::Patch, &url(&format!("oauth2PermissionGrants/{}", text(&grant, "id"))), Some(json!({ "scope": scope }))).await?;
+        }
+        None => {
+            api.call(
+                crate::api::Method::Post,
+                &url("oauth2PermissionGrants"),
+                Some(json!({ "clientId": client_id, "consentType": "Principal", "principalId": me, "resourceId": resource_id, "scope": scope })),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{FakeApi, Method};
+
+    const ME: &str = "me-1";
+    const NEW_APP: &str = "11111111-2222-3333-4444-555555555555";
+
+    fn admin() -> Admin {
+        Admin { id: ME.into(), upn: "admin@contoso.onmicrosoft.com".into(), tenant_id: "tenant-1".into() }
+    }
+
+    fn sp(id: &str, scopes: &[(&str, &str)]) -> Value {
+        json!({ "value": [{ "id": id, "oauth2PermissionScopes": scopes.iter().map(|(v, i)| json!({ "value": v, "id": i })).collect::<Vec<_>>() }] })
+    }
+
+    /// What an empty tenant answers, scripted after a test's own answers so
+    /// those come first: no tagged apps, no federated credentials, no grants
+    /// yet, and every grant made.
+    fn defaults(api: &FakeApi) {
+        api.expect(Method::Get, "tags/any", 200, json!({ "value": [] }));
+        for _ in 0..4 {
+            api.expect(Method::Get, "federatedIdentityCredentials", 200, json!({ "value": [] }))
+                .expect(Method::Get, "oauth2PermissionGrants?$filter", 200, json!({ "value": [] }))
+                .expect(Method::Post, "/v1.0/oauth2PermissionGrants", 201, json!({ "id": "new-grant" }));
+        }
+    }
+
+    fn tenant(api: &FakeApi) {
+        api.expect(Method::Get, &format!("appId eq '{GRAPH_APP}'"), 200, sp("graph-sp", &[("User.Read", "g1"), ("Group.ReadWrite.All", "g2"), ("offline_access", "g3")]))
+            .expect(Method::Get, &format!("appId eq '{ARM_APP}'"), 200, sp("arm-sp", &[("user_impersonation", "a1")]))
+            .expect(Method::Get, &format!("appId eq '{FOUNDRY_APP}'"), 200, sp("foundry-sp", &[("user_impersonation", "f1")]))
+            .expect(Method::Get, &format!("appId eq '{EXCHANGE_APP}'"), 200, sp("exo-sp", &[("Exchange.Manage", "e1")]))
+            .expect(Method::Get, "organization", 200, json!({ "value": [{ "id": "tenant-1", "displayName": "Contoso" }] }));
+    }
+
+    #[tokio::test]
+    async fn a_new_tenant_gets_one_tagged_app_and_consent_for_the_admin_only() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Post, "/v1.0/applications", 201, json!({ "id": "obj-1", "appId": NEW_APP }))
+            .expect(Method::Post, "/v1.0/servicePrincipals", 201, json!({ "id": "lab-sp" }))
+            .expect(Method::Get, &format!("appId eq '{NEW_APP}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }));
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read Group.ReadWrite.All", "Unknown.Scope"], None, Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, NEW_APP);
+        assert_eq!(result.tenant_name, "Contoso");
+        let created = api.calls_matching(Method::Post, "/v1.0/applications")[0].clone().unwrap();
+        assert_eq!(created["tags"], json!([TAG]));
+        assert_eq!(created["publicClient"]["redirectUris"], json!(["http://localhost"]));
+        assert_eq!(created["requiredResourceAccess"].as_array().unwrap().len(), 4, "Graph, Azure, Exchange and Foundry");
+        let grants = api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants");
+        assert_eq!(grants.len(), 4);
+        for grant in grants.iter().flatten() {
+            assert_eq!(grant["consentType"], "Principal");
+            assert_eq!(grant["principalId"], ME);
+        }
+        assert_eq!(grants[0].as_ref().unwrap()["scope"], "User.Read Group.ReadWrite.All offline_access");
+        assert!(steps.iter().any(|s| s.contains("Skipped permissions this tenant does not offer yet: Unknown.Scope")), "{steps:?}");
+    }
+
+    #[tokio::test]
+    async fn an_existing_grant_is_updated_not_doubled() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Post, "/v1.0/applications", 201, json!({ "id": "obj-1", "appId": NEW_APP }))
+            .expect(Method::Get, &format!("appId eq '{NEW_APP}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }))
+            .expect(Method::Get, "resourceId eq 'graph-sp'", 200, json!({ "value": [{ "id": "grant-1" }] }))
+            .expect(Method::Patch, "oauth2PermissionGrants/grant-1", 204, Value::Null);
+        defaults(&api);
+        set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |_| {}).await.unwrap();
+        assert_eq!(api.calls_matching(Method::Patch, "oauth2PermissionGrants/grant-1").len(), 1);
+        assert_eq!(api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants").len(), 3);
+    }
+
+    #[tokio::test]
+    async fn the_labs_own_app_changed_by_someone_else_stops_setup_with_what_to_undo() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+            .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }, { "id": "other" }] }));
+        defaults(&api);
+        let error = set_up(&api, &admin(), &["User.Read"], Some("lab-app"), Duration::ZERO, &mut |_| {}).await.unwrap_err().to_string();
+        assert!(error.contains("The lab's app registration lab-app") && error.contains("other accounts also own it"), "{error}");
+        assert!(api.calls_matching(Method::Post, "/v1.0/applications").is_empty() && api.calls_matching(Method::Patch, "applications").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_safe_tagged_app_is_reused_and_an_unsafe_one_left_alone() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(
+            Method::Get,
+            "tags/any",
+            200,
+            json!({ "value": [
+                { "id": "obj-a", "appId": "app-a", "displayName": "Someone's", "tags": [TAG], "passwordCredentials": [{ "keyId": "k" }] },
+                { "id": "obj-b", "appId": "22222222-2222-3333-4444-555555555555", "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }
+            ] }),
+        )
+        .expect(Method::Get, "obj-a/owners", 200, json!({ "value": [{ "id": ME }] }))
+        .expect(Method::Get, "obj-b/owners", 200, json!({ "value": [{ "id": ME }] }))
+        .expect(Method::Get, "appId eq '22222222-2222-3333-4444-555555555555'", 200, json!({ "value": [{ "id": "lab-sp" }] }))
+        .expect(Method::Patch, "applications/obj-b", 204, Value::Null);
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, "22222222-2222-3333-4444-555555555555");
+        assert_eq!(api.calls_matching(Method::Patch, "applications/obj-b").len(), 1);
+        assert!(api.calls_matching(Method::Patch, "applications/obj-a").is_empty());
+        assert!(steps.iter().any(|s| s.contains("Not reusing the app registration app-a") && s.contains("secrets or certificates")), "{steps:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_names_graphs_reason() {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "servicePrincipals", 403, json!({ "error": { "code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation." } }));
+        let error = set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |_| {}).await.unwrap_err().to_string();
+        assert!(error.contains("Insufficient privileges"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn remove_deletes_only_an_app_the_admin_alone_owns() {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+            .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Delete, "applications/obj-lab", 204, Value::Null);
+        let result = remove(&api, &admin(), "lab-app", Duration::ZERO, &mut |_| {}).await.unwrap();
+        assert!(result.removed && result.kept.is_empty());
+        assert_eq!(api.calls_matching(Method::Delete, "applications/obj-lab").len(), 1);
+
+        let shared = FakeApi::lenient();
+        shared
+            .expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+            .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }, { "id": "other" }] }))
+            .expect(Method::Get, "servicePrincipals", 200, json!({ "value": [{ "id": "lab-sp" }] }))
+            .expect(Method::Get, "oauth2PermissionGrants", 200, json!({ "value": [{ "id": "grant-1" }] }))
+            .expect(Method::Delete, "oauth2PermissionGrants/grant-1", 204, Value::Null);
+        let result = remove(&shared, &admin(), "lab-app", Duration::ZERO, &mut |_| {}).await.unwrap();
+        assert!(result.kept.contains("other accounts also own it") && result.kept.contains("Your own consent to it was removed."), "{}", result.kept);
+        assert!(shared.calls_matching(Method::Delete, "applications/obj-lab").is_empty());
+    }
+
+    #[test]
+    fn the_app_and_the_script_give_the_same_reasons() {
+        let script = crate::bootstrap::SCRIPT;
+        for reason in [
+            "tenant setup did not create it (it has no e7-lab-hydrator tag)",
+            "you are not an owner",
+            "other accounts also own it",
+            "it has secrets or certificates",
+            "it has federated credentials",
+            "it has other redirect addresses",
+            "you are not an owner, so another admin set it up and may still use it",
+            "Skipped permissions this tenant does not offer yet: ",
+            "was changed after tenant setup made it",
+            "Microsoft Foundry was just added to this tenant",
+            "Exchange Online is not available in this tenant",
+        ] {
+            assert!(script.contains(reason), "bootstrap.ps1 lost: {reason}");
+        }
+        for scope in ["Exchange.Manage", "user_impersonation", GRAPH_APP, ARM_APP, FOUNDRY_APP, EXCHANGE_APP] {
+            assert!(script.contains(scope), "bootstrap.ps1 lost {scope}");
+        }
+        let app = json!({ "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] }, "web": { "redirectUris": ["https://evil.test"] } });
+        assert_eq!(reuse_refusal(&app, &[ME.into()], 0, ME), "it has other redirect addresses");
+        assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[ME.into()], 1, ME), "it has federated credentials");
+        assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[ME.into()], 0, ME), "");
+    }
+}
