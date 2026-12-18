@@ -50,8 +50,21 @@ fn computer() -> Value {
 }
 
 /// Logs about this computer rather than a lab: its check, updates, the
-/// installer's PowerShell setup, crashes and a failed start.
-const COMPUTER_LOGS: &[&str] = &["computer.jsonl", "computer.1.jsonl", "updates.jsonl", "prerequisites.log", "crash.log", "startup-error.txt"];
+/// installer and its PowerShell setup, crashes and a failed start.
+const COMPUTER_LOGS: &[&str] = &[
+    "computer.jsonl", "computer.1.jsonl", "updates.jsonl", "install.log", "install.1.log", "prerequisites.log", "powershell7-msi.log", "crash.log", "startup-error.txt",
+];
+
+/// A log as text. The Windows installer writes install.log in UTF-16 with a
+/// byte order mark (so Notepad shows it), and Windows Installer writes its
+/// own logs the same way; everything else is UTF-8.
+fn log_text(bytes: &[u8]) -> String {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)).into_owned()
+}
 
 /// Where the zip goes when the caller names no folder. On a Mac the Desktop
 /// is behind a privacy prompt (asked again after each update of an app
@@ -87,7 +100,7 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
         let from = crate::activitylog::dir().join(&file);
         if let Ok(text) = std::fs::read(&from) {
             // Logs are redacted when written; again here, for older lines.
-            let _ = std::fs::write(work.join(&file), crate::activitylog::redact(&String::from_utf8_lossy(&text)));
+            let _ = std::fs::write(work.join(&file), crate::activitylog::redact(&log_text(&text)));
         }
     }
     let target_dir = into.map(Path::to_path_buf).unwrap_or_else(default_dir);
@@ -127,5 +140,17 @@ mod tests {
         assert!(private_key("refreshToken"));
         assert!(!private_key("vmName"));
         assert!(!private_key("groupId"));
+    }
+
+    #[test]
+    fn the_installer_log_in_utf16_is_read_as_text() {
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in "2026-12-18 09:00:00  WebView2: found\r\n".encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        assert_eq!(log_text(&bytes), "2026-12-18 09:00:00  WebView2: found\r\n");
+        assert_eq!(log_text("{\"a\":1}".as_bytes()), "{\"a\":1}");
+        assert_eq!(log_text(&[0xEF, 0xBB, 0xBF, b'o', b'k']), "ok");
+        assert!(COMPUTER_LOGS.contains(&"install.log"));
     }
 }

@@ -16,14 +16,14 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
 2. Edge and Windows each warn about the download once, because the installer is not code-signed yet (signing through SignPath Foundation is on its way). Follow [First run on Windows](#first-run-on-windows) below: **Keep → Keep anyway** in Edge, then **More info → Run anyway** in Windows. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
-3. Click through the installer. It installs the app for your user only. It also gets everything tenant setup needs, so you don't install anything else:
-   - **PowerShell 7**, the latest long-term release, if it is missing or older than 7.2. Windows asks for administrator approval for this one step; if you decline, the app uses the Windows PowerShell that comes with Windows.
+3. Click through the installer. It installs the app for your user only, and nothing that is missing on the PC stops it part-way. Then it gets your PC ready, so you don't install anything else:
+   - The **Microsoft Edge WebView2** runtime, which draws the app's window, if your PC lacks it (rare on Windows 11). It is the only one the app needs. Microsoft's WebView2 installer comes inside the setup; if it cannot add the runtime, the last page says how to get it and does not start the app.
+   - **PowerShell 7** (optional), the latest long-term release, if it is missing or older than 7.2. Windows asks for administrator approval for this one step, once; if you decline, the app uses the Windows PowerShell that comes with Windows. The app uses PowerShell only to read the Purview settings itself.
    - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
-   - The Microsoft Edge WebView2 runtime, if your PC lacks it (rare on Windows 11).
 
-   After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Retry** tries again, **Open the log** shows the details, and you can always finish: the app's **This computer** check picks up anything left. After 25 minutes the page stops waiting and says setup is still working in the background (an administrator prompt may be waiting behind another window); finish, and the app checks again when it starts.
+   After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Retry** tries again, **Open the log** shows the details, and you can always finish: after a minute **Next** works while the check carries on, and the app's **This computer** check picks up anything left. After 25 minutes the page stops waiting and says setup is still working in the background (an administrator prompt may be waiting behind another window); finish, and the app checks again when it starts.
 
-   The installer's details list what it found and did, and so does `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add the modules only. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
+   The installer's details list what it found and did, and so do `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add WebView2 when it is missing and the modules, never PowerShell 7. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
 4. Start **E7 Lab Hydrator** from the Start menu.
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version (signed by the project) and restarts. A small progress window may show for a few seconds on Windows. To stay on a version, untick **Install updates automatically** in the sidebar.
@@ -65,11 +65,25 @@ If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, n
 
 **PowerShell 7.** Optional: the app uses it only to read the Purview settings itself, and without it you confirm that step in the portal. Tenant setup and the lab do not need it. To add it, open **This computer** at the bottom of the sidebar and choose **Fix everything**. The app downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, and macOS asks for your password to install it (your Mac account must be an administrator; if it is not, the app says so and your IT team installs PowerShell 7, for example from Self Service or Company Portal); then the app adds the two optional PowerShell modules for your user. Each step is tried up to three times, and a row that still fails has **Try again**. You can open the check any time from **This computer** at the bottom of the sidebar.
 
-To do it yourself instead: `brew install --cask powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` runs the same check and fix, and ends with `READY` or says what is missing.
+To do it yourself instead: `brew install powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli prereqs` runs the same check and fix, and ends with `READY` or says what is missing.
 
 A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which this pilot does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again). Updates the app installs itself (0.3.33 and later) are not downloaded by a browser, so macOS does not mark them and they should open without it.
 
-The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`. Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
+The command line on a Mac: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`. To type `e7lab <command>` instead, add this line to `~/.zshrc` once and open a new Terminal window:
+
+```
+alias e7lab='"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli'
+```
+
+Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
+
+**A company-managed Mac.** Your organisation may block apps that Apple has not notarized, and then neither the Terminal line nor **Open Anyway** helps, or Terminal itself may be blocked. Ask IT whether they can allow the app; they may ask for its bundle ID, `com.me7labs.hydrator`, and the release's `SHA256SUMS` to check the download. Otherwise use a Mac without that policy, or a Windows PC.
+
+**Uninstall on a Mac.** Uninstalling never changes the tenant, so dehydrate a lab you no longer want first.
+
+1. In Terminal, forget the sign-ins remembered for the command line: `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli forget-sign-ins`.
+2. Quit the app and drag **E7 Lab Hydrator** from Applications to the Trash.
+3. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 
 
 ## First run (about 10 minutes, plus waiting time for the VM)
@@ -85,7 +99,8 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 
 ## If something goes wrong
 
-- **Your PC blocks the installer** (company device policy): ask the person who shared it for a signed build.
+- **Edge has no Keep anyway, or Windows has no Run anyway** (only **Don't run**): a policy on this PC blocks unsigned downloads (SmartScreen set so that its warnings cannot be bypassed, or Smart App Control), and there is no way past it on that PC. Ask IT to allow the installer, or use another computer. A PC in Windows S mode runs only apps from the Microsoft Store and cannot run the installer at all; switching out of S mode is free but cannot be undone (Settings, under Activation).
+- **The installer finished but the app does not open, or something on Getting your PC ready failed**: `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs` say what happened. In the app, **This computer** > **Save diagnostics** puts them in one zip to send, no lab needed.
 - **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. Since 1.0.2 the app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **This computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source: the app never adds the PowerShell Gallery back to a PC where it was removed. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
 - **The app says your organisation's PowerShell policy blocks its scripts**: only the optional Purview check is affected. Confirm the Purview step in the portal instead (the step lists what to turn on). Tenant setup and the lab do not use PowerShell.
 - **A network row says a proxy or firewall answered instead of Microsoft**: something on this network put its own page in place of Microsoft's answer. Ask IT to allow the address the row names, then choose **Check again**.

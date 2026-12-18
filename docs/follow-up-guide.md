@@ -43,7 +43,7 @@ The step **Check Perception's prerequisites** reads each item and lists it as **
 1. **Security Administrator** for your admin account: the step that gives your admin account the lab's roles grants it. Otherwise activate it in Entra admin center > **Roles and administrators**.
 2. **Unified RBAC on every workload:** Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**: every workload shows **Active**.
 3. **The lab workspace in the Defender portal:** the step **Connect the workspace to the Defender portal**.
-4. **The right to grant the agents Azure roles:** Owner, User Access Administrator or **Role Based Access Control Administrator** on the lab subscription. The Recon agent needs Reader, Key Vault Reader, Log Analytics Reader and Security Reader there.
+4. **The right to grant the agents Azure roles:** Owner, User Access Administrator or **Role Based Access Control Administrator** on the lab subscription. The Recon agent needs Reader, Key Vault Reader, Log Analytics Reader and Security Reader there, and the Web App Risk Reduction agent Reader. The Attack Investigation agent needs Microsoft Sentinel Reader on the lab's Log Analytics workspace.
 5. **Check yourself:** Defender portal > **System** > **Settings** > **Microsoft Sentinel** > **Workspaces**: for the Sentinel data lake the lab workspace must show **Primary**. If another workspace is Primary, Perception still runs, but data lake agents read that workspace.
 6. **Your choice:** the Defender CSPM plan (about US$5 per billable resource a month) and Defender for Servers Plan 2 (about US$15 per server a month), in Defender for Cloud > **Environment settings** > the lab subscription > **Defender plans**. Only the agents that read them need them.
 
@@ -68,12 +68,13 @@ In the app: the step **Give Perception's agents the access setup leaves out**, r
 | Agent | What the app grants | Why |
 | --- | --- | --- |
 | Recon Agent (its agent identity) | Microsoft Graph application permissions User.Read.All, Organization.Read.All, GroupMember.Read.All, Application.Read.All, DelegatedPermissionGrant.Read.All, Policy.Read.All, RoleManagement.Read.Directory and AuditLog.Read.All; Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription | It maps attack paths across the directory and the subscription. Without these Perception shows it as **Configuration needed** |
-| Risk Reduction Agent (its agent identity) | Entra Security Reader | Microsoft requires it on the agent identity itself |
-| Attack Investigation Agent (its agent user) | Entra Security Reader | Reads app governance alerts in its investigations |
+| Attack Investigation Agent (its agent user) | Entra Security Reader, and Microsoft Sentinel Reader on the lab's Log Analytics workspace `law-e7lab-<id>` | Security Reader for app governance alerts in its investigations; Sentinel Reader for Sentinel data in a workspace that Defender unified RBAC does not cover, such as the lab's |
+| Web App Risk Reduction Agent (its agent identity) | Azure Reader on the lab subscription | It reads the web apps it protects (the lab's Juice Shop) in the subscriptions that host them |
+| Risk Reduction Agent (its agent identity; an earlier name, still recognised) | Entra Security Reader | Microsoft required it on the agent identity itself |
 
 The app needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, and the two permissions that **Set up this tenant again** adds in 1.0.4 (AgentIdentity.Read.All and AppRoleAssignment.ReadWrite.All). If a grant is refused, the step says which role is missing.
 
-To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linked from the Recon Agent's setup page) for the Graph permissions; Azure portal > the lab subscription > **Access control (IAM)** > **Add role assignment** > **Members**: select the agent's identity, for the four Azure roles; Entra admin center > **Roles and administrators** > **Security Reader** > **Add assignments** for Security Reader.
+To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linked from the Recon Agent's setup page) for the Graph permissions; Azure portal > the lab subscription > **Access control (IAM)** > **Add role assignment** > **Members**: select the agent's identity, for the Recon agent's four Azure roles and the Web App Risk Reduction agent's Reader; Azure portal > the lab's Log Analytics workspace > **Access control (IAM)** > **Add role assignment** > **Microsoft Sentinel Reader** > **Members**: select the Attack Investigation agent's user; Entra admin center > **Roles and administrators** > **Security Reader** > **Add assignments** for Security Reader.
 
 **Done when:** the step shows Done. In Perception > **Agents** the Recon Agent no longer says **Configuration needed**.
 
@@ -92,7 +93,7 @@ In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only
 3. Where your domain's DNS is kept, add the three records the step lists, with the names and values exactly as shown (each has a **Copy** button). Most providers add the domain to the name themselves, so the names are relative to it, such as `juice`, `asuid.juice` and `_msft-verify.juice`.
 4. In Cloudflare, set the CNAME to **DNS only** (grey cloud). Proxied, Azure can't issue the certificate and Perception's test goes through Cloudflare's firewall.
 
-**Done when:** each required record shows **Found**. The next step connects the host name with Azure's free certificate (a few minutes, at most about 20). Then, under **Approved targets**, use **Verify** on the host name and start the pen test there.
+**Done when:** each required record shows **Found**. The next step connects the host name with Azure's free certificate (a few minutes, at most about 20). Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
 
 ## Global Secure Access
 

@@ -6,7 +6,9 @@ When a run stops or something looks wrong, send whoever helps you the lab's diag
 
 1. Open **Lab overview**.
 2. Under **Something went wrong?**, choose **Save diagnostics**.
-3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop and shows the path. Send that file.
+3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop (on a Mac, to the `diagnostics` folder in `~/Library/Application Support/E7LabHydrator`, which it shows in Finder) and shows the path. Send that file.
+
+No lab yet, or the problem is the install or this computer? Open **This computer** at the bottom of the sidebar and choose **Save diagnostics** there: the zip then holds this computer's logs only.
 
 From a terminal the same zip is: `e7-lab-hydrator.exe cli diagnostics --lab <lab>`. In PowerShell use `e7lab.cmd diagnostics --lab <lab>` from the same folder: it waits for the command, so its output and exit code reach PowerShell.
 
@@ -17,6 +19,7 @@ The zip holds:
 | `status.json` | App version, operating system, what is running now, each step's state and last message, what the lab recorded, and the lab's settings (tenant, app registration ID, options). Recorded values whose names contain secret, password, token, tap, key or credential are left out |
 | `<lab>.jsonl` | The activity log: one line per note, step change, removal and failed Microsoft call |
 | `<lab>.1.jsonl` | The previous activity log, when the log has passed 20 MB once |
+| `computer.json` and this computer's logs | The app version, operating system and processor, the last check of this computer, and the logs of that check (`computer.jsonl`), updates (`updates.jsonl`), the Windows installer (`install.log`, `prerequisites.log`, `powershell7-msi.log`) and any crash or failed start, when they exist |
 
 It never holds passwords, access passes, tokens or cookies. For a failed Microsoft call the log keeps the method, host and path, the status, Microsoft's request ID and the names of the claims the token carried (for example `aud`, `tid`, `scp`), never their values or the token itself. When Intune refuses the Global Secure Access client script, the line also names the app ID, the signed-in account and the tenant ID, and says whether the token carries `DeviceManagementScripts.ReadWrite.All`. Anything that looks like a token in a message is replaced with `[redacted]` before it is written.
 
@@ -55,14 +58,14 @@ Objects from an earlier lab, or from a lab another computer started, are found u
 
 ## If your organisation's PowerShell policy blocks the app's scripts
 
-A policy that allows only signed scripts (AllSigned), or Constrained Language mode from WDAC or AppLocker, stops the app's PowerShell scripts. The app says so on **Get this computer ready**, in tenant setup and in the Purview step, instead of reporting a missing module. Tenant setup cannot run on such a computer: use one without the policy, or ask an admin for an app registration and enter it on Connect (**Advanced: use an app registration an admin already made**).
+A policy that allows only signed scripts (AllSigned), or Constrained Language mode from WDAC or AppLocker, stops the app's PowerShell scripts. The app says so on **Get this computer ready** and in the Purview step, instead of reporting a missing module. Only the optional Purview check uses them: confirm the Purview step in the portal instead (the step lists what to turn on). Tenant setup and the lab do not use PowerShell.
 
 ## If Juice Shop's DNS records are not found
 
 The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says, for each record, what public DNS shows:
 
 - **Not found yet**: the record is not there, or DNS has not caught up. New records usually show within minutes; a name that was looked up before can take as long as its old record's time to live.
-- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. After a rebuild, Juice Shop has a new Azure address, so the CNAME needs the new value.
+- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty) and once when a lab from 1.0.20 to 1.0.22 moves Juice Shop to its home; the step says so.
 - **Not a CNAME**: the name answers with addresses. In Cloudflare, set the record to **DNS only**; elsewhere, delete the A record and add the CNAME.
 - **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
 
@@ -80,7 +83,11 @@ xattr -cr "/Applications/E7 Lab Hydrator.app"
 
 Nothing is printed when it works: the next prompt simply appears. Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
 
-The Windows installer writes what it found and installed (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log` in the log folder. In the app, **This computer** at the bottom of the sidebar opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything.
+The Windows installer writes each run to `install.log` (the processor, WebView2, what it did and how it ended) and what it found and installed for PowerShell (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log`, both in the log folder (`%LOCALAPPDATA%\E7LabHydrator\logs`). If the app's window does not open after an install, `install.log` says whether WebView2 was added; install **Microsoft Edge WebView2 Runtime** from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. In the app, **This computer** at the bottom of the sidebar opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything. **Save diagnostics** in that window zips these logs, with no lab needed.
+
+**On a company-managed Mac**, a policy may block apps that Apple has not notarized, so neither the Terminal line nor **Open Anyway** helps. Ask IT whether they can allow the app (bundle ID `com.me7labs.hydrator`; each release's `SHA256SUMS` checks the download), or use a Mac without that policy.
+
+**The command line on a Mac** is `"/Applications/E7 Lab Hydrator.app/Contents/MacOS/e7-lab-hydrator" cli <command>`; the [command line page](cli.md) shows a short `e7lab` alias for it.
 
 ## Updates
 
