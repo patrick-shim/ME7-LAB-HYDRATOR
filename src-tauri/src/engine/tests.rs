@@ -1396,6 +1396,41 @@ async fn an_assigned_gsa_script_is_done_before_the_vm_has_run_it() {
 }
 
 #[tokio::test]
+async fn a_failed_gsa_script_is_installed_with_run_command_instead_of_blocking() {
+    // Intune does not run a failed script again: the app installs the client itself.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    journal.set_output("abc123", "vmName", "e7lab-abc123").unwrap();
+    journal.set_output("abc123", "vmBuiltAt", "2026-12-18T10:00:00+00:00").unwrap();
+    let script = json!({"value": [{"id": "s1", "displayName": "E7 Lab abc123 Global Secure Access client", "assignments": [{"target": {"groupId": "g1"}}]}]});
+    let failed = json!({"value": [{"runState": "fail", "managedDevice": {"deviceName": "E7LAB-ABC123"}}]});
+    let mut single = lab();
+    single.options.include_vm = true;
+    single.options.single_session = true;
+    let ctx = StepCtx { lab: &single, api: &api, journal: &journal, step_id: "gsa-client" };
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script.clone()).expect(Method::Get, "s1/deviceRunStates", 200, failed.clone());
+    let inspection = super::gsa::GsaClient.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].contains("Run Command")), "{inspection:?}");
+    api.expect(Method::Get, "deviceManagementScripts?$select=id,displayName", 200, script.clone())
+        .expect(Method::Post, "s1/assign", 200, json!({}))
+        .expect(Method::Get, "s1/deviceRunStates", 200, failed.clone())
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_run(&api, "installing", "Global Secure Access client installed");
+    let message = super::gsa::GsaClient.apply(&ctx).await.unwrap();
+    assert!(message.contains("Run Command") && message.contains("client installed"), "{message}");
+    assert!(api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().contains("GlobalSecureAccessEngineService"));
+    // Intune still says failed; the app's own install counts for this VM build.
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script.clone()).expect(Method::Get, "s1/deviceRunStates", 200, failed.clone());
+    assert!(matches!(super::gsa::GsaClient.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // A VM built again needs the client again.
+    journal.set_output("abc123", "vmBuiltAt", "2026-12-19T10:00:00+00:00").unwrap();
+    api.expect(Method::Get, "deviceManagementScripts?", 200, script).expect(Method::Get, "s1/deviceRunStates", 200, failed);
+    assert!(matches!(super::gsa::GsaClient.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
 async fn switching_the_desktop_type_rebuilds_the_vm() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
@@ -1487,6 +1522,12 @@ async fn agent365_is_verified_when_the_catalog_lists_the_lab_agent() {
     api.expect(Method::Get, "copilot/admin/catalog/packages", 403, json!({}));
     journal.set_output("abc123", "attested:agent365", "2026-12-13").unwrap();
     assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // A preview catalog that answers with an error leaves your confirmation in charge.
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 400, json!({"error": {"code": "BadRequest", "message": "Resource not found for the segment 'catalog'."}}));
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 500, json!({}));
+    journal.delete_output("abc123", "attested:agent365").unwrap();
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
 }
 
 #[tokio::test]

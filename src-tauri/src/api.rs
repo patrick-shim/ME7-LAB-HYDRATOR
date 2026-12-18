@@ -354,6 +354,18 @@ impl HttpApi {
         }
     }
 
+    /// Whether Microsoft Graph answers a small read now. Any answer counts,
+    /// a refusal too: only no answer at all means the network is gone.
+    async fn graph_answers(&self, token: &str) -> bool {
+        self.client
+            .get(format!("{GRAPH}/v1.0/organization?$select=id"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .is_ok()
+    }
+
     /// The client of a Hydrate run, whose waits a Stop ends.
     pub fn stoppable(self) -> Self {
         Self { stoppable: true, ..self }
@@ -417,6 +429,15 @@ impl Api for HttpApi {
                         self.set_unreachable(&origin, true);
                     }
                     crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
+                    // A change sent once (never twice) that got no answer
+                    // says little about the network: when Microsoft Graph
+                    // answers a read right after it, only this step fails
+                    // and the run goes on.
+                    let sent_once = attempt == 1 && !e.is_connect() && origin == GRAPH;
+                    if sent_once && self.graph_answers(&token).await {
+                        crate::activitylog::note(&self.lab_id, "", &format!("{} {GRAPH}: {kind}, but Microsoft Graph answers other requests: only this step stops.", method.as_str()));
+                        return Err(ApiError::Failed(no_answer(kind)));
+                    }
                     return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", origin_of(url), crate::computer::proxy_hint())));
                 }
             };
@@ -552,6 +573,13 @@ pub(crate) fn busy_conflict(status: u16, text: &str) -> bool {
     ]
         .iter()
         .any(|p| text.contains(p))
+}
+
+/// What a change that Microsoft Graph did not answer says while Graph still
+/// answers other requests. It does not read as a lost network, so the run
+/// goes on past this step.
+fn no_answer(kind: &str) -> String {
+    format!("Microsoft Graph did not answer this change ({kind}), though it answers other requests. It may have been done anyway: choose Continue hydrating, and the app checks what exists before it makes anything.")
 }
 
 /// Whether a request can be sent again after a lost answer or a server error
@@ -722,6 +750,9 @@ mod resend_tests {
     #[test]
     fn only_requests_that_cannot_create_twice_are_sent_again() {
         assert!(safe_to_resend(Method::Get, "https://graph.microsoft.com/v1.0/groups"));
+        // A change Graph did not answer, while Graph answers reads, stops only its step.
+        assert!(!crate::engine::access_lost(&no_answer("timed out")));
+        assert!(crate::engine::access_lost(&format!("Microsoft could not be reached (timed out) at {GRAPH}. Check the network.")));
         assert!(safe_to_resend(Method::Put, "https://management.azure.com/x"));
         assert!(!safe_to_resend(Method::Post, "https://graph.microsoft.com/v1.0/groups"));
         assert!(safe_to_resend(Method::Post, "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"));

@@ -3,6 +3,7 @@
 //! VM, installed by an Intune platform script assigned to the lab group.
 
 use super::journal::Change;
+use super::vm_agents::VmAgents;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
@@ -180,12 +181,26 @@ pub fn script_name(lab_id: &str) -> String {
     format!("E7 Lab {lab_id} Global Secure Access client")
 }
 
+/// Output: the VM build on which the app installed the client itself, with
+/// Azure Run Command, after Intune's script failed there. Intune does not run
+/// a failed script again, so its state stays failed on that VM.
+const BY_RUN_COMMAND: &str = "gsaClientByRunCommand";
+
+/// Which VM build this is: its name and when the lab built it. A VM built
+/// again needs the client again.
+fn vm_build(ctx: &StepCtx<'_>, vm: &str) -> Result<String, String> {
+    Ok(format!("{vm}@{}", ctx.output(super::hunting::VM_BUILT_AT)?.unwrap_or_default()))
+}
+
+/// What to do when the Run Command install fails too.
+const CLIENT_AGAIN: &str = "Choose Continue hydrating to try again; if it keeps failing, sign in to the VM and run https://aka.ms/GlobalSecureAccess-windows yourself.";
+
 #[async_trait]
 impl Step for GsaClient {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "gsa-client", stage: "Global Secure Access", title: "Install the Global Secure Access client on the VM",
-            why: "The client on the device sends its traffic through the forwarding profiles. Intune installs it with a platform script assigned to the lab group, the same way you would roll it out to real devices.",
+            why: "The client on the device sends its traffic through the forwarding profiles. Intune installs it with a platform script assigned to the lab group, the same way you would roll it out to real devices. If the script fails on the VM, the app installs the client there itself with Azure Run Command.",
             mode: StepMode::Auto, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-install-windows-client",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesMenu/~/powershell"),
@@ -233,8 +248,13 @@ impl Step for GsaClient {
             .map(|r| s(r, "runState"));
         Ok(match state.as_deref() {
             Some("success") => Inspection::Done { evidence: format!("Intune installed the client on {vm} (script run succeeded).") },
-            Some("fail") | Some("scriptError") => Inspection::Blocked {
-                reason: format!("The client install script failed on {vm}. Check Intune > Devices > Scripts > {name} > Device status."),
+            Some("fail") | Some("scriptError") if ctx.output(BY_RUN_COMMAND)? == Some(vm_build(ctx, &vm)?) => Inspection::Done {
+                evidence: format!("Intune's install script failed on {vm}, so the app installed the client there itself with Azure Run Command."),
+            },
+            // Intune does not run a failed script again: the app installs
+            // the client on the VM itself.
+            Some("fail") | Some("scriptError") => Inspection::Needed {
+                changes: vec![format!("Install the client on {vm} with Azure Run Command: Intune's install script failed there (Intune > Devices > Scripts > {name} > Device status)")],
             },
             // Assigned is what the lab sets up; Intune delivers it at the VM's
             // next check-in (up to an hour), so the run does not wait for it.
@@ -250,8 +270,16 @@ impl Step for GsaClient {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let description = format!("Installs the Global Secure Access client on {} devices. Managed by E7 Lab Hydrator.", ctx.lab.group_name());
-        ensure_platform_script(ctx, &script_name(&ctx.lab.lab_id), &description, "install-gsa-client.ps1", CLIENT_SCRIPT).await?;
-        Ok(format!("Intune will install the Global Secure Access client on {} devices.", ctx.lab.group_name()))
+        let id = ensure_platform_script(ctx, &script_name(&ctx.lab.lab_id), &description, "install-gsa-client.ps1", CLIENT_SCRIPT).await?;
+        let vm = ctx.vm_name()?;
+        if !matches!(VmAgents::intune_state(ctx, &id, &vm).await?.as_deref(), Some("fail") | Some("scriptError")) {
+            return Ok(format!("Intune will install the Global Secure Access client on {} devices.", ctx.lab.group_name()));
+        }
+        ctx.note(format!("Intune's install script failed on {vm}: installing the Global Secure Access client there with Azure Run Command…"));
+        VmAgents::ensure_running(ctx, &vm, format!("Starting {vm} to install the Global Secure Access client…")).await?;
+        let said = VmAgents::run_on_vm(ctx, &vm, "installing the Global Secure Access client", CLIENT_SCRIPT, std::time::Duration::from_secs(15 * 60), CLIENT_AGAIN).await?;
+        ctx.set_output(BY_RUN_COMMAND, &vm_build(ctx, &vm)?)?;
+        Ok(format!("Installed the Global Secure Access client on {vm} with Azure Run Command, because Intune's script failed there. {}", said.trim()))
     }
 }
 

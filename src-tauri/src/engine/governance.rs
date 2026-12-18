@@ -105,7 +105,11 @@ impl Step for Agent365 {
                 ctx.note(format!("Agent 365 answered but does not list {name} yet."));
             }
             Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => {}
-            Err(e) => return Err(e.to_string()),
+            // A sign-in or network loss stops the run. Any other refusal of
+            // a preview catalog says nothing about Agent 365 itself: your
+            // confirmation still decides.
+            Err(e) if crate::engine::access_lost(&e.to_string()) => return Err(e.to_string()),
+            Err(e) => ctx.note(format!("Could not read the Agent 365 catalog, so your confirmation decides: {e}")),
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),

@@ -336,7 +336,7 @@ impl VmAgents {
     }
 
     /// Intune's run state of the script on the VM: success, fail, pending or none.
-    async fn intune_state(ctx: &StepCtx<'_>, script_id: &str, vm: &str) -> Result<Option<String>, String> {
+    pub(super) async fn intune_state(ctx: &StepCtx<'_>, script_id: &str, vm: &str) -> Result<Option<String>, String> {
         let states = ctx
             .api
             .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{script_id}/deviceRunStates?$expand=managedDevice($select=deviceName)"))
