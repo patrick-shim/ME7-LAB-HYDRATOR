@@ -6,7 +6,7 @@ use super::*;
 fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
     // Every step that can hand over to the user: Guided ones, and those whose
     // source sends NEEDS_PORTAL.
-    let sources = [include_str!("../steps.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../ai_agents.rs"), include_str!("../foundry.rs")].concat();
+    let sources = [include_str!("../steps/mod.rs"), include_str!("../steps/personas.rs"), include_str!("../steps/roles.rs"), include_str!("../steps/azure.rs"), include_str!("../steps/session_host.rs"), include_str!("../steps/intune.rs"), include_str!("../steps/tests.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../ai_agents.rs"), include_str!("../foundry.rs")].concat();
     let mut ids: Vec<&str> = steps::catalog().iter().filter(|s| s.info().mode == StepMode::Guided).map(|s| s.info().id).collect();
     ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles", "perception-readiness"]);
     assert!(sources.matches("{NEEDS_PORTAL}").count() <= ids.len() + 2, "a new NEEDS_PORTAL emitter needs its id listed here and a guide");
@@ -19,7 +19,7 @@ fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
 
 #[test]
 fn engine_strings_name_real_buttons() {
-    for src in [include_str!("../mod.rs"), include_str!("../plan.rs"), include_str!("../runner.rs"), include_str!("../errors.rs"), include_str!("../teardown.rs"), include_str!("../tenant_wide.rs"), include_str!("../billable.rs"), include_str!("../undo.rs"), include_str!("../steps.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../foundry.rs"), include_str!("../ai_agents.rs"), include_str!("../guides.rs"), include_str!("../../lib.rs"), include_str!("../../cli.rs")] {
+    for src in [include_str!("../mod.rs"), include_str!("../plan.rs"), include_str!("../runner.rs"), include_str!("../errors.rs"), include_str!("../teardown.rs"), include_str!("../tenant_wide.rs"), include_str!("../billable.rs"), include_str!("../undo.rs"), include_str!("../steps/mod.rs"), include_str!("../steps/personas.rs"), include_str!("../steps/roles.rs"), include_str!("../steps/azure.rs"), include_str!("../steps/session_host.rs"), include_str!("../steps/intune.rs"), include_str!("../steps/tests.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../foundry.rs"), include_str!("../ai_agents.rs"), include_str!("../guides.rs"), include_str!("../../lib.rs"), include_str!("../../cli.rs")] {
         assert!(!src.contains("choose Verify"), "the button is Check now");
         assert!(!src.contains("verify again"), "the button is Check now");
         assert!(!src.contains("I've done it, verify"), "the button is I've done it");

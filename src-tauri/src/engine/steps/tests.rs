@@ -1,0 +1,85 @@
+use super::*;
+
+#[test]
+fn role_assignment_names_are_stable_guids() {
+    let a = role_assignment_name("abc123", "p1", azure_role::CONTRIBUTOR);
+    assert_eq!(a, role_assignment_name("abc123", "p1", azure_role::CONTRIBUTOR));
+    assert_ne!(a, role_assignment_name("abc123", "p2", azure_role::CONTRIBUTOR));
+    assert!(uuid::Uuid::parse_str(&a).is_ok());
+}
+
+#[test]
+fn random_passwords_meet_entra_complexity() {
+    let p = random_password();
+    assert!(p.len() >= 16);
+    assert!(p.chars().any(|c| c.is_ascii_lowercase()) || p.chars().any(|c| c.is_ascii_digit()));
+    assert!(p.chars().any(|c| c.is_ascii_uppercase()));
+    assert!(p.contains('!'));
+    assert_ne!(p, random_password());
+}
+
+#[test]
+fn catalog_dependencies_point_backwards() {
+    let catalog = catalog();
+    let ids: Vec<_> = catalog.iter().map(|s| s.info().id).collect();
+    for (i, step) in catalog.iter().enumerate() {
+        for dep in step.info().depends_on {
+            let at = ids.iter().position(|id| id == dep).unwrap_or_else(|| panic!("{dep} missing"));
+            assert!(at < i, "{} depends on later step {dep}", ids[i]);
+        }
+    }
+}
+
+#[test]
+fn a_failed_deployment_names_azures_innermost_cause() {
+    let wrapped = json!({"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [
+        {"code": "ResourceDeploymentFailure", "message": "The resource write operation failed to complete successfully, because it reached terminal provisioning state 'Failed'.", "details": [
+            {"code": "AllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."}
+        ]}
+    ]});
+    let (code, message) = deployment_error(&wrapped).unwrap();
+    assert_eq!(code, "AllocationFailed");
+    assert!(message.starts_with("Allocation failed."));
+    let json_inside = json!({"code": "DeploymentFailed", "message": "failed", "details": [
+        {"code": "Conflict", "message": "{\"status\":\"Failed\",\"error\":{\"code\":\"VMExtensionProvisioningError\",\"message\":\"VM has reported a failure when processing extension 'AADLoginForWindows'.\"}}"}
+    ]});
+    assert_eq!(deployment_error(&json_inside).unwrap().0, "VMExtensionProvisioningError");
+    assert_eq!(deployment_error(&json!({"code": "X", "message": ""})), None);
+}
+
+#[test]
+fn a_vm_size_whose_family_has_no_free_cores_falls_back_to_one_that_fits() {
+    let sku = |name: &str, family: &str, cores: &str| json!({"resourceType": "virtualMachines", "name": name, "family": family,
+        "capabilities": [{"name": "vCPUs", "value": cores}, {"name": "DiskControllerTypes", "value": "SCSI"}]});
+    let skus = [sku("Standard_D4s_v5", "standardDSv5Family", "4"), sku("Standard_D4as_v5", "standardDASv5Family", "4"), sku("Standard_D8s_v5", "standardDSv5Family", "8")];
+    let usage = |name: &str, used: f64, limit: f64| json!({"name": {"value": name}, "currentValue": used, "limit": limit});
+    let usages = [usage("cores", 0.0, 20.0), usage("standardDSv5Family", 0.0, 0.0), usage("standardDASv5Family", 0.0, 10.0)];
+    assert_eq!(pick_vm_size_within("Standard_D4s_v5", &skus, &usages).unwrap().name, "Standard_D4as_v5");
+    // A size typed with 8 cores is measured against 8, not 4.
+    let usages = [usage("cores", 0.0, 6.0), usage("standardDSv5Family", 0.0, 100.0), usage("standardDASv5Family", 0.0, 100.0)];
+    assert_eq!(pick_vm_size_within("Standard_D8s_v5", &skus, &usages).unwrap().name, "Standard_D4s_v5");
+    // Nothing fits the region's cores: none.
+    assert!(pick_vm_size_within("Standard_D4s_v5", &skus, &[usage("cores", 18.0, 20.0)]).is_none());
+    // Quota unknown: the first open size.
+    assert_eq!(pick_vm_size_within("Standard_D4s_v5", &skus, &[]).unwrap().name, "Standard_D4s_v5");
+}
+
+#[test]
+fn blocked_vm_size_falls_back_to_an_open_equivalent() {
+    let skus = vec![
+        json!({"resourceType": "virtualMachines", "name": "Standard_D4s_v5", "restrictions": [{"type": "Location", "reasonCode": "NotAvailableForSubscription"}]}),
+        json!({"resourceType": "virtualMachines", "name": "Standard_D4s_v3", "restrictions": [{"type": "Zone"}], "capabilities": []}),
+        json!({"resourceType": "virtualMachines", "name": "Standard_D4as_v6", "restrictions": [], "capabilities": [{"name": "DiskControllerTypes", "value": "NVMe"}]}),
+    ];
+    assert_eq!(pick_vm_size("Standard_D4s_v5", &skus).unwrap(), VmSize { name: "Standard_D4s_v3".into(), disk_controller: "SCSI" });
+    assert_eq!(pick_vm_size("Standard_D4as_v6", &skus).unwrap(), VmSize { name: "Standard_D4as_v6".into(), disk_controller: "NVMe" });
+    assert!(pick_vm_size("Standard_D4s_v5", &skus[..1]).is_none());
+}
+
+#[test]
+fn avd_template_is_valid_json_with_required_parameters() {
+    let template: Value = serde_json::from_str(AVD_TEMPLATE).unwrap();
+    for p in ["location", "labId", "vmName", "vmSize", "diskControllerType", "adminPassword", "registrationExpiry", "shutdownTime", "timeZone", "agentScript"] {
+        assert!(template.pointer(&format!("/parameters/{p}")).is_some(), "missing parameter {p}");
+    }
+}
