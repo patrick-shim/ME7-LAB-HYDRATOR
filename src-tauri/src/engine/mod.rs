@@ -1377,6 +1377,26 @@ fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) ->
     Ok(None)
 }
 
+/// Why the lab cannot move to subscription `new` yet, or None: its own
+/// resources are still in the old one (`old`). Settings Dehydrate kept by
+/// your choice do not count: each is undone at its own address later.
+pub fn subscription_switch_blocker(journal: &Journal, lab_id: &str, old: &str, new: &str) -> Result<Option<String>, String> {
+    if old.is_empty() || old.eq_ignore_ascii_case(new) {
+        return Ok(None);
+    }
+    let labels: Vec<String> = journal
+        .open_entries(lab_id)?
+        .iter()
+        .filter(|e| !is_tenant_wide(e) && subscription_of(e).is_some_and(|s| s.eq_ignore_ascii_case(old)))
+        .map(|e| e.change.label().to_owned())
+        .collect();
+    Ok(match labels.as_slice() {
+        [] => None,
+        [one] => Some(format!("This lab still has {one} in subscription {old}. Dehydrate the lab before you switch subscriptions.")),
+        many => Some(format!("This lab still has {} items in subscription {old}, such as {}. Dehydrate the lab before you switch subscriptions.", many.len(), many[..2].join(" and "))),
+    })
+}
+
 /// The Azure subscription a recorded change is in, if it is in one.
 fn subscription_of(entry: &journal::Entry) -> Option<String> {
     let url = match &entry.change {
@@ -1868,6 +1888,25 @@ impl Teardown {
             let open: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
             for step in touched.difference(&open) {
                 journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
+            }
+            // What you confirmed was about what Dehydrate has now undone:
+            // the next Hydrate asks again (Perception set up, agents approved).
+            for (key, _) in journal.outputs(&lab.lab_id)? {
+                if key.strip_prefix("attested:").is_some_and(|step| !open.contains(step)) {
+                    journal.delete_output(&lab.lab_id, &key)?;
+                }
+            }
+            // With the resource group gone, so is what was built in it (the
+            // VM, its disk and network), which has no entry of its own.
+            if !open.contains("resource-group") {
+                let built = built_steps(journal, &lab.lab_id)?;
+                for step in BILLABLE_STEPS.iter().filter(|s| built.iter().any(|b| b == *s) && !open.contains(**s)) {
+                    journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
+                }
+                for key in [secops::VERIFIED_KEY, "defenderPortalWorkspace"] {
+                    journal.delete_output(&lab.lab_id, key)?;
+                }
+                journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             }
         }
         Ok(report)

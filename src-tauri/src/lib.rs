@@ -1045,8 +1045,8 @@ async fn select_subscription(lab_id: String, subscription_id: String, app: tauri
         .find(|s| s.id.eq_ignore_ascii_case(&subscription_id) && s.state.eq_ignore_ascii_case("Enabled"))
         .ok_or("That subscription is not an enabled subscription in the signed-in tenant.")?;
     let mut profile = state.profiles.get(&lab_id)?;
-    if !state.journal.open_entries(&lab_id)?.is_empty() && profile.subscription_id != subscription.id && !profile.subscription_id.is_empty() {
-        return Err("This lab already has resources in another subscription. Dehydrate it before switching.".into());
+    if let Some(why) = engine::subscription_switch_blocker(&state.journal, &lab_id, &profile.subscription_id, &subscription.id)? {
+        return Err(why);
     }
     profile.subscription_id = subscription.id;
     profile.subscription_name = subscription.display_name;

@@ -1166,8 +1166,8 @@ async fn run(mut args: Args) -> Result<(), String> {
                 .ok_or("That subscription is not an enabled subscription in the signed-in tenant.")?;
             let mut profile = state.profiles.get(&id)?;
             // Same guard as the window: a lab's resources live in one subscription.
-            if !state.journal.open_entries(&id)?.is_empty() && !profile.subscription_id.is_empty() && !profile.subscription_id.eq_ignore_ascii_case(&sub.id) {
-                return Err("This lab already has resources in another subscription. Dehydrate it before switching.".into());
+            if let Some(why) = engine::subscription_switch_blocker(&state.journal, &id, &profile.subscription_id, &sub.id)? {
+                return Err(why);
             }
             profile.subscription_id = sub.id;
             profile.subscription_name = sub.display_name;

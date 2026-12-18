@@ -4331,6 +4331,50 @@ async fn turning_scenarios_off_says_the_defender_plans_still_bill() {
     assert!(text.starts_with("Not chosen") && text.contains("still on for the subscription") && text.contains("Save cost or Dehydrate"), "{text}");
 }
 
+/// A Dehydrate that could not undo everything still forgets what you
+/// confirmed about what it did undo, and the VM that went with the resource
+/// group, so the next Hydrate asks and builds again.
+#[tokio::test]
+async fn a_partial_dehydrate_forgets_confirmations_and_what_went_with_the_group() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "resource-group", &Change::Created { label: "Resource group rg-e7lab-abc123".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled"}), applied: json!({"state": "enabled"}), compare_keys: vec!["state".into()],
+    }).unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "VM ready.").unwrap();
+    journal.set_step("abc123", "juice-shop", StepState::Done, "Not chosen in Lab options.").unwrap();
+    journal.set_output("abc123", "attested:perception", "2026-12-01").unwrap();
+    journal.set_output("abc123", "attested:tap-policy", "2026-12-01").unwrap();
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled"}))
+        .expect(Method::Patch, "policies/tap", 500, json!({"error": {"code": "InternalServerError", "message": "try later"}}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.label == "Temporary Access Pass policy"), "{report:?}");
+    assert_eq!(journal.output("abc123", "attested:perception").unwrap(), None);
+    assert!(journal.output("abc123", "attested:tap-policy").unwrap().is_some(), "still in place, so still confirmed");
+    assert_eq!(journal.step_state("abc123", "session-host").unwrap(), StepState::Pending);
+    assert_eq!(journal.step_state("abc123", "juice-shop").unwrap(), StepState::Done, "never built");
+}
+
+/// After a Dehydrate that kept tenant-wide settings by choice, the lab can
+/// move to another subscription; its own resources still there stop it.
+#[test]
+fn a_dehydrated_lab_can_switch_subscription_unless_its_resources_remain() {
+    let journal = Journal::in_memory().unwrap();
+    let other = "33333333-3333-3333-3333-333333333333";
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled"}), applied: json!({"state": "enabled"}), compare_keys: vec!["state".into()],
+    }).unwrap();
+    journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    assert_eq!(crate::engine::subscription_switch_blocker(&journal, "abc123", SUB, other).unwrap(), None);
+    journal.record("abc123", "resource-group", &Change::Created { label: "Resource group rg-e7lab-abc123".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01"), purge_url: None }).unwrap();
+    let why = crate::engine::subscription_switch_blocker(&journal, "abc123", SUB, other).unwrap().unwrap();
+    assert!(why.contains("Resource group rg-e7lab-abc123") && why.contains("Dehydrate the lab"), "{why}");
+    assert_eq!(crate::engine::subscription_switch_blocker(&journal, "abc123", SUB, SUB).unwrap(), None);
+}
+
 // ---- Pre-flight: your admin role and the lab's Azure subscription ----
 
 const SUB_READ: &str = "22222222-2222-2222-2222-222222222222?api-version=2022-12-01";
