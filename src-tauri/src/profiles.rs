@@ -138,6 +138,23 @@ impl ProfileStore {
         std::fs::rename(&tmp, self.forgotten_path()).map_err(|_| "Could not save the forgotten lab's id.".into())
     }
 
+    /// A lab forgotten here whose record this computer kept, by its id.
+    pub fn forgotten_lab(&self, lab_id: &str) -> Option<LabProfile> {
+        self.forgotten().into_iter().find(|l| l.lab_id.eq_ignore_ascii_case(lab_id))
+    }
+
+    /// Once nothing of a forgotten lab is left, adding its tenant again
+    /// starts a new lab.
+    pub fn drop_forgotten(&self, lab_id: &str) -> Result<(), String> {
+        let mut labs = self.forgotten();
+        let before = labs.len();
+        labs.retain(|l| !l.lab_id.eq_ignore_ascii_case(lab_id));
+        if labs.len() == before {
+            return Ok(());
+        }
+        std::fs::write(self.forgotten_path(), serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not update the forgotten labs.".into())
+    }
+
     fn take_forgotten(&self, tenant: &str) -> Result<Option<LabProfile>, String> {
         let mut labs = self.forgotten();
         let Some(position) = labs.iter().position(|l| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(tenant)) else {

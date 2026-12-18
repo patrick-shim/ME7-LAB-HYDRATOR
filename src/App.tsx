@@ -871,6 +871,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
 
   // Billing follows the VM's power state; the desktop's own status lags behind it.
   const missing = desktopState?.power === "missing";
+  const deleting = desktopState?.power === "deleting";
   // Deallocated: no compute charges. Stopped (shut down from inside Windows):
   // still allocated, so compute still costs money and only Stop the VM ends it.
   const powerState = desktopState?.power ?? "";
@@ -880,7 +881,7 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
   const stopped = deallocated || deallocating;
   const available = !stopped && !halted && !missing && desktopState?.status === "Available";
   const vmOff = lab.options?.includeVm === false;
-  const leftOver = vmOff && desktopState !== undefined && !missing;
+  const leftOver = vmOff && desktopState !== undefined && !missing && !deleting;
   const lab1 = status?.personas.find(p => p.alias === "lab-user1");
   return <>
     <Heading kicker={`Lab ${lab.labId}`} title="Your lab at a glance." text="Sign in as a persona with a Temporary Access Pass, connect to the desktop, and jump straight into each Microsoft portal the lab configured." />
@@ -901,13 +902,14 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         <div className="summary-stat"><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>Recorded changes</span></div>
       </div>
 
-      {(!vmOff || leftOver) && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : halted ? "halted" : "wait"}`}>
+      {(!vmOff || leftOver || deleting) && <section className={`panel form-panel desktop-card ${available ? "ok" : stopped ? "stopped" : halted ? "halted" : "wait"}`}>
         <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>Connect to the lab VM</h2></div>
         {leftOver && <p className="guide-note" role="note">The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: {deallocated ? "it is deallocated now; remove it with Save cost or Dehydrate." : "choose Stop the VM below, or remove it with Save cost or Dehydrate."}</p>}
         <div className="desktop-status" role="status">
           <i className="status-dot" />
           {desktopError && desktopState === undefined ? `Could not check the desktop: ${desktopError}`
             : desktopState === undefined ? "Checking the desktop…"
+            : deleting ? <><strong>{desktopState.host}</strong> is being deleted (Save cost or Dehydrate); it disappears within about 15 minutes.</>
             : missing ? "The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating."
             : available ? <><strong>{desktopState.host}</strong> is ready to connect.</>
             : deallocating ? <><strong>{desktopState.host}</strong> is being deallocated: compute charges stop in a minute or two.</>
@@ -923,8 +925,8 @@ function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabPr
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />Open Windows App (web)</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || (desktopState !== undefined && !deallocated && powerState !== "stopped")}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || deleting || (desktopState !== undefined && !deallocated && powerState !== "stopped")}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />Start the VM</button>
+          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || deleting || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />Stop the VM (stops compute charges)</button>
         </div>
         <p className="field-hint">Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {(lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2")} ({lab.options?.timeZone}).</p>
         {note && <div className="field-hint" role="status">{note}</div>}

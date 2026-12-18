@@ -1154,11 +1154,15 @@ async fn run(mut args: Args) -> Result<(), String> {
                 }
                 let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(&state, &id, true));
                 let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
-                let report = crate::remove_other(&ctx, api, &state.journal, &saved, other, |m| {
+                let forgotten = state.profiles.forgotten_lab(other).map(|p| p.tenant_id);
+                let report = crate::remove_other(&ctx, api, &state.journal, &saved, forgotten.as_deref(), other, |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("SWEEP {m}")
                 })
                 .await?;
+                if crate::engine::not_removed(&report) == 0 && state.journal.open_entries(&other.to_ascii_lowercase())?.is_empty() {
+                    state.profiles.drop_forgotten(other)?;
+                }
                 for label in &report.removed {
                     println!("REMOVED {label}");
                 }

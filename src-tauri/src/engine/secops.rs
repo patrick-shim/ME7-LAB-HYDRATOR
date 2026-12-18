@@ -65,7 +65,7 @@ impl Step for SentinelOnboard {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         ctx.require_output("workspaceId")?;
-        Ok(match ctx.api.get_opt(&onboarding_url(ctx)).await? {
+        Ok(match ctx.get_opt_registered(&onboarding_url(ctx)).await? {
             Some(_) => Inspection::Done { evidence: format!("Sentinel is on for law-e7lab-{}.", ctx.lab.lab_id) },
             None => Inspection::Needed {
                 changes: vec![
@@ -312,6 +312,36 @@ pub async fn perception_entitlement(api: &dyn Api) -> Result<Option<String>, Str
 /// The same read for money checks: no permission is "could not check", never "off".
 pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String> {
     Ok(perception_billing_at(api).await?.map(|(subscription, group)| format!("subscription {subscription}, resource group {group}")))
+}
+
+/// Perception lists playbooks: it is on, wherever it bills.
+pub fn playbooks_listed(answer: &Value) -> bool {
+    answer.get("value").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+/// Whether Perception may still bill, as Dehydrate and the readiness check
+/// both read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PerceptionBilling {
+    /// Pay-as-you-go found, in this subscription and resource group.
+    On(String),
+    /// Not in a subscription you can read (Resource Graph lists only those),
+    /// but Perception still answers with its playbooks: it bills somewhere.
+    OutOfView,
+    /// Not found, and Perception does not answer (or could not be asked).
+    Off,
+}
+
+pub async fn perception_billing_state(api: &dyn Api) -> Result<PerceptionBilling, String> {
+    if let Some(where_) = perception_billing(api).await? {
+        return Ok(PerceptionBilling::On(where_));
+    }
+    Ok(match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+        Ok(Some(answer)) if playbooks_listed(&answer) => PerceptionBilling::OutOfView,
+        // Only a positive answer keeps a reminder open: a refusal of this
+        // read says nothing about billing.
+        _ => PerceptionBilling::Off,
+    })
 }
 
 /// Where Perception pay-as-you-go is enabled: (subscription, resource group).

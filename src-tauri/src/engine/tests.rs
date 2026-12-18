@@ -1608,7 +1608,9 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
 
     // Keep the TAP policy: no call touches it; the group is still deleted, and
     // Perception is read last (off now), after the lab's own objects are gone.
-    api.expect(Method::Delete, "/groups/g1", 204, json!(null)).expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    api.expect(Method::Delete, "/groups/g1", 204, json!(null))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "agenticSecurity/playbookDefinitions", 404, json!(null));
     let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
     assert!(api.calls_matching(Method::Get, "TemporaryAccessPass").is_empty());
@@ -1670,10 +1672,18 @@ async fn a_kept_perception_reminder_closes_once_pay_as_you_go_is_off() {
     let report = dehydrate(&lab(), &api, &journal, &keep, |_| {}).await.unwrap();
     assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept:")), "{report:?}");
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
-    // Turned off in the portal since: the next Dehydrate closes it.
-    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    // Billing out of view (a subscription you cannot read) while Perception
+    // still answers: the reminder stays, and says why.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": [{"id": "p1"}]}));
     let report = dehydrate(&lab(), &api, &journal, &keep, |_| {}).await.unwrap();
-    assert!(report.removed.iter().any(|r| r.starts_with("Perception pay-as-you-go is off")), "{report:?}");
+    assert!(report.residuals.iter().any(|r| r.reason.starts_with("Could not find where Perception pay-as-you-go bills")), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    // Turned off in the portal since: the next Dehydrate closes it.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": []}));
+    let report = dehydrate(&lab(), &api, &journal, &keep, |_| {}).await.unwrap();
+    assert!(report.removed.iter().any(|r| r.starts_with("Perception pay-as-you-go is no longer billed")), "{report:?}");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
 }
 
@@ -3424,4 +3434,42 @@ async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
     assert_eq!(api.calls.lock().unwrap().iter().filter(|(m, _)| *m == Method::Delete).count(), 1);
     assert_eq!(report.left.len(), 3);
     assert!(report.left[2].1.starts_with("Not tried: the network or your sign-in was lost"), "{:?}", report.left);
+}
+
+#[tokio::test]
+async fn an_unregistered_provider_reads_as_not_there_so_apply_can_register_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "workspaces/law-e7lab-abc123", 409, json!({"error": {"code": "MissingSubscriptionRegistration", "message": "The subscription is not registered to use namespace 'Microsoft.OperationalInsights'."}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "log-analytics" };
+    let inspection = steps::LogAnalytics.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].starts_with("Create workspace")), "{inspection:?}");
+}
+
+#[tokio::test]
+async fn a_failed_build_keeps_the_existing_vms_size_and_names_the_deployed_size() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123", 200, json!({"properties": {"hardwareProfile": {"vmSize": "Standard_D4as_v5"}, "storageProfile": {"diskControllerType": "SCSI"}}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "session-host" };
+    let size = steps::SessionHost::existing_size(&ctx).await.unwrap().expect("the VM's size");
+    assert_eq!(size, steps::VmSize { name: "Standard_D4as_v5".into(), disk_controller: "SCSI" });
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123", 404, json!(null));
+    assert_eq!(steps::SessionHost::existing_size(&ctx).await.unwrap(), None);
+    // The advice names the size that was deployed, and why it differs.
+    journal.set_output("abc123", "vmSize", "Standard_D4as_v5").unwrap();
+    let advice = steps::deployment_next_step("AllocationFailed", "", &ctx);
+    assert!(advice.contains("Standard_D4as_v5 (the app chose it because Standard_D4s_v5 had no free cores)"), "{advice}");
+}
+
+#[tokio::test]
+async fn the_desktop_card_reads_a_vm_being_deleted_and_a_vm_shut_down_inside_windows() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "ProvisioningState/deleting"}, {"code": "PowerState/running"}]}));
+    let access = steps::desktop_access(&api, &lab(), "e7lab-abc123").await.unwrap();
+    assert_eq!(access.power, "deleting");
+    assert_eq!(api.remaining(), 0, "no session host read for a VM being deleted");
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "ProvisioningState/succeeded"}, {"code": "PowerState/stopped"}]}))
+        .expect(Method::Get, "sessionHosts/", 200, json!({"properties": {"status": "Unavailable"}}));
+    assert_eq!(steps::desktop_access(&api, &lab(), "e7lab-abc123").await.unwrap().power, "stopped", "still allocated, still billing");
 }

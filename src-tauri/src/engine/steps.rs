@@ -1070,7 +1070,7 @@ impl Step for LogAnalytics {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
+        Ok(match ctx.get_opt_registered(&Self::url(ctx)).await? {
             Some(ws) if s(ws.get("properties").unwrap_or(&Value::Null), "provisioningState") == "Succeeded" => {
                 ctx.set_output("workspaceId", &s(&ws, "id"))?;
                 Inspection::Done { evidence: "Workspace is provisioned.".into() }
@@ -1678,6 +1678,21 @@ impl SessionHost {
         )
     }
 
+    /// The size of the lab VM that is already there (a build that failed
+    /// part-way, or a VM not registered yet). A new deployment keeps it:
+    /// Azure refuses to change a VM's size or disk controller in place, and
+    /// its cores already count against the quota a new pick would read.
+    pub(crate) async fn existing_size(ctx: &StepCtx<'_>) -> Result<Option<VmSize>, String> {
+        let Some(vm) = ctx.api.get_opt(&Self::vm_url(ctx, &ctx.vm_name()?)).await? else {
+            return Ok(None);
+        };
+        let Some(name) = vm.pointer("/properties/hardwareProfile/vmSize").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let nvme = vm.pointer("/properties/storageProfile/diskControllerType").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("NVMe"));
+        Ok(Some(VmSize { name: name.to_owned(), disk_controller: if nvme { "NVMe" } else { "SCSI" } }))
+    }
+
     pub async fn resolve_size(ctx: &StepCtx<'_>) -> Result<VmSize, String> {
         let url = format!(
             "{ARM}/subscriptions/{}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{}'",
@@ -1779,7 +1794,15 @@ impl Step for SessionHost {
         }
         if !running {
             let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
-            let size = Self::resolve_size(ctx).await?;
+            let size = match Self::existing_size(ctx).await? {
+                Some(size) => {
+                    if !size.name.eq_ignore_ascii_case(&ctx.lab.options.vm_size) {
+                        ctx.note(format!("The lab VM already exists as {}, so the build keeps that size (Lab options says {}). To change it, choose Save cost (it removes the VM), then Continue hydrating.", size.name, ctx.lab.options.vm_size));
+                    }
+                    size
+                }
+                None => Self::resolve_size(ctx).await?,
+            };
             ctx.set_output("vmSize", &size.name)?;
             let vm_name = Self::choose_vm_name(ctx).await?;
             ctx.note(format!("Starting the Azure deployment for {vm_name} ({}).", size.name));
@@ -2251,15 +2274,19 @@ pub fn deployment_error(error: &Value) -> Option<(String, String)> {
 }
 
 /// What to do about a failed VM deployment, by Azure's error code.
-fn deployment_next_step(code: &str, message: &str, ctx: &StepCtx<'_>) -> String {
-    let size = &ctx.lab.options.vm_size;
+pub(crate) fn deployment_next_step(code: &str, message: &str, ctx: &StepCtx<'_>) -> String {
+    // The size the deployment used: Lab options' size, or the one the app
+    // picked because that one had no free cores.
+    let preferred = &ctx.lab.options.vm_size;
+    let deployed = ctx.output("vmSize").ok().flatten().unwrap_or_else(|| preferred.clone());
+    let size = if deployed.eq_ignore_ascii_case(preferred) { deployed } else { format!("{deployed} (the app chose it because {preferred} had no free cores)") };
     let region = &ctx.lab.options.region;
     match code {
         "AllocationFailed" | "ZonalAllocationFailed" | "OverconstrainedAllocationRequest" | "SkuNotAvailable" => format!(
             "Azure has no capacity for {size} in {region} right now. Choose another size in Lab options > VM size, or try again later with Continue hydrating."
         ),
         "QuotaExceeded" | "OperationNotAllowed" if message.to_ascii_lowercase().contains("quota") => format!(
-            "The subscription's core quota in {region} is used up. Choose a smaller size in Lab options > VM size, free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
+            "The subscription's core quota in {region} is used up for {size}. Choose a smaller size in Lab options > VM size, free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
         ),
         "RequestDisallowedByPolicy" => "An Azure Policy on the subscription refuses it: ask the subscription owner for an exemption for the lab resource group, then choose Continue hydrating.".into(),
         "VMExtensionProvisioningError" | "VMAgentStatusCommunicationError" => {
@@ -2439,17 +2466,27 @@ fn session_host_url(lab: &crate::engine::LabContext, vm_name: &str) -> String {
     format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}/sessionHosts/{vm_name}?api-version=2024-04-03", lab.rg_url(), lab.lab_id)
 }
 
+/// The VM's instance view says Azure is deleting it.
+fn vm_deleting(instance_view: &Value) -> bool {
+    instance_view
+        .get("statuses")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|x| x.get("code").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("ProvisioningState/deleting"))))
+}
+
 pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<DesktopAccess, String> {
     let view = format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/instanceView?api-version=2024-03-01", lab.rg_url());
     let power = match api.get_opt(&view).await? {
         None => "missing".to_owned(),
+        // Save cost or Dehydrate is deleting it: neither Start nor Stop applies.
+        Some(iv) if vm_deleting(&iv) => "deleting".to_owned(),
         Some(iv) => iv
             .get("statuses")
             .and_then(Value::as_array)
             .and_then(|a| a.iter().find_map(|x| x.get("code").and_then(Value::as_str).and_then(|c| c.strip_prefix("PowerState/")).map(str::to_owned)))
             .unwrap_or_else(|| "unknown".to_owned()),
     };
-    let host = if power == "missing" { None } else { api.get_opt(&session_host_url(lab, vm_name)).await? };
+    let host = if matches!(power.as_str(), "missing" | "deleting") { None } else { api.get_opt(&session_host_url(lab, vm_name)).await? };
     Ok(DesktopAccess {
         host: vm_name.to_owned(),
         status: host.as_ref().and_then(|h| h.pointer("/properties/status")).and_then(Value::as_str).unwrap_or("NotRegistered").to_owned(),

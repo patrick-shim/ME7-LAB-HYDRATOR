@@ -296,14 +296,14 @@ pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes
         match state(&current).as_str() {
             "Succeeded" | "Active" => return Ok(current),
             "Failed" | "Canceled" => {
-                let why = match failure_reason(ctx, url, &current).await {
-                    Some(reason) => format!(": {reason}"),
-                    None => String::new(),
-                };
-                return Err(format!(
-                    "{what} ended as {}{why}. Choose Continue hydrating to create it again; if the same reason comes back, it will not clear by itself.",
-                    state(&current)
-                ));
+                // Only a reason Azure gave is known not to clear by itself.
+                return Err(match failure_reason(ctx, url, &current).await {
+                    Some(reason) => format!(
+                        "{what} ended as {}: {reason}. Choose Continue hydrating to create it again; if the same reason comes back, it will not clear by itself.",
+                        state(&current)
+                    ),
+                    None => format!("{what} ended as {} and Azure gave no reason. Choose Continue hydrating to create it again.", state(&current)),
+                });
             }
             other => {
                 if attempt % 6 == 5 {
@@ -496,7 +496,7 @@ impl Step for McpServer {
             return not_chosen(ctx, &app_url(ctx), "The weather MCP server");
         }
         let name = app_name(&ctx.lab.lab_id);
-        Ok(match ctx.api.get_opt(&app_url(ctx)).await? {
+        Ok(match ctx.get_opt_registered(&app_url(ctx)).await? {
             Some(app) if state(&app) == "Succeeded" && !text(&app, "/properties/configuration/ingress/fqdn").is_empty() => Inspection::Done {
                 evidence: format!("Weather MCP server {name} runs at https://{}/mcp.", text(&app, "/properties/configuration/ingress/fqdn")),
             },
@@ -618,7 +618,7 @@ impl Step for McpGateway {
             return not_chosen(ctx, &gateway_url(ctx), "The Azure AI Gateway");
         }
         let region = gateway_region(&ctx.lab.options.region);
-        let gateway = match ctx.api.get_opt(&gateway_url(ctx)).await? {
+        let gateway = match ctx.get_opt_registered(&gateway_url(ctx)).await? {
             Some(g) if matches!(state(&g).as_str(), "Succeeded" | "Active") => g,
             Some(g) => return Ok(Inspection::Needed { changes: vec![finish_or_again(&format!("gateway {}", gateway_name(&ctx.lab.lab_id)), &g)] }),
             None => {

@@ -277,6 +277,17 @@ impl StepCtx<'_> {
             .map(|_| ())
     }
 
+    /// An ARM read where the resource's provider may not be registered on
+    /// the subscription yet: Azure then answers 409
+    /// MissingSubscriptionRegistration, which means it is not there (apply
+    /// registers the provider first).
+    pub async fn get_opt_registered(&self, url: &str) -> Result<Option<serde_json::Value>, String> {
+        match self.api.get_opt(url).await {
+            Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => Ok(None),
+            other => other.map_err(|e| e.to_string()),
+        }
+    }
+
     pub fn output(&self, key: &str) -> Result<Option<String>, String> {
         self.journal.output(&self.lab.lab_id, key)
     }
@@ -1495,6 +1506,12 @@ pub enum Pass {
     Operator,
 }
 
+/// A kept Perception reminder that closed: billing is not found any more.
+const PERCEPTION_OFF: &str = "Perception pay-as-you-go is no longer billed in any subscription you can read (turned off, or its resource group was deleted)";
+
+/// Perception still answers, but its billing is not where you can read it.
+const PERCEPTION_OUT_OF_VIEW: &str = "Could not find where Perception pay-as-you-go bills (it may be a subscription you cannot read), and Perception still answers, so it may still cost money. Check Perception > Settings in the Defender portal; this reminder stays until Perception is off.";
+
 /// One Dehydrate, in passes: `undo` for each pass, then `finish`.
 pub struct Teardown {
     touched: std::collections::BTreeSet<String>,
@@ -1559,11 +1576,12 @@ impl Teardown {
             // Perception keeps billing: its reminder stays open while it is
             // enabled, and closes once you have turned it off.
             if entry.step_id == "perception" {
-                match secops::perception_billing(api).await {
-                    Ok(None) => {
+                match secops::perception_billing_state(api).await {
+                    Ok(secops::PerceptionBilling::Off) => {
                         journal.mark_undone(entry.id)?;
-                        report.removed.push("Perception pay-as-you-go is off (you turned it off in the Defender portal)".into());
+                        report.removed.push(PERCEPTION_OFF.into());
                     }
+                    Ok(secops::PerceptionBilling::OutOfView) => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url: match &entry.change { Change::Manual { portal_url, .. } => Some(portal_url.clone()), _ => None } }),
                     _ => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None }),
                 }
                 continue;
@@ -1587,9 +1605,13 @@ impl Teardown {
             (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
             // Perception bills until it is turned off in the portal: the entry
             // stays open (a reminder) while pay-as-you-go is still enabled.
-            (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing(api).await {
-                Ok(None) => Ok(UndoOutcome::Removed),
-                Ok(Some(where_)) => {
+            (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing_state(api).await {
+                Ok(secops::PerceptionBilling::Off) => Ok(UndoOutcome::Removed),
+                Ok(secops::PerceptionBilling::OutOfView) => {
+                    report.residuals.push(Residual { label: label.clone(), reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url: Some(portal_url.clone()) });
+                    continue;
+                }
+                Ok(secops::PerceptionBilling::On(where_)) => {
                     report.residuals.push(Residual { label: label.clone(), reason: format!("Still costs money: Perception pay-as-you-go is still enabled ({where_}). {undo_hint}"), portal_url: Some(portal_url.clone()) });
                     continue;
                 }

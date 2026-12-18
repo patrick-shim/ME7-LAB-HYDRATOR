@@ -319,18 +319,26 @@ async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Optio
     ensure_write_access(&state, &app, &lab_id, Purpose::OtherLab).await?;
     let api: Arc<dyn Api> = Arc::new(engine_api(&state, &lab_id, true));
     let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
-    remove_other(&lab, api, &state.journal, &saved, &other_lab_id, |message| {
+    let forgotten = state.profiles.forgotten_lab(&other_lab_id).map(|p| p.tenant_id);
+    let report = remove_other(&lab, api, &state.journal, &saved, forgotten.as_deref(), &other_lab_id, |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     })
-    .await
+    .await?;
+    if engine::not_removed(&report) == 0 && state.journal.open_entries(&other_lab_id.to_ascii_lowercase())?.is_empty() {
+        state.profiles.drop_forgotten(&other_lab_id)?;
+    }
+    Ok(report)
 }
 
 /// `saved` lists the labs saved on this computer: those are never removed
 /// here, because Dehydrate also undoes their tenant-wide changes. A lab
 /// forgotten here whose record this computer kept is removed from that
-/// record, as Dehydrate would, keeping its tenant-wide settings.
-pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: Arc<dyn Api>, journal: &Journal, saved: &[String], other: &str, mut notify: F) -> Result<DehydrateReport, String> {
+/// record, as Dehydrate would, keeping its tenant-wide settings: only when
+/// it is this tenant's (`forgotten_tenant`, the tenant id saved with it), or
+/// its objects are found here. Another tenant's record would read as "already
+/// gone" here, and its objects would drop off the record while they stay.
+pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: Arc<dyn Api>, journal: &Journal, saved: &[String], forgotten_tenant: Option<&str>, other: &str, mut notify: F) -> Result<DehydrateReport, String> {
     let other = other.trim().to_ascii_lowercase();
     let other = other.as_str();
     if other.eq_ignore_ascii_case(&lab.lab_id) {
@@ -344,6 +352,11 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     let target = found.labs.iter().find(|l| l.lab_id.eq_ignore_ascii_case(other));
     if target.is_none() && !recorded {
         return Err(format!("No lab {other} was found in this tenant."));
+    }
+    if target.is_none() && !forgotten_tenant.is_some_and(|t| !t.is_empty() && t.eq_ignore_ascii_case(&lab.tenant_id)) {
+        return Err(format!(
+            "Lab {other} was forgotten on this computer, but it is not in this tenant: its record belongs to another tenant (or one this computer cannot tell). Nothing was removed. Add that tenant again under Labs: it brings lab {other} back, and its Dehydrate removes it there."
+        ));
     }
     if let Some(busy) = target.and_then(|t| t.running.as_ref()) {
         return Err(format!("Lab {other} is in use, so nothing was removed. {busy}"));
@@ -2327,15 +2340,20 @@ mod tests {
         let api = Arc::new(FakeApi::lenient());
         let dyn_api = || api.clone() as Arc<dyn Api>;
         let saved = vec!["empty7".to_string()];
-        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "abc123", |_| {}).await.unwrap_err().contains("use Dehydrate"));
         // Saved here with nothing recorded yet (continued here, not hydrated): refused too.
-        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "EMPTY7", |_| {}).await.unwrap_err().contains("saved on this computer"));
-        assert!(remove_other(&lab, dyn_api(), &journal, &saved, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "EMPTY7", |_| {}).await.unwrap_err().contains("saved on this computer"));
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "nope00", |_| {}).await.unwrap_err().contains("No lab nope00"));
         // Forgotten here, its record kept: removed from that record, as Dehydrate does.
         journal.record("gone77", "lab-group", &engine::journal::Change::Created { label: "Group LAB-E7-gone77".into(), delete_url: "https://graph.microsoft.com/v1.0/groups/gx".into(), purge_url: None }).unwrap();
+        // ...but never a record of another tenant: its objects would read as gone here.
+        let refused = remove_other(&lab, dyn_api(), &journal, &saved, Some("99999999-9999-9999-9999-999999999999"), "gone77", |_| {}).await.unwrap_err();
+        assert!(refused.contains("not in this tenant") && refused.contains("Nothing was removed"), "{refused}");
+        assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "gone77", |_| {}).await.is_err(), "tenant unknown");
+        assert_eq!(journal.open_entries("gone77").unwrap().len(), 1);
         let forgotten = FakeApi::lenient();
         forgotten.expect(Method::Delete, "/groups/gx", 204, json!(null));
-        let report = remove_other(&lab, Arc::new(forgotten), &journal, &saved, "gone77", |_| {}).await.unwrap();
+        let report = remove_other(&lab, Arc::new(forgotten), &journal, &saved, Some(&lab.tenant_id.to_ascii_uppercase()), "gone77", |_| {}).await.unwrap();
         assert_eq!(report.removed, vec!["Group LAB-E7-gone77".to_string()], "{report:?}");
         assert!(journal.open_entries("gone77").unwrap().is_empty());
         assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
@@ -2353,7 +2371,7 @@ mod tests {
             .expect(Method::Get, "/groups/g2?$select=id", 200, json!({"id": "g2"}))
             .expect(Method::Delete, "/groups/g2", 204, json!(null))
             .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
-        let report = remove_other(&lab, dyn_api(), &journal, &saved, "old999", |_| {}).await.unwrap();
+        let report = remove_other(&lab, dyn_api(), &journal, &saved, None, "old999", |_| {}).await.unwrap();
         assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
         assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
         // Lab old999 was marked as running in the tenant while its objects went.

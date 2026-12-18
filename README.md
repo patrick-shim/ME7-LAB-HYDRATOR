@@ -338,7 +338,7 @@ Cost: about US$12 a month while quiet, up to about US$40 if it is busy all month
 | 1. Check Perception's prerequisites | The app, read only | Security Administrator for your admin account, unified RBAC, the lab workspace in the Defender portal, whether the lab workspace is the Primary Sentinel workspace (which you check in the portal), the right to grant the agents Azure roles, whether Perception's API can be read, the Defender for Cloud plans and pay-as-you-go. Each is listed as **Done**, **Missing**, **Your choice** (the items that cost money: pay-as-you-go, Defender CSPM, Defender for Servers Plan 2) or **Check yourself**, with its cost. Nothing is changed |
 | 2. Activate Defender unified RBAC | The app, **Do it for me** in its Defender window | Activates Defender for Endpoint, Office 365, Identity and Cloud Apps, each after importing that workload's existing roles so nobody loses access. A workload the tenant cannot activate is reported and the rest go on |
 | 3. Set up Microsoft Perception | You, guided | Perception's own wizard in the Defender portal: review **Estimate costs**, choose **Enable pay as you go** (bill it to the lab subscription and `rg-e7lab-<id>`), pick the agents, then **Start Perception**. Microsoft offers no API for this wizard, so the step shows the page and the clicks. It is done when the app finds Perception's pay-as-you-go billing |
-| 4. Give Perception's agents the access setup leaves out | The app, automatic | Finds each agent's Entra agent identity by name and grants only what is missing (see the table below). When two live identities carry the name of one agent, it grants nothing and names them, so you can delete or rename the one Perception does not use. This replaces the script Microsoft asks administrators to run for the Recon Agent |
+| 4. Give Perception's agents the access setup leaves out | The app, automatic | Finds each agent's Entra agent identity by name and grants only what is missing (see the table below). When two identities (enabled or not) carry the name of an agent the app grants to, it holds back that agent's grants, gives the other agents theirs, and names both identities, so you can find Perception's own under Perception > Agents and rename the other one (or ask its owner to). This replaces the script Microsoft asks administrators to run for the Recon Agent |
 | 5. Check that Perception is ready to use | The app, read only | The final check below. Until every line passes, the step lists each missing item and where to fix it, and **Continue hydrating** checks again |
 
 ### The agents
@@ -367,7 +367,7 @@ The last Perception step reads the tenant and passes only when every line is tru
 - Pay-as-you-go billing for Perception is on. When it bills to a subscription you cannot read (another team's, for example), Perception answering with its playbooks counts as on.
 - Perception answers: its API lists its playbooks.
 - At least one agent is set up in Entra, and every agent that is set up is enabled. An agent that is not set up is listed as optional, because each agent bills per outcome and a lab may run only a few.
-- No two agent identities carry the name of one Perception agent.
+- No two agent identities carry the name of a Perception agent the app grants access to (Recon, Risk Reduction, Attack Investigation).
 - Every agent that is set up has the access in the table above.
 - No enabled Conditional Access policy blocks the agents.
 

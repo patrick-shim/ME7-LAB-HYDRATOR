@@ -23,6 +23,9 @@ const APP_API: &str = "api-version=2024-03-01";
 /// Juice Shop's published image, pinned to the digest of tag v20.5.0 so it
 /// cannot change under the lab.
 pub const IMAGE: &str = "docker.io/bkimminich/juice-shop@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09";
+/// Docker Hub limits anonymous downloads, and the limit clears within an hour.
+const DOCKER_HUB: &str = "Docker Hub, where Azure downloads the Juice Shop image, limits anonymous downloads: if that is the cause, wait an hour, then choose Continue hydrating.";
+
 pub const VERSION: &str = "20.5.0";
 pub const PORT: u16 = 3000;
 /// About US$12 a month while quiet (0.5 vCPU and 1 GiB always on, US list
@@ -398,7 +401,7 @@ impl Step for JuiceShop {
             return not_chosen(ctx, &app_url(ctx), "Juice Shop");
         }
         let name = app_name(&ctx.lab.lab_id);
-        Ok(match ctx.api.get_opt(&app_url(ctx)).await? {
+        Ok(match ctx.get_opt_registered(&app_url(ctx)).await? {
             Some(app) if state(&app) == "Succeeded" && text(&app, "/properties/template/containers/0/image") != IMAGE => Inspection::Needed {
                 changes: vec![format!("Update Juice Shop {name} to version {VERSION}")],
             },
@@ -459,12 +462,17 @@ impl Step for JuiceShop {
                 if let Some(entry) = entry {
                     ctx.abandon(entry, &e)?;
                 }
-                return Err(e.to_string());
+                let e = e.to_string();
+                let lower = e.to_ascii_lowercase();
+                return Err(if ["toomanyrequests", "image"].iter().any(|w| lower.contains(w)) { format!("{e} {DOCKER_HUB}") } else { e });
             }
             wait_ready(ctx, &url, "Juice Shop", 15).await.map_err(|e| {
+                // A pull Docker Hub limited often leaves no reason at all, or
+                // keeps the app "being created" until the wait runs out.
                 let lower = e.to_ascii_lowercase();
-                if ["toomanyrequests", "pull", "manifest", "image"].iter().any(|w| lower.contains(w)) {
-                    format!("{e} Azure could not pull the image from Docker Hub, which limits anonymous downloads: wait an hour, then choose Continue hydrating.")
+                let named = ["toomanyrequests", "pull", "manifest", "image"].iter().any(|w| lower.contains(w));
+                if named || lower.contains("gave no reason") || lower.contains("still being created") {
+                    format!("{e} {DOCKER_HUB}")
                 } else {
                     e
                 }

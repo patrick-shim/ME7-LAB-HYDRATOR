@@ -167,30 +167,51 @@ pub fn match_agents(identities: &[Value], users: &[Value]) -> Vec<Agent> {
         })
         .collect();
     // A switched-off leftover next to an enabled identity of the same name
-    // is not Perception's live agent.
+    // is set aside, but only for agents the app grants nothing to: for the
+    // others, either one may be Perception's own (a lifecycle or Conditional
+    // Access policy can disable it), so both stay and `duplicates` names them.
     let enabled: Vec<&'static str> = found.iter().filter(|a| a.identity.enabled).map(|a| a.agent).collect();
-    found.retain(|a| a.identity.enabled || !enabled.contains(&a.agent));
+    found.retain(|a| a.identity.enabled || !enabled.contains(&a.agent) || !extra_grants(a.agent).is_empty());
     found.sort_by_key(|a| PERCEPTION_AGENTS.iter().position(|n| *n == a.agent));
     found
 }
 
-/// Agent names that more than one identity carries. The app finds
-/// Perception's agents by name, so it grants nothing while two identities
-/// could be the one Perception uses.
+/// Agents the app grants to whose name more than one identity carries: it
+/// finds Perception's agents by name, so it grants them nothing until it is
+/// clear which identity is Perception's.
+pub fn ambiguous(agents: &[Agent]) -> Vec<&'static str> {
+    PERCEPTION_AGENTS
+        .iter()
+        .copied()
+        .filter(|name| !extra_grants(name).is_empty() && agents.iter().filter(|a| a.agent == *name).count() > 1)
+        .collect()
+}
+
+/// What to do about `ambiguous` agents, or None when there are none.
 pub fn duplicates(agents: &[Agent]) -> Option<String> {
-    let mut lines = Vec::new();
-    for name in PERCEPTION_AGENTS {
-        let ids: Vec<&str> = agents.iter().filter(|a| a.agent == *name).map(|a| a.identity.id.as_str()).collect();
-        if ids.len() > 1 {
-            lines.push(format!("{name} ({})", ids.join(", ")));
-        }
-    }
+    let lines: Vec<String> = ambiguous(agents)
+        .into_iter()
+        .map(|name| {
+            let ids: Vec<String> = agents
+                .iter()
+                .filter(|a| a.agent == name)
+                .map(|a| if a.identity.enabled { a.identity.id.clone() } else { format!("{} (disabled)", a.identity.id) })
+                .collect();
+            format!("{name} ({})", ids.join(", "))
+        })
+        .collect();
     (!lines.is_empty()).then(|| {
         format!(
-            "More than one agent identity carries the name of a Perception agent: {}. The app finds Perception's agents by name, so it grants nothing until only one is left. In Entra ID > Agent identities, delete or rename the one that is not Perception's (Perception's own appear in the Defender portal under Perception > Agents), then choose Continue hydrating.",
+            "More than one agent identity carries the name of a Perception agent the app grants access to: {}. The app finds Perception's agents by name, so it grants these nothing until it is clear which one is Perception's (the other may belong to a colleague). In the Defender portal, Perception > Agents shows Perception's own; in Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating. The other agents get their access as usual.",
             lines.join("; ")
         )
     })
+}
+
+/// The agents whose identity is clear, the ones the app grants to.
+fn clear(agents: &[Agent]) -> Vec<Agent> {
+    let unclear = ambiguous(agents);
+    agents.iter().filter(|a| !unclear.contains(&a.agent)).cloned().collect()
 }
 
 /// Perception's agents in the tenant.
@@ -468,10 +489,11 @@ impl Step for PerceptionAgents {
         if agents.is_empty() {
             return Ok(Inspection::Needed { changes: vec!["Perception has no agents yet: finish Set up Perception (step 3, Set up agents), then the app gives them their access.".into()] });
         }
+        let missing = missing_grants(ctx, &clear(&agents), &mut None).await?;
         if let Some(reason) = duplicates(&agents) {
-            return Ok(Inspection::Blocked { reason });
+            // The rest are granted first; the unclear ones wait for you.
+            return Ok(if missing.is_empty() { Inspection::Blocked { reason } } else { Inspection::Needed { changes: missing.iter().map(Missing::line).collect() } });
         }
-        let missing = missing_grants(ctx, &agents, &mut None).await?;
         let waiting = not_set_up(&agents);
         let names: Vec<&str> = agents.iter().map(|a| a.agent).collect();
         Ok(if missing.is_empty() {
@@ -489,14 +511,14 @@ impl Step for PerceptionAgents {
                 "{NEEDS_PORTAL} Perception has no agents yet. In the Defender portal open Perception > Set up Perception and finish step 3 (Set up agents > Start Perception). Then choose Continue hydrating: the app gives the agents the access setup leaves out."
             ));
         }
-        if let Some(reason) = duplicates(&agents) {
-            return Err(reason);
-        }
         let mut graph = None;
-        let missing = missing_grants(ctx, &agents, &mut graph).await?;
+        let missing = missing_grants(ctx, &clear(&agents), &mut graph).await?;
         for m in &missing {
             ctx.note(format!("Granting {}", m.line()));
             grant(ctx, m, &mut graph).await?;
+        }
+        if let Some(reason) = duplicates(&agents) {
+            return Err(format!("{NEEDS_PORTAL} Granted {} permission(s) and role(s) to the other agents. {reason}", missing.len()));
         }
         Ok(format!("Granted {} permission(s) and role(s) to Perception's agents.", missing.len()))
     }
@@ -549,7 +571,7 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
 
     let billing = super::secops::perception_billing(ctx.api).await;
     let playbooks = ctx.api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await;
-    let answers = matches!(&playbooks, Ok(v) if v.get("value").and_then(Value::as_array).is_some_and(|a| !a.is_empty()));
+    let answers = matches!(&playbooks, Ok(v) if super::secops::playbooks_listed(v));
     // Resource Graph lists only subscriptions you can read, so billing set up
     // in another team's subscription looks like no billing at all.
     checks.push(match billing {
@@ -594,16 +616,14 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
         for name in not_set_up(&agents) {
             checks.push(Check { ok: true, line: format!("Not set up (optional): {name}. To use it, set it up in Perception > Agents > {name}, then choose Continue hydrating and the app gives it its access.") });
         }
-        checks.push(match duplicates(&agents) {
-            Some(reason) => Check { ok: false, line: reason },
-            None => {
-                let missing = missing_grants(ctx, &agents, &mut None).await?;
-                if missing.is_empty() {
-                    Check { ok: true, line: "Every agent has the access setup leaves out.".into() }
-                } else {
-                    Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
-                }
-            }
+        if let Some(reason) = duplicates(&agents) {
+            checks.push(Check { ok: false, line: reason });
+        }
+        let missing = missing_grants(ctx, &clear(&agents), &mut None).await?;
+        checks.push(if missing.is_empty() {
+            Check { ok: true, line: "Every agent with a clear identity has the access setup leaves out.".into() }
+        } else {
+            Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
         });
         let ids: Vec<String> = agents.iter().flat_map(|a| std::iter::once(a.identity.id.clone()).chain(a.user.as_ref().map(|u| u.id.clone()))).collect();
         checks.push(match ctx.api.list(&format!("{GRAPH}/beta/identity/conditionalAccess/policies")).await {
@@ -693,24 +713,36 @@ mod tests {
     }
 
     #[test]
-    fn two_live_identities_with_one_agent_name_grant_nothing() {
-        // A switched-off leftover beside the live agent is ignored.
+    fn two_identities_with_one_agent_name_hold_back_only_that_agents_grants() {
+        // An agent the app grants nothing to: a switched-off leftover beside
+        // the live one is set aside, and nothing is held back.
         let identities = vec![
-            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}),
-            json!({"id": "sp-recon-old", "displayName": "Recon Agent", "accountEnabled": false}),
+            json!({"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}),
+            json!({"id": "sp-triage-old", "displayName": "Triage Agent", "accountEnabled": false}),
         ];
         let found = match_agents(&identities, &[]);
         assert_eq!(found.len(), 1);
-        assert_eq!(found[0].identity.id, "sp-recon");
         assert_eq!(duplicates(&found), None);
-        // Two enabled ones: someone else's agent may carry the name.
+        // Two enabled ones of an agent with no grants: nothing to hold back either.
         let identities = vec![
-            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}),
-            json!({"id": "sp-team", "displayName": "recon-agent", "accountEnabled": true}),
+            json!({"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}),
+            json!({"id": "sp-team", "displayName": "triage-agent", "accountEnabled": true}),
         ];
-        let reason = duplicates(&match_agents(&identities, &[])).expect("duplicates named");
-        assert!(reason.contains("Recon Agent (sp-recon, sp-team)"), "{reason}");
-        assert!(reason.contains("grants nothing"));
+        assert_eq!(duplicates(&match_agents(&identities, &[])), None);
+        // Recon gets grants: a disabled identity may be Perception's own, so
+        // it is never dropped in favour of an enabled look-alike.
+        let identities = vec![
+            json!({"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": false}),
+            json!({"id": "sp-team", "displayName": "recon-agent", "accountEnabled": true}),
+            json!({"id": "sp-risk", "displayName": "Risk Reduction Agent", "accountEnabled": true}),
+        ];
+        let found = match_agents(&identities, &[]);
+        assert_eq!(ambiguous(&found), vec!["Recon Agent"]);
+        let reason = duplicates(&found).expect("duplicates named");
+        assert!(reason.contains("Recon Agent (sp-recon (disabled), sp-team)"), "{reason}");
+        assert!(reason.contains("The other agents get their access as usual"));
+        assert!(!reason.contains("delete"));
+        assert_eq!(clear(&found).iter().map(|a| a.agent).collect::<Vec<_>>(), vec!["Risk Reduction Agent"]);
     }
 
     #[test]
