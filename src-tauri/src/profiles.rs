@@ -101,6 +101,12 @@ impl ProfileStore {
         self.save(&labs)
     }
 
+    /// The app registrations the other labs saved on this computer sign in
+    /// with: removing one lab's tenant setup leaves them in place.
+    pub fn client_ids_of_other_labs(&self, lab_id: &str) -> Result<Vec<String>, String> {
+        Ok(self.load()?.into_iter().filter(|l| !l.lab_id.eq_ignore_ascii_case(lab_id) && !l.client_id.is_empty()).map(|l| l.client_id).collect())
+    }
+
     /// A new lab for a tenant, or the existing one if this tenant is already
     /// saved, or the lab forgotten for it whose changes are still in the tenant.
     pub fn for_tenant(&self, tenant: &str) -> Result<LabProfile, String> {

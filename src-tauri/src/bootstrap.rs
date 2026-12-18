@@ -130,12 +130,14 @@ pub const SIGNED_IN: &str = "Signed in. The setup now changes the tenant and fin
 /// Signs the admin in, then sets the tenant up. `progress` receives each step.
 /// `known_app_id`: the app this lab set up before (its profile's client ID).
 /// It is checked like any other; when it carries the lab tag and you own it
-/// but it fails a check, setup stops and names what to undo.
+/// but it fails a check, setup stops and names what to undo. `keep`: the
+/// client IDs other labs saved on this computer use, which removal leaves.
 pub async fn run<F>(
     tenant: &str,
     graph_scopes: &[&str],
     remove_app_id: Option<&str>,
     known_app_id: Option<&str>,
+    keep: &[String],
     cancel: &tokio_util::sync::CancellationToken,
     mut progress: F,
 ) -> Result<BootstrapResult, String>
@@ -152,7 +154,7 @@ where
     progress(SIGNED_IN.into());
     // The Graph calls are made here, in the app: no PowerShell, so no
     // PowerShell policy, missing PowerShell 7 or standard Mac account stops it.
-    tokio::time::timeout(Duration::from_secs(15 * 60), crate::tenantsetup::run(token, graph_scopes, remove_app_id, known_app_id, &mut progress))
+    tokio::time::timeout(Duration::from_secs(15 * 60), crate::tenantsetup::run(token, graph_scopes, remove_app_id, known_app_id, keep, &mut progress))
         .await
         .map_err(|_| SETUP_TIMED_OUT.to_string())?
 }
@@ -508,7 +510,6 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
     #[test]
     fn the_known_app_is_looked_up_first_but_adopted_only_when_setup_made_it() {
         let known = SCRIPT.find("if ($KnownAppId)").expect("known app lookup");
-        // The tagged lookup of setup, not the one Remove makes for earlier registrations.
         let tagged = known + SCRIPT[known..].find("tags/any(t:t eq '$tag')").expect("tagged lookup");
         // An app registration entered by hand is checked like any other: never
         // renamed, re-tagged or consented unless tenant setup made it.

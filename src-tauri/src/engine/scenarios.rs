@@ -43,6 +43,8 @@ pub const SIGNALS_SENT: &str = "scenarioSignals";
 pub const SIGNALS_PROBLEMS: &str = "scenarioSignalProblems";
 /// Which kinds went then: endpoint, cloud and phish, comma-separated.
 pub const SIGNAL_KINDS: &str = "scenarioSignalKinds";
+/// What a set sent before 1.0.29 (which named no kinds) gave Perception.
+pub const KINDS_BEFORE_1029: &str = "endpoint,cloud";
 /// Set by Reset the scenario: the next run deploys the resources again.
 pub const RESET: &str = "scenarioReset";
 const STORAGE_KEY: &str = "scenarioStorage";
@@ -1074,7 +1076,7 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let rg = rg_name(lab_id);
     let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));
     // What the last set gave Perception; a set sent before 1.0.29 named no kinds.
-    let kinds = output(SIGNAL_KINDS)?.unwrap_or_else(|| "endpoint,cloud".into());
+    let kinds = output(SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into());
     let sent = |kind: &str| kinds.split(',').any(|k| k == kind);
     // A set where nothing that raises an alert went out gives the playbooks nothing.
     let signals = signals_at.is_some() && !kinds.is_empty();

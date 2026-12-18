@@ -262,7 +262,8 @@ pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, s
     let profile = state.profiles.get(&lab_id)?;
     let mut kept = String::new();
     if !profile.client_id.is_empty() {
-        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| {
+        let keep = state.profiles.client_ids_of_other_labs(&lab_id)?;
+        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| {
             let _ = app.emit("setup-progress", step);
         })
         .await

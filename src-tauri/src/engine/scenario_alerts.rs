@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use super::journal::Journal;
 use super::scenario_phish;
-use super::scenarios::{SIGNALS_AT, SIGNAL_KINDS};
+use super::scenarios::{KINDS_BEFORE_1029, SIGNALS_AT, SIGNAL_KINDS};
 
 /// What the last set raised, by the kind of signal that was sent.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,7 +65,9 @@ pub async fn read(api: &dyn Api, journal: &Journal, lab_id: &str) -> Result<Sign
         return Err("No signals were sent yet: choose Send the signals again on Perception scenarios first.".into());
     };
     let since = since_utc(&signals_at).ok_or_else(|| format!("The time of the last set ({signals_at}) could not be read: choose Send the signals again."))?;
-    let sent: Vec<String> = journal.output(lab_id, SIGNAL_KINDS)?.unwrap_or_default().split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
+    // As the scenarios page reads it: a set sent before 1.0.29 named no kinds.
+    let kinds = journal.output(lab_id, SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into());
+    let sent: Vec<String> = kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
     let result = match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query(&since) }))).await {
         Ok(result) => result,
         Err(ApiError::Permission(_)) => {

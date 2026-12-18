@@ -299,8 +299,13 @@ fn option_validation_rejects_injection_and_bad_values() {
 fn an_update_sees_a_setup_until_it_ends_even_when_it_fails() {
     assert!(!setting_up());
     {
-        let _setup = SettingUp::start();
+        let first = SettingUp::start();
         assert!(setting_up(), "the updater waits for it");
+        // A second setup replaces the first: the first ending leaves the second counted.
+        let second = SettingUp::start();
+        drop(first);
+        assert!(setting_up(), "the second setup still holds an update back");
+        drop(second);
     }
     assert!(!setting_up(), "an ended or failed setup no longer holds an update back");
 }

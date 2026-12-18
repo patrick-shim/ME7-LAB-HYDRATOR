@@ -5,7 +5,7 @@ use crate::{activitylog, auth, bootstrap, cli, engine, lablock, secretclip};
 use crate::auth::AuthConfig;
 use crate::profiles::LabProfile;
 use crate::state::{ensure_idle, running_operation, AppState};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
 
@@ -71,13 +71,16 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
 pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<LabProfile, String> {
     let profile = state.profiles.get(&lab_id)?;
     // An update waits for the setup, and the setup for an update installing:
-    // either would cut the other off when the app restarts.
+    // either would cut the other off when the app restarts. A Hydrate or
+    // Dehydrate goes first too: a setup that makes a new registration ends the
+    // sign-in it runs with.
     let _setting_up = {
         let slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
-        if let Some(update) = slot.as_ref().filter(|op| op.kind == "update") {
-            return Err(format!("{} is running, and the app restarts when it is done: set up the tenant after that.", update.label));
+        match slot.as_ref() {
+            Some(update) if update.kind == "update" => return Err(format!("{} is running, and the app restarts when it is done: set up the tenant after that.", update.label)),
+            Some(running) => return Err(format!("Wait until {} ends, then set up the tenant, or choose Stop first.", running.label)),
+            None => SettingUp::start(),
         }
-        SettingUp::start()
     };
     let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
     let cancel = CancellationToken::new();
@@ -86,7 +89,7 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     }
     // The Connect page shows the setup also when the command line started it.
     let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": true }));
-    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &cancel, |step| {
+    let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &cancel, |step| {
         // Past the sign-in nothing listens for Cancel: say so instead of ignoring it.
         if step == bootstrap::SIGNED_IN {
             if let Ok(mut slot) = state.setup_cancel.try_lock() {
@@ -112,6 +115,8 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
             profile.tenant_name = result.tenant_name;
         }
     })?;
+    // The window takes the saved lab also when the command line started the setup.
+    let _ = app.emit("lab-saved", &profile);
     renew_sign_in(&app, &state, &profile).await?;
     Ok(profile)
 }
@@ -138,25 +143,27 @@ async fn renew_sign_in(app: &tauri::AppHandle, state: &AppState, profile: &LabPr
     Ok(())
 }
 
-/// Set while Set up this tenant runs, so an update waits for it.
-static SETTING_UP: AtomicBool = AtomicBool::new(false);
+/// How many Set up this tenant runs are going, so an update and a lab
+/// operation wait for them. A count: a second setup replaces the first, which
+/// ends while the second still runs.
+static SETTING_UP: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn setting_up() -> bool {
-    SETTING_UP.load(Ordering::SeqCst)
+    SETTING_UP.load(Ordering::SeqCst) > 0
 }
 
 pub(super) struct SettingUp;
 
 impl SettingUp {
     pub(super) fn start() -> Self {
-        SETTING_UP.store(true, Ordering::SeqCst);
+        SETTING_UP.fetch_add(1, Ordering::SeqCst);
         SettingUp
     }
 }
 
 impl Drop for SettingUp {
     fn drop(&mut self) {
-        SETTING_UP.store(false, Ordering::SeqCst);
+        SETTING_UP.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

@@ -66,7 +66,8 @@ export default function App() {
   const fail = useCallback((value: unknown) => setError(errorText(value)), []);
   // Permissions a newer version needs that this tenant's lab app was set up
   // without: said on Connect, Hydrate and Lab overview until setup adds them.
-  const [gaps, setGaps] = useState<string[]>([]);
+  // Kept with the lab they were read for: a late answer for a lab you left never shows on another.
+  const [gapsFor, setGapsFor] = useState<{ labId: string; gaps: string[] }>({ labId: "", gaps: [] });
   const computer = useComputerCheck(fail);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
@@ -207,13 +208,22 @@ export default function App() {
 
   const idle = !operation;
   useEffect(() => {
-    if (!desktop || !signedIn || !lab) { setGaps([]); return; }
-    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: null }).then(setGaps).catch(() => setGaps([]));
+    if (!desktop || !signedIn || !lab) { setGapsFor({ labId: "", gaps: [] }); return; }
+    const labId = lab.labId;
+    let current = true;
+    invoke<string[]>("lab_app_permission_gaps", { labId, page: null })
+      .then(found => { if (current) setGapsFor({ labId, gaps: found }); })
+      .catch(() => { if (current) setGapsFor({ labId, gaps: [] }); });
+    return () => { current = false; };
   }, [lab, signedIn, session, idle]);
+  const gaps = lab && gapsFor.labId === lab.labId ? gapsFor.gaps : [];
 
   const acceptLab = useCallback((profile: LabProfile) => {
     setLabs(previous => previous.some(item => item.labId === profile.labId) ? previous.map(item => item.labId === profile.labId ? profile : item) : [...previous, profile]);
   }, []);
+  // Set up this tenant saved the lab (also when the command line started it):
+  // Connect shows its app registration, and the permission notices are read again.
+  useEvent<LabProfile>("lab-saved", acceptLab);
 
   // Sign-in (here or from the command line) found the tenant's lab, made on
   // another computer: this computer now works on that lab.

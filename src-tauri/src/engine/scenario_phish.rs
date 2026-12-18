@@ -76,7 +76,12 @@ pub async fn send(ctx: &StepCtx<'_>) -> Result<String, String> {
     Ok(format!("Mailed a harmless test phish to {to}: \"{subject}\"."))
 }
 
+/// Seen 2026-12-18: Defender's built-in alert tuning closed the alert the
+/// moment it was raised, which a triage playbook may then skip.
+pub const AUTO_RESOLVED: &str = "Defender's built-in alert tuning may close that alert at once (Resolved, assigned to Suppression rule): to triage it, open it, choose Manage alert and set its status back to New.";
+
 /// What to do with it, for the Triage alert playbook.
 pub fn how(to: &str, subject: &str) -> String {
-    format!("In Outlook as {to}, open the test phish \"{subject}\" and choose Report > Report phishing: within minutes Defender raises the alert \"{ALERT}\".")
+    let report = format!("In Outlook as {to}, open the test phish \"{subject}\" and choose Report > Report phishing: within minutes Defender raises the alert \"{ALERT}\".");
+    format!("{report} {AUTO_RESOLVED}")
 }

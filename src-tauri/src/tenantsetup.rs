@@ -49,9 +49,10 @@ impl Admin {
 }
 
 /// Sets the tenant up (or, with `remove_app_id`, removes the lab's app
-/// registration) with the admin's Graph token. `progress` gets the same step
-/// lines the script writes.
-pub async fn run<F>(token: String, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, progress: &mut F) -> Result<BootstrapResult, String>
+/// registration) with the admin's Graph token. `keep`: the client IDs other
+/// labs saved on this computer use; removal leaves those registrations in
+/// place. `progress` gets the same step lines the script writes.
+pub async fn run<F>(token: String, graph_scopes: &[&str], remove_app_id: Option<&str>, known_app_id: Option<&str>, keep: &[String], progress: &mut F) -> Result<BootstrapResult, String>
 where
     F: FnMut(String) + Send,
 {
@@ -65,7 +66,7 @@ where
     let api = HttpApi::new(client, Arc::new(SetupToken(token)), "");
     let pause = Duration::from_secs(3);
     match remove_app_id {
-        Some(app_id) => remove(&api, &admin, app_id, pause, progress).await,
+        Some(app_id) => remove(&api, &admin, app_id, keep, pause, progress).await,
         None => set_up(&api, &admin, graph_scopes, known_app_id.filter(|id| !id.is_empty()), pause, progress).await,
     }
     .map_err(|e| format!("Tenant setup failed: {e}"))
@@ -177,13 +178,43 @@ async fn refusal_for(api: &dyn Api, app: &Value, me: &str) -> Result<&'static st
     Ok(reuse_refusal(app, &owners, federated, me))
 }
 
-async fn remove<F>(api: &dyn Api, admin: &Admin, app_id: &str, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
+/// Why a registration made by tenant setup belongs to someone else.
+pub const OTHERS_SIGNED_IN: &str = "other accounts signed in with it";
+
+/// Whether anyone but you consented to the registration: another admin's lab
+/// signs in with it. Setup gives consent to the signed-in admin only, so a
+/// grant for anyone else (or for the whole tenant) means it is in use.
+async fn others_signed_in(api: &dyn Api, app: &Value, me: &str) -> Result<bool, ApiError> {
+    let Some(sp) = get_sp(api, &text(app, "appId")).await? else {
+        return Ok(false);
+    };
+    let grants = api.list(&url(&format!("oauth2PermissionGrants?$filter=clientId eq '{}'&$select=principalId", text(&sp, "id")))).await?;
+    Ok(grants.iter().any(|g| text(g, "principalId") != me))
+}
+
+/// Why an earlier registration that tenant setup made may not be reused or
+/// deleted (empty: it may): the reuse checks, then nobody else signs in with it.
+async fn earlier_refusal(api: &dyn Api, app: &Value, me: &str) -> Result<&'static str, ApiError> {
+    let why = refusal_for(api, app, me).await?;
+    if !why.is_empty() {
+        return Ok(why);
+    }
+    Ok(if others_signed_in(api, app, me).await? { OTHERS_SIGNED_IN } else { "" })
+}
+
+async fn remove<F>(api: &dyn Api, admin: &Admin, app_id: &str, keep: &[String], pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
 where
     F: FnMut(String) + Send,
 {
     let app = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select=id,appId,displayName,tags"))).await?);
     let mut kept = String::new();
-    if let Some(app) = app.filter(|a| array(a, "tags").iter().any(|t| t.as_str() == Some(TAG))) {
+    let app = app.filter(|a| array(a, "tags").iter().any(|t| t.as_str() == Some(TAG)));
+    if let Some(app) = app.as_ref().filter(|_| keep.iter().any(|k| k.eq_ignore_ascii_case(app_id))) {
+        // Setup reuses the tenant's registration, so another lab saved here
+        // may sign in with it, with your consent: both stay.
+        kept = format!("The app registration {} ({}) was left in place: another lab on this computer uses it.", text(app, "appId"), text(app, "displayName"));
+        progress(kept.clone());
+    } else if let Some(app) = app {
         let me = admin.id.as_str();
         let owners = owner_ids(api, &text(&app, "id")).await?;
         // Nobody owns one made by tenant setup before 1.0.30: it is this lab's.
@@ -225,15 +256,16 @@ where
             let _ = api.delete(&url(&format!("directory/deletedItems/{id}"))).await;
         }
     }
-    remove_earlier(api, &admin.id, app_id, pause, progress).await;
+    remove_earlier(api, &admin.id, app_id, keep, pause, progress).await;
     Ok(BootstrapResult { removed: true, tenant_id: admin.tenant_id.clone(), kept, ..Default::default() })
 }
 
 /// Setup before 1.0.30 made a new registration on every run, owned by
 /// nobody. With the tenant setup going away, each other tagged registration
-/// that setup could have reused goes too; any other is left alone. Best
+/// that setup could have reused, and that nobody else signs in with, goes
+/// too; one another lab saved here uses, and any other, is left alone. Best
 /// effort: what fails is said, and the removal goes on.
-async fn remove_earlier<F>(api: &dyn Api, me: &str, app_id: &str, pause: Duration, progress: &mut F)
+async fn remove_earlier<F>(api: &dyn Api, me: &str, app_id: &str, keep: &[String], pause: Duration, progress: &mut F)
 where
     F: FnMut(String) + Send,
 {
@@ -245,8 +277,9 @@ where
         Err(e) => return progress(format!("Could not look for earlier lab app registrations ({e}). Delete any named E7 Lab Hydrator under App registrations in the Entra admin center.")),
     };
     let mut deleted = Vec::new();
-    for app in tagged.iter().filter(|a| text(a, "appId") != app_id) {
-        if !matches!(refusal_for(api, app, me).await, Ok("")) {
+    let kept_here = |a: &Value| keep.iter().any(|k| k.eq_ignore_ascii_case(&text(a, "appId")));
+    for app in tagged.iter().filter(|a| text(a, "appId") != app_id && !kept_here(a)) {
+        if !matches!(earlier_refusal(api, app, me).await, Ok("")) {
             continue;
         }
         let id = text(app, "id");
@@ -383,7 +416,8 @@ where
             if known_app.as_ref().is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
                 continue;
             }
-            let why = refusal_for(api, &candidate, me).await?;
+            // Another admin's lab may sign in with one nobody owns: that stays theirs.
+            let why = earlier_refusal(api, &candidate, me).await?;
             if why.is_empty() {
                 existing = Some(candidate);
                 break;
@@ -584,6 +618,8 @@ mod tests {
         .expect(Method::Get, "obj-a/owners", 200, json!({ "value": [{ "id": ME }] }))
         .expect(Method::Get, "obj-b/owners", 200, json!({ "value": [{ "id": ME }] }))
         .expect(Method::Get, "appId eq '22222222-2222-3333-4444-555555555555'", 200, json!({ "value": [{ "id": "lab-sp" }] }))
+        .expect(Method::Get, "clientId eq 'lab-sp'&$select=principalId", 200, json!({ "value": [{ "principalId": ME }] }))
+        .expect(Method::Get, "appId eq '22222222-2222-3333-4444-555555555555'", 200, json!({ "value": [{ "id": "lab-sp" }] }))
         .expect(Method::Patch, "applications/obj-b", 204, Value::Null);
         defaults(&api);
         let mut steps = Vec::new();
@@ -592,6 +628,27 @@ mod tests {
         assert_eq!(api.calls_matching(Method::Patch, "applications/obj-b").len(), 1);
         assert!(api.calls_matching(Method::Patch, "applications/obj-a").is_empty());
         assert!(steps.iter().any(|s| s.contains("Not reusing the app registration app-a") && s.contains("secrets or certificates")), "{steps:?}");
+    }
+
+    #[tokio::test]
+    async fn one_nobody_owns_that_another_admin_signs_in_with_stays_theirs() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Get, "tags/any", 200, json!({ "value": [{ "id": "obj-c", "appId": "app-c", "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
+            .expect(Method::Get, "obj-c/owners", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-c/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Get, "appId eq 'app-c'", 200, json!({ "value": [{ "id": "sp-c" }] }))
+            .expect(Method::Get, "clientId eq 'sp-c'", 200, json!({ "value": [{ "principalId": "another-admin" }] }))
+            .expect(Method::Post, "/v1.0/applications", 201, json!({ "id": "obj-1", "appId": NEW_APP }))
+            .expect(Method::Get, "obj-1/owners", 200, json!({ "value": [] }))
+            .expect(Method::Post, "obj-1/owners/$ref", 204, Value::Null)
+            .expect(Method::Get, &format!("appId eq '{NEW_APP}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }));
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, NEW_APP);
+        assert!(api.calls_matching(Method::Patch, "applications/obj-c").is_empty() && api.calls_matching(Method::Post, "obj-c/owners").is_empty());
+        assert!(steps.iter().any(|s| s.contains("Not reusing the app registration app-c") && s.contains(OTHERS_SIGNED_IN)), "{steps:?}");
     }
 
     #[tokio::test]
@@ -632,7 +689,7 @@ mod tests {
         api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }] }))
             .expect(Method::Delete, "applications/obj-lab", 204, Value::Null);
-        let result = remove(&api, &admin(), "lab-app", Duration::ZERO, &mut |_| {}).await.unwrap();
+        let result = remove(&api, &admin(), "lab-app", &[], Duration::ZERO, &mut |_| {}).await.unwrap();
         assert!(result.removed && result.kept.is_empty());
         assert_eq!(api.calls_matching(Method::Delete, "applications/obj-lab").len(), 1);
 
@@ -643,9 +700,18 @@ mod tests {
             .expect(Method::Get, "servicePrincipals", 200, json!({ "value": [{ "id": "lab-sp" }] }))
             .expect(Method::Get, "oauth2PermissionGrants", 200, json!({ "value": [{ "id": "grant-1" }] }))
             .expect(Method::Delete, "oauth2PermissionGrants/grant-1", 204, Value::Null);
-        let result = remove(&shared, &admin(), "lab-app", Duration::ZERO, &mut |_| {}).await.unwrap();
+        let result = remove(&shared, &admin(), "lab-app", &[], Duration::ZERO, &mut |_| {}).await.unwrap();
         assert!(result.kept.contains("other accounts also own it") && result.kept.contains("Your own consent to it was removed."), "{}", result.kept);
         assert!(shared.calls_matching(Method::Delete, "applications/obj-lab").is_empty());
+
+        // Another lab saved on this computer signs in with the same
+        // registration (setup reuses it), with your consent: all of it stays.
+        let here = FakeApi::lenient();
+        here.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+            .expect(Method::Get, "tags/any", 200, json!({ "value": [] }));
+        let result = remove(&here, &admin(), "lab-app", &["LAB-APP".into()], Duration::ZERO, &mut |_| {}).await.unwrap();
+        assert!(result.kept.contains("another lab on this computer uses it"), "{}", result.kept);
+        assert!(here.calls.lock().unwrap().iter().all(|(m, _, _)| *m != Method::Delete), "nothing deleted, no consent revoked");
     }
 
     #[tokio::test]
@@ -664,19 +730,29 @@ mod tests {
                 app("old-1", json!({})),
                 app("theirs", json!({})),
                 app("secret", json!({ "passwordCredentials": [{ "keyId": "k" }] })),
+                app("in-use", json!({})),
+                app("other-lab", json!({})),
             ] }))
             .expect(Method::Get, "obj-old-1/owners", 200, json!({ "value": [] }))
             .expect(Method::Get, "obj-old-1/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Get, "appId eq 'old-1'", 200, json!({ "value": [{ "id": "sp-old-1" }] }))
+            .expect(Method::Get, "clientId eq 'sp-old-1'", 200, json!({ "value": [{ "principalId": ME }] }))
             .expect(Method::Get, "obj-theirs/owners", 200, json!({ "value": [{ "id": "someone-else" }] }))
             .expect(Method::Get, "obj-theirs/federatedIdentityCredentials", 200, json!({ "value": [] }))
             .expect(Method::Get, "obj-secret/owners", 200, json!({ "value": [] }))
             .expect(Method::Get, "obj-secret/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            // Nobody owns it, but another admin's lab signs in with it.
+            .expect(Method::Get, "obj-in-use/owners", 200, json!({ "value": [] }))
+            .expect(Method::Get, "obj-in-use/federatedIdentityCredentials", 200, json!({ "value": [] }))
+            .expect(Method::Get, "appId eq 'in-use'", 200, json!({ "value": [{ "id": "sp-in-use" }] }))
+            .expect(Method::Get, "clientId eq 'sp-in-use'", 200, json!({ "value": [{ "principalId": ME }, { "principalId": "another-admin" }] }))
             .expect(Method::Delete, "applications/obj-old-1", 204, Value::Null);
         let mut said = Vec::new();
-        let result = remove(&api, &admin(), "lab-app", Duration::ZERO, &mut |line| said.push(line)).await.unwrap();
+        let result = remove(&api, &admin(), "lab-app", &["other-lab".into()], Duration::ZERO, &mut |line| said.push(line)).await.unwrap();
         assert!(result.removed && result.kept.is_empty());
         assert_eq!(api.calls_matching(Method::Delete, "applications/").len(), 2, "the lab's own and the one earlier setup left: {said:?}");
-        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m != Method::Delete || !(u.contains("obj-theirs") || u.contains("obj-secret"))));
+        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m != Method::Delete || !["obj-theirs", "obj-secret", "obj-in-use", "obj-other-lab"].iter().any(|o| u.contains(o))));
+        assert!(api.calls_matching(Method::Get, "obj-other-lab").is_empty(), "another lab saved here is not even looked at");
         assert!(said.iter().any(|l| l == "Deleted 1 earlier lab app registration(s) that tenant setup made before."), "{said:?}");
     }
 
@@ -691,6 +767,7 @@ mod tests {
             "it has federated credentials",
             "it has other redirect addresses",
             "you are not an owner, so another admin set it up and may still use it",
+            OTHERS_SIGNED_IN,
             "Skipped permissions this tenant does not offer yet: ",
             "was changed after tenant setup made it",
             "Microsoft Foundry was just added to this tenant",

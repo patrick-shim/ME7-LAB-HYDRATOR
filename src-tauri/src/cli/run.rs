@@ -127,7 +127,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
+            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
                 profile.tenant_id = result.tenant_id;
@@ -911,7 +911,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             let profile = state.profiles.get(&id)?;
             let mut kept = String::new();
             if !profile.client_id.is_empty() {
-                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?.kept;
+                let keep = state.profiles.client_ids_of_other_labs(&id)?;
+                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?.kept;
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.

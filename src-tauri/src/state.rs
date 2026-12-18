@@ -200,6 +200,10 @@ pub(crate) fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id:
         let minutes = (chrono::Utc::now() - running.started_at).num_minutes();
         return Err(format!("{} is still running ({} min so far). It continues on its own; this page shows its progress.", running.label, minutes));
     }
+    // A setup that makes a new app registration ends the sign-in this would run with.
+    if crate::commands::labs::setting_up() {
+        return Err("Set up this tenant is still running. Start this when it ends; Connect shows its progress.".into());
+    }
     // Another app window or a command may be working on this lab.
     let lab = lablock::acquire(lab_id, &label)?;
     // A stop request left by an earlier run must not stop this one; a Stop

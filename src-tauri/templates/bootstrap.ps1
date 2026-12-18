@@ -126,26 +126,6 @@ function Add-Sp([string]$AppId) {
     $sp
 }
 
-# BEGIN Select-LabApp
-# Which existing app registration may be reused. The tag is public: anyone who
-# can register apps can carry it. So an app is reused only when it is the one
-# this lab set up before, or when nobody but the signed-in admin owns it (one
-# nobody owns can be changed only by an administrator: setup before 1.0.30
-# made them so), it has no secrets, certificates or federated credentials,
-# and its only redirect is the public-client http://localhost. Anything else
-# is left alone and a new app is created.
-function Test-LabAppSafe($App, [string[]]$OwnerIds, [int]$FederatedCount, [string]$MeId) {
-    if (-not (@($App.tags) -contains 'e7-lab-hydrator')) { return 'tenant setup did not create it (it has no e7-lab-hydrator tag)' }
-    if (@($OwnerIds).Count -gt 0 -and -not ($OwnerIds -contains $MeId)) { return 'you are not an owner' }
-    if (@($OwnerIds | Where-Object { $_ -ne $MeId }).Count -gt 0) { return 'other accounts also own it' }
-    if (@($App.passwordCredentials).Count -gt 0 -or @($App.keyCredentials).Count -gt 0) { return 'it has secrets or certificates' }
-    if ($FederatedCount -gt 0) { return 'it has federated credentials' }
-    $redirects = @($App.publicClient.redirectUris) + @($App.web.redirectUris) + @($App.spa.redirectUris) | Where-Object { $_ }
-    if (@($redirects | Where-Object { $_ -ne 'http://localhost' }).Count -gt 0) { return 'it has other redirect addresses' }
-    return ''
-}
-# END Select-LabApp
-
 if ($RemoveAppId) {
     $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,appId,displayName,tags").value | Select-Object -First 1
     $kept = ''
@@ -175,26 +155,6 @@ if ($RemoveAppId) {
             Start-Sleep -Seconds 5
             try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/directory/deletedItems/$($app.id)" | Out-Null } catch { }
         }
-    }
-    # Setup before 1.0.30 made a new registration on every run, owned by
-    # nobody. With the tenant setup going away, each other tagged registration
-    # that setup could have reused goes too; any other is left alone.
-    $meId = if ($script:Claims -and $script:Claims.oid) { [string]$script:Claims.oid } else { [string](Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id').id }
-    $deleted = @()
-    try {
-        $earlier = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=id,appId,displayName,tags,passwordCredentials,keyCredentials,publicClient,web,spa").value)
-        foreach ($other in @($earlier | Where-Object { $_.appId -ne $RemoveAppId })) {
-            $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($other.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
-            $federated = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($other.id)/federatedIdentityCredentials").value).Count
-            if (Test-LabAppSafe $other $owners $federated $meId) { continue }
-            try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/applications/$($other.id)" | Out-Null; $deleted += $other.id }
-            catch { Write-Step "Could not delete the earlier lab app registration $($other.appId) ($($_.Exception.Message)). Delete it under App registrations in the Entra admin center." }
-        }
-    } catch { Write-Step "Could not look for earlier lab app registrations ($($_.Exception.Message)). Delete any named E7 Lab Hydrator under App registrations in the Entra admin center." }
-    if ($deleted.Count -gt 0) {
-        Write-Step "Deleted $($deleted.Count) earlier lab app registration(s) that tenant setup made before."
-        Start-Sleep -Seconds 5
-        foreach ($id in $deleted) { try { Invoke-MgGraphRequest -Method DELETE -Uri "v1.0/directory/deletedItems/$id" | Out-Null } catch { } }
     }
     Disconnect-MgGraph | Out-Null
     Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId; kept = $kept } | ConvertTo-Json -Compress))
@@ -272,6 +232,35 @@ if ($foundryScope) {
     $body.requiredResourceAccess += @{ resourceAppId = $foundryAppId; resourceAccess = @(@{ id = $foundryScope.id; type = 'Scope' }) }
 }
 
+# BEGIN Select-LabApp
+# Which existing app registration may be reused. The tag is public: anyone who
+# can register apps can carry it. So an app is reused only when it is the one
+# this lab set up before, or when nobody but the signed-in admin owns it (one
+# nobody owns can be changed only by an administrator: setup before 1.0.30
+# made them so), it has no secrets, certificates or federated credentials,
+# and its only redirect is the public-client http://localhost. Anything else
+# is left alone and a new app is created.
+function Test-LabAppSafe($App, [string[]]$OwnerIds, [int]$FederatedCount, [string]$MeId) {
+    if (-not (@($App.tags) -contains 'e7-lab-hydrator')) { return 'tenant setup did not create it (it has no e7-lab-hydrator tag)' }
+    if (@($OwnerIds).Count -gt 0 -and -not ($OwnerIds -contains $MeId)) { return 'you are not an owner' }
+    if (@($OwnerIds | Where-Object { $_ -ne $MeId }).Count -gt 0) { return 'other accounts also own it' }
+    if (@($App.passwordCredentials).Count -gt 0 -or @($App.keyCredentials).Count -gt 0) { return 'it has secrets or certificates' }
+    if ($FederatedCount -gt 0) { return 'it has federated credentials' }
+    $redirects = @($App.publicClient.redirectUris) + @($App.web.redirectUris) + @($App.spa.redirectUris) | Where-Object { $_ }
+    if (@($redirects | Where-Object { $_ -ne 'http://localhost' }).Count -gt 0) { return 'it has other redirect addresses' }
+    return ''
+}
+# END Select-LabApp
+
+# Whether anyone but you consented to the registration: another admin's lab
+# signs in with it (setup gives consent to the signed-in admin only).
+function Test-OthersSignedIn($App) {
+    $appSp = Get-Sp $App.appId
+    if (-not $appSp) { return $false }
+    $grants = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/oauth2PermissionGrants?`$filter=clientId eq '$($appSp.id)'&`$select=principalId").value)
+    return @($grants | Where-Object { [string]$_.principalId -ne [string]$me.id }).Count -gt 0
+}
+
 $select = 'id,appId,displayName,tags,passwordCredentials,keyCredentials,publicClient,web,spa'
 function Get-ReuseRefusal($App) {
     $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($App.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
@@ -302,6 +291,8 @@ if (-not $existing) {
     foreach ($candidate in @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=$select").value)) {
         if ($knownApp -and $candidate.id -eq $knownApp.id) { continue }
         $why = Get-ReuseRefusal $candidate
+        # Another admin's lab may sign in with one nobody owns: that stays theirs.
+        if (-not $why -and (Test-OthersSignedIn $candidate)) { $why = 'other accounts signed in with it' }
         if ($why) {
             Write-Step "Not reusing the app registration $($candidate.appId) ($($candidate.displayName)): $why. A new one is created."
         } else {
@@ -314,19 +305,20 @@ if ($existing) {
     Write-Step 'Updating the existing lab app registration...'
     Invoke-MgGraphRequest -Method PATCH -Uri "v1.0/applications/$($existing.id)" -Body ($body | ConvertTo-Json -Depth 8) | Out-Null
     $appId = $existing.appId
+    $appObjectId = $existing.id
 } else {
     Write-Step 'Creating the lab app registration...'
     $created = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/applications' -Body ($body | ConvertTo-Json -Depth 8)
     $appId = $created.appId
+    $appObjectId = $created.id
 }
 # You own the lab's registration, so the next setup reuses it: Microsoft does
-# not make you its owner for an app made through Graph.
+# not make you its owner for an app made through Graph. By the object id from
+# the answer, since a new app may not be readable by its appId at once.
 try {
-    $labApp = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$appId'&`$select=id").value | Select-Object -First 1
-    $myId = if ($script:Claims -and $script:Claims.oid) { [string]$script:Claims.oid } else { [string](Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id').id }
-    $labOwners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($labApp.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
-    if ($labApp -and -not ($labOwners -contains $myId)) {
-        Invoke-MgGraphRequest -Method POST -Uri "v1.0/applications/$($labApp.id)/owners/`$ref" -Body (@{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$myId" } | ConvertTo-Json) | Out-Null
+    $labOwners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$appObjectId/owners?`$select=id").value | ForEach-Object { [string]$_.id })
+    if ($appObjectId -and -not ($labOwners -contains [string]$me.id)) {
+        Invoke-MgGraphRequest -Method POST -Uri "v1.0/applications/$appObjectId/owners/`$ref" -Body (@{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($me.id)" } | ConvertTo-Json) | Out-Null
     }
 } catch {
     Write-Step "Could not make you the owner of the lab app registration ($($_.Exception.Message)). The next setup may make another one; Remove the tenant setup still removes this one."
