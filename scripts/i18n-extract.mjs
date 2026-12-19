@@ -28,7 +28,17 @@ const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
 const SKIP_RUST_DIRS = new Set(["cli", "tests"]);
 /** Short words the engine puts into its sentences, too short to look like text. */
-const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-E7-{0}", "lab group LAB-E7-{0}, last run on {1}"]);
+const VALUES = new Set(["for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-E7-{0}", "lab group LAB-E7-{0}, last run on {1}",
+  // The names of what a lab changed, as Dehydrate lists them and its log says "Removing ...".
+  // "User {0}", "Group {0}", "{0} for {1}" and "{0} in {1}" match only around a user, a lab group or a VM (src/i18n/index.ts, GUARDED).
+  "you", "you (operator)", "your organization", "{0} for you (operator)", "{0} for {1} (the admin who ran the lab)", "AI Gateway Tools User for {0}", "AI Gateway Tools User for agent {0}",
+  "Removing {0}…", "{0} (deleted with the resource group)", "{0} for Perception's {1}", "User {0}", "Group {0}", "{0} for {1}", "{0} in {1}"]);
+/**
+ * Text earlier versions wrote that a lab still shows: a change's undo hint and
+ * a step's result are kept as they were written, so their old wording stays
+ * translated after the engine's text changes.
+ */
+const RETIRED = JSON.parse(readFileSync(join(root, "src", "i18n", "retired.json"), "utf8"));
 
 function walk(dir, ext) {
   return readdirSync(dir).flatMap(name => {
@@ -154,6 +164,7 @@ export function engineTemplates() {
     }
   }
   for (const t of ps1Templates(readFileSync(PS1, "utf8"))) found.add(t);
+  for (const t of RETIRED) found.add(t);
   // Lines the window writes to the log in English, from english("... {0} ...").
   for (const file of walk(join(root, "src"), ".tsx").concat(walk(join(root, "src"), ".ts"))) {
     if (/\.test\.tsx?$/.test(file)) continue;

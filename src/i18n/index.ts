@@ -131,6 +131,20 @@ interface Template {
   literal: number;
 }
 
+/**
+ * Names of what a lab changed that are a few words around a value ("User
+ * lab-user1@contoso.com", "Billing Administrator for lab-billing@contoso.com").
+ * As templates they would match any English text with "for" or "in" in it, so
+ * they match only around a user, a lab group or a VM, after every template.
+ */
+const GUARDED: { key: string; pattern: RegExp }[] = [
+  { key: "User {0}", pattern: /^User (\S+@\S+)$/ },
+  { key: "Group {0}", pattern: /^Group (LAB-E7-\S+)$/ },
+  { key: "{0} for {1}", pattern: /^(.+?) for (\S+@\S+|LAB-E7-\S+)$/ },
+  { key: "{0} in {1}", pattern: /^(\S+) in (LAB-E7-\S+)$/ },
+];
+const GUARDED_KEYS = new Set(GUARDED.map(rule => rule.key));
+
 const compiled = new Map<Lang, Template[]>();
 const engineCache = new Map<string, string>();
 
@@ -153,7 +167,7 @@ function templates(lang: Lang): Template[] {
   if (!list) {
     const engine = catalog(lang)?.engine ?? {};
     list = Object.entries(engine)
-      .filter(([key]) => /\{\d+\}/.test(key))
+      .filter(([key]) => /\{\d+\}/.test(key) && !GUARDED_KEYS.has(key))
       .map(([key, value]) => compileTemplate(key, value))
       // The most specific template wins.
       .sort((a, b) => b.literal - a.literal);
@@ -186,6 +200,16 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
       })
       .replace(/\{\{/g, "{")
       .replace(/\}\}/g, "}");
+  }
+  for (const rule of GUARDED) {
+    const match = rule.pattern.exec(text);
+    const translation = match && catalog(lang)?.engine[rule.key];
+    if (!match || !translation) continue;
+    if (tight && match.slice(1).some(value => SENTENCE.test(value))) continue;
+    return translation.replace(/\{(\d+)\}/g, (whole, index: string) => {
+      const value = match[Number(index) + 1];
+      return value === undefined ? whole : translateEngine(value, lang, depth + 1);
+    });
   }
   return null;
 }
