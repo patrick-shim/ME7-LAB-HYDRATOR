@@ -48,14 +48,25 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "purview-dspm" };
-    api.expect(Method::Get, "ps://purview/read?org=", 200, json!({"audit": false, "policies": [{"name": "DSPM for AI: Detect sensitive info added to AI sites", "enabled": true}]}));
+    api.expect(Method::Get, "ps://purview/read?org=", 200, json!({"audit": false, "policies": [{"name": "DSPM for AI - Detect when users visit AI sites", "enabled": true}]}));
     match governance::PurviewDspm.inspect(&ctx).await.unwrap() {
         Inspection::Needed { changes } => {
             assert_eq!(changes.len(), 2, "{changes:?}");
-            assert!(changes[0].contains("auditing") && changes[1].contains("Capture interactions"));
+            assert!(changes[0].contains("auditing") && changes[1].contains("Detect sensitive info added to AI sites"), "{changes:?}");
         }
         other => panic!("{other:?}"),
     }
+    // The Copilot experiences policy needs pay-as-you-go billing: the step does not ask for it.
+    assert!(!governance::DSPM_POLICIES.iter().any(|p| p.contains("Capture interactions")));
+    // A policy whose one-click prefix Microsoft spells another way still counts.
+    for name in ["DSPM for AI: Detect sensitive info added to AI sites", "DSPM for AI - Detect sensitive info added to AI sites", "Microsoft AI Hub - Detect sensitive info added to AI sites", "dspm for ai:detect sensitive info added to ai sites"] {
+        assert_eq!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": name, "enabled": true}]})), Some(vec![]), "{name}");
+    }
+    // Turned off, or only a look-alike: still missing.
+    assert_eq!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "DSPM for AI: Detect sensitive info added to AI sites", "enabled": false}]})).map(|m| m.len()), Some(1));
+    assert_eq!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "DSPM for AI - Detect sensitive info shared in AI prompts in Edge", "enabled": true}]})).map(|m| m.len()), Some(1));
+    // The DLP policy is there even though collection policies could not be read: done.
+    assert_eq!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "DSPM for AI: Detect sensitive info added to AI sites", "enabled": true}], "featureError": "FeatureScenario is required"})), Some(vec![]));
     let all_on = json!({"audit": true, "policies": governance::DSPM_POLICIES.iter().map(|n| json!({"name": n, "enabled": true})).collect::<Vec<_>>()});
     api.expect(Method::Get, "ps://purview/read", 200, all_on);
     assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));

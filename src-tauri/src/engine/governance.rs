@@ -12,14 +12,30 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::time::Duration;
 
-/// The DSPM for AI one-click policies this lab turns on.
-pub const DSPM_POLICIES: &[&str] = &["DSPM for AI - Capture interactions for Copilot experiences", "DSPM for AI: Detect sensitive info added to AI sites"];
+/// The DSPM for AI one-click policy this lab needs: an audit-mode DLP policy
+/// that DSPM's setup task "Extend your insights for data discovery" creates,
+/// with no pay-as-you-go billing. ("Capture interactions for Copilot
+/// experiences" covers Copilot in Fabric and Security Copilot, which need
+/// pay-as-you-go billing, so the lab does not ask for it.)
+pub const DSPM_POLICIES: &[&str] = &["DSPM for AI: Detect sensitive info added to AI sites"];
+/// Where DSPM lists its setup tasks.
+pub const DSPM_TASKS_URL: &str = "https://purview.microsoft.com/dspm/tasks";
+
+/// A policy name without its one-click prefix ("DSPM for AI -", "DSPM for AI:"
+/// or the preview's "Microsoft AI Hub -"), in lower case, so a renamed
+/// separator still matches.
+fn policy_words(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    let rest = ["dspm for ai", "microsoft ai hub"].iter().find_map(|prefix| lower.strip_prefix(prefix)).unwrap_or(&lower);
+    rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '-' | '\u{2013}' | '\u{2014}')).trim().to_owned()
+}
 
 /// What the Purview read shows is still missing; None when it could not tell.
 pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
-    // The DSPM for AI policies are collection policies (Get-FeatureConfiguration);
-    // without that read the answer is unknown, not "missing".
-    if read.get("moduleMissing").is_some() || read.get("complianceError").is_some() || read.get("featureError").is_some() || read.get("policies").is_none() {
+    // DLP policies come from Get-DlpCompliancePolicy and collection policies
+    // from Get-FeatureConfiguration. Without the policy read the answer is
+    // unknown, not "missing".
+    if read.get("moduleMissing").is_some() || read.get("complianceError").is_some() || read.get("policies").is_none() {
         return None;
     }
     let mut missing = Vec::new();
@@ -30,10 +46,15 @@ pub(crate) fn dspm_missing(read: &Value) -> Option<Vec<String>> {
     }
     let policies = read["policies"].as_array().cloned().unwrap_or_default();
     for wanted in DSPM_POLICIES {
+        let words = policy_words(wanted);
         let on = policies.iter().any(|p| {
-            p.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(wanted)) && p.get("enabled").and_then(Value::as_bool) != Some(false)
+            p.get("name").and_then(Value::as_str).is_some_and(|n| policy_words(n) == words) && p.get("enabled").and_then(Value::as_bool) != Some(false)
         });
         if !on {
+            // Collection policies were not read: the policy may be listed there.
+            if read.get("featureError").is_some() {
+                return None;
+            }
             missing.push(format!("Turn on \"{wanted}\""));
         }
     }
@@ -71,7 +92,6 @@ pub(crate) fn read_problem(read: &Value) -> Option<String> {
 }
 
 pub const AGENT365_URL: &str = "https://admin.cloud.microsoft/";
-pub const DSPM_URL: &str = "https://purview.microsoft.com/dspm";
 
 pub struct Agent365;
 
@@ -141,10 +161,10 @@ impl Step for PurviewDspm {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "purview-dspm", stage: "AI agents", title: "Turn on Purview DSPM for AI policies",
-            why: "Data Security Posture Management for AI shows what data people and agents share with AI, and its one-click policies capture Copilot and agent interactions and flag sensitive data sent to AI sites. The policies this step names are covered by the E7 license. Pay-as-you-go for non-Microsoft AI apps is a separate choice this step does not make.",
+            why: "Data Security Posture Management (DSPM) shows what data people and agents share with AI. Purview Audit records Microsoft 365 Copilot and agent interactions, and the one-click policies this step names flag sensitive data people paste or upload to AI sites, in audit mode only. Both are covered by the E7 license. Capturing prompts from Copilot in Fabric, Security Copilot and other AI apps needs pay-as-you-go billing, a separate cost decision this step does not make.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
-            learn_url: "https://learn.microsoft.com/en-us/purview/dspm-for-ai",
-            portal_url: Some(DSPM_URL),
+            learn_url: "https://learn.microsoft.com/en-us/purview/data-security-posture-management-setup",
+            portal_url: Some(DSPM_TASKS_URL),
             depends_on: &[], est_monthly_usd: 0,
         }
     }
@@ -157,7 +177,7 @@ impl Step for PurviewDspm {
         let read = ctx.api.get(&format!("{PURVIEW_READ}?org={}", ctx.lab.default_domain)).await;
         match read.as_ref().ok().and_then(dspm_missing) {
             Some(missing) if missing.is_empty() => {
-                return Ok(Inspection::Done { evidence: "Auditing is on and both DSPM for AI policies are on (read through Purview PowerShell).".into() });
+                return Ok(Inspection::Done { evidence: "Auditing is on and the DSPM for AI policy \"DSPM for AI: Detect sensitive info added to AI sites\" is on (read through Purview PowerShell).".into() });
             }
             Some(missing) => {
                 // What Purview does list, so a policy Microsoft renamed shows up here.
@@ -184,17 +204,17 @@ impl Step for PurviewDspm {
             }
         }
         attested(ctx, vec![
-            "Purview portal > Data Security Posture Management: turn on auditing if the page asks for it".into(),
-            "AI observability > Recommendations: turn on \"DSPM for AI - Capture interactions for Copilot experiences\" and \"DSPM for AI: Detect sensitive info added to AI sites\"".into(),
-            "Leave pay-as-you-go billing off: the app does not turn it on".into(),
+            "Purview portal > DSPM > Tasks and actions > Setup tasks: if \"Activate Microsoft Purview Audit\" is not Completed, open it and turn auditing on".into(),
+            "In the same list, open \"Extend your insights for data discovery\" and choose Create policies. One of them is \"DSPM for AI: Detect sensitive info added to AI sites\"".into(),
+            "Leave \"Set up pay-as-you-go billing\" as it is: this step does not need it".into(),
         ])
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         ctx.record(Change::Manual {
             label: "Purview DSPM for AI policies turned on".into(),
-            undo_hint: "Tenant-wide. To revert, turn the policies off in Purview > Data Security Posture Management > Policies. Purview Audit is usually left on.".into(),
-            portal_url: DSPM_URL.into(),
+            undo_hint: "Tenant-wide. To revert, turn the policy \"DSPM for AI: Detect sensitive info added to AI sites\" off in Purview > Data loss prevention > Policies. Purview Audit is usually left on.".into(),
+            portal_url: DSPM_TASKS_URL.into(),
         })?;
         Ok("Waiting for you to confirm.".into())
     }

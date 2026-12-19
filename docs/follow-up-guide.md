@@ -168,16 +168,16 @@ In the app: the **Approve the sample agent for your organization** step. It wait
 
 ## Purview Data Security Posture Management
 
-In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether both policies exist and are on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; with the ExchangeOnlineManagement module, or the same read-only calls made directly where the module cannot be installed), and lists what is still missing. If the read is refused, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm.
+In the app: the **Turn on Purview DSPM for AI policies** step. The app reads whether auditing is on and whether the policy **DSPM for AI: Detect sensitive info added to AI sites** exists and is on, through Exchange Online and Security & Compliance PowerShell (permission Exchange.Manage, Get-* cmdlets only; with the ExchangeOnlineManagement module, or the same read-only calls made directly where the module cannot be installed), and lists what is still missing. If the read is refused, choose **I've done it** when the end state below is true. Start at https://purview.microsoft.com/dspm/tasks.
 
-DSPM's AI observability lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
+DSPM's **AI observability** page lists the Agent 365 agents automatically. DSPM watches AI use in browsers and Microsoft 365, not agents installed on a device. The one-click policies are created only in the portal:
 
-1. If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear.
-2. Purview portal > **Data Security Posture Management** > **AI observability** > **Recommendations**.
-3. Turn on "DSPM for AI: Detect sensitive info added to AI sites" and "DSPM for AI - Capture interactions for Copilot experiences".
-4. Leave pay-as-you-go billing for non-Microsoft AI apps off unless you have decided on that cost; the app never turns it on.
+1. Purview portal > **DSPM** > **Tasks and actions** > **Setup tasks**.
+2. If **Activate Microsoft Purview Audit** has no green check, open it and turn auditing on. Audit data takes up to a day to appear.
+3. Open **Extend your insights for data discovery** and choose **Create policies**. It adds three policies, all in audit mode with no effect on users: **DSPM for AI: Detect sensitive info added to AI sites** (data loss prevention), **DSPM for AI - Detect when users visit AI sites** (insider risk management) and **DSPM for AI - Detect sensitive info shared in AI prompts in Edge**. They need no pay-as-you-go billing.
+4. Leave **Set up pay-as-you-go billing** and **Secure interactions in Microsoft Copilot experiences** as they are unless you have decided on that cost: capturing prompts from Copilot in Fabric, Security Copilot and other AI apps needs pay-as-you-go billing. The app never turns it on.
 
-**Done when:** both policies show as **On** under **Policies**.
+**Done when:** the panel says **Your policies have been created**, and the task shows a green check. In 1.0.30 and earlier the app also asked for **DSPM for AI - Capture interactions for Copilot experiences**; from 1.0.31 on it does not, because that policy needs pay-as-you-go billing.
 
 ## AI agents on the lab VM: Defender discovery
 

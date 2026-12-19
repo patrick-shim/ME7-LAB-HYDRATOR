@@ -148,13 +148,11 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Wait here: the app reads public DNS every 20 seconds and marks this step done once the required records are there. Then choose Continue hydrating to connect your host name; after that, use the Verify button on the target in Perception"),
         ],
         "purview-dspm" => vec![
-            GuideItem { url: Some("https://purview.microsoft.com/dspm"), control: Some("Data Security Posture Management"), ..item("Open the Purview portal at") },
-            item("If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear"),
-            GuideItem { control: Some("AI observability > Recommendations"), ..item("Open") },
-            GuideItem { value: Some("DSPM for AI - Capture interactions for Copilot experiences"), ..item("Turn on the recommendation") },
-            GuideItem { value: Some("DSPM for AI: Detect sensitive info added to AI sites"), ..item("Turn on the recommendation") },
-            item("If the portal offers pay-as-you-go billing for non-Microsoft AI apps, leave it off. It is a separate cost decision"),
-            GuideItem { control: Some("Policies"), expect: Some("Both policies show as On."), ..item("Check under") },
+            GuideItem { url: Some(super::governance::DSPM_TASKS_URL), control: Some("DSPM > Tasks and actions > Setup tasks"), ..item("Open the Purview portal at") },
+            GuideItem { control: Some("Activate Microsoft Purview Audit"), expect: Some("The task shows a green check (Completed)."), ..item("If this task has no green check, open it and turn auditing on. Audit data takes up to a day to appear") },
+            GuideItem { control: Some("Extend your insights for data discovery"), ..item("Open the task") },
+            GuideItem { control: Some("Create policies"), expect: Some("The panel says Your policies have been created. One of them is \"DSPM for AI: Detect sensitive info added to AI sites\", in audit mode only."), ..item("Click") },
+            item("Leave \"Set up pay-as-you-go billing\" and the other setup tasks as they are. Capturing prompts from Copilot in Fabric, Security Copilot and other AI apps needs pay-as-you-go billing, a separate cost decision"),
             item("Come back here and choose \"I've done it\"."),
         ],
         "operator-roles" => vec![

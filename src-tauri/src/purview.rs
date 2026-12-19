@@ -16,7 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(TIMEOUT_SECS);
 
 /// The way around a script policy for the Purview step: its portal
 /// instructions, which need no script on this PC.
-pub const POLICY_INSTEAD: &str = "Turn on the two DSPM for AI policies in the Purview portal yourself (the step lists them), then choose I've done it.";
+pub const POLICY_INSTEAD: &str = "Do the Purview step's setup tasks in the Purview portal yourself (the step lists them), then choose I've done it.";
 
 /// A tenant domain: letters, digits, dots and hyphens only.
 pub(crate) fn valid_org(org: &str) -> bool {

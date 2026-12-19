@@ -116,7 +116,7 @@ pub(super) fn affects(step_id: &str) -> (&'static str, bool) {
         "gsa-tenant" => ("Global Secure Access for the whole tenant.", false),
         "gsa-profiles" => ("Microsoft and Internet traffic forwarding: the traffic of every user who runs the Global Secure Access client.", false),
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
-        "purview-dspm" => ("Purview DSPM for AI policies: capture of every user's AI interactions.", false),
+        "purview-dspm" => ("Purview DSPM for AI policies, in audit mode: they watch every user's visits to AI sites and what they paste or upload there.", false),
         "juice-home" => ("The Container Apps environment Juice Shop runs in, outside the lab. Kept, Juice Shop comes back at the same address on your next Hydrate, so your DNS records keep working. It costs nothing while empty; Azure removes it by itself after 90 days empty. Remove it if you are done with Juice Shop: the next one gets a new address.", false),
         "scenario-defender" => ("Defender CSPM and Defender for Key Vault on your Azure subscription: they cover and bill every server, storage account, database and key vault in it, not only the lab's.", true),
         "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
