@@ -784,6 +784,9 @@ mod resend_tests {
         assert!(failed.to_string().contains("then run it again") && failed.definitely_refused(), "{failed}");
         let foundry = r#"{"error":{"code":"RequestConflict","message":"Cannot modify resource with id 'x' because the resource entity provisioning state is not terminal. Please wait for the provisioning state to become terminal and then retry the request."}}"#;
         assert!(busy_conflict(409, foundry));
+        // Foundry's agent left from an earlier project: retrying cannot help.
+        let left_behind = r#"{"error":{"code":"conflict","message":"The project workspace identity changed during version creation. Read the current agent and retry."}}"#;
+        assert!(!busy_conflict(409, left_behind));
         let summary = crate::engine::summarize_error(&failed.to_string());
         assert_eq!(summary, "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Continue hydrating.");
         // Busy wording only in the code, as the retry saw it: the same advice.

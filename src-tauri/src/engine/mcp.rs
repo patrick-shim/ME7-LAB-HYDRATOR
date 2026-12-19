@@ -965,11 +965,30 @@ impl Step for McpAgentTool {
         }
 
         if !agent_has_tool(&agent, &endpoint) {
-            // A new agent version; Dehydrate removes the agent with all its versions.
-            ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)), Some(agent_version_body(&id, &endpoint))).await.map_err(|e| e.to_string())?;
+            add_tool_version(ctx, &endpoint).await?;
         }
         let check = weather_check(ctx, &check_mark(&endpoint, &identity)).await?;
         Ok(format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own Entra agent identity. {check}", agent_name(&id)))
+    }
+}
+
+/// Adds the weather tool as a new agent version; Dehydrate removes the agent
+/// with all its versions. Refused with 409 "The project workspace identity
+/// changed during version creation" (seen live, again on every try): the
+/// agent was made for an earlier Foundry project of the same name. It is
+/// marked, and the next run deletes it and makes it again.
+async fn add_tool_version(ctx: &StepCtx<'_>, endpoint: &str) -> Result<(), String> {
+    let lab = &ctx.lab.lab_id;
+    match ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)), Some(agent_version_body(lab, endpoint))).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.status() == Some(409) && e.to_string().to_ascii_lowercase().contains("identity changed") => {
+            ctx.set_output(super::foundry::LEFT_BEHIND_KEY, &agent_name(lab))?;
+            Err(format!(
+                "Foundry refuses changes to agent {}: it was made for an earlier Foundry project with the same name. Choose Continue hydrating: the app deletes the agent, makes it again and publishes it again. {e}",
+                agent_name(lab)
+            ))
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 

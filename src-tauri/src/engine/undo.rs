@@ -123,6 +123,39 @@ async fn foundry_account_gone(api: &dyn Api, agent_url: &str) -> bool {
     }
 }
 
+/// Foundry answered 404 for the account's address ("Subdomain does not map
+/// to a resource") or the project ("Project not found"), not for the agent
+/// itself. That does not show the agent is gone. Seen live: Dehydrate took
+/// such a 404 for gone, and the agent came back when Hydrate made the
+/// account and project again with the same names.
+fn foundry_not_reached(url: &str, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    is_foundry_data_plane(url) && ((body.contains("subdomain") && body.contains("does not map")) || body.contains("project not found"))
+}
+
+/// How many more times a Foundry agent's delete is tried after such a 404.
+const FOUNDRY_TRIES: u32 = 6;
+
+/// Tries a Foundry agent's delete again while Foundry does not find the
+/// account or project. Gone with its account counts as removed, as for an
+/// address that does not answer.
+async fn delete_foundry_agent_again(api: &dyn Api, url: &str, mut last: crate::api::ApiResponse) -> Result<UndoOutcome, String> {
+    for _ in 0..FOUNDRY_TRIES {
+        if foundry_account_gone(api, url).await {
+            return Ok(UndoOutcome::Removed);
+        }
+        tokio::time::sleep(POLL).await;
+        match api.send(Method::Delete, url, None).await {
+            Ok(r) if r.ok() => return Ok(UndoOutcome::Removed),
+            Ok(r) if r.status == 404 && !foundry_not_reached(url, &r.body.to_string()) => return Ok(UndoOutcome::Removed),
+            Ok(r) => last = r,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let answer = crate::api::classify(Method::Delete, url, last).err().map(|e| e.to_string()).unwrap_or_default();
+    Err(format!("Foundry did not find the agent's project, though Azure still lists the Foundry resource. Choose Dehydrate lab again in a few minutes. {answer}"))
+}
+
 /// Poll the resource until it answers 404. Each poll waits `step`.
 async fn wait_until_gone(api: &dyn Api, url: &str, polls: u32, step: Duration) -> Result<(), String> {
     let mut deleting = false;
@@ -307,6 +340,7 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
             // needs purging, and its absence there is final.
             let mut gone_already = false;
             let deleted = match api.send(Method::Delete, delete_url, None).await {
+                Ok(r) if r.status == 404 && foundry_not_reached(delete_url, &r.body.to_string()) => return delete_foundry_agent_again(api, delete_url, r).await,
                 Ok(r) if r.status == 404 => {
                     gone_already = true;
                     Ok(())

@@ -120,6 +120,70 @@ async fn an_old_defender_platform_is_updated_on_the_vm_by_the_app() {
     assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().starts_with("e7lab-abc123|4.18.26100.3|"));
 }
 
+const PLATFORM_LAST: &str = "LAST 2 Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)";
+
+fn vm_running(api: &FakeApi) {
+    api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+}
+
+#[tokio::test]
+async fn a_platform_update_waiting_for_a_restart_is_finished_by_restarting_the_vm_nobody_uses() {
+    use super::ai_agents::{LocalAgents, PLATFORM_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    // Installed, but held back until a restart (Endpoint DLP watches processes).
+    expect_run(&api, "updating", &format!("NONE OFFERED\n{PLATFORM_LAST}\nRESTART PENDING\nDESKTOPS 0\nPLATFORM 4.18.25080.5"));
+    api.expect(Method::Post, "virtualMachines/e7lab-abc123/restart", 202, json!(null));
+    vm_running(&api);
+    expect_run(&api, "updating", &format!("NONE OFFERED\n{PLATFORM_LAST}\nDESKTOPS 0\nPLATFORM 4.18.26110.10"));
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Sign in to the lab VM once"), "the platform is no longer the gap: {message}");
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().starts_with("e7lab-abc123|4.18.26110.10|"));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_vm_someone_is_signed_in_to_is_not_restarted_for_the_platform() {
+    use super::ai_agents::{LocalAgents, PLATFORM_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "updating", &format!("INSTALLED 2\n{PLATFORM_LAST}\nDESKTOPS 1\nPLATFORM 4.18.25080.5"));
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.contains("Someone is signed in to e7lab-abc123, so the app did not restart it"), "{message}");
+    assert!(api.calls_matching(Method::Post, "/restart").is_empty());
+    assert_eq!(journal.output("abc123", PLATFORM_KEY).unwrap(), None, "read again after your restart");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_platform_update_with_terms_to_accept_is_left_to_you() {
+    use super::ai_agents::LocalAgents;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "updating", "TERMS Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10)\nDESKTOPS 0\nPLATFORM 4.18.25080.5");
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Windows Update on e7lab-abc123 offers the Defender platform update with license terms to accept"), "{message}");
+    assert!(api.calls_matching(Method::Post, "/restart").is_empty());
+}
+
 #[tokio::test]
 async fn a_platform_windows_update_does_not_offer_is_asked_of_you_and_not_retried_the_same_day() {
     use super::ai_agents::LocalAgents;

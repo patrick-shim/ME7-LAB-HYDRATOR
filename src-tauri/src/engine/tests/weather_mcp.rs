@@ -253,6 +253,26 @@ async fn the_agent_tool_reads_the_gateway_and_the_agents_identity_from_azure() {
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 2, "the connection and the role");
 }
 
+#[tokio::test]
+async fn an_agent_left_from_an_earlier_project_is_marked_to_be_made_again() {
+    // Seen live: Foundry kept the agent through Dehydrate, tied to the old project.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    let refused = json!({"error": {"code": "conflict", "message": "The project workspace identity changed during version creation. Read the current agent and retry."}});
+    api.expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}}))
+        .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "connections/e7lab-abc123-weather-mcp", 200, json!({"properties": {"target": "https://gw.example/default/toolservers/weather/mcp"}}))
+        .expect(Method::Get, "/agents/", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Get, "roleAssignments/", 200, json!({}))
+        .expect(Method::Post, "/versions?api-version=v1", 409, refused);
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with("Foundry refuses changes to agent e7lab-abc123-helpdesk") && error.contains("Choose Continue hydrating") && error.contains("identity changed"), "{error}");
+    assert_eq!(journal.output("abc123", super::foundry::LEFT_BEHIND_KEY).unwrap().as_deref(), Some("e7lab-abc123-helpdesk"));
+    assert_eq!(api.remaining(), 0);
+}
+
 fn weather_answer() -> serde_json::Value {
     json!({"status": "completed", "output": [
         {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{}", "output": "Redmond, Washington, United States at 2026-12-18T10:00 local time: overcast, 7 °C, humidity 88%, wind 9 km/h. Weather data by Open-Meteo.com (CC BY 4.0)."},

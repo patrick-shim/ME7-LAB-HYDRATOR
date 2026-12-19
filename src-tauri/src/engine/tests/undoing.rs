@@ -210,6 +210,41 @@ async fn a_foundry_agent_refused_while_its_account_exists_stays_on_the_list() {
 }
 
 #[tokio::test]
+async fn a_foundry_agent_whose_address_foundry_does_not_find_is_deleted_again_not_taken_for_gone() {
+    // Seen live: this 404 was taken for gone, and the agent came back with the account.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    let unmapped = json!({"error": {"code": "ResourceNotFound", "message": "Subdomain does not map to a resource."}});
+    let account = json!({"data": [{"id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/aif-e7lab-abc123"}]});
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 404, unmapped.clone())
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, account.clone())
+        .expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+    assert_eq!(api.remaining(), 0);
+
+    // Never found while Azure lists the account: it stays on the list.
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 404, unmapped.clone());
+    for _ in 0..6 {
+        api.expect(Method::Post, "Microsoft.ResourceGraph", 200, account.clone()).expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 404, unmapped.clone());
+    }
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    assert!(report.residuals[0].reason.contains("Dehydrate lab again"), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    assert_eq!(api.remaining(), 0);
+
+    // Once the account is gone too, so is the agent with it.
+    api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 404, unmapped).expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(report.removed.len(), 1, "{report:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_refused_delete_of_an_object_already_gone_is_not_a_leftover() {
     let api = FakeApi::new();
     let change = Change::Created { label: "Entra device e7lab-abc123".into(), delete_url: "https://graph.microsoft.com/v1.0/devices/d1".into(), purge_url: None };

@@ -242,6 +242,7 @@ async fn a_create_that_answered_not_found_but_made_the_agent_is_continued_not_fa
         // and the next try answered 409.
         .expect(Method::Post, "agents?", 404, json!({"error": {"code": "NotFound", "message": "Project not found"}}))
         .expect(Method::Post, "agents?", 409, json!({"error": {"code": "conflict", "message": "Agent 'e7lab-abc123-helpdesk' already exists."}}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent.clone())
         .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
         .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
@@ -249,6 +250,71 @@ async fn a_create_that_answered_not_found_but_made_the_agent_is_continued_not_fa
     assert!(message.contains("helpdesk identity"), "{message}");
     assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 2, "no third create");
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the agent is recorded, so Dehydrate removes it");
+}
+
+/// Foundry's answer for the lab's project, made at 18:57:05Z on 18 Dec 2026.
+fn project_made_at_1857() -> serde_json::Value {
+    json!({"properties": {"provisioningState": "Succeeded"}, "systemData": {"createdAt": "2026-12-18T18:57:05.1234567Z"}})
+}
+
+#[tokio::test]
+async fn an_agent_left_from_an_earlier_project_is_deleted_and_made_again() {
+    // Seen live: Dehydrate deleted the account and project, Foundry kept the
+    // agent (last version 08:33:22Z), and Hydrate made the project again.
+    use super::foundry::{FoundryAgent, LEFT_BEHIND_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
+    // The run before took it over as this lab's: the new agent keeps that one entry.
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: url.into(), purge_url: None }).unwrap();
+    let old = json!({"name": "e7lab-abc123-helpdesk", "versions": {"latest": {"version": "2", "created_at": 1_797_582_802}}, "instance_identity": {"principal_id": "old-sp"}});
+    let new = json!({"name": "e7lab-abc123-helpdesk", "versions": {"latest": {"version": "1", "created_at": 1_797_640_000}}, "instance_identity": {"principal_id": "sp2"}});
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    api.expect(Method::Get, "projects/lab-abc123?", 200, project_made_at_1857())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, old.clone());
+    let Inspection::Needed { changes } = FoundryAgent.inspect(&ctx).await.unwrap() else { panic!("the agent is from the earlier project") };
+    assert!(changes[0].starts_with("Make agent e7lab-abc123-helpdesk again"), "{changes:?}");
+
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, old)
+        .expect(Method::Get, "projects/lab-abc123?", 200, project_made_at_1857())
+        .expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 204, json!(null))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        .expect(Method::Post, "agents?", 200, new.clone())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, new)
+        .expect(Method::Get, "servicePrincipals/sp2", 200, json!({"id": "sp2", "displayName": "new helpdesk identity"}));
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(message.contains("new helpdesk identity"), "{message}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "one entry for the one agent");
+    assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().as_deref(), Some("sp2"), "so the agent is published again");
+    assert_eq!(api.remaining(), 0);
+
+    // Marked by the weather tool's step after Foundry refused a change: made again too.
+    journal.set_output("abc123", LEFT_BEHIND_KEY, "e7lab-abc123-helpdesk").unwrap();
+    let marked = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp2"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, marked)
+        .expect(Method::Delete, "agents/e7lab-abc123-helpdesk", 204, json!(null))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 404, json!({"error": {"code": "NotFound"}}))
+        .expect(Method::Post, "agents?", 200, json!({}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, json!({"instance_identity": {"principal_id": "sp3"}}))
+        .expect(Method::Get, "servicePrincipals/sp3", 200, json!({"id": "sp3", "displayName": "third identity"}));
+    FoundryAgent.apply(&ctx).await.unwrap();
+    assert_eq!(journal.output("abc123", LEFT_BEHIND_KEY).unwrap(), None, "the mark goes once the agent is new");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_made_for_this_project_is_kept() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "versions": {"latest": {"created_at": 1_797_640_000}}, "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent.clone())
+        .expect(Method::Get, "projects/lab-abc123?", 200, project_made_at_1857())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent)
+        .expect(Method::Get, "servicePrincipals/sp1", 200, json!({"id": "sp1", "displayName": "helpdesk identity"}));
+    FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "agents/").is_empty() && api.calls_matching(Method::Post, "agents?").is_empty());
 }
 
 #[tokio::test]

@@ -137,23 +137,85 @@ const PLATFORM_RETRY_HOURS: i64 = 12;
 
 /// Run on the lab VM as SYSTEM: installs the Defender platform update
 /// (KB4052623) that Windows Update offers every Windows device, updates the
-/// signatures, then prints the platform version. Accepts no licence terms:
-/// an update that asks for them is left to you.
+/// signatures, then prints what it saw and the platform version. Accepts no
+/// licence terms: an update that asks for them is left to you (TERMS). LAST
+/// is the newest platform update in Windows Update's history and RESTART
+/// PENDING a restart Windows waits for: an installed platform can wait for
+/// one (Endpoint DLP holds it back while it watches processes), and Windows
+/// Update offers some updates only after it. DESKTOPS counts the people
+/// signed in, so the app never restarts the VM under someone.
 pub const PLATFORM_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $session = New-Object -ComObject Microsoft.Update.Session
 $searcher = $session.CreateUpdateSearcher()
 $searcher.ServerSelection = 2
-$found = @($searcher.Search("IsInstalled=0 and IsHidden=0").Updates | Where-Object { $_.Title -match 'KB4052623' -and $_.EulaAccepted })
+$offered = @($searcher.Search("IsInstalled=0 and IsHidden=0").Updates | Where-Object { $_.Title -match 'KB4052623' })
+foreach ($update in $offered) { if (-not $update.EulaAccepted) { "TERMS $($update.Title)" } }
+$found = @($offered | Where-Object { $_.EulaAccepted })
 if ($found.Count -gt 0) {
   $list = New-Object -ComObject Microsoft.Update.UpdateColl
   foreach ($update in $found) { [void]$list.Add($update) }
   $download = $session.CreateUpdateDownloader(); $download.Updates = $list; [void]$download.Download()
   $install = $session.CreateUpdateInstaller(); $install.Updates = $list
   "INSTALLED $($install.Install().ResultCode)"
-} else { 'NONE OFFERED' }
+} elseif ($offered.Count -eq 0) { 'NONE OFFERED' }
+try {
+  $count = $searcher.GetTotalHistoryCount()
+  if ($count -gt 0) { $searcher.QueryHistory(0, [Math]::Min($count, 200)) | Where-Object { $_.Title -match 'KB4052623' } | Select-Object -First 1 | ForEach-Object { "LAST $($_.ResultCode) $($_.Title)" } }
+} catch { }
+try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { 'RESTART PENDING' } } catch { }
 try { Update-MpSignature -UpdateSource MicrosoftUpdateServer -ErrorAction Stop } catch { "SIGNATURES $($_.Exception.Message)" }
+"DESKTOPS $(@(Get-Process -Name explorer -ErrorAction SilentlyContinue).Count)"
 "PLATFORM $((Get-MpComputerStatus).AMProductVersion)"
 "#;
+
+/// What [`PLATFORM_SCRIPT`] printed on the VM.
+pub struct PlatformRun<'a>(pub &'a str);
+
+impl PlatformRun<'_> {
+    fn line(&self, key: &str) -> Option<&str> {
+        self.0.lines().find_map(|line| line.trim().strip_prefix(key)).map(str::trim)
+    }
+
+    fn says(&self, what: &str) -> bool {
+        self.0.lines().any(|line| line.trim() == what)
+    }
+
+    /// The platform version Defender reports now, or "" when not read.
+    pub fn version(&self) -> &str {
+        self.line("PLATFORM ").unwrap_or_default()
+    }
+
+    /// A newer platform Windows Update installed that is not working yet:
+    /// the version from the title of its history entry.
+    pub fn installed(&self) -> Option<&str> {
+        let (code, title) = self.line("LAST ")?.split_once(' ')?;
+        // 2: succeeded, 3: succeeded with errors.
+        if !matches!(code, "2" | "3") {
+            return None;
+        }
+        let at = title.find("Version ")? + "Version ".len();
+        let version = title[at..].split(|c: char| !(c.is_ascii_digit() || c == '.')).next()?.trim_end_matches('.');
+        (!version.is_empty() && !version_at_least(self.version(), version)).then_some(version)
+    }
+
+    /// A restart would let the platform update work, or be offered.
+    pub fn restart_helps(&self) -> bool {
+        self.installed().is_some() || self.says("RESTART PENDING")
+    }
+
+    /// People signed in to the VM; unknown counts as someone.
+    pub fn desktops(&self) -> u32 {
+        self.line("DESKTOPS ").and_then(|n| n.parse().ok()).unwrap_or(1)
+    }
+
+    pub fn terms(&self) -> bool {
+        self.line("TERMS ").is_some()
+    }
+
+    pub fn none_offered(&self) -> bool {
+        self.says("NONE OFFERED")
+    }
+}
 
 /// True when `version` (a.b.c.d) is at least `min`.
 pub fn version_at_least(version: &str, min: &str) -> bool {
@@ -243,22 +305,49 @@ impl LocalAgents {
             return Ok(Some(format!("The app already asked Windows Update on {vm} for it today; Windows Update did not offer a new enough platform yet.")));
         }
         VmAgents::ensure_running(ctx, &vm, format!("Starting {vm} to update its Defender platform…")).await?;
-        ctx.note(format!("Asking Windows Update on {vm} for the Defender platform update (KB4052623); this takes a few minutes…"));
-        let output = match VmAgents::run_on_vm(ctx, &vm, "Updating the Defender platform", PLATFORM_SCRIPT, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await {
+        let mut output = match Self::run_platform(ctx, &vm).await {
             Ok(output) => output,
             Err(e) => return Ok(Some(format!("The app could not update it on {vm} with Windows Update: {e}"))),
         };
-        let version = output.lines().find_map(|line| line.trim().strip_prefix("PLATFORM ")).map(str::trim).unwrap_or_default();
+        let mut restarted = false;
+        let first = PlatformRun(&output);
+        if !version_at_least(first.version(), MIN_PLATFORM) && first.restart_helps() {
+            if first.desktops() > 0 {
+                // Not kept: the next run reads the VM again after your restart.
+                return Ok(Some(format!(
+                    "Windows Update has the Defender platform update ready on {vm}; it takes effect after a restart. Someone is signed in to {vm}, so the app did not restart it: restart {vm} from its Start menu (Power > Restart)."
+                )));
+            }
+            VmAgents::restart(ctx, &vm, format!("Restarting {vm} so the Defender platform update takes effect; nobody is signed in to it…")).await?;
+            restarted = true;
+            output = match Self::run_platform(ctx, &vm).await {
+                Ok(output) => output,
+                Err(e) => return Ok(Some(format!("The app restarted {vm} to finish the Defender platform update, then could not read it: {e}"))),
+            };
+        }
+        let run = PlatformRun(&output);
+        let version = run.version();
         if !version.is_empty() {
             ctx.set_output(PLATFORM_KEY, &format!("{vm}|{version}|{}", now.to_rfc3339()))?;
         }
         Ok(if version_at_least(version, MIN_PLATFORM) {
             None
-        } else if output.contains("NONE OFFERED") {
+        } else if restarted {
+            Some(format!("The app restarted {vm} after Windows Update, and Defender still reports {version}."))
+        } else if run.terms() {
+            Some(format!("Windows Update on {vm} offers the Defender platform update with license terms to accept, which the app does not accept for you."))
+        } else if run.none_offered() {
             Some(format!("Windows Update on {vm} does not offer a newer Defender platform yet."))
         } else {
             Some(format!("The app ran Windows Update on {vm}, and Defender still reports {version}."))
         })
+    }
+
+    /// Runs [`PLATFORM_SCRIPT`] on the running VM.
+    async fn run_platform(ctx: &StepCtx<'_>, vm: &str) -> Result<String, String> {
+        use super::vm_agents::VmAgents;
+        ctx.note(format!("Asking Windows Update on {vm} for the Defender platform update (KB4052623); this takes a few minutes…"));
+        VmAgents::run_on_vm(ctx, vm, "Updating the Defender platform", PLATFORM_SCRIPT, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await
     }
 
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {

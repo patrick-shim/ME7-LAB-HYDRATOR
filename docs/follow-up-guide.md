@@ -244,7 +244,7 @@ DeviceInfo
 | sort by LastSeen desc
 ```
 
-**Done when:** the first query returns a row; the app then marks the step done by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on. When the VM's version is older, the app asks Windows Update on the VM for the platform update (KB4052623) itself, and the step tells you only when Windows Update does not offer it yet.
+**Done when:** the first query returns a row; the app then marks the step done by itself. Defender also lists the agents under **Assets** > **AI agents** > **Local agents**. Discovery needs Defender platform 4.18.26090.9 or later with real-time protection on. When the VM's version is older, the app asks Windows Update on the VM for the platform update (KB4052623) itself, and the step tells you only when Windows Update does not offer it yet. When the installed update waits for a restart, the app restarts the VM if nobody is signed in to it; otherwise the step asks you to restart it.
 
 ## Claude Desktop and OpenClaw on the lab VM
 

@@ -296,6 +296,17 @@ impl VmAgents {
         }
     }
 
+    /// Restarts the running VM and waits until its Azure agent can take a
+    /// Run Command again.
+    pub(super) async fn restart(ctx: &StepCtx<'_>, vm: &str, why: String) -> Result<(), String> {
+        let url = Self::vm_url(ctx, vm);
+        ctx.note(&why);
+        ctx.api.call(Method::Post, &format!("{url}/restart?api-version=2024-03-01"), None).await?;
+        // It reads as running for a moment after the restart is asked: let it go down first.
+        super::stop::pause(&ctx.lab.lab_id, timing::VM_POLL * 6).await?;
+        Self::ensure_running(ctx, vm, format!("Starting {vm} again after the restart…")).await
+    }
+
     /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
     /// its output. The command is removed afterwards.
     pub(super) async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {

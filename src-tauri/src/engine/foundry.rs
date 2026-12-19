@@ -411,7 +411,62 @@ pub(crate) fn is_unauthorized(e: &ApiError) -> bool {
 
 pub struct FoundryAgent;
 
+/// Set when Foundry refused a change to the agent because it belongs to an
+/// earlier project of the same name (see [`FoundryAgent::left_behind`]): the
+/// next run deletes the agent and makes it again.
+pub(crate) const LEFT_BEHIND_KEY: &str = "agentLeftBehind";
+
+/// Polls, every POLL, for a deleted agent to be gone before it is made again.
+const GONE_POLLS: u32 = 18;
+
 impl FoundryAgent {
+    /// When the agent's newest version was made, in Unix seconds.
+    fn made_at(agent: &Value) -> Option<i64> {
+        ["/versions/latest/created_at", "/created_at"].iter().filter_map(|p| agent.pointer(p).and_then(Value::as_i64)).max()
+    }
+
+    /// The agent was made for an earlier Foundry project of the same name.
+    /// Seen live: Dehydrate deleted the Foundry resource and Hydrate made it
+    /// and its project again, yet Foundry still had the agent, tied to the
+    /// old project's identity. It refuses every change to such an agent (409
+    /// "The project workspace identity changed during version creation"),
+    /// so the agent is deleted and made again.
+    async fn left_behind(ctx: &StepCtx<'_>, agent: &Value, project: Option<&Value>) -> Result<bool, String> {
+        if ctx.output(LEFT_BEHIND_KEY)?.is_some() {
+            return Ok(true);
+        }
+        let Some(made) = Self::made_at(agent) else { return Ok(false) };
+        let read;
+        let project = match project {
+            Some(project) => Some(project),
+            None => {
+                read = ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten();
+                read.as_ref()
+            }
+        };
+        let project_made = project
+            .and_then(|p| p.pointer("/systemData/createdAt"))
+            .and_then(Value::as_str)
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp());
+        Ok(project_made.is_some_and(|project| made < project))
+    }
+
+    /// Deletes the agent left from an earlier project and waits until
+    /// Foundry no longer lists it, so a new one can take its name.
+    async fn delete_left_behind(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let lab = &ctx.lab.lab_id;
+        ctx.note(format!("Deleting agent {}: it was made for an earlier Foundry project with the same name, and Foundry refuses changes to it. The app makes it again.", agent_name(lab)));
+        ctx.api.delete(&agent_url(ctx)).await.map_err(|e| e.to_string())?;
+        for _ in 0..GONE_POLLS {
+            if ctx.api.get_opt(&agent_url(ctx)).await.map_err(|e| e.to_string())?.is_none() {
+                return Ok(());
+            }
+            super::stop::pause(lab, super::POLL).await?;
+        }
+        Err(format!("Foundry still lists agent {} three minutes after the app deleted it. Choose Continue hydrating in a few minutes.", agent_name(lab)))
+    }
+
     /// The agent's Entra agent identity, if Foundry has created it.
     async fn identity(ctx: &StepCtx<'_>, agent: &Value) -> Result<Option<String>, String> {
         let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) else { return Ok(None) };
@@ -472,7 +527,15 @@ impl Step for FoundryAgent {
         if project.as_ref().is_none_or(|p| state(p) != "Succeeded") {
             return Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity, once the Foundry project is ready", agent_name(&ctx.lab.lab_id))] });
         }
-        match ctx.api.get_opt(&agent_url(ctx)).await {
+        let agent = ctx.api.get_opt(&agent_url(ctx)).await;
+        if let Ok(Some(agent)) = &agent {
+            if Self::left_behind(ctx, agent, project.as_ref()).await? {
+                return Ok(Inspection::Needed {
+                    changes: vec![format!("Make agent {} again: the one there was made for an earlier Foundry project with the same name, and Foundry refuses changes to it", agent_name(&ctx.lab.lab_id))],
+                });
+            }
+        }
+        match agent {
             Err(e) if host_not_ready(&e) => Ok(Inspection::Needed { changes: vec![host_not_ready_message(ctx)] }),
             // Made by a run that was cut off, or on another computer: take it
             // over, so Dehydrate here removes it and checks its identity went.
@@ -494,8 +557,15 @@ impl Step for FoundryAgent {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = agent_url(ctx);
+        let mut existing = Self::read(ctx, true).await?;
+        if let Some(agent) = &existing {
+            if Self::left_behind(ctx, agent, None).await? {
+                Self::delete_left_behind(ctx).await?;
+                existing = None;
+            }
+        }
         // An agent from an earlier try is reused: never POST it twice.
-        if Self::read(ctx, true).await?.is_some() {
+        if existing.is_some() {
             ctx.adopt(&format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), &url, None)?;
         } else {
             let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
@@ -504,15 +574,26 @@ impl Step for FoundryAgent {
             // role like a 403 on reading does.
             let polls = ROLE_POLLS;
             let mut project_waits = 0;
+            let mut replaced = false;
             for poll in 0..polls {
                 match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
                     Ok(_) => break,
-                    // Seen live: a create that answered 404 "Project not found"
-                    // still made the agent, and the next try answered 409. The
-                    // name is this lab's own, in this lab's project: it is ours.
+                    // The name is this lab's own, in this lab's project: an
+                    // earlier try made it, and it is ours. Seen live, after a
+                    // 404 "Project not found" from a project minutes old: an
+                    // agent left from an earlier project of the same name,
+                    // which is deleted and made again.
                     Err(e) if e.status() == Some(409) && e.to_string().to_ascii_lowercase().contains("already exists") => {
-                        ctx.note(format!("Agent {} was made by the try before: continuing with it.", agent_name(&ctx.lab.lab_id)));
-                        break;
+                        match ctx.api.get_opt(&url).await.map_err(|e| e.to_string())? {
+                            Some(agent) if !replaced && Self::left_behind(ctx, &agent, None).await? => {
+                                Self::delete_left_behind(ctx).await?;
+                                replaced = true;
+                            }
+                            _ => {
+                                ctx.note(format!("Agent {} was made by the try before: continuing with it.", agent_name(&ctx.lab.lab_id)));
+                                break;
+                            }
+                        }
                     }
                     // Renewing access was refused: nothing reached Foundry, so no role is propagating.
                     Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
@@ -536,8 +617,12 @@ impl Step for FoundryAgent {
                     Err(e) => return Err(e.to_string()),
                 }
             }
-            // Dehydrate deletes the agent, then checks its agent identity went too.
-            ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;
+            // Dehydrate deletes the agent, then checks its agent identity went
+            // too. An agent made again keeps the one entry.
+            if !ctx.recorded(&url)? {
+                ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;
+            }
+            ctx.journal.delete_output(&ctx.lab.lab_id, LEFT_BEHIND_KEY)?;
         }
         for _ in 0..30 {
             if let Some(agent) = Self::read(ctx, false).await? {
