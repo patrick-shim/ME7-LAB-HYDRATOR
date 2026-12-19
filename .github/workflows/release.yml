@@ -103,11 +103,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
-      - name: Rust tests and lints
+      # One command per step: on Windows a step's PowerShell takes only its
+      # last command's exit code, so a failed test run followed by clean lints
+      # passed as a whole.
+      - name: Rust tests
         working-directory: src-tauri
-        run: |
-          cargo test --locked
-          cargo clippy --locked --all-targets -- -D warnings
+        run: cargo test --locked
+      - name: Rust lints
+        working-directory: src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
 
   build:
     needs: check

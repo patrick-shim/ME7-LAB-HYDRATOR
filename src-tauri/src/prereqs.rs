@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn the_release_makes_one_windows_installer_for_both_chips() {
         let release = include_str!("../../.github/workflows/release.yml");
-        assert!(release.contains("windows-universal:") && release.contains("needs: [build, windows-universal]"), "the release waits for the combined installer");
+        assert!(release.contains("windows-universal:") && release.contains("needs: [check, build, windows-universal, install-test]"), "the release waits for the combined installer");
         assert!(release.contains("src-tauri/installer/universal.nsi") && release.contains("/DX64_SETUP=") && release.contains("/DARM64_SETUP="), "the combined installer is built from both setups");
         assert!(release.contains("E7-Lab-Hydrator-windows-setup.exe"), "the release notes offer the one Windows file");
         let latest = include_str!("../../scripts/latest-json.mjs");
