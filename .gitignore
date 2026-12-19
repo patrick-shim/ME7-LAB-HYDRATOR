@@ -15,3 +15,6 @@ installer/*.exe
 preview/
 preview.html
 docs/~$*
+
+# Test installers built on this computer
+installer/local/
