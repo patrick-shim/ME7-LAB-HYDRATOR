@@ -40,18 +40,26 @@ pub struct KindAlerts {
 /// The query: the set's alerts since it was sent, counted by kind. The
 /// detection test's alert carries no fixed title (Defender names what it saw),
 /// so every Defender for Endpoint alert on the lab VM (`vm_prefix`) counts
-/// for the endpoint.
+/// for the endpoint. Defender adds a test repeated on the same VM to the
+/// alert the first one raised instead of raising another (seen 2026-12-19),
+/// so an endpoint alert counts by its evidence on the VM since the set, not
+/// by when the alert was made.
 pub fn query(since_utc: &str, vm_prefix: &str) -> String {
     format!(
-        "let LabVm = AlertEvidence
-| where Timestamp > datetime({since_utc}) and DeviceName startswith \"{vm_prefix}\"
+        "let Since = datetime({since_utc});
+let Endpoint = AlertInfo
+| where Timestamp > ago(30d) and ServiceSource == \"Microsoft Defender for Endpoint\"
 | distinct AlertId;
-AlertInfo
-| where Timestamp > datetime({since_utc})
-| where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\"
-    or Title == \"{phish}\" or (ServiceSource == \"Microsoft Defender for Endpoint\" and AlertId in (LabVm))
-| extend Kind = case(Title == \"{phish}\", \"phish\", ServiceSource == \"Microsoft Defender for Cloud\" or Title has \"sample alert\", \"cloud\", \"endpoint\")
-| summarize Alerts = count(), Last = max(Timestamp) by Kind",
+union
+    (AlertInfo
+    | where Timestamp > Since
+    | where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\" or Title == \"{phish}\"
+    | project AlertId, At = Timestamp, Kind = case(Title == \"{phish}\", \"phish\", ServiceSource == \"Microsoft Defender for Cloud\" or Title has \"sample alert\", \"cloud\", \"endpoint\")),
+    (AlertEvidence
+    | where Timestamp > Since and DeviceName startswith \"{vm_prefix}\" and AlertId in (Endpoint)
+    | project AlertId, At = Timestamp, Kind = \"endpoint\")
+| summarize At = max(At) by AlertId, Kind
+| summarize Alerts = count(), Last = max(At) by Kind",
         phish = scenario_phish::ALERT
     )
 }
@@ -126,11 +134,14 @@ mod tests {
     #[test]
     fn the_query_counts_only_the_sets_alerts_by_kind() {
         let q = query("2026-12-18T16:05:00Z", "e7lab-abc123");
-        assert!(q.contains("where Timestamp > datetime(2026-12-18T16:05:00Z)"), "{q}");
-        // The detection test's alert has no fixed title: any Defender for Endpoint alert on the lab VM counts.
-        assert!(q.contains("DeviceName startswith \"e7lab-abc123\"") && q.contains("ServiceSource == \"Microsoft Defender for Endpoint\" and AlertId in (LabVm)"), "{q}");
+        assert!(q.starts_with("let Since = datetime(2026-12-18T16:05:00Z);") && q.contains("| where Timestamp > Since\n"), "{q}");
+        // The detection test's alert has no fixed title: any Defender for Endpoint alert on the lab VM counts,
+        // by its evidence since the set (a repeated test is added to the first test's alert).
+        assert!(q.contains("where Timestamp > Since and DeviceName startswith \"e7lab-abc123\" and AlertId in (Endpoint)"), "{q}");
+        assert!(q.contains("ServiceSource == \"Microsoft Defender for Endpoint\""), "{q}");
+        assert!(q.contains("summarize At = max(At) by AlertId, Kind"), "an alert counts once");
         assert!(q.contains("Title == \"Email reported by user as malware or phish\""), "{q}");
-        assert!(q.ends_with("summarize Alerts = count(), Last = max(Timestamp) by Kind"), "{q}");
+        assert!(q.ends_with("summarize Alerts = count(), Last = max(At) by Kind"), "{q}");
     }
 
     #[test]
