@@ -152,6 +152,12 @@ async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry
     assert!(labels.contains(&"Foundry User on the Foundry resource for you (operator)".to_string()), "{labels:?}");
 }
 
+/// The publish step's look at what earlier agents left: nothing.
+fn nothing_left_behind(api: &FakeApi) {
+    api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?$filter=distributionMethod eq 'organization'&$expand=appDefinitions($expand=bot)", 200, json!({"value": []}))
+        .expect(Method::Get, "/beta/servicePrincipals/", 200, json!({"id": "agent-sp"}));
+}
+
 #[tokio::test]
 async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_organization() {
     use super::foundry::{AgentApproval, AgentPublish, PUBLISHED_KEY};
@@ -165,12 +171,14 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
         .expect(Method::Post, "/agents/e7lab-abc123-helpdesk/microsoft365/publish?api-version=v1", 400, json!({"error": {"code": "BadRequest", "message": "The version already exists."}}))
         .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    nothing_left_behind(&api);
     let message = AgentPublish.apply(&ctx).await.unwrap();
-    assert!(message.contains("Your agents") && message.contains("E7 Lab helpdesk abc123"), "{message}");
+    assert!(message.contains("Your agents") && message.contains("E7 Lab helpdesk abc123") && !message.contains("older"), "{message}");
     let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
     assert_eq!(sent[1].as_ref().unwrap()["publishScope"], "Shared");
     assert_ne!(sent[0].as_ref().unwrap()["appVersion"], sent[1].as_ref().unwrap()["appVersion"], "a version Microsoft has seen is not sent again");
     assert!(journal.output("abc123", PUBLISHED_KEY).unwrap().unwrap().starts_with("Shared|agent-sp-1|T_1|1."));
+    nothing_left_behind(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published") };
     assert!(evidence.contains("for you"), "{evidence}");
     let reminders = journal.open_entries("abc123").unwrap();
@@ -185,6 +193,7 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     assert!(changes[0].contains("everyone in your organization"), "{changes:?}");
     api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
         .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    nothing_left_behind(&api);
     assert!(AgentPublish.apply(&ctx).await.unwrap().contains("approval"));
     assert_eq!(api.calls_matching(Method::Post, "/microsoft365/publish")[2].as_ref().unwrap()["publishScope"], "Tenant");
     let approval = StepCtx { step_id: "agent-approval", ..ctx };
@@ -198,6 +207,7 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("made again")));
     api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-2"}}))
         .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    nothing_left_behind(&api);
     AgentPublish.apply(&ctx).await.unwrap();
     assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Needed { .. }), "the approval you gave was for the version before");
 }
@@ -350,8 +360,28 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
     assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Done { evidence } if evidence.starts_with("Agent e7lab-abc123-helpdesk-2612181857 exists")));
     let publish = StepCtx { step_id: "agent-publish", ..ctx };
     api.expect(Method::Get, "agents/e7lab-abc123-helpdesk-2612181857?", 200, new)
-        .expect(Method::Post, "/agents/e7lab-abc123-helpdesk-2612181857/microsoft365/publish?api-version=v1", 200, json!({"titleId": "T_2"}));
-    AgentPublish.apply(&publish).await.unwrap();
+        .expect(Method::Post, "/agents/e7lab-abc123-helpdesk-2612181857/microsoft365/publish?api-version=v1", 200, json!({"titleId": "T_2"}))
+        // Seen live: the agents before this one keep their Teams app (one
+        // still waiting for approval) and, here, an agent blueprint.
+        .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+            {"id": "app-old", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [
+                {"version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}},
+                {"version": "1.20261218.234755", "publishingState": "submitted", "bot": null}
+            ]},
+            {"id": "app-other", "displayName": "E7 Lab helpdesk zzz999", "appDefinitions": [{"version": "1.0.0", "publishingState": "published", "bot": {"id": "x"}}]}
+        ]}))
+        .expect(Method::Get, "/beta/servicePrincipals/sp2?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
+            {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"},
+            {"id": "bp-project", "appId": "bp-project", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
+            {"id": "bp-else", "appId": "bp-else", "displayName": "aif-e7lab-abc1234-lab-abc1234-e7lab-abc1234-helpdesk-11111-AgentIdentityBlueprint"}
+        ]}));
+    let message = AgentPublish.apply(&publish).await.unwrap();
+    assert!(message.contains("Teams also lists 2 older copies of 'E7 Lab helpdesk abc123' (app versions 1.20261218.83337, 1.20261218.234755)"), "{message}");
+    assert!(message.contains("Do not approve version 1.20261218.234755") && message.contains("In Teams, use version 1."), "{message}");
+    assert!(message.contains("the agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint of an agent"), "{message}");
+    assert!(!message.contains("2612181857-f6f74") && !message.contains("abc1234") && !message.contains("zzz999"), "only the lab's older ones: {message}");
     assert_eq!(api.remaining(), 0);
 }
 

@@ -794,6 +794,10 @@ fn remove_hint(scope: &str, lab_id: &str) -> String {
     }
 }
 
+fn with_note(message: String, note: String) -> String {
+    if note.is_empty() { message } else { format!("{message} {note}") }
+}
+
 pub struct AgentPublish;
 
 #[async_trait]
@@ -823,13 +827,12 @@ impl Step for AgentPublish {
             return Ok(Inspection::Needed { changes: vec![format!("{publish} (the agent was made again since it was published)")] });
         }
         let version = parts.get(3).copied().unwrap_or("?");
-        Ok(Inspection::Done {
-            evidence: if scope == "Tenant" {
-                format!("'{}' is published for your organization (app version {version}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.", published_name(lab))
-            } else {
-                format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
-            },
-        })
+        let evidence = if scope == "Tenant" {
+            format!("'{}' is published for your organization (app version {version}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.", published_name(lab))
+        } else {
+            format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
+        };
+        Ok(Inspection::Done { evidence: with_note(evidence, super::published::older_copies_note(ctx.api, lab, &identity, version).await) })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -877,11 +880,12 @@ impl Step for AgentPublish {
             // the approval you confirmed was for the one before.
             ctx.journal.delete_output(&lab, &super::secops::attested_key(APPROVAL_STEP))?;
         }
-        Ok(if scope == "Tenant" {
+        let done = if scope == "Tenant" {
             format!("Sent '{}' to your organization's agent list (app version {version}). It waits for an admin's approval: the next step shows where.", published_name(&lab))
         } else {
             format!("Published '{}' for you (app version {version}). Find it in Microsoft 365 Copilot under Agents > Your agents, or in Teams under Apps; a new agent can take up to an hour to show there.", published_name(&lab))
-        })
+        };
+        Ok(with_note(done, super::published::older_copies_note(ctx.api, &lab, &identity, &version).await))
     }
 }
 

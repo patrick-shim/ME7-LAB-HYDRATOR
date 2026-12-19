@@ -147,7 +147,9 @@ Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server opti
 - **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **E7 Lab helpdesk \<id\>**.
 - **In Teams:** **Apps** > search for **E7 Lab helpdesk \<id\>**.
 
-A newly published agent can take up to an hour to show in Copilot and Teams. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
+A newly published agent can take up to an hour to show in Copilot. Teams can list it hours after Copilot does (seen live: more than three hours); until then, use it in Copilot. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
+
+**Older copies in Teams.** Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) is published as a new Teams app with the same name, and Teams keeps listing the apps of the agents before it. Those never answer: a Teams chat that stays silent is with one of them. The publish step names their app versions and the version to use. Delete the older ones in the Teams admin center: https://admin.teams.microsoft.com/policies/manage-apps > search **E7 Lab helpdesk \<id\>** > open the copy with an older version > **Actions** > **Delete**. Do not approve an older version that waits there for approval. In Teams, remove a silent copy under **Apps** > **Manage your apps** and add the current one. The step also names an Entra agent blueprint left by an earlier agent; it costs nothing, and you can delete it in the Entra admin center under **Entra ID** > **Agents** > **Agent blueprints**.
 
 **If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
 
@@ -155,6 +157,8 @@ A newly published agent can take up to an hour to show in Copilot and Teams. Cop
 
 - Published for you: in Microsoft 365 Copilot, **Agents** > the agent > **Remove**. In Teams, **Apps** > **Manage your apps** > the agent > **Remove**.
 - Shared with your organization: Microsoft 365 admin center > **Agents** > **All agents** > the agent > **Remove** (or **Block**).
+- Either way, Teams keeps its copies for your organization: the Dehydrate result names them and their versions. Delete each in the Teams admin center > **Teams apps** > **Manage apps** > the agent > **Actions** > **Delete**.
+- An Entra agent identity or agent blueprint of the lab's agents that is still listed after Dehydrate is named too, with a link to **Entra ID** > **Agents**. Foundry usually removes them with the agent; delete one that is still there an hour later.
 
 ## Approve the sample agent for your organization (Global Administrator or AI Administrator)
 

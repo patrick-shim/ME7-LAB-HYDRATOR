@@ -548,20 +548,28 @@ impl Teardown {
     }
 }
 
-/// Foundry removes an agent's Entra agent identity with the agent. Check it,
-/// and point to Entra Agent ID if it is still there.
+/// Foundry removes an agent's Entra agent identity with the agent, but
+/// Microsoft keeps the published agent's Teams copies, and an agent
+/// blueprint can outlive its agent. Once the agent is deleted, point to
+/// each that is still listed and where to delete it.
 pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
-    let Ok(Some(id)) = journal.output(&lab.lab_id, "agentIdentityId") else { return };
     // The agent goes with itself, its Foundry account or the resource group.
     if !report.removed.iter().any(|r| r.starts_with("Foundry") || r.starts_with("Resource group")) {
         return;
     }
-    if let Ok(Some(_)) = api.get_opt(&format!("{}/beta/servicePrincipals/{id}?$select=id", crate::api::GRAPH)).await {
-        report.residuals.push(Residual {
-            label: format!("Entra agent identity of {}", foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id))),
-            reason: "The agent is deleted but its Entra agent identity is still listed. Delete it in Entra > Agent ID if it does not go within an hour.".into(),
-            portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AgentIdentitiesBlade".into()),
-        });
+    let identity = journal.output(&lab.lab_id, "agentIdentityId").ok().flatten();
+    let published = journal.output(&lab.lab_id, foundry::PUBLISHED_KEY).ok().flatten().is_some();
+    if let Some(id) = &identity {
+        if let Ok(Some(_)) = api.get_opt(&format!("{}/beta/servicePrincipals/{id}?$select=id", crate::api::GRAPH)).await {
+            report.residuals.push(Residual {
+                label: format!("Entra agent identity of {}", foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id))),
+                reason: "The agent is deleted but its Entra agent identity is still listed. Delete it in Entra ID > Agents > Agent identities if it does not go within an hour.".into(),
+                portal_url: Some(super::published::IDENTITIES_URL.into()),
+            });
+        }
+    }
+    for (label, reason, portal) in super::published::left_after_delete(api, &lab.lab_id, published, identity.is_some()).await {
+        report.residuals.push(Residual { label, reason, portal_url: Some(portal.into()) });
     }
 }
 

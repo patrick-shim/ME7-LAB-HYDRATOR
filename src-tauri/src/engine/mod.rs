@@ -38,6 +38,7 @@ pub mod preflight;
 pub mod mcp;
 pub mod perception;
 pub mod perception_cost;
+pub mod published;
 pub mod scenarios;
 pub mod scenario_alerts;
 pub mod scenario_findings;
