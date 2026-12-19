@@ -7,7 +7,7 @@ use super::args::{check_usage, parse_args, step_list, FLAG_OPTIONS, VALUE_OPTION
 use super::help::PARITY;
 use super::output::{headlines, juice_lines, print_queries, turns};
 use super::run::{needs_session, COMMANDS};
-use super::sign_in::{checksum, parse_manifest, split_secret};
+use super::sign_in::{checksum, parse_manifest, split_secret, WriteOrder};
 use super::through_app::{app_command, WINDOW_NOT_SIGNED_IN};
 use super::until_ready::{is_refusal, summary};
 use crate::engine;
@@ -276,6 +276,27 @@ fn a_token_from_mixed_chunks_is_refused() {
     let mixed = format!("{}{}", "a".repeat(2000), "b".repeat(500));
     assert_ne!(checksum(mixed.as_bytes()), sum, "an interrupted save is detected");
     assert!(parse_manifest("2:2:1").is_none() && parse_manifest("0:0:1").is_none() && parse_manifest("junk").is_none());
+}
+
+#[test]
+fn saves_of_the_kept_sign_in_run_one_at_a_time_and_the_newest_wins() {
+    let order = WriteOrder::new();
+    let log = std::sync::Mutex::new(Vec::new());
+    let write = |what: &'static str| { let log = &log; move || { log.lock().unwrap().push(what); Ok(()) } };
+    // A renewal saved off the async thread waits; Sign out comes after it was asked for.
+    let renewed = order.ticket();
+    let signed_out = order.ticket();
+    assert_eq!(order.store("ccb502", signed_out, write("forget")), Ok(true));
+    assert_eq!(order.store("ccb502", renewed, write("old token")), Ok(false), "a late save does not bring the sign-in back");
+    // Another lab keeps its own order; a newer save goes in.
+    assert_eq!(order.store("bdc805", renewed, write("other lab")), Ok(true));
+    let newer = order.ticket();
+    assert_eq!(order.store("ccb502", newer, write("new sign-in")), Ok(true));
+    assert_eq!(*log.lock().unwrap(), vec!["forget", "other lab", "new sign-in"]);
+    // A failed write leaves the last good one as the newest.
+    let failed = order.ticket();
+    assert!(order.store("ccb502", failed, || Err("locked".to_string())).is_err());
+    assert_eq!(order.store("ccb502", newer, write("again")), Ok(true));
 }
 
 #[test]

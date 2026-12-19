@@ -5,6 +5,9 @@
 use crate::{readiness, AppState, ConnectedSession};
 use crate::auth::{AuthConfig, AuthSession, Resource};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 const KEYRING_SERVICE: &str = "E7LabHydrator";
 
@@ -59,11 +62,48 @@ pub(crate) fn keep_rotated(lab_id: &str, token: Option<String>) {
     if tokio::runtime::Handle::try_current().is_err() {
         return;
     }
+    // Numbered now, written later: a save that waited behind a newer one, or
+    // behind Sign out, is dropped instead of bringing an old sign-in back.
+    let ticket = WRITES.ticket();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = store_refresh_token(&lab_id, &token) {
+        if let Err(error) = WRITES.store(&lab_id, ticket, || write_refresh_token(&lab_id, &token)) {
             crate::activitylog::note(&lab_id, "", &format!("Could not save the renewed sign-in on this computer: {error}"));
         }
     });
+}
+
+/// Saves and forgets of the kept sign-in, one at a time and in the order
+/// they were asked for. Several token renewals can finish at once, and two
+/// saves running together would mix their chunks; a save that runs after a
+/// newer save or a Sign out of the same lab is dropped.
+pub(crate) struct WriteOrder {
+    next: AtomicU64,
+    written: Mutex<BTreeMap<String, u64>>,
+}
+
+pub(crate) static WRITES: WriteOrder = WriteOrder::new();
+
+impl WriteOrder {
+    pub(crate) const fn new() -> Self {
+        Self { next: AtomicU64::new(1), written: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// The place of a save or forget asked for now.
+    pub(crate) fn ticket(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Runs `write` for the lab unless something newer was already written
+    /// there; Ok(false) when it was dropped.
+    pub(crate) fn store(&self, lab_id: &str, ticket: u64, write: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+        let mut written = self.written.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if written.get(lab_id).is_some_and(|&last| last > ticket) {
+            return Ok(false);
+        }
+        write()?;
+        written.insert(lab_id.to_owned(), ticket);
+        Ok(true)
+    }
 }
 
 /// A sign-in remembered for one lab id now serves another: this computer
@@ -87,6 +127,10 @@ fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
 pub(crate) const KEYCHAIN_REFUSED: &str = "macOS did not let the command line read its saved sign-in from your Keychain. After each app update macOS asks again, because the app is not signed with an Apple Developer ID. Run the command in Terminal on the Mac itself and choose Always Allow, or run cli sign-in --lab <id> --remember again.";
 
 pub(crate) fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+    WRITES.store(lab_id, WRITES.ticket(), || write_refresh_token(lab_id, token)).map(|_| ())
+}
+
+fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         mac_entry(lab_id)?.set_password(token).map_err(|e| format!("System credential store: {e}"))?;
         // The split form of an earlier version, if any, goes.
@@ -151,10 +195,14 @@ fn load_chunks(lab_id: &str) -> Option<String> {
 }
 
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
-    if cfg!(target_os = "macos") {
-        let _ = mac_entry(lab_id)?.delete_credential();
-    }
-    forget_chunks(lab_id)
+    WRITES
+        .store(lab_id, WRITES.ticket(), || {
+            if cfg!(target_os = "macos") {
+                let _ = mac_entry(lab_id)?.delete_credential();
+            }
+            forget_chunks(lab_id)
+        })
+        .map(|_| ())
 }
 
 fn forget_chunks(lab_id: &str) -> Result<(), String> {
