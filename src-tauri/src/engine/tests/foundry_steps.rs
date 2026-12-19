@@ -604,12 +604,12 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_mo
         .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old/appDefinitions/def-1", 403, orphan);
     let message = AgentPublish.apply(&ctx).await.unwrap();
     assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.55141): Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours"), "{message}");
-    assert!(message.contains("Only Microsoft support can remove it") && !message.contains("Administrator role") && !message.contains("Set up this tenant again") && !message.contains("Actions > Delete"), "{message}");
+    assert!(message.contains("Leave it: it never answers and costs nothing.") && !message.contains("Administrator role") && !message.contains("Set up this tenant again") && !message.contains("Actions > Delete"), "{message}");
     assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("orphaned-again|app-old|{today}")));
     // Tried again once: not on later days.
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried twice") };
-    assert!(evidence.contains("could not delete the older copies Hydrate tried last") && evidence.contains("Only Microsoft support"), "{evidence}");
+    assert!(evidence.contains("could not delete the older copies Hydrate tried last") && evidence.contains("Leave them: they never answer and cost nothing.") && !evidence.contains("support"), "{evidence}");
     // No way by hand that the admin center cannot take: its app of that name is the agent in use.
     assert!(!evidence.contains("Actions > Delete"), "{evidence}");
     // A first try on the same day stands too.

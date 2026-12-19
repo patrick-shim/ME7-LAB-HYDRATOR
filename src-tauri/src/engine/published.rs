@@ -319,7 +319,7 @@ fn could_not(lab_id: &str, error: &ApiError, teams: Option<&str>, scoped: Option
     };
     let teams = teams.is_some();
     match error {
-        _ if teams && orphaned(error) => "Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours, though Teams lists it in your organization. No permission or role changes that. It never answers and costs nothing. Only Microsoft support can remove it: the Teams admin center does not open an app with this fault, and the app it lists under the same name is the agent in use.".to_owned(),
+        _ if teams && orphaned(error) => "Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours, though Teams lists it in your organization. No permission or role changes that, and the Teams admin center does not open an app with this fault (the app it lists under the same name is the agent in use). Leave it: it never answers and costs nothing.".to_owned(),
         ApiError::Permission(_) if !teams => format!("Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So {by_hand}."),
         // The lab app has the permission: setting the tenant up again changes nothing.
         ApiError::Permission(_) if scoped == Some(true) => format!(
@@ -519,7 +519,7 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
                 }
             }
             Some("orphaned") => note.push(
-                "Microsoft's Teams service could not delete the older copies Hydrate tried last: it reports that their tenant does not match yours. No permission or role changes that; they never answer and cost nothing. Only Microsoft support can remove them: the Teams admin center does not open an app with this fault, and the app it lists under the same name is the agent in use.".into(),
+                "Microsoft's Teams service could not delete the older copies Hydrate tried last: it reports that their tenant does not match yours. No permission or role changes that, and the Teams admin center does not open an app with this fault (the app it lists under the same name is the agent in use). Leave them: they never answer and cost nothing.".into(),
             ),
             Some("denied") => {
                 if !left.copies.is_empty() {
