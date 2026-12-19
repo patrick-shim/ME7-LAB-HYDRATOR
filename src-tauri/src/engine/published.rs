@@ -30,11 +30,14 @@ pub const TEAMS_APPS_URL: &str = "https://admin.teams.microsoft.com/policies/man
 pub const BLUEPRINTS_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AllAgents.MenuView/~/allAgentBlueprints";
 /// Entra admin center > Entra ID > Agents > Agent identities.
 pub const IDENTITIES_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AllAgents.MenuView/~/allAgentIds";
-/// The permissions that delete them (added in 1.0.31).
+/// The permission that deletes the Teams copies. A blueprint needs no
+/// permission of its own: the app deletes it as the signed-in admin, whose
+/// role decides (Global Administrator, Agent ID Administrator or Cloud
+/// Application Administrator).
 pub const TEAMS_DELETE_SCOPE: &str = "AppCatalog.ReadWrite.All";
-pub const BLUEPRINT_DELETE_SCOPE: &str = "AgentIdentityBlueprint.DeleteRestore.All";
-/// What Hydrate last tried to delete, so it does not try the same again on
-/// every run: "deleted|<what>", "refused|<what>" or "failed|<what>".
+/// What Hydrate last tried to delete, so it does not try again on every run:
+/// "deleted|<what>", "refused|<what>" or "failed|<what>", where <what> is
+/// the whole set it tried (see [`Leftovers::signature`]).
 pub const TIDY_KEY: &str = "agentLeftoversTried";
 const BLUEPRINT_SUFFIX: &str = "-agentidentityblueprint";
 
@@ -199,13 +202,18 @@ impl Leftovers {
 
     /// Stands for this set, to tell whether Hydrate already tried it.
     pub fn signature(&self) -> String {
+        self.ids().join(",")
+    }
+
+    /// Its Teams apps, then its blueprints, each sorted.
+    fn ids(&self) -> Vec<&str> {
         let mut ids: Vec<&str> = self.copies.iter().map(|c| c.app.as_str()).collect();
         ids.sort_unstable();
         ids.dedup();
         let mut blueprints: Vec<&str> = self.blueprints.iter().map(|b| b.id.as_str()).collect();
         blueprints.sort_unstable();
         ids.extend(blueprints);
-        ids.join(",")
+        ids
     }
 
     /// What deleting them changes, for the plan.
@@ -287,14 +295,13 @@ fn could_not(lab_id: &str, error: &ApiError, teams: bool, hydrate: bool) -> Stri
         "delete it in the Entra admin center: Entra ID > Agents > Agent blueprints".to_owned()
     };
     match error {
-        ApiError::Permission(_) => {
-            let (scope, role) = if teams { (TEAMS_DELETE_SCOPE, "Teams Administrator") } else { (BLUEPRINT_DELETE_SCOPE, "Agent ID Administrator") };
-            if hydrate {
-                format!("Microsoft refused to delete it: that needs the lab app's {scope} permission, added in 1.0.31, and a Global Administrator or {role} role. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating; or {by_hand}.")
-            } else {
-                format!("Microsoft refused to delete it: that needs the lab app's {scope} permission, added in 1.0.31, and a Global Administrator or {role} role. So {by_hand}. With Set up this tenant again on Connect, the app deletes these itself from then on.")
-            }
-        }
+        ApiError::Permission(_) if !teams => format!("Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So {by_hand}."),
+        ApiError::Permission(_) if hydrate => format!(
+            "Microsoft refused to delete it: that needs the lab app's {TEAMS_DELETE_SCOPE} permission and a Global Administrator or Teams Administrator role. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating; or {by_hand}."
+        ),
+        ApiError::Permission(_) => format!(
+            "Microsoft refused to delete it: that needs the lab app's {TEAMS_DELETE_SCOPE} permission and a Global Administrator or Teams Administrator role. So {by_hand}. With Set up this tenant again on Connect, the app deletes these itself from then on."
+        ),
         other => format!("Microsoft did not delete it ({}); {by_hand}.", super::errors::readable_message(&other.to_string()).trim_end_matches('.')),
     }
 }
@@ -350,9 +357,16 @@ fn own(left: &Leftovers) -> Option<String> {
     left.current.as_ref().map(|own| format!("Its Entra agent blueprint is {}.", own.name))
 }
 
-/// Whether Hydrate already tried to delete this set, and how it went.
+/// Whether Hydrate already tried to delete everything in this set, and how
+/// it went. What is left after a delete that went partly through, or what
+/// Microsoft still lists for a while after a delete, is part of the set it
+/// tried, so it counts as tried too.
 pub fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>, String> {
-    Ok(ctx.output(TIDY_KEY)?.and_then(|t| t.split_once('|').filter(|(_, what)| *what == left.signature()).map(|(how, _)| how.to_owned())))
+    Ok(ctx.output(TIDY_KEY)?.and_then(|t| {
+        let (how, what) = t.split_once('|')?;
+        let tried: Vec<&str> = what.split(',').collect();
+        left.ids().iter().all(|id| tried.contains(id)).then(|| how.to_owned())
+    }))
 }
 
 /// What the publish step says about the lab's agent beyond its own result:
@@ -391,9 +405,16 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
     if !left.is_empty() {
         match tried {
             Some("deleted") => note.push("Hydrate deleted these already; Microsoft can keep listing them for a while.".into()),
-            Some("refused") => note.push(format!(
-                "Hydrate could not delete them: that needs the lab app's {TEAMS_DELETE_SCOPE} and {BLUEPRINT_DELETE_SCOPE} permissions, added in 1.0.31. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating, and the app deletes them."
-            )),
+            Some("refused") => {
+                if !left.copies.is_empty() {
+                    note.push(format!(
+                        "Hydrate could not delete the Teams copies: that needs the lab app's {TEAMS_DELETE_SCOPE} permission. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating, and the app deletes them."
+                    ));
+                }
+                if !left.blueprints.is_empty() {
+                    note.push("Hydrate could not delete the agent blueprints: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account.".into());
+                }
+            }
             _ => {}
         }
     }

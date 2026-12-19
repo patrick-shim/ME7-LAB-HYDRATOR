@@ -514,10 +514,10 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
         assert!(report.removed.iter().any(|r| r == removed), "{removed}: {:?}", report.removed);
     }
     assert!(!report.removed.iter().chain(report.residuals.iter().map(|r| &r.label)).any(|r| r.contains("zzz999") || r.contains("Someone")), "only the lab's");
-    // Refused: named with the permission it needs and where to delete it by hand.
+    // Refused: named with the role it needs and where to delete it by hand.
     let [left] = report.residuals.as_slice() else { panic!("{:?}", report.residuals) };
     assert_eq!(left.label, "Entra agent blueprint aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint");
-    assert!(left.reason.contains("AgentIdentityBlueprint.DeleteRestore.All") && left.reason.contains("So delete it in the Entra admin center: Entra ID > Agents > Agent blueprints. With Set up this tenant again"), "{}", left.reason);
+    assert_eq!(left.reason, "Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So delete it in the Entra admin center: Entra ID > Agents > Agent blueprints.");
     assert_eq!(left.portal_url.as_deref(), Some(super::published::BLUEPRINTS_URL));
     // A pointer to a portal: it neither makes the result Not clean nor keeps the lab's record.
     assert_eq!(left.kind(), ResidualKind::Portal);
