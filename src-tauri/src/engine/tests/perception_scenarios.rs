@@ -805,6 +805,37 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
     assert!(view.playbooks.iter().all(|p| p.how.ends_with('.')));
 }
 
+/// A policy of the organization can close a finding soon after the build
+/// (the subscription's governance app removed the SSH rule, 2026-12-19): the
+/// playbook texts stop offering what is no longer there.
+#[test]
+fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
+    use crate::engine::scenario_findings::{FindingState, FindingView, FINDINGS_KEY};
+    let journal = Journal::in_memory().unwrap();
+    let options = scenario_lab().options;
+    for step in ["perception-ready", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap().how;
+    let finding = |id: &str, state: FindingState| FindingView { id: id.into(), text: String::new(), state, note: String::new(), resource: String::new(), short: String::new(), playbooks: vec![] };
+    let keep = |list: Vec<FindingView>| journal.set_output("abc123", FINDINGS_KEY, &serde_json::to_string(&list).unwrap()).unwrap();
+    // As built.
+    keep(vec![finding("ssh-open", FindingState::Present), finding("storage-http", FindingState::Present)]);
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert!(get(&view, "Identify attack paths").contains("open to the internet with a critically vulnerable library"));
+    assert!(get(&view, "Reduce exposures risk").ends_with("such as the open SSH port or the storage account that accepts plain HTTP."));
+    // SSH closed since.
+    keep(vec![finding("ssh-open", FindingState::Fixed), finding("storage-http", FindingState::Present)]);
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let paths = get(&view, "Identify attack paths");
+    assert!(paths.contains("no longer has SSH open to the internet") && paths.contains("may find no path"), "{paths}");
+    assert!(get(&view, "Reduce exposures risk").ends_with("such as the storage account that accepts plain HTTP."));
+    // Nothing of the examples left.
+    keep(vec![finding("ssh-open", FindingState::Blocked), finding("storage-http", FindingState::Fixed)]);
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert!(get(&view, "Reduce exposures risk").ends_with("that the scenario's findings list as present."));
+}
+
 #[test]
 fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it() {
     use crate::engine::scenario_findings::{self as findings, FindingState, FindingView};

@@ -20,7 +20,7 @@
 
 use super::journal::{Change, Journal, StepState};
 use super::errors::summarize_error;
-use super::scenario_findings::{self as findings, FindingView, Names};
+use super::scenario_findings::{self as findings, Finding, FindingState, FindingView, Names};
 use super::scenario_phish;
 use super::steps::VmSize;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -1278,6 +1278,25 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         "Choose an incident Defender made from one of the sample alerts.".to_owned()
     };
 
+    // What the scenario still shows: a policy of the organization can close
+    // a finding soon after the build (seen 2026-12-19: the subscription's
+    // governance app removed the SSH rule half an hour after it was made).
+    let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
+    let still = |finding: Finding| findings.is_empty() || findings.iter().any(|f| f.id == finding.id() && f.state == FindingState::Present);
+    let ssh_open = still(Finding::SshOpen);
+    let attack_paths = if ssh_open {
+        format!("Defender CSPM finds paths from the web server in {rg}, open to the internet with a critically vulnerable library, to the key vault and storage account its identity reaches. It needs the first agentless scan, which runs once a day: allow up to 24 hours after Hydrate.")
+    } else {
+        format!("The web server in {rg} no longer has SSH open to the internet (its finding shows as fixed or blocked: a policy of your organization can close it soon after Hydrate), so Defender CSPM may find no path from the internet to the key vault and storage account its identity reaches. Its other findings still count.")
+    };
+    // Whole sentences, so the window can translate each one.
+    let exposures = match (ssh_open, still(Finding::StorageHttp)) {
+        (true, true) => format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the storage account that accepts plain HTTP."),
+        (true, false) => format!("Choose recommendations about the resources in {rg}, such as the open SSH port."),
+        (false, true) => format!("Choose recommendations about the resources in {rg}, such as the storage account that accepts plain HTTP."),
+        (false, false) => format!("Choose recommendations about the resources in {rg} that the scenario's findings list as present."),
+    };
+
     let need_option = "Turn on Perception scenarios in Lab options, then choose Continue hydrating.";
     let need_signals = if signals_at.is_some() {
         "Nothing in the last set raises an alert (see what did not go out above): fix that, then choose Send the signals again."
@@ -1306,11 +1325,11 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     add(
         ATTACK_PATHS,
         "An Azure subscription",
-        pick(cloud && plans, format!("Defender CSPM finds paths from the web server in {rg}, open to the internet with a critically vulnerable library, to the key vault and storage account its identity reaches. It needs the first agentless scan, which runs once a day: allow up to 24 hours after Hydrate."), "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
+        pick(cloud && plans, attack_paths, "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
         subscription_id.to_owned(),
     );
     add(POSTURE, "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
-    add(EXPOSURES, "Exposure recommendations", pick(cloud, format!("Choose recommendations about the resources in {rg}, such as the open SSH port or the storage account that accepts plain HTTP."), "Waits for the cloud scenario on Hydrate."), String::new());
+    add(EXPOSURES, "Exposure recommendations", pick(cloud, exposures, "Waits for the cloud scenario on Hydrate."), String::new());
     add(
         PHISHING_RISK,
         "Nothing to choose",
@@ -1350,7 +1369,6 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     }
     let vms = if options.include_vm { Some(super::hunting::LabVms::of(journal, lab_id)?) } else { None };
     let queries = if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { Vec::new() };
-    let findings = if cloud { findings::kept(journal, lab_id)? } else { Vec::new() };
     // Only the set the app still counts as sent: a forgotten one is history.
     let (signals, signal_problems) = if signals_at.is_some() { (output(SIGNALS_SENT)?, output(SIGNALS_PROBLEMS)?) } else { (None, None) };
     let resources = if cloud {

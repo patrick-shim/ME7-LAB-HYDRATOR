@@ -121,8 +121,19 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
             _ => format!("ALERTS {} 0 | {what}: none yet", kind.kind),
         });
     }
-    if alerts.kinds.iter().any(|k| k.count == 0) {
-        out.push("NOTE Defender raises the endpoint test's alert in about 10 minutes and the reported phish's 10 to 30 minutes after you report it: check again later.".into());
+    // Only for what is still missing.
+    let waits: Vec<&str> = alerts
+        .kinds
+        .iter()
+        .filter(|k| k.count == 0)
+        .map(|k| match k.kind.as_str() {
+            "endpoint" => "the endpoint test's alert comes in about 10 minutes",
+            "cloud" => "Defender for Cloud's sample alerts come within minutes",
+            _ => "the reported phish's comes 10 to 30 minutes after you report it",
+        })
+        .collect();
+    if !waits.is_empty() {
+        out.push(format!("NOTE {}: check again later.", waits.join(", and ")));
     }
     out
 }

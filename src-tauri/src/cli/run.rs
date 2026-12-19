@@ -841,8 +841,9 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         }
         "billable" => {
             let id = lab_id()?;
-            let users = state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).count();
-            print(&serde_json::to_value(engine::billable_preview(&state.journal, &id, &engine::steps::catalog(), users)?).unwrap_or_default());
+            // As the window counts them: the personas holding the lab's license, not every persona.
+            let licensed = crate::commands::save_cost::license_holders(&state, &id).await?.len();
+            print(&serde_json::to_value(engine::billable_preview(&state.journal, &id, &engine::steps::catalog(), licensed)?).unwrap_or_default());
         }
         "remove-billable" => {
             if !args.flag("yes") {

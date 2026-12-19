@@ -87,7 +87,12 @@ pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
     let mut emit = |event: crate::computer::Event| match event {
         crate::computer::Event::Item(item) => {
             crate::activitylog::write("computer", "item", "", &format!("{}: {:?} {}", item.label, item.state, item.detail));
-            eprintln!("ITEM {:?} {}: {}", item.state, item.label, item.detail)
+            // A row still being checked has no detail yet: no dangling colon.
+            if item.detail.trim().is_empty() {
+                eprintln!("ITEM {:?} {}", item.state, item.label)
+            } else {
+                eprintln!("ITEM {:?} {}: {}", item.state, item.label, item.detail)
+            }
         }
         crate::computer::Event::Line(line) => {
             crate::activitylog::write("computer", "line", "", &line);

@@ -125,7 +125,11 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         }
         "licenses" => value(list_license_skus(lab()?, state()).await),
         "license-plan" => value(license_plan(lab()?, None, state()).await),
-        "readiness" => value(scan_readiness(text("subscription"), state()).await),
+        // The window passes the subscription it shows; the command line, the lab's own.
+        "readiness" => {
+            let lab_subscription = text("lab").and_then(|id| state().profiles.get(&id).ok()).map(|p| p.subscription_id).filter(|s| !s.is_empty());
+            value(scan_readiness(text("subscription").or(lab_subscription), state()).await)
+        }
         // The window's lab list follows (see "lab-forgotten" in App.tsx).
         "forget-lab" | "remove-setup" => {
             let id = lab()?;
