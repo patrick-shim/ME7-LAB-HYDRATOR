@@ -56,6 +56,10 @@ pub fn main(args: Vec<String>) -> i32 {
         usage(true);
         return 0;
     }
+    if args.first().is_some_and(|a| matches!(a.as_str(), "version" | "--version" | "-V")) {
+        println!("E7 Lab Hydrator {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     let parsed = match parse_args(&args).and_then(|parsed| check_usage(&parsed).map(|()| parsed)) {
         Ok(parsed) => parsed,
         Err(error) => {

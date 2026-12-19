@@ -135,9 +135,23 @@ pub const PLATFORM_KEY: &str = "defenderPlatform";
 /// The app asks Windows Update again at most this often (it takes minutes).
 const PLATFORM_RETRY_HOURS: i64 = 12;
 
+/// Microsoft's Defender platform package (KB4052623) for x64, as Microsoft
+/// Learn gives it ("Manage how and where Microsoft Defender Antivirus
+/// receives updates"); the script picks the ARM64 one on an ARM64 VM.
+pub const PLATFORM_PACKAGE_URL: &str = "https://go.microsoft.com/fwlink/?LinkID=870379&clcid=0x409&arch=x64";
+
+/// Marks a [`PLATFORM_KEY`] record written after the script also tried
+/// Microsoft's platform package; a record without it (1.0.30) is tried again
+/// at once.
+const PACKAGE_TRIED: &str = "package";
+
 /// Run on the lab VM as SYSTEM: installs the Defender platform update
-/// (KB4052623) that Windows Update offers every Windows device, updates the
-/// signatures, then prints what it saw and the platform version. Accepts no
+/// (KB4052623) that Windows Update offers every Windows device; if the
+/// platform is still older than [`MIN_PLATFORM`] (Windows Update offers the
+/// monthly platform to a few devices at a time), downloads Microsoft's
+/// platform package from the address Microsoft Learn gives for it, runs it
+/// only if Microsoft signed it (PACKAGE), updates the signatures, then prints
+/// what it saw and the platform version. Accepts no
 /// licence terms: an update that asks for them is left to you (TERMS). LAST
 /// is the newest platform update in Windows Update's history and RESTART
 /// PENDING a restart Windows waits for: an installed platform can wait for
@@ -162,6 +176,25 @@ try {
   $count = $searcher.GetTotalHistoryCount()
   if ($count -gt 0) { $searcher.QueryHistory(0, [Math]::Min($count, 200)) | Where-Object { $_.Title -match 'KB4052623' } | Select-Object -First 1 | ForEach-Object { "LAST $($_.ResultCode) $($_.Title)" } }
 } catch { }
+try {
+  if ([version](Get-MpComputerStatus).AMProductVersion -lt [version]'__MIN_PLATFORM__') {
+    $ProgressPreference = 'SilentlyContinue'
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $url = if ($arch -eq 'ARM64') { 'https://go.microsoft.com/fwlink/?LinkID=851034&clcid=0x409&arch=arm64' } else { '__PACKAGE_URL__' }
+    $file = Join-Path $env:TEMP "e7lab-updateplatform-$PID.exe"
+    try {
+      [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+      Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
+      $sig = Get-AuthenticodeSignature -FilePath $file
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { "PACKAGE UNSIGNED $($sig.Status)" }
+      else {
+        $run = Start-Process -FilePath $file -PassThru -WindowStyle Hidden
+        if ($run.WaitForExit(600000)) { "PACKAGE $($run.ExitCode)"; Start-Sleep -Seconds 30 } else { 'PACKAGE TIMEOUT' }
+      }
+    } catch { "PACKAGE FAILED $($_.Exception.Message)" }
+    finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+  }
+} catch { "PACKAGE FAILED $($_.Exception.Message)" }
 try { if ((New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired) { 'RESTART PENDING' } } catch { }
 try { Update-MpSignature -UpdateSource MicrosoftUpdateServer -ErrorAction Stop } catch { "SIGNATURES $($_.Exception.Message)" }
 "DESKTOPS $(@(Get-Process -Name explorer -ErrorAction SilentlyContinue).Count)"
@@ -198,9 +231,28 @@ impl PlatformRun<'_> {
         (!version.is_empty() && !version_at_least(self.version(), version)).then_some(version)
     }
 
-    /// A restart would let the platform update work, or be offered.
+    /// A restart would let the platform update work, or be offered: an
+    /// installed one that is not working yet, a restart Windows waits for, or
+    /// Microsoft's package that ran without error.
     pub fn restart_helps(&self) -> bool {
-        self.installed().is_some() || self.says("RESTART PENDING")
+        self.installed().is_some() || self.says("RESTART PENDING") || self.line("PACKAGE ") == Some("0")
+    }
+
+    /// What became of Microsoft's platform package, as a sentence; None when
+    /// the script did not need it.
+    pub fn package(&self, vm: &str) -> Option<String> {
+        let said = self.line("PACKAGE ")?;
+        Some(if said == "TIMEOUT" {
+            format!("Microsoft's Defender platform package did not finish within 10 minutes on {vm}.")
+        } else if let Some(why) = said.strip_prefix("FAILED ") {
+            format!("The app could not get Microsoft's Defender platform package on {vm}: {why}")
+        } else if let Some(status) = said.strip_prefix("UNSIGNED ") {
+            format!("The Defender platform package downloaded on {vm} did not carry a valid Microsoft signature ({status}), so the app did not run it.")
+        } else if said == "0" {
+            format!("Microsoft's Defender platform package installed on {vm} without error.")
+        } else {
+            format!("Microsoft's Defender platform package ended with code {said} on {vm}.")
+        })
     }
 
     /// People signed in to the VM; unknown counts as someone.
@@ -250,12 +302,14 @@ impl LocalAgents {
         Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
     }
 
-    /// What the app last read on this VM after asking Windows Update: (version, when).
-    fn platform_read(ctx: &StepCtx<'_>, vm: &str) -> Result<Option<(String, String)>, String> {
+    /// What the app last read on this VM after asking Windows Update:
+    /// (version, when, whether Microsoft's package was tried too).
+    fn platform_read(ctx: &StepCtx<'_>, vm: &str) -> Result<Option<(String, String, bool)>, String> {
         Ok(ctx.output(PLATFORM_KEY)?.and_then(|v| {
-            let mut parts = v.splitn(3, '|');
+            let mut parts = v.splitn(4, '|');
             let (machine, version, at) = (parts.next()?, parts.next()?, parts.next().unwrap_or_default());
-            machine.eq_ignore_ascii_case(vm).then(|| (version.to_owned(), at.to_owned()))
+            let package = parts.next() == Some(PACKAGE_TRIED);
+            machine.eq_ignore_ascii_case(vm).then(|| (version.to_owned(), at.to_owned(), package))
         }))
     }
 
@@ -263,7 +317,7 @@ impl LocalAgents {
     /// Intune's report, or the newer version the app read on the VM itself.
     fn too_old(ctx: &StepCtx<'_>, vm: &str, state: &Value) -> Result<Option<String>, String> {
         let mut version = s(state, "antiMalwareVersion");
-        if let Some((read, _)) = Self::platform_read(ctx, vm)? {
+        if let Some((read, _, _)) = Self::platform_read(ctx, vm)? {
             if version.is_empty() || version_at_least(&read, &version) {
                 version = read;
             }
@@ -284,7 +338,7 @@ impl LocalAgents {
         let vm = ctx.vm_name()?;
         if let Some(version) = Self::too_old(ctx, &vm, &state)? {
             return Ok(Some(format!(
-                "Update the Defender platform on {vm}: it has {version} and agent discovery needs {MIN_PLATFORM} or later. On the VM run Windows Update (Microsoft Defender Antivirus platform update, KB4052623), then choose Check now."
+                "Update the Defender platform on {vm}: it has {version} and agent discovery needs {MIN_PLATFORM} or later. On the VM run Windows Update (Microsoft Defender Antivirus platform update, KB4052623), or download and run Microsoft's platform package from {PLATFORM_PACKAGE_URL}, then choose Check now."
             )));
         }
         if state.get("realTimeProtectionEnabled").and_then(Value::as_bool) == Some(false) {
@@ -300,9 +354,10 @@ impl LocalAgents {
         use super::vm_agents::VmAgents;
         let vm = ctx.vm_name()?;
         let now = chrono::Utc::now();
-        let tried = Self::platform_read(ctx, &vm)?.and_then(|(_, at)| chrono::DateTime::parse_from_rfc3339(&at).ok());
+        // Only a try that included Microsoft's package holds the next one back.
+        let tried = Self::platform_read(ctx, &vm)?.filter(|(_, _, package)| *package).and_then(|(_, at, _)| chrono::DateTime::parse_from_rfc3339(&at).ok());
         if tried.is_some_and(|at| now.signed_duration_since(at) < chrono::Duration::hours(PLATFORM_RETRY_HOURS)) {
-            return Ok(Some(format!("The app already asked Windows Update on {vm} for it today; Windows Update did not offer a new enough platform yet.")));
+            return Ok(Some(format!("The app already asked Windows Update and Microsoft's platform package on {vm} for it today; neither brought a new enough platform yet.")));
         }
         VmAgents::ensure_running(ctx, &vm, format!("Starting {vm} to update its Defender platform…")).await?;
         let mut output = match Self::run_platform(ctx, &vm).await {
@@ -315,7 +370,7 @@ impl LocalAgents {
             if first.desktops() > 0 {
                 // Not kept: the next run reads the VM again after your restart.
                 return Ok(Some(format!(
-                    "Windows Update has the Defender platform update ready on {vm}; it takes effect after a restart. Someone is signed in to {vm}, so the app did not restart it: restart {vm} from its Start menu (Power > Restart)."
+                    "The Defender platform update is ready on {vm}; it takes effect after a restart. Someone is signed in to {vm}, so the app did not restart it: restart {vm} from its Start menu (Power > Restart)."
                 )));
             }
             VmAgents::restart(ctx, &vm, format!("Restarting {vm} so the Defender platform update takes effect; nobody is signed in to it…")).await?;
@@ -328,11 +383,13 @@ impl LocalAgents {
         let run = PlatformRun(&output);
         let version = run.version();
         if !version.is_empty() {
-            ctx.set_output(PLATFORM_KEY, &format!("{vm}|{version}|{}", now.to_rfc3339()))?;
+            ctx.set_output(PLATFORM_KEY, &format!("{vm}|{version}|{}|{PACKAGE_TRIED}", now.to_rfc3339()))?;
         }
-        Ok(if version_at_least(version, MIN_PLATFORM) {
-            None
-        } else if restarted {
+        if version_at_least(version, MIN_PLATFORM) {
+            return Ok(None);
+        }
+        let package = run.package(&vm);
+        let why = if restarted {
             Some(format!("The app restarted {vm} after Windows Update, and Defender still reports {version}."))
         } else if run.terms() {
             Some(format!("Windows Update on {vm} offers the Defender platform update with license terms to accept, which the app does not accept for you."))
@@ -340,6 +397,10 @@ impl LocalAgents {
             Some(format!("Windows Update on {vm} does not offer a newer Defender platform yet."))
         } else {
             Some(format!("The app ran Windows Update on {vm}, and Defender still reports {version}."))
+        };
+        Ok(match (why, package) {
+            (Some(why), Some(package)) => Some(format!("{why} {package}")),
+            (why, package) => why.or(package),
         })
     }
 
@@ -347,7 +408,8 @@ impl LocalAgents {
     async fn run_platform(ctx: &StepCtx<'_>, vm: &str) -> Result<String, String> {
         use super::vm_agents::VmAgents;
         ctx.note(format!("Asking Windows Update on {vm} for the Defender platform update (KB4052623); this takes a few minutes…"));
-        VmAgents::run_on_vm(ctx, vm, "Updating the Defender platform", PLATFORM_SCRIPT, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await
+        let script = PLATFORM_SCRIPT.replace("__MIN_PLATFORM__", MIN_PLATFORM).replace("__PACKAGE_URL__", PLATFORM_PACKAGE_URL);
+        VmAgents::run_on_vm(ctx, vm, "Updating the Defender platform", &script, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await
     }
 
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {

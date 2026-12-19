@@ -75,7 +75,7 @@ pub(super) fn usage(asked: bool) {
     for (action, command) in PARITY {
         text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
-    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.\n");
+    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.\n");
     text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
     if asked {
         println!("{text}");

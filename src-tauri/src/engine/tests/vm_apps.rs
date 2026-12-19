@@ -192,12 +192,13 @@ async fn a_platform_windows_update_does_not_offer_is_asked_of_you_and_not_retrie
     journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
     expect_protection(&api, OLD_PLATFORM);
     api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
-    expect_run(&api, "updating", "NONE OFFERED\nPLATFORM 4.18.25080.5");
+    expect_run(&api, "updating", "NONE OFFERED\nPACKAGE 3\nDESKTOPS 0\nPLATFORM 4.18.25080.5");
     expect_protection(&api, OLD_PLATFORM);
     let lab = agents_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
     let message = LocalAgents.apply(&ctx).await.unwrap();
     assert!(message.starts_with("Windows Update on e7lab-abc123 does not offer a newer Defender platform yet.") && message.contains("KB4052623"), "{message}");
+    assert!(message.contains("Microsoft's Defender platform package ended with code 3 on e7lab-abc123.") && message.contains(super::ai_agents::PLATFORM_PACKAGE_URL), "{message}");
     // Continue hydrating again the same day: no second Windows Update run.
     expect_protection(&api, OLD_PLATFORM);
     expect_protection(&api, OLD_PLATFORM);
@@ -205,4 +206,44 @@ async fn a_platform_windows_update_does_not_offer_is_asked_of_you_and_not_retrie
     assert!(again.contains("already asked Windows Update"), "{again}");
     assert_eq!(api.calls_matching(Method::Put, "runCommands/").len(), 1);
     assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_platform_windows_update_does_not_offer_comes_from_microsofts_signed_package() {
+    use super::ai_agents::{LocalAgents, MIN_PLATFORM, PLATFORM_KEY, PLATFORM_PACKAGE_URL};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    // Tried by 1.0.30 (Windows Update only) an hour ago: tried again at once, with the package.
+    journal.set_output("abc123", PLATFORM_KEY, &format!("e7lab-abc123|{OLD_PLATFORM}|{}", (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339())).unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "updating", "NONE OFFERED\nPACKAGE 0\nDESKTOPS 0\nPLATFORM 4.18.26110.10");
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Sign in to the lab VM once"), "the platform is no longer the gap: {message}");
+    let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
+    assert!(script.contains(PLATFORM_PACKAGE_URL) && script.contains(&format!("[version]'{MIN_PLATFORM}'")) && !script.contains("__"), "{script}");
+    assert!(script.contains("Get-AuthenticodeSignature") && script.contains("O=Microsoft Corporation"), "runs the package only when Microsoft signed it");
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().ends_with("|package"));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_platform_package_without_microsofts_signature_is_not_run_and_said() {
+    use super::ai_agents::LocalAgents;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "updating", "NONE OFFERED\nPACKAGE UNSIGNED HashMismatch\nDESKTOPS 0\nPLATFORM 4.18.25080.5");
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.contains("did not carry a valid Microsoft signature (HashMismatch), so the app did not run it."), "{message}");
+    assert!(api.calls_matching(Method::Post, "/restart").is_empty(), "a package that did not run is no reason to restart");
 }

@@ -91,6 +91,8 @@ fn mistakes_are_named_before_anything_signs_in() {
     assert!(check(&["save-cost", "--lab", "abc123", "--yes"]).is_ok());
     assert!(check(&["prereqs", "--only", "module:ExchangeOnlineManagement"]).is_ok(), "a computer check row, not a step");
     assert_eq!(main(v(&["--help"])), 0);
+    assert_eq!(main(v(&["version"])), 0);
+    assert_eq!(main(v(&["--version"])), 0);
     assert_eq!(main(v(&["helpp"])), 2);
     // Every command the code answers is known, and every known one is answered.
     let source = cli_source();
