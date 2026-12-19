@@ -1,6 +1,11 @@
 # Getting help with a lab run
 
-When a run stops or something looks wrong, send whoever helps you the lab's diagnostics instead of screenshots. They show every step, every note the app wrote and every Microsoft call that failed, with times.
+When a step fails or something looks wrong:
+
+1. Open the step: it says what failed and why in one sentence, and usually what to do.
+2. Follow the live log on the Hydrate page, or in a terminal with `cli log --lab <lab> --follow`.
+3. Fix the cause and choose **Continue hydrating**. It checks every step again and carries on; steps already done are skipped.
+4. Still stuck? Send whoever helps you the lab's diagnostics instead of screenshots. They show every step, every note the app wrote and every Microsoft call that failed, with times.
 
 ## Send diagnostics
 
@@ -42,7 +47,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 Each item that is left says why and what to do. The common ones:
 
-- **"Microsoft refused to delete the device record"**: the lab app lacks `Directory.AccessAsUser.All`, which 1.0.8 added. On **Connect**, choose **Set up this tenant again** as a Global Administrator, sign in again, then **Dehydrate** again. `cli permissions --lab <lab>` lists what the lab app lacks. The device record costs nothing meanwhile.
+- **"Microsoft refused to delete the device record"**: the lab app lacks `Directory.AccessAsUser.All`. On **Connect**, choose **Set up this tenant again** as a Global Administrator, sign in again, then **Dehydrate** again. `cli permissions --lab <lab>` lists what the lab app lacks. The device record costs nothing meanwhile.
 - **"Still costs money"**: run **Dehydrate** again, or **Find leftovers**; anything only a portal can remove names the portal.
 - **"Could not check"**: a source could not be read (a permission, or Microsoft did not answer). Dehydrate names each place it could not search. Fix the access and run it again; the result is never shown as clean while a source is unread.
 
@@ -65,7 +70,7 @@ A policy that allows only signed scripts (AllSigned), or Constrained Language mo
 The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says, for each record, what public DNS shows:
 
 - **Not found yet**: the record is not there, or DNS has not caught up. New records usually show within minutes; a name that was looked up before can take as long as its old record's time to live.
-- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty) and once when a lab from 1.0.20 to 1.0.22 moves Juice Shop to its home; the step says so.
+- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty); the step says so.
 - **Not a CNAME**: the name answers with addresses. In Cloudflare, set the record to **DNS only**; elsewhere, delete the A record and add the CNAME.
 - **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
 - A **CAA** row: your domain has CAA records that leave out DigiCert, which issues Azure's free certificate. Add the CAA record the row shows next to the ones you have.
@@ -81,8 +86,8 @@ If the certificate step says Azure could not issue the certificate, check the sa
 - **"Foundry refused you as a user of project …"**: talking to the agent needs your Foundry User role on the lab's project. Hydrate gives that role, but a new role can take up to 30 minutes to work. Try again later.
 - **"Foundry refuses changes to agent …"** (409 "The project workspace identity changed during version creation"): the agent was left from an earlier Foundry project with the same name. Choose **Continue hydrating**: the app deletes it, makes it again and publishes it again; then approve it again in the Microsoft 365 admin center if it is shared with your organization. When Foundry cannot delete the old agent either (its delete answers 404 "Subdomain does not map to a resource"), the app makes the lab's agent under a new name, `e7lab-<id>-helpdesk-<yymmddHHMM>`, and leaves the old one listed in the Foundry project, where it costs nothing. **Lab overview > Try the sample agent** names the agent in use.
 - **"The lab's sample agent is not built yet"** or **"Project … has no agent …"**: the Foundry agent step has not run, or Dehydrate removed the agent. Choose **Continue hydrating**.
-- **In Microsoft 365 Copilot or Teams, "tool_user_error: A user error occurred while executing a tool call"**: the call through the gateway did not finish. With 1.0.24 the weather server slept when unused and took about 20 seconds to wake, which is too long for Copilot, and the gateway allowed only about three questions every 5 minutes. Choose **Continue hydrating** with 1.0.25 or later: the server stays on and the gateway allows about ten questions every 5 minutes. If it still happens, wait 5 minutes (the gateway's limit) and ask again.
-- **A tool line that says "Open-Meteo could not be reached"**: the agent, the gateway and the weather server work, but the server could not read the weather from Open-Meteo. With 1.0.24 this was the server's certificate check: choose **Continue hydrating** with 1.0.25 or later, which updates the server. Otherwise the error text says why, and the server's log in the Azure portal (Container App `e7lab-<id>-weather` > **Monitoring** > **Log stream**) shows each failed call.
+- **In Microsoft 365 Copilot or Teams, "tool_user_error: A user error occurred while executing a tool call"**: the call through the gateway did not finish. Choose **Continue hydrating**: it brings the weather server and the gateway to the lab's current settings (the server stays on, and the gateway allows about ten questions every 5 minutes). If it still happens, wait 5 minutes (the gateway's limit) and ask again.
+- **A tool line that says "Open-Meteo could not be reached"**: the agent, the gateway and the weather server work, but the server could not read the weather from Open-Meteo. Choose **Continue hydrating**, which updates the server to the lab's current version. Otherwise the error text says why, and the server's log in the Azure portal (Container App `e7lab-<id>-weather` > **Monitoring** > **Log stream**) shows each failed call.
 - **A tool line marked as failed**: the agent reached the gateway, and the gateway or the weather server refused the call. Right after Hydrate this is usually the agent's AI Gateway Tools User role, which can take up to 30 minutes to work. The error text says what the gateway answered.
 - **"The earlier conversation had ended"**: Foundry keeps a conversation for 60 days, so the app started a new one.
 
@@ -124,3 +129,12 @@ The Windows installer writes each run to `install.log` (the processor, WebView2,
 With **Install updates automatically** on (the default), the app checks for a newer published version each time it starts and installs it when no lab run is going on; with it off, the app does not check at start. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update keeps failing, the sidebar's **Updates** line says why; `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
 
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.
+
+## What has been tested
+
+Every release passes the engine tests (each step against scripted Microsoft answers, including refusals, throttling and half-finished runs) and the window tests. A separate update test (the `update-test.yml` workflow) installs an older release on Windows x64, Windows ARM64 and an Apple-silicon Mac and checks that the app updates itself and restarts.
+
+Full lab runs are made live from Windows on ARM against an internal Microsoft demo tenant with strict Azure Policy, which already had its own Sentinel workspace, unified RBAC, Perception and Global Secure Access. Built and checked live there: every core step, Hydrate, **Continue hydrating**, **Save cost**, Dehydrate down to **Clean** and a rebuild from scratch, the sample agent answering in Microsoft 365 Copilot with the weather tool through Azure AI Gateway, Juice Shop on a custom host name with its certificate kept across a Dehydrate, the Perception scenario within that tenant's Azure Policy, and its signals reaching Defender and Perception's Triage Agent.
+
+Not yet run live: a full lab from a Mac or from Windows x64, Perception's setup wizard in a tenant without Perception, and connecting the lab workspace as the primary Sentinel workspace. Report anything that does not work with diagnostics attached.
+

@@ -1,0 +1,91 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<script src="wires.js"></script>
+<style>
+  .cols { display: grid; grid-template-columns: 1fr 1.08fr 1fr; column-gap: 72px; margin-top: 28px; align-items: start; }
+  .zone { border: 2px solid var(--c); border-radius: 16px; background: color-mix(in srgb, var(--c) 6%, white); padding: 14px 14px 16px; }
+  .zone > h2 { font-size: 24px; font-weight: 700; color: var(--c); display: flex; align-items: center; gap: 10px; }
+  .zone > h2 img { width: 28px; height: 28px; }
+  .zone > small { display: block; color: var(--muted); font-size: 15px; margin: 2px 0 10px; }
+  .zone + .zone { margin-top: 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 10px; padding: 9px 12px 10px; }
+  .card + .card { margin-top: 8px; }
+  .card h3 { font-size: 18px; font-weight: 700; line-height: 1.2; }
+  .card p { font-size: 15.5px; color: var(--muted); line-height: 1.3; margin-top: 3px; }
+  .card .cost { float: right; font-weight: 600; color: var(--ink); font-size: 15px; margin-left: 10px; }
+  .card.opt { border-style: dashed; border-left-style: solid; background: #fbfcfe; }
+  .personas { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin-top: 6px; font-size: 15.5px; }
+  .personas .mono { color: var(--identity-d); }
+  .personas span:nth-child(2n) { color: var(--muted); }
+  .total { margin-top: 10px; border: 2px dashed var(--c); border-radius: 12px; padding: 10px 14px; background: #fff; }
+  .total > b { font-size: 20px; }
+  .total p { font-size: 15px; color: var(--muted); margin-top: 3px; }
+</style></head>
+<body><main id="frame">
+  <svg class="wires" data-wires="ad-logs>law|h|#1d5cc2|logs; vm>intune-box|h|#146f9e|enrolls; sentinel>soc-box|h|#8536bd|connected; agent>gov-box|h|#a2358c|agent"></svg>
+  <h1>What the lab builds in your tenant</h1>
+  <p class="lede">Everything carries the lab's six-character id (<span class="mono">&lt;id&gt;</span>) in its name or a marker, is recorded in the app's journal, and is removed again by Dehydrate.</p>
+  <div class="cols">
+    <div>
+      <section class="zone" style="--c: var(--identity-d)">
+        <h2><img src="../brand/entra-id.svg">Microsoft Entra ID</h2><small>Who signs in, and what they may do</small>
+        <div class="card" style="--c:#9a6a00"><h3>You, the lab operator</h3><p>Security, Billing, AI and Agent ID Administrator through PIM, subscription Owner, sign-in to the desktop</p></div>
+        <div class="card"><h3>Lab group <span class="mono">LAB-E7-&lt;id&gt;</span></h3><p>One scope for policies, enrollment and the desktop</p></div>
+        <div class="card"><h3>8 personas, E7 licensed</h3>
+          <div class="personas">
+            <span class="mono">lab-secadmin</span><span>Security Administrator</span>
+            <span class="mono">lab-analyst</span><span>Security Reader</span>
+            <span class="mono">lab-aiadmin</span><span>AI and Agent ID Administrator</span>
+            <span class="mono">lab-compliance</span><span>Compliance Administrator</span>
+            <span class="mono">lab-endpoint</span><span>Intune and GSA Administrator</span>
+            <span class="mono">lab-billing</span><span>Billing Administrator</span>
+            <span class="mono">lab-user1, 2</span><span>End users on the desktop</span>
+          </div></div>
+        <div class="card"><h3>Temporary Access Pass, time-bound roles (PIM)</h3><p>Personas sign in without passwords; roles expire on their own</p></div>
+        <div class="card" id="ad-logs"><h3>Intune automatic enrollment, Entra logs</h3><p>Lab devices enroll on Entra join; sign-in and audit logs go to the workspace</p></div>
+        <div class="card" style="--c: var(--ai-d)"><h3>The sample agent's identity</h3><p>Its own Entra Agent ID and one agent blueprint, named by Foundry for the lab</p></div>
+      </section>
+    </div>
+    <div>
+      <section class="zone" style="--c:#0b7a72">
+        <h2><img src="../brand/resource-groups.svg">Azure: <span class="mono">rg-e7lab-&lt;id&gt;</span></h2><small>Everything that bills, in one resource group</small>
+        <div class="card" id="law"><span class="cost">~US$10</span><h3>Log Analytics <span class="mono">law-e7lab-&lt;id&gt;</span></h3><p>Entra sign-in and audit logs (~US$2), 30-day retention</p></div>
+        <div class="card" id="sentinel" style="--c: var(--defender-d)"><span class="cost">~US$10</span><h3>Microsoft Sentinel</h3><p>On the lab workspace; a new workspace starts with a 31-day free trial</p></div>
+        <div class="card" id="vm" style="--c: var(--devices-d)"><span class="cost">~US$60</span><h3>Azure Virtual Desktop</h3><p>Windows 11 Enterprise VM <span class="mono">e7lab-&lt;id&gt;</span>, Entra joined, no public IP, shut down daily; host pool and workspace</p></div>
+        <div class="card" id="agent" style="--c: var(--data-d)"><span class="cost">~US$1</span><h3>Microsoft Foundry <span class="mono">aif-e7lab-&lt;id&gt;</span></h3><p>Project <span class="mono">lab-&lt;id&gt;</span>, a small model billed per token, and the sample agent <span class="mono">e7lab-&lt;id&gt;-helpdesk</span></p></div>
+        <div class="card"><h3>Azure roles and budget alert</h3><p>Least-privilege roles on this group only; mail at the budget</p></div>
+        <div class="total" style="--c:#0b7a72"><b>About US$83 a month</b><p><b>Save cost</b> removes only these and keeps the rest, so the next Hydrate is quick. <b>Dehydrate</b> removes everything, then checks that nothing the lab made still bills.</p></div>
+      </section>
+      <section class="zone" style="--c:#6b7a90">
+        <h2>Lab options</h2><small>Off by default; not in the total</small>
+        <div class="card opt" style="--c: var(--ai-d)"><span class="cost">~US$6</span><h3>Weather MCP server behind Azure AI Gateway</h3><p>The agent calls one real tool with its own identity; Agent 365 lists it</p></div>
+        <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$12</span><h3>OWASP Juice Shop</h3><p>A web app for Perception's pen test, in a shared home kept between labs</p></div>
+        <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$39</span><h3>Perception scenarios <span class="mono">rg-e7lab-&lt;id&gt;-scenario</span></h3><p>Resources set up wrong on purpose, Defender for Cloud plans, test alerts</p></div>
+      </section>
+    </div>
+    <div>
+      <section class="zone" id="soc-box" style="--c: var(--defender-d)">
+        <h2><img src="../brand/microsoft-sentinel.svg">Defender portal</h2><small>One place for incidents, hunting and AI</small>
+        <div class="card"><h3>Sentinel workspace connected, unified RBAC</h3></div>
+        <div class="card" style="--c: var(--perception-d)"><h3>Microsoft Perception, with the access its agents need</h3></div>
+        <div class="card"><h3>AI agents on the desktop discovered</h3></div>
+      </section>
+      <section class="zone" id="intune-box" style="--c: var(--devices-d)">
+        <h2><img src="../brand/intune.svg">Intune and Defender for Endpoint</h2><small>The managed, protected desktop</small>
+        <div class="card"><h3>Desktop enrolled, Defender connected</h3></div>
+        <div class="card"><h3>EDR onboarding policy for the lab group</h3></div>
+        <div class="card" style="--c: var(--ai-d)"><h3>Defender protection for AI agents</h3><p>Claude Desktop and OpenClaw installed for Defender to discover</p></div>
+      </section>
+      <section class="zone" style="--c: var(--network-d)">
+        <h2><img src="../brand/entra-global-secure-access.svg">Global Secure Access</h2><small>Identity-aware network access</small>
+        <div class="card"><h3>On, with Microsoft and Internet traffic profiles</h3><p>Client installed on the desktop by Intune</p></div>
+      </section>
+      <section class="zone" id="gov-box" style="--c: var(--ai-d)">
+        <h2><img src="../brand/foundry-agent-service.svg">Where the agent shows up</h2><small>Agent 365, Teams, Microsoft 365 Copilot, Purview</small>
+        <div class="card"><h3>Teams and Microsoft 365 Copilot app</h3><p><b>E7 Lab helpdesk &lt;id&gt;</b>, for you, or for everyone with the share option</p></div>
+        <div class="card"><h3>Agent 365 lists the lab agent</h3></div>
+        <div class="card"><h3>Purview DSPM for AI policies</h3></div>
+      </section>
+    </div>
+  </div>
+</main></body></html>

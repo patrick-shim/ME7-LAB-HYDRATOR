@@ -18,7 +18,8 @@
     "desktop": "tauri dev",
     "desktop:build": "tauri build",
     "test": "vitest run",
-    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml"
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "docs:images": "node scripts/render-doc-images.mjs"
   },
   "dependencies": {
     "@fluentui/react-icons": "~2.0.347",

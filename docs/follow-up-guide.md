@@ -72,7 +72,7 @@ In the app: the step **Give Perception's agents the access setup leaves out**, r
 | Web App Risk Reduction Agent (its agent identity) | Azure Reader on the lab subscription | It reads the web apps it protects (the lab's Juice Shop) in the subscriptions that host them |
 | Risk Reduction Agent (its agent identity; an earlier name, still recognised) | Entra Security Reader | Microsoft required it on the agent identity itself |
 
-The app needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, and the two permissions that **Set up this tenant again** adds in 1.0.4 (AgentIdentity.Read.All and AppRoleAssignment.ReadWrite.All). If a grant is refused, the step says which role is missing.
+The app needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, and the lab app's AgentIdentity.Read.All and AppRoleAssignment.ReadWrite.All permissions (a tenant set up without them: **Set up this tenant again** on **Connect**). If a grant is refused, the step says which role is missing.
 
 To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linked from the Recon Agent's setup page) for the Graph permissions; Azure portal > the lab subscription > **Access control (IAM)** > **Add role assignment** > **Members**: select the agent's identity, for the Recon agent's four Azure roles and the Web App Risk Reduction agent's Reader; Azure portal > the lab's Log Analytics workspace > **Access control (IAM)** > **Add role assignment** > **Microsoft Sentinel Reader** > **Members**: select the Attack Investigation agent's user; Entra admin center > **Roles and administrators** > **Security Reader** > **Add assignments** for Security Reader.
 
@@ -195,7 +195,7 @@ DSPM's **AI observability** page lists the Agent 365 agents automatically. DSPM 
 3. Open **Extend your insights for data discovery** and choose **Create policies**. It adds three policies, all in audit mode with no effect on users: **DSPM for AI: Detect sensitive info added to AI sites** (data loss prevention), **DSPM for AI - Detect when users visit AI sites** (insider risk management) and **DSPM for AI - Detect sensitive info shared in AI prompts in Edge**. They need no pay-as-you-go billing.
 4. Leave **Set up pay-as-you-go billing** and **Secure interactions in Microsoft Copilot experiences** as they are unless you have decided on that cost: capturing prompts from Copilot in Fabric, Security Copilot and other AI apps needs pay-as-you-go billing. The app never turns it on.
 
-**Done when:** the panel says **Your policies have been created**, and the task shows a green check. In 1.0.30 and earlier the app also asked for **DSPM for AI - Capture interactions for Copilot experiences**; from 1.0.31 on it does not, because that policy needs pay-as-you-go billing.
+**Done when:** the panel says **Your policies have been created**, and the task shows a green check. The app does not ask for **DSPM for AI - Capture interactions for Copilot experiences**, because that policy needs pay-as-you-go billing.
 
 ## AI agents on the lab VM: Defender discovery
 
@@ -209,7 +209,7 @@ In the app, each query is on the step with a **Copy query** button and already h
 
 The queries find the lab's VMs by the start of their name, `e7lab-<id>`: a VM that a rebuild had to rename ends in `-2` to `-9`, and Defender can report the computer name with its domain after it. The app's own check matches the same way.
 
-The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So the app (version 1.0.15 or later) records the time when it starts building a new VM, and when a Dehydrate that finished removes the lab. The lab's queries and the app's own check then leave out everything from before that time, with one more line after the time range, for example:
+The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So the app records the time when it starts building a new VM, and when a Dehydrate that finished removes the lab. The lab's queries and the app's own check then leave out everything from before that time, with one more line after the time range, for example:
 
 ```kusto
 | where Timestamp > datetime(2026-12-14T04:05:09Z)

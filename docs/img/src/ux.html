@@ -1,0 +1,126 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<script src="wires.js"></script>
+<style>
+  .rail { display: grid; grid-template-columns: repeat(8, 1fr); gap: 22px; margin-top: 26px; }
+  .page { border: 2px solid var(--identity-d); border-radius: 12px; padding: 8px 8px 9px; text-align: center; background: #fff; position: relative; }
+  .page b { display: block; font-size: 18px; color: var(--identity-d); line-height: 1.1; }
+  .page span { font-size: 14px; color: var(--muted); line-height: 1.2; display: block; margin-top: 3px; }
+  .page.on { background: #eaf3ff; box-shadow: 0 0 0 3px #b9d4ff; }
+  .page + .page::before { content: ""; position: absolute; left: -20px; top: 50%; width: 14px; height: 2px; background: #9fb0c8; }
+  .page + .page::after { content: ""; position: absolute; left: -9px; top: calc(50% - 5px); border: 6px solid transparent; border-left: 7px solid #9fb0c8; border-right: 0; }
+  .stage-wrap { display: grid; grid-template-columns: 1180px 1fr; gap: 0; margin-top: 30px; align-items: start; }
+  .win { background: #0a1426; border-radius: 16px; overflow: hidden; color: #e6edf9; box-shadow: 0 24px 50px -28px rgba(10,20,38,.8); display: grid; grid-template-columns: 210px 1fr; font-size: 15px; }
+  .side { background: #08111f; padding: 16px 10px; border-right: 1px solid #1a2c4a; }
+  .side .brand { font-weight: 700; font-size: 17px; color: #fff; padding: 0 8px 12px; }
+  .side .brand small { display: block; color: #7f8ead; font-weight: 500; font-size: 13px; }
+  .nav { padding: 7px 10px; border-radius: 9px; color: #a1afc8; display: flex; gap: 9px; align-items: center; }
+  .nav i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid #3a5482; font-style: normal; font-size: 11px; display: grid; place-items: center; color: #7f8ead; flex: none; }
+  .nav.done i { background: rgba(61,220,151,.15); border-color: #3ddc97; color: #3ddc97; }
+  .nav.sel { background: #13243f; color: #fff; }
+  .nav.sel i { background: #4c9bff; border-color: #4c9bff; color: #fff; }
+  .main { padding: 14px 20px 18px; }
+  .top { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(148,178,228,.13); }
+  .top h2 { font-size: 22px; color: #fff; }
+  .top small { color: #7f8ead; }
+  .status { margin-left: auto; border: 1px solid #ffb900; color: #ffd36b; background: rgba(255,185,0,.1); border-radius: 999px; padding: 3px 12px; font-size: 14px; font-weight: 600; }
+  .turn { margin-top: 14px; border: 1px solid rgba(255,185,0,.55); background: rgba(255,185,0,.08); border-radius: 14px; padding: 13px 16px; display: flex; gap: 14px; align-items: center; }
+  .turn .dot { width: 16px; height: 16px; border-radius: 50%; background: #ffb900; box-shadow: 0 0 0 5px rgba(255,185,0,.2); flex: none; }
+  .turn h3 { font-size: 19px; color: #fff; }
+  .turn p { color: #a1afc8; font-size: 14.5px; }
+  .btn { border-radius: 10px; padding: 8px 15px; font-weight: 700; font-size: 15px; white-space: nowrap; }
+  .btn.gold { background: #ffb900; color: #1b1300; }
+  .btn.ghost { border: 1px solid #22385c; background: #13243f; color: #e6edf9; }
+  .prog { margin-top: 14px; color: #a1afc8; font-size: 14.5px; }
+  .segs { display: grid; grid-template-columns: repeat(38, 1fr); gap: 3px; margin-top: 7px; }
+  .segs i { height: 11px; border-radius: 3px; background: #3ddc97; }
+  .segs i.t { background: #ffb900; } .segs i.p { background: #22385c; }
+  .panes { display: grid; grid-template-columns: 0.9fr 1.25fr; gap: 14px; margin-top: 14px; }
+  .pane { background: #0f1d35; border: 1px solid #22385c; border-radius: 14px; padding: 12px 14px; }
+  .pane h4 { font-size: 16px; color: #fff; margin-bottom: 6px; }
+  .st { display: flex; align-items: center; gap: 10px; padding: 4.5px 0; }
+  .st i { width: 11px; height: 11px; border-radius: 50%; background: #3ddc97; flex: none; }
+  .st i.t { background: #ffb900; }
+  .st span { flex: 1; }
+  .st em { font-style: normal; color: #7f8ead; font-family: "Cascadia", monospace; font-size: 13px; }
+  .log { font-family: "Cascadia", monospace; font-size: 12.6px; line-height: 1.75; background: #08111f; }
+  .log div { white-space: nowrap; overflow: hidden; }
+  .log time { color: #7f8ead; margin-right: 10px; }
+  .log b { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: #3ddc97; vertical-align: 1px; }
+  .log b.m { background: #b39dff; } .log b.r { background: #ff7482; } .log b.t { background: #ffb900; } .log b.g { background: #7f8ead; }
+  .notes { display: grid; padding-left: 64px; }
+  .ann { position: absolute; width: 270px; }
+  .ann b { color: #1f6f5c; font-size: 18px; display: block; }
+  .ann span { color: var(--muted); font-size: 15px; line-height: 1.3; display: block; }
+  .tag { position: absolute; right: 14px; top: 12px; }
+</style></head>
+<body><main id="frame">
+  <svg class="wires" data-wires="turn>a1|h|#1f6f5c||d; segs>a2|h|#1f6f5c||d; logpane>a3|h|#1f6f5c||d; stagespane>a4|v|#1f6f5c||d"></svg>
+  <h1>The app, page by page</h1>
+  <p class="lede">Eight pages in one line, left to right. The Hydrate page answers at a glance: is it working, is it waiting for Microsoft, is it my turn, did it fail, is it done.</p>
+  <div class="rail">
+    <div class="page"><b>Labs</b><span>Pick or add a tenant</span></div>
+    <div class="page"><b>Connect</b><span>Setup, sign-in, subscription</span></div>
+    <div class="page"><b>Readiness</b><span>Optional read-only scan</span></div>
+    <div class="page"><b>Lab options</b><span>Region, VM, personas, budget</span></div>
+    <div class="page on"><b>Hydrate</b><span>Build it, Identity to iSOC</span></div>
+    <div class="page"><b>Lab overview</b><span>Personas, desktop, portals</span></div>
+    <div class="page"><b>Perception scenarios</b><span>Signals and playbooks to demo</span></div>
+    <div class="page"><b>Dehydrate</b><span>Undo it, leave nothing behind</span></div>
+  </div>
+  <div class="stage-wrap">
+    <div class="win">
+      <aside class="side">
+        <div class="brand">E7 Lab Hydrator<small>lab a1f3c9</small></div>
+        <div class="nav done"><i>✓</i>Labs</div>
+        <div class="nav done"><i>✓</i>Connect</div>
+        <div class="nav done"><i>✓</i>Readiness</div>
+        <div class="nav done"><i>✓</i>Lab options</div>
+        <div class="nav sel"><i>5</i>Hydrate</div>
+        <div class="nav"><i>6</i>Lab overview</div>
+        <div class="nav"><i>7</i>Perception scenarios</div>
+        <div class="nav"><i>8</i>Dehydrate</div>
+      </aside>
+      <section class="main">
+        <div class="top"><h2>Hydrate</h2><small>yourtenant.onmicrosoft.com</small><span class="status">Your turn</span></div>
+        <div class="turn" id="turn"><span class="dot"></span>
+          <div style="flex:1"><h3>Your turn: connect the workspace to the Defender portal</h3><p>The app can do this in its own Defender window. Sign in there once.</p></div>
+          <span class="btn gold" id="turnbtn">Do it for me</span><span class="btn ghost">Continue hydrating</span></div>
+        <div class="prog">31 of 38 done, 0 failed, 34 min</div>
+        <div class="segs" id="segs"></div>
+        <div class="panes">
+          <div class="pane" id="stagespane"><h4>Stages</h4>
+            <div class="st"><i></i><span>Preflight</span><em>2/2</em></div>
+            <div class="st"><i></i><span>Identity</span><em>6/6</em></div>
+            <div class="st"><i></i><span>Azure</span><em>5/5</em></div>
+            <div class="st"><i></i><span>Endpoint</span><em>4/4</em></div>
+            <div class="st"><i class="t"></i><span>Security operations</span><em>1/7</em></div>
+            <div class="st"><i></i><span>Global Secure Access</span><em>3/3</em></div>
+            <div class="st"><i></i><span>Microsoft Foundry</span><em>5/5</em></div>
+            <div class="st"><i class="t"></i><span>AI agents</span><em>5/6</em></div>
+          </div>
+          <div class="pane log" id="logpane"><h4 style="font-family:'Barlow SC'">Live log</h4>
+            <div><time>12:31:44</time><b class="r"></b>Foundry: 429 too many requests, retry in 20 s</div>
+            <div><time>12:32:05</time><b></b>Done: Foundry resource aif-e7lab-a1f3c9</div>
+            <div><time>12:33:02</time><b></b>Done: small model deployed, billed per token</div>
+            <div><time>12:33:22</time><b class="m"></b>Waiting for the agent's Entra Agent ID</div>
+            <div><time>12:33:33</time><b></b>Done: helpdesk agent has its own Agent ID</div>
+            <div><time>12:34:02</time><b></b>Done: agent published to Teams and Copilot</div>
+            <div><time>12:34:11</time><b class="t"></b>Your turn: workspace in the Defender portal</div>
+            <div><time>12:34:16</time><b class="g"></b>Ended: 31 done, 0 failed, your turn next</div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="notes" style="position:relative">
+      <div class="ann" id="a1" style="top:92px; left:64px"><b>One status, one button</b><span>The action that fits now, and what happens next</span></div>
+      <div class="ann" id="a2" style="top:200px; left:64px"><b>A segment per step</b><span>Elapsed time, and how long the rest usually takes</span></div>
+      <div class="ann" id="a3" style="top:360px; left:64px"><b>Live log</b><span>Every action, wait and Microsoft error as it happens</span></div>
+    </div>
+  </div>
+  <div class="ann" id="a4" style="position:relative; margin:44px 0 0 380px"><b>Stages at a glance</b><span>Open one for its steps, what each one checked, and the portal link</span></div>
+</main></body></html>
+<script>
+  const segs = document.getElementById("segs");
+  for (let i = 0; i < 38; i++) { const s = document.createElement("i"); if (i === 31) s.className = "t"; else if (i > 31) s.className = "p"; segs.appendChild(s); }
+</script>

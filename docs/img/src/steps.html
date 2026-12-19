@@ -1,0 +1,140 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 26px; align-items: start; }
+  .stack { display: grid; gap: 16px; }
+  .stage { border: 2px solid var(--c); border-radius: 14px; overflow: hidden; background: color-mix(in srgb, var(--c) 5%, white); }
+  .stage header { background: var(--c); color: #fff; padding: 10px 14px; display: flex; align-items: baseline; gap: 10px; }
+  .stage header b { font-size: 26px; font-weight: 700; line-height: 1; opacity: .75; }
+  .stage header h2 { font-size: 22px; font-weight: 700; line-height: 1.1; flex: 1; }
+  .stage header small { font-size: 15px; font-weight: 500; opacity: .9; }
+  .steps { padding: 8px; display: grid; gap: 6px; }
+  .step { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 7px 10px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 17px; font-weight: 600; line-height: 1.2; }
+  .step.perc { box-shadow: inset 4px 0 0 var(--perception); }
+  .opts { margin-top: 18px; border: 2px dashed #b7c3d4; border-radius: 14px; padding: 14px 16px 16px; background: var(--wash); }
+  .opts h3 { font-size: 21px; color: #3e4d63; }
+  .opts p { color: var(--muted); font-size: 15px; margin-top: 2px; }
+  .opts .grid { display: grid; grid-template-columns: 1.05fr 1fr 0.95fr 0.9fr; gap: 14px; margin-top: 12px; align-items: start; }
+  .opt h4 { font-size: 17px; font-weight: 700; color: var(--c); margin: 0 0 6px 2px; }
+  .opt .steps { padding: 0; }
+</style></head>
+<body><main id="frame">
+  <h1>The Hydrate steps, in eight stages</h1>
+  <p class="lede">Each step reads the tenant first, changes only what is missing, records it, and checks that it took effect. A stage starts as soon as the steps it needs are done.</p>
+  <div class="cols">
+    <div class="stack">
+      <section class="stage" style="--c:#56657c">
+        <header><b>1</b><h2>Preflight</h2><small>2</small></header>
+        <div class="steps">
+          <div class="step">Your admin role and subscription<span class="pill auto">Automatic</span></div>
+          <div class="step">Roles the lab needs, for you<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+      <section class="stage" style="--c: var(--identity-d)">
+        <header><b>2</b><h2>Identity</h2><small>6</small></header>
+        <div class="steps">
+          <div class="step">Lab group<span class="pill auto">Automatic</span></div>
+          <div class="step">8 personas<span class="pill auto">Automatic</span></div>
+          <div class="step">E7 licenses<span class="pill auto">Automatic</span></div>
+          <div class="step">Temporary Access Pass<span class="pill auto">Automatic</span></div>
+          <div class="step">Time-bound admin roles (PIM)<span class="pill auto">Automatic</span></div>
+          <div class="step">Intune automatic enrollment<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="stage" style="--c:#0b7a72">
+        <header><b>3</b><h2>Azure</h2><small>5</small></header>
+        <div class="steps">
+          <div class="step">Resource group<span class="pill auto">Automatic</span></div>
+          <div class="step">Log Analytics workspace<span class="pill auto">Automatic</span></div>
+          <div class="step">Entra ID logs to it<span class="pill auto">Automatic</span></div>
+          <div class="step">Monthly budget alert<span class="pill auto">Automatic</span></div>
+          <div class="step">Azure roles on the group<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+      <section class="stage" style="--c: var(--devices-d)">
+        <header><b>4</b><h2>Endpoint</h2><small>4</small></header>
+        <div class="steps">
+          <div class="step">Windows 11 desktop<span class="pill wait">Waits on Microsoft</span></div>
+          <div class="step">Intune enrollment<span class="pill wait">Waits on Microsoft</span></div>
+          <div class="step">Defender to Intune<span class="pill auto">Automatic</span></div>
+          <div class="step">EDR onboarding policy<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="stage" style="--c: var(--defender-d)">
+        <header><b>5</b><h2>Security operations</h2><small>7</small></header>
+        <div class="steps">
+          <div class="step">Microsoft Sentinel<span class="pill auto">Automatic</span></div>
+          <div class="step">Workspace in the Defender portal<span class="pill doit">Do it for me</span></div>
+          <div class="step">Unified RBAC<span class="pill doit">Do it for me</span></div>
+          <div class="step perc">Perception prerequisites<span class="pill auto">Automatic</span></div>
+          <div class="step perc">Set up Perception<span class="pill guided">Guided</span></div>
+          <div class="step perc">Access its agents need<span class="pill auto">Automatic</span></div>
+          <div class="step perc">Perception ready<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+      <section class="stage" style="--c: var(--network-d)">
+        <header><b>6</b><h2>Global Secure Access</h2><small>3</small></header>
+        <div class="steps">
+          <div class="step">Turn it on<span class="pill auto">Automatic</span></div>
+          <div class="step">Traffic profiles<span class="pill auto">Automatic</span></div>
+          <div class="step">Client on the desktop<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="stack">
+      <section class="stage" style="--c: var(--data-d)">
+        <header><b>7</b><h2>Microsoft Foundry</h2><small>5</small></header>
+        <div class="steps">
+          <div class="step">Foundry resource<span class="pill auto">Automatic</span></div>
+          <div class="step">Project<span class="pill auto">Automatic</span></div>
+          <div class="step">Small model<span class="pill auto">Automatic</span></div>
+          <div class="step">Lab access<span class="pill auto">Automatic</span></div>
+          <div class="step">Sample agent, own Agent ID<span class="pill auto">Automatic</span></div>
+        </div>
+      </section>
+      <section class="stage" style="--c: var(--ai-d)">
+        <header><b>8</b><h2>AI agents</h2><small>6</small></header>
+        <div class="steps">
+          <div class="step">Defender protection for AI agents<span class="pill auto">Automatic</span></div>
+          <div class="step">Agent in Teams and Copilot<span class="pill auto">Automatic</span></div>
+          <div class="step">Agent 365<span class="pill guided">Guided</span></div>
+          <div class="step">Purview DSPM for AI<span class="pill guided">Guided</span></div>
+          <div class="step">Claude Desktop, OpenClaw<span class="pill auto">Automatic</span></div>
+          <div class="step">Defender sees the AI agents<span class="pill guided">Guided</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <section class="opts">
+    <h3>Lab options: 11 more steps, each group off until you turn it on in Lab options</h3>
+    <div class="grid">
+      <div class="opt" style="--c: var(--ai-d)"><h4>MCP server behind Azure AI Gateway</h4><div class="steps">
+        <div class="step">Weather MCP server<span class="pill auto">Automatic</span></div>
+        <div class="step">Published through the gateway<span class="pill auto">Automatic</span></div>
+        <div class="step">Weather tool for the agent<span class="pill auto">Automatic</span></div>
+        <div class="step">Agent 365 finds the gateway<span class="pill guided">Guided</span></div>
+      </div></div>
+      <div class="opt" style="--c: var(--perception-d)"><h4>OWASP Juice Shop</h4><div class="steps">
+        <div class="step">Juice Shop app<span class="pill auto">Automatic</span></div>
+        <div class="step">DNS records at your provider<span class="pill guided">Guided</span></div>
+        <div class="step">Host name, free certificate<span class="pill auto">Automatic</span></div>
+      </div></div>
+      <div class="opt" style="--c: var(--perception-d)"><h4>Perception scenarios</h4><div class="steps">
+        <div class="step">Cloud scenario<span class="pill auto">Automatic</span></div>
+        <div class="step">Defender for Cloud plans<span class="pill auto">Automatic</span></div>
+        <div class="step">Signals to work on<span class="pill auto">Automatic</span></div>
+      </div></div>
+      <div class="opt" style="--c: var(--ai-d)"><h4>Share the sample agent</h4><div class="steps">
+        <div class="step">Approve for your organization<span class="pill guided">Guided</span></div>
+      </div></div>
+    </div>
+  </section>
+  <div class="legend">How each step runs:
+    <span class="pill auto">Automatic</span><span class="pill wait">Waits on Microsoft</span><span class="pill doit">Do it for me</span><span class="pill guided">Guided</span>
+    <span style="margin-left:18px; display:inline-flex; align-items:center; gap:8px"><span style="width:4px;height:20px;background:var(--perception);border-radius:2px"></span>Microsoft Perception</span>
+  </div>
+</main></body></html>

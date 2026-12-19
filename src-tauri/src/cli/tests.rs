@@ -250,7 +250,17 @@ fn every_documented_option_is_accepted() {
     assert_eq!(auto.value("auto"), Some("off"));
     let options = parse_args(&v(&["options", "--lab", "abc123", "--vm", "on", "--vm-size", "Standard_D2s_v5", "--shutdown", "18:30", "--time-zone", "Romance Standard Time"])).unwrap();
     assert_eq!((options.value("vm"), options.value("time-zone")), (Some("on"), Some("Romance Standard Time")));
-    let guides = [include_str!("../../../docs/cli.md"), include_str!("../../../docs/support.md"), include_str!("../../../README.md")];
+    let guides = [
+        include_str!("../../../docs/cli.md"),
+        include_str!("../../../docs/support.md"),
+        include_str!("../../../README.md"),
+        include_str!("../../../docs/guide.md"),
+        include_str!("../../../docs/lab-reference.md"),
+        include_str!("../../../docs/perception.md"),
+        include_str!("../../../docs/install-for-colleagues.md"),
+        include_str!("../../../docs/setup.md"),
+        include_str!("../../../docs/follow-up-guide.md"),
+    ];
     for guide in guides {
         for (index, _) in guide.match_indices("--") {
             // Only `--name` as a word: not a table rule (|---|) or a dash inside a word.

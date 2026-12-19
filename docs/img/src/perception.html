@@ -1,0 +1,72 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  h2.sec { font-size: 22px; font-weight: 700; margin: 28px 0 10px; color: var(--perception-d); }
+  .flow { display: grid; grid-template-columns: repeat(5, 1fr); gap: 26px; }
+  .f { position: relative; border: 2px solid var(--c); border-radius: 13px; background: color-mix(in srgb, var(--c) 6%, white); padding: 11px 13px 12px; }
+  .f + .f::after { content: ""; position: absolute; left: -22px; top: 50%; border: 8px solid transparent; border-left: 10px solid #9fb0c8; border-right: 0; transform: translateY(-50%); }
+  .f .n { font-weight: 700; color: var(--c); font-size: 15px; }
+  .f h3 { font-size: 19px; line-height: 1.15; margin: 1px 0 6px; }
+  .f p { font-size: 15px; color: var(--muted); line-height: 1.3; margin-top: 6px; }
+  .teams { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; }
+  .mid { display: grid; gap: 16px; }
+  .box ul.two { columns: 2; column-gap: 40px; }
+  .team { border-radius: 14px; border: 2px solid var(--c); background: color-mix(in srgb, var(--c) 5%, white); padding: 10px 12px 12px; }
+  .team h3 { font-size: 20px; color: var(--c); }
+  .team h3 small { font-size: 15px; color: var(--muted); font-weight: 500; }
+  .ag { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px 9px; margin-top: 8px; }
+  .ag b { font-size: 17px; display: block; line-height: 1.2; }
+  .ag span { font-size: 14.5px; color: var(--muted); display: block; line-height: 1.3; margin-top: 2px; }
+  .ag em { font-style: normal; display: inline-block; margin-top: 6px; font-size: 13.5px; font-weight: 600; border-radius: 999px; padding: 1px 9px 2px; background: var(--auto-bg); color: var(--auto); }
+  .ag em.none { background: #f1f3f7; color: var(--muted); }
+  .bottom { margin-top: 18px; }
+  .box { border: 1px solid var(--line); border-radius: 14px; background: var(--wash); padding: 13px 16px 14px; }
+  .box h3 { font-size: 20px; }
+  .box ul { margin: 8px 0 0 18px; font-size: 15.5px; line-height: 1.45; }
+  .box li::marker { color: var(--perception); }
+</style></head>
+<body><main id="frame">
+  <h1>Microsoft Perception, ready at the end of a run</h1>
+  <p class="lede">Perception is the set of AI security agents in the Microsoft Defender portal. Its own setup wizard is not enough: the app puts what it needs in place first and gives its agents the access that setup leaves out.</p>
+  <h2 class="sec">How the app gets it ready</h2>
+  <div class="flow">
+    <div class="f" style="--c:#56657c"><span class="n">1</span><h3>Check the prerequisites</h3><span class="pill auto">Automatic, read only</span><p>Roles, unified RBAC, the workspace, Defender plans and pay-as-you-go, each with its cost</p></div>
+    <div class="f" style="--c: var(--defender-d)"><span class="n">2</span><h3>Unified RBAC for every workload</h3><span class="pill doit">Do it for me</span><p>Imports each workload's roles first, so nobody loses access</p></div>
+    <div class="f" style="--c:#9a6a00"><span class="n">3</span><h3>Perception's setup wizard</h3><span class="pill guided">Guided</span><p>You see the cost estimate and turn on pay-as-you-go yourself; the app never does</p></div>
+    <div class="f" style="--c: var(--perception-d)"><span class="n">4</span><h3>Access the agents need</h3><span class="pill auto">Automatic</span><p>Read-only grants, only what is missing, each recorded for Dehydrate</p></div>
+    <div class="f" style="--c:#136b45"><span class="n">5</span><h3>Perception is ready</h3><span class="pill auto">Automatic, read only</span><p>Passes only when every line of the final check is true</p></div>
+  </div>
+  <h2 class="sec">The agents, and the access the app adds</h2>
+  <div class="teams">
+    <section class="team" style="--c:#1d5cc2"><h3>Blue team <small>defend</small></h3>
+      <div class="ag"><b>Triage Agent</b><span>Classifies and resolves alerts</span><em class="none">Setup covers it</em></div>
+      <div class="ag"><b>Attack Investigation Agent</b><span>The full attack story from one alert</span><em>Security Reader, Sentinel Reader on the lab workspace</em></div>
+      <div class="ag"><b>Threat Intelligence Agent</b><span>Indicators and patterns from threat reports</span><em class="none">Setup covers it</em></div>
+      <div class="ag"><b>Detection Authoring Agent</b><span>Drafts rules for coverage gaps, tested on your data</span><em class="none">Setup covers it</em></div>
+    </section>
+    <div class="mid">
+    <section class="team" style="--c:#b42318"><h3>Red team <small>attack, to find weaknesses first</small></h3>
+      <div class="ag"><b>Recon Agent</b><span>Attack paths, choke points, excess permissions</span><em>8 Graph read permissions, 4 Azure reader roles</em></div>
+      <div class="ag"><b>Web App Pen Test Agent</b><span>Tests a web app whose domain you own; the Juice Shop option gives it one</span><em class="none">Targets approved in Perception</em></div>
+    </section>
+    <div class="box"><h3>Cost, and how to stop it</h3><ul>
+      <li>Billed per agent outcome through pay-as-you-go; set up only the agents you demo</li>
+      <li><b>Perception cost this month</b> on Lab overview reads what it has cost</li>
+      <li>Dehydrate lists pay-as-you-go and keeps reminding you while it bills</li></ul></div>
+    </div>
+    <section class="team" style="--c:#136b45"><h3>Green team <small>harden</small></h3>
+      <div class="ag"><b>Posture Prioritization Agent</b><span>Ranks posture issues by real risk</span><em class="none">Setup covers it</em></div>
+      <div class="ag"><b>Identity Risk Reduction Agent</b><span>Conditional Access changes for you to approve</span><em class="none">Setup covers it</em></div>
+      <div class="ag"><b>Web App Risk Reduction Agent</b><span>Protections such as a WAF after a pen test</span><em>Azure Reader on the lab subscription</em></div>
+      <div class="ag"><b>Risk Reduction Agent</b><span>Earlier name, still recognised in a tenant that has it</span><em>Security Reader</em></div>
+    </section>
+  </div>
+  <div class="bottom">
+    <div class="box"><h3>The final check</h3><ul class="two">
+      <li>Pay-as-you-go billing for Perception is on, and Perception lists its playbooks</li>
+      <li>Every agent that is set up is enabled and has the access above</li>
+      <li>No two identities carry the name of an agent the app grants to</li>
+      <li>No enabled Conditional Access policy blocks the agents</li></ul></div>
+
+  </div>
+</main></body></html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  .flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 30px 34px; margin-top: 30px; }
+  .f { position: relative; border: 2px solid var(--c); border-radius: 13px; background: color-mix(in srgb, var(--c) 6%, white); padding: 11px 14px 13px; }
+  .f:not(:nth-child(4n+1))::after { content: ""; position: absolute; left: -27px; top: 50%; border: 8px solid transparent; border-left: 10px solid #9fb0c8; border-right: 0; transform: translateY(-50%); }
+  .f .n { font-weight: 700; color: var(--c); font-size: 15px; }
+  .f h3 { font-size: 20px; line-height: 1.15; margin: 1px 0 5px; }
+  .f p { font-size: 15.5px; color: var(--ink); line-height: 1.32; }
+  .f p small { color: var(--muted); font-size: 14.5px; display: block; margin-top: 5px; }
+  .choice { display: inline-flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+  .choice span { font-size: 13.5px; font-weight: 600; border-radius: 999px; padding: 1px 9px 2px; border: 1px solid #b7c3d4; background: #fff; }
+  h2.sec { font-size: 22px; margin: 32px 0 10px; }
+  .results { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+  .r { border-radius: 12px; padding: 11px 13px 12px; border: 1px solid var(--line); border-top: 6px solid var(--c); background: #fff; }
+  .r b { display: block; font-size: 19px; color: var(--c); }
+  .r p { font-size: 15px; color: var(--ink); margin-top: 4px; line-height: 1.3; }
+  .r code { display: block; font-family: "Cascadia", monospace; font-size: 12.5px; color: var(--muted); margin-top: 7px; }
+  .safe { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin-top: 22px; }
+  .sf { background: var(--wash); border: 1px solid var(--line); border-radius: 12px; padding: 11px 14px; }
+  .sf h4 { font-size: 17px; }
+  .sf p { font-size: 15px; color: var(--muted); margin-top: 3px; line-height: 1.3; }
+</style></head>
+<body><main id="frame">
+  <h1>Dehydrate: how the lab comes down</h1>
+  <p class="lede">It works from the journal, newest first, then removes what else carries the lab's marker. It never deletes something it cannot tie to this lab, and it ends by checking the bill.</p>
+  <div class="flow">
+    <div class="f" style="--c: var(--identity-d)"><span class="n">1</span><h3>Preview</h3><p>Everything it will remove, and each tenant-wide change with what it affects.</p></div>
+    <div class="f" style="--c:#9a6a00"><span class="n">2</span><h3>Your choices</h3><p>For each tenant-wide change:</p><div class="choice"><span>Undo</span><span>Leave as is</span></div><p><small>What bills is set to Undo. Juice Shop's home is kept unless you choose Remove.</small></p></div>
+    <div class="f" style="--c: var(--identity-d)"><span class="n">3</span><h3>Removal</h3><p>Deletes and purges the lab's objects, so their names are free again.<small>Azure deletes are checked together at the end, for up to 25 minutes.</small></p></div>
+    <div class="f" style="--c: var(--identity-d)"><span class="n">4</span><h3>Not on this computer's record</h3><p>Removes what still carries the lab's marker: from another computer, or an interrupted run.<small>A lab name without the marker is only listed.</small></p></div>
+    <div class="f" style="--c: var(--identity-d)"><span class="n">5</span><h3>Licenses back, your roles last</h3><p>Borrowed licenses go back to the sample users. Your admin roles and subscription Owner go only when all else is gone.</p></div>
+    <div class="f" style="--c: var(--identity-d)"><span class="n">6</span><h3>Settings put back</h3><p>Only where they still hold the value the lab set. One you changed by hand since is kept and listed.</p></div>
+    <div class="f" style="--c:#855600"><span class="n">7</span><h3>Portal-only changes</h3><p>Listed as <b>You undo in portal</b>, each with what to do and an <b>Open portal</b> button.</p></div>
+    <div class="f" style="--c:#136b45"><span class="n">8</span><h3>Billing check</h3><p>Reads the tenant and subscription back: does anything the lab made still cost money? A source it cannot read is never called clean.</p></div>
+  </div>
+  <h2 class="sec">What the result says</h2>
+  <div class="results">
+    <div class="r" style="--c:#136b45"><b>Clean</b><p>Everything the lab made is gone and nothing billable is left.</p><code>CLEAN</code></div>
+    <div class="r" style="--c:#2f7d5b"><b>Clean, apart from</b><p>Only the portal-only changes and what you chose to keep remain.</p><code>CLEAN apart from …</code></div>
+    <div class="r" style="--c: var(--wait)"><b>Almost clean</b><p>Azure is still deleting something. Dehydrate again in 15 minutes.</p><code>ALMOST CLEAN</code></div>
+    <div class="r" style="--c:#9a6a00"><b>Not confirmed clean</b><p>The bill could not be checked. It says which source and why.</p><code>NOT CONFIRMED CLEAN</code></div>
+    <div class="r" style="--c:#b42318"><b>Not clean</b><p>Each item left, why, and what to do. Dehydrate again retries it.</p><code>NOT CLEAN</code></div>
+  </div>
+  <div class="safe">
+    <div class="sf"><h4>Find leftovers</h4><p>Searches for this lab's objects that the journal does not hold, and removes them when you ask.</p></div>
+    <div class="sf"><h4>Other labs in this tenant</h4><p>Lists earlier labs by their markers; you type a lab's id to remove its objects.</p></div>
+    <div class="sf"><h4>Remove the tenant setup</h4><p>After a clean Dehydrate: deletes the app registration that tenant setup made.</p></div>
+  </div>
+</main></body></html>

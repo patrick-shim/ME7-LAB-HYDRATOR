@@ -1,0 +1,121 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  .cols { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 26px; align-items: start; }
+  .stack { display: grid; gap: 16px; }
+  .col { border: 2px solid var(--c); border-radius: 14px; overflow: hidden; background: color-mix(in srgb, var(--c) 6%, white); }
+  .col header { background: var(--c); color: #fff; padding: 12px 14px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .col header h2 { font-size: 23px; font-weight: 700; line-height: 1.05; }
+  .col header small { display: block; font-size: 14px; font-weight: 500; opacity: .92; margin-top: 3px; }
+  .col header .badge { width: 40px; height: 40px; border-radius: 50%; background: #fff; display: grid; place-items: center; flex: none; }
+  .col header .badge img { width: 26px; height: 26px; }
+  .col header .badge span { font-size: 22px; color: var(--perception-d); }
+  .items { padding: 10px; display: grid; gap: 8px; }
+  .item { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 9px 11px 10px; }
+  .item div { font-size: 17px; font-weight: 600; line-height: 1.2; margin-bottom: 6px; }
+  .band { margin-top: 14px; border: 2px solid var(--b); border-radius: 14px; background: color-mix(in srgb, var(--b) 6%, white); padding: 12px 16px; display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+  .band h3 { font-size: 21px; color: var(--bd); min-width: 170px; }
+  .band .chip { display: flex; gap: 8px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 7px 11px; font-size: 16px; font-weight: 600; }
+  .band .chip.dash { border-style: dashed; border-color: #b7c3d4; }
+  .band .chip small { font-weight: 500; color: var(--muted); font-size: 14px; }
+  .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-top: 22px; }
+  .stat { border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; background: var(--wash); }
+  .stat b { font-size: 34px; font-weight: 700; display: block; line-height: 1; }
+  .stat span { color: var(--muted); font-size: 15px; }
+</style></head>
+<body><main id="frame">
+  <h1>What the app covers across Microsoft 365 E7</h1>
+  <p class="lede">From identity to AI agents and Perception. Every object is named for the lab, recorded, and removed again on Dehydrate.</p>
+  <div class="stats">
+    <div class="stat"><b>38</b><span>steps, in dependency order</span></div>
+    <div class="stat"><b>+11</b><span>with all four lab options</span></div>
+    <div class="stat"><b>30</b><span>of the 38 fully automatic</span></div>
+    <div class="stat"><b>~35 min</b><span>unattended build, live run</span></div>
+    <div class="stat"><b>1 run</b><span>of Dehydrate to take it all down</span></div>
+  </div>
+  <div class="cols">
+    <section class="col" style="--c: var(--identity-d)">
+      <header><div><h2>Identity</h2><small>Microsoft Entra ID</small></div><div class="badge"><img src="../brand/entra-id.svg"></div></header>
+      <div class="items">
+        <div class="item"><div>Admin roles for you</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Lab group <span class="mono">LAB-E7-&lt;id&gt;</span></div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>8 role-based personas</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>E7 licenses, borrowed from sample users if short</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Temporary Access Pass</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Time-bound admin roles (PIM)</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Intune automatic enrollment</div><span class="pill auto">Automatic</span></div>
+      </div>
+    </section>
+    <div class="stack">
+    <section class="col" style="--c: var(--devices-d)">
+      <header><div><h2>Devices</h2><small>Azure Virtual Desktop, Intune, Defender</small></div><div class="badge"><img src="../brand/intune.svg"></div></header>
+      <div class="items">
+        <div class="item"><div>Windows 11 desktop</div><span class="pill wait">Waits on Microsoft</span></div>
+        <div class="item"><div>Intune enrollment of the VM</div><span class="pill wait">Waits on Microsoft</span></div>
+        <div class="item"><div>Defender connection in Intune</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>EDR onboarding policy</div><span class="pill auto">Automatic</span></div>
+      </div>
+    </section>
+    <section class="col" style="--c: var(--network-d)">
+      <header><div><h2>Network</h2><small>Global Secure Access</small></div><div class="badge"><img src="../brand/entra-global-secure-access.svg"></div></header>
+      <div class="items">
+        <div class="item"><div>Activate Global Secure Access</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Microsoft and Internet traffic profiles</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Client on the desktop</div><span class="pill auto">Automatic</span></div>
+      </div>
+    </section>
+    </div>
+    <div class="stack">
+    <section class="col" style="--c: var(--defender-d)">
+      <header><div><h2>Security operations</h2><small>Log Analytics, Sentinel, Defender</small></div><div class="badge"><img src="../brand/microsoft-sentinel.svg"></div></header>
+      <div class="items">
+        <div class="item"><div>Workspace with Entra sign-in and audit logs</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Microsoft Sentinel</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Workspace in the Defender portal</div><span class="pill doit">Do it for me</span></div>
+        <div class="item"><div>Unified RBAC, every workload</div><span class="pill doit">Do it for me</span></div>
+      </div>
+    </section>
+    <section class="col" style="--c: var(--perception-d)">
+      <header><div><h2>Perception</h2><small>AI agents in the Defender portal</small></div><div class="badge"><span>✦</span></div></header>
+      <div class="items">
+        <div class="item"><div>Prerequisites check</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Perception setup, billing your choice</div><span class="pill guided">Guided</span></div>
+        <div class="item"><div>Access its agents need</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Ready check</div><span class="pill auto">Automatic</span></div>
+      </div>
+    </section>
+    </div>
+    <section class="col" style="--c: var(--ai-d)">
+      <header><div><h2>AI agents</h2><small>Foundry, Agent ID, Agent 365, Purview</small></div><div class="badge"><img src="../brand/foundry-agent-service.svg"></div></header>
+      <div class="items">
+        <div class="item"><div>Foundry resource, project, model, access</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Sample agent with its own Entra Agent ID</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Published to Teams and Microsoft 365 Copilot</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Agent 365</div><span class="pill guided">Guided</span></div>
+        <div class="item"><div>Defender protection for AI agents</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Claude Desktop and OpenClaw on the desktop</div><span class="pill auto">Automatic</span></div>
+        <div class="item"><div>Defender sees the AI agents</div><span class="pill guided">Guided</span></div>
+        <div class="item"><div>Purview DSPM for AI policies</div><span class="pill guided">Guided</span></div>
+      </div>
+    </section>
+  </div>
+  <div class="band" style="--b: #2b8a9e; --bd: #176a7c">
+    <h3>Azure foundation</h3>
+    <span class="chip"><img class="icon" src="../brand/resource-groups.svg">Resource group <span class="mono">rg-e7lab-&lt;id&gt;</span></span>
+    <span class="chip"><img class="icon" src="../brand/cost-budgets.svg">Monthly budget alert</span>
+    <span class="chip"><img class="icon" src="../brand/subscriptions.svg">Least-privilege Azure roles</span>
+    <span class="chip">Checks your role and subscription first</span>
+    <span class="pill auto">Automatic</span>
+  </div>
+  <div class="band" style="--b: #8a98ad; --bd: #3e4d63">
+    <h3>Lab options, off by default</h3>
+    <span class="chip dash">MCP server behind Azure AI Gateway <small>4 steps</small></span>
+    <span class="chip dash">OWASP Juice Shop for Perception's pen test <small>3 steps</small></span>
+    <span class="chip dash">Perception scenarios <small>3 steps</small></span>
+    <span class="chip dash">Share the sample agent with your organization <small>1 step</small></span>
+  </div>
+  <div class="legend">How each step runs:
+    <span class="pill auto">Automatic</span><span class="pill wait">Waits on Microsoft</span><span class="pill doit">Do it for me</span><span class="pill guided">Guided</span>
+  </div>
+  <p class="foot">Do it for me: the app makes the change in its own Defender portal window after you sign in there once. Guided: you make the change in a Microsoft portal by the exact clicks the step shows, and the app checks it where Microsoft allows a read.</p>
+</main></body></html>

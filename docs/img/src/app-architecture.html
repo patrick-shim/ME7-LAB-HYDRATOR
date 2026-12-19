@@ -1,0 +1,62 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<script src="wires.js"></script>
+<style>
+  .cols { display: grid; grid-template-columns: 1fr 1.12fr; column-gap: 90px; margin-top: 28px; align-items: start; }
+  .zone { border: 2px solid var(--c); border-radius: 16px; background: color-mix(in srgb, var(--c) 6%, white); padding: 16px 16px 18px; }
+  .zone > h2 { font-size: 26px; font-weight: 700; color: var(--c); }
+  .zone > small { display: block; color: var(--muted); font-size: 15.5px; margin: 2px 0 12px; }
+  .card { background: #fff; border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 10px; padding: 10px 13px 11px; }
+  .card h3 { font-size: 19px; font-weight: 700; line-height: 1.2; }
+  .card h3 small { font-weight: 500; color: var(--muted); font-size: 15px; }
+  .card p { font-size: 15.5px; color: var(--muted); line-height: 1.32; margin-top: 3px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stack { display: grid; gap: 10px; }
+  .wide { grid-column: span 2; }
+  .pages { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+  .pages span { font-size: 14px; font-weight: 600; padding: 1px 9px 2px; border-radius: 999px; background: #e8f0fb; color: var(--identity-d); }
+  .note { color: var(--muted); font-size: 15px; margin-top: 12px; }
+  .gh { margin-top: 16px; }
+</style></head>
+<body><main id="frame">
+  <svg class="wires" data-wires="engine>signin|h|#1d5cc2|tokens; engine>graph|h|#1d5cc2; engine>arm|h|#0b7a72; engine>foundry|h|#a2358c; dwin>portal|h|#8536bd; updater>gh|h|#56657c"></svg>
+  <h1>How the app works</h1>
+  <p class="lede">A desktop app: a React window over a Rust engine, on your computer. It talks to Microsoft's own sign-in and APIs for the tenant you signed in to, and to GitHub for its updates. There is no server of its own and no telemetry.</p>
+  <div class="cols">
+    <section class="zone" style="--c:#1f6f5c">
+      <h2>E7 Lab Hydrator on your computer</h2><small>Windows x64, Windows on Arm, macOS on Apple silicon</small>
+      <div class="stack">
+        <div class="card" style="--c: var(--identity-d)"><h3>Window <small>React, TypeScript</small></h3>
+          <div class="pages"><span>Labs</span><span>Connect</span><span>Readiness</span><span>Lab options</span><span>Hydrate</span><span>Lab overview</span><span>Perception scenarios</span><span>Dehydrate</span></div>
+          <p>Status bar, progress per step and a live log. English, Korean or Japanese.</p></div>
+        <div class="card" id="engine" style="--c:#1f6f5c"><h3>Engine <small>Rust</small></h3><p>38 steps, up to 49 with the lab options, in dependency order: inspect, apply, record, verify. Waits on Microsoft, retries throttled and busy answers, one run per lab at a time.</p></div>
+        <div class="grid2">
+          <div class="card" style="--c:#1f6f5c"><h3>Journal <small>SQLite</small></h3><p>Every change the app made and how to undo it. Dehydrate and Save cost work from it.</p></div>
+          <div class="card" style="--c:#9a6a00"><h3>Sign-in</h3><p>Access tokens in memory only. The refresh token in Credential Manager or the Keychain until you sign out.</p></div>
+          <div class="card" style="--c:#56657c"><h3>Activity log</h3><p>Each action, wait and Microsoft error with its request id. Secrets removed before writing.</p></div>
+          <div class="card" style="--c: var(--signals-d)"><h3>Command line</h3><p>A command for every window action. With the app open, it runs through the window.</p></div>
+          <div class="card wide" id="dwin" style="--c: var(--defender-d)"><h3>Defender window</h3><p><b>Do it for me</b>: makes the two switches Microsoft offers only in the Defender portal, after it checks that it is signed in to the lab tenant.</p></div>
+          <div class="card wide" id="updater" style="--c:#56657c"><h3>Updater</h3><p>Installs a new release only when it carries the project's signature and no run is going on.</p></div>
+        </div>
+      </div>
+      <p class="note">The window and the command line share one engine, one journal and one log: a run started in either can be watched and continued in both.</p>
+    </section>
+    <div>
+      <section class="zone" style="--c: var(--identity-d)">
+        <h2>Microsoft cloud: your lab tenant and subscription</h2><small>Only the tenant and subscription you chose on Connect</small>
+        <div class="stack">
+          <div class="card" id="signin" style="--c:#9a6a00"><h3>Microsoft Entra sign-in</h3><p>The app's own registration in your tenant, made once by tenant setup. Browser sign-in with MFA as usual.</p></div>
+          <div class="card" id="graph"><h3>Microsoft Graph</h3><p>Users, groups, licenses, roles and PIM, Temporary Access Pass, Intune, Defender connector, Global Secure Access, Agent ID, the Teams app catalog</p></div>
+          <div class="card" id="arm" style="--c:#0b7a72"><h3>Azure Resource Manager</h3><p>Resource group, desktop, Log Analytics, Sentinel, Foundry, Container Apps, Azure AI Gateway, Defender for Cloud, Cost Management</p></div>
+          <div class="card" id="foundry" style="--c: var(--ai-d)"><h3>Foundry and Agent 365</h3><p>The sample agent and its Agent ID, publishing to Teams and Microsoft 365 Copilot, the in-app agent chat</p></div>
+          <div class="card" id="portal" style="--c: var(--defender-d)"><h3>Defender portal and advanced hunting</h3><p>Workspace connection, unified RBAC, AI agents found on the desktop</p></div>
+          <div class="card" style="--c:#56657c"><h3>Purview and Exchange Online <small>PowerShell, read only</small></h3><p>Audit and the DSPM for AI policies, checked in the background</p></div>
+        </div>
+      </section>
+      <section class="zone gh" style="--c:#56657c">
+        <h2 style="font-size:22px">GitHub</h2>
+        <div class="card" id="gh" style="--c:#56657c"><h3>Releases of this repository</h3><p>Installers for Windows and macOS, and the signed update the app checks for</p></div>
+      </section>
+    </div>
+  </div>
+</main></body></html>

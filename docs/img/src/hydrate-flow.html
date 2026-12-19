@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<script src="wires.js"></script>
+<style>
+  .row { display: grid; grid-template-columns: repeat(5, 1fr); column-gap: 64px; margin-top: 34px; }
+  .box { border: 2px solid var(--c); border-radius: 14px; background: color-mix(in srgb, var(--c) 7%, white); padding: 14px 16px 16px; }
+  .box .n { font-size: 15px; font-weight: 700; color: var(--c); }
+  .box h2 { font-size: 28px; font-weight: 700; color: var(--c); line-height: 1.05; }
+  .box p { font-size: 16px; color: var(--ink); margin-top: 8px; line-height: 1.3; }
+  .box.done { --c: #136b45; display: grid; align-content: center; text-align: center; }
+  .box.done h2 { font-size: 30px; }
+  .out { display: grid; gap: 10px; margin-top: 46px; align-content: start; }
+  .o { border: 1px solid var(--line); border-left: 5px solid var(--c); border-radius: 10px; background: #fff; padding: 9px 12px; font-size: 16px; line-height: 1.3; }
+  .o b { display: block; font-size: 17px; color: var(--c); }
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-top: 34px; }
+  .fact { background: var(--wash); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .fact h3 { font-size: 18px; font-weight: 700; }
+  .fact p { font-size: 15.5px; color: var(--muted); margin-top: 4px; line-height: 1.3; }
+</style></head>
+<body><main id="frame">
+  <svg class="wires" data-wires="inspect>apply|h|#1d5cc2; apply>record|h|#1d5cc2; record>verify|h|#1d5cc2; verify>done|h|#136b45; inspect>reuse|v|#136b45|already there; apply>portal|v|#855600|no API; verify>later|v|#5638b8|not seen yet"></svg>
+  <h1>How Hydrate runs each step</h1>
+  <p class="lede">The same four moves for every step, in the window and on the command line. That is what makes a run safe to repeat, to stop, and to pick up again.</p>
+  <div class="row">
+    <div class="box" id="inspect" style="--c: var(--identity-d)"><span class="n">1</span><h2>Inspect</h2><p>Reads the tenant and the subscription. Changes nothing.</p></div>
+    <div class="box" id="apply" style="--c: var(--identity-d)"><span class="n">2</span><h2>Apply</h2><p>Makes only the change that is missing, through Microsoft's APIs.</p></div>
+    <div class="box" id="record" style="--c: var(--identity-d)"><span class="n">3</span><h2>Record</h2><p>Writes it to the journal with how to undo it. A create is written before the call.</p></div>
+    <div class="box" id="verify" style="--c: var(--identity-d)"><span class="n">4</span><h2>Verify</h2><p>Reads the change back from Microsoft before the next step starts.</p></div>
+    <div class="box done" id="done"><h2>Done</h2><p>The next steps that need it start.</p></div>
+  </div>
+  <div class="row" style="margin-top:0; align-items:start">
+    <div class="out">
+      <div class="o" id="reuse" style="--c:#136b45"><b>Already in place</b>Reused as it is, from an earlier run or set up by hand. Nothing changes.</div>
+      <div class="o" style="--c:#9a6a00"><b>Name taken by something else</b>An object with the lab's name that this lab did not make: the step stops and says why. It never takes it over.</div>
+    </div>
+    <div class="out">
+      <div class="o" id="portal" style="--c:#855600"><b>Only a portal can do it</b>Your turn: the step opens the page and shows each click, or makes the change in its own Defender window.</div>
+      <div class="o" style="--c:#b42318"><b>Microsoft refused</b>The step stops with Microsoft's reason, the role or setting it needs, and the click that fixes it.</div>
+    </div>
+    <div></div>
+    <div class="out">
+      <div class="o" id="later" style="--c:#5638b8"><b>Microsoft does not show it yet</b>Checks again on a timer and says what it waits for and when it looks next.</div>
+    </div>
+    <div></div>
+  </div>
+  <div class="facts">
+    <div class="fact"><h3>Order</h3><p>Each step names the steps it needs. Stages that do not depend on each other run side by side.</p></div>
+    <div class="fact"><h3>Safe to run again</h3><p>Hydrate on a finished lab changes nothing. On a half-built one it does only what is missing.</p></div>
+    <div class="fact"><h3>Interrupted?</h3><p>Closed window, lost network, sleep: <b>Continue hydrating</b> starts at the first step not done.</p></div>
+    <div class="fact"><h3>Undo from the record</h3><p>Dehydrate reads the same journal, newest first, then removes what else carries the lab's marker.</p></div>
+  </div>
+</main></body></html>

@@ -79,7 +79,7 @@ Before tagging, check:
 - [ ] `npm test`, `npm run test:rust` and clippy pass (they include the check that a log line never carries a token).
 - [ ] `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml` and `Cargo.lock` show the new version (the release's first job checks all five).
 - [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates. Write it for the people using the app (what they get, what to do after updating), with no test counts or code-structure notes.
-- [ ] README, setup.md and support.md describe what changed.
+- [ ] The README and the guides in `docs/` (guide, lab reference, Perception, setup, support, command line) describe what changed, and the pictures in `docs/img` match the app (`npm run docs:images` renders them from `docs/img/src`).
 - [ ] Regenerate `docs/E7-Lab-Overview.docx` and `docs/E7-Lab-Overview.pdf` from the README for every release. Open both and check that bold and italic render (no literal `**` in the output).
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
@@ -108,7 +108,7 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
   Only a run for a version tag (`v*`) is sent for signing; a hand-started build of a branch stays unsigned. Each Windows build of a tag then waits (up to two hours) for the approval on SignPath, checks that the signature is valid, and signs the update package again over the signed bytes (`tauri signer sign --app-version`), because the app only accepts an update whose signature names its version.
 - **Mac, Apple Developer ID and notarization.** Secrets: `APPLE_CERTIFICATE` (the "Developer ID Application" certificate with its key, exported as .p12, then base64), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY` (for example `Developer ID Application: <name> (<team id>)`), and an App Store Connect API key with the Developer role: `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_KEY_P8` (the text of the .p8 file). The build signs the app with the Developer ID, Apple notarizes it, the disk image is signed, notarized and stapled too, and the check step requires all of that. With these settings the app opens without the Terminal line.
 
-**When the draft release is refused.** For v0.3.34 GitHub answered the workflow's token with `HTTP 403: Resource not accessible by integration` when it created the draft, although the job had `contents: write`. At that moment `main` already carried a newer `release.yml` than the tagged commit, which is the one difference from the releases that worked. The release job now:
+**When the draft release is refused.** Once, GitHub answered the workflow's token with `HTTP 403: Resource not accessible by integration` when it created the draft, although the job had `contents: write`. At that moment `main` already carried a newer `release.yml` than the tagged commit, which is the one difference from the releases that worked. The release job now:
 
 - refreshes an existing draft for the tag instead of failing (a re-run after a draft was made by hand), and never touches a published release;
 - when the draft still cannot be made, keeps the installers, `latest.json`, `SHA256SUMS` and the notes in the run's artifact `release-files`, warns if `main`'s workflow files differ from the tag's, and prints the two commands that make the draft by hand:
