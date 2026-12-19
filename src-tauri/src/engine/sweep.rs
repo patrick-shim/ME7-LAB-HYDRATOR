@@ -488,6 +488,12 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
             report.left.push((label, why.into()));
             continue;
         };
+        // Azure Resource Graph lags behind Azure: what was deleted a moment
+        // ago (by this Dehydrate) can still be listed. Gone already is not
+        // removed again, nor counted as removed twice.
+        if url.starts_with(ARM) && matches!(api.get_opt(url).await, Ok(None)) {
+            continue;
+        }
         notify(format!("Removing leftover {label}…"));
         match super::remove_object(api, url, item.purge_url.as_deref()).await {
             Ok(()) => report.removed.push(label),

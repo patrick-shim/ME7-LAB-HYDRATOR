@@ -168,8 +168,9 @@ async fn perception_billed_outside_the_lab_is_a_note_not_the_labs_bill() {
 async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove() {
     let api = FakeApi::new();
     let rg = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01";
-    // Azure accepts (202), still there once, then gone.
-    api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null))
+    // Still there when asked first; Azure accepts (202), still there once, then gone.
+    api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({}))
+        .expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null))
         .expect(Method::Get, "rg-e7lab-abc123", 200, json!({}))
         .expect(Method::Get, "rg-e7lab-abc123", 404, json!(null))
         // A group: deleted, the recycle bin is not ready once, then purged.
@@ -189,6 +190,17 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
     assert_eq!(report.left.len(), 1, "{report:?}");
     assert!(report.left[0].0.contains("e7lab-abc123"));
     assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn an_azure_object_deleted_a_moment_ago_is_not_removed_again() {
+    // Seen 2026-12-19: Resource Graph still listed the resource group Dehydrate had just deleted.
+    let api = FakeApi::new();
+    api.expect(Method::Get, "rg-e7lab-abc123", 404, json!({"error": {"code": "ResourceGroupNotFound"}}));
+    let items = vec![super::sweep::Leftover { kind: "Azure resource group".into(), name: "rg-e7lab-abc123".into(), delete_url: Some("https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01".into()), purge_url: None, billable: true, held: false }];
+    let report = super::sweep::remove(&api, "abc123", &items, "Remove leftovers again", |_| {}).await;
+    assert!(report.removed.is_empty() && report.left.is_empty(), "{report:?}");
+    assert_eq!(api.remaining(), 0, "no delete for what is gone");
 }
 
 #[tokio::test]
