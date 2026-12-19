@@ -9,7 +9,7 @@ use super::output::{headlines, juice_lines, print_queries, turns};
 use super::run::{needs_session, COMMANDS};
 use super::sign_in::{checksum, parse_manifest, split_secret, WriteOrder};
 use super::through_app::{app_command, WINDOW_NOT_SIGNED_IN};
-use super::until_ready::{is_refusal, summary};
+use super::until_ready::{is_refusal, summary, summary_line};
 use crate::engine;
 use crate::engine::journal::StepState;
 
@@ -140,6 +140,11 @@ fn until_ready_sums_up_only_the_steps_it_ran() {
     assert_eq!((done, waiting.len(), failed.len()), (1, 0, 0));
     let (_, _, failed) = summary(&journal, "abc123", &[]).unwrap();
     assert_eq!(failed.len(), 1);
+    // A plain hydrate ends with the same line; a blocked step waits for you too.
+    journal.set_step("abc123", "licenses", StepState::Pending, &format!("{}No free license.", crate::engine::BLOCKED)).unwrap();
+    let total = crate::engine::steps::catalog().len();
+    assert_eq!(summary_line(&journal, "abc123", &[]).unwrap(), format!("SUMMARY 1 of {total} steps done, 1 waiting for you, 1 failed"));
+    assert_eq!(summary_line(&journal, "abc123", &["sentinel".to_owned()]).unwrap(), "SUMMARY 1 of 1 steps done, 0 waiting for you, 0 failed");
 }
 
 #[test]

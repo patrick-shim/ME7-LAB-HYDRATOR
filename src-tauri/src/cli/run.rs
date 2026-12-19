@@ -4,7 +4,7 @@ use super::args::{step_list, Args};
 use super::output::{agent_lines, borrow_lines, headlines, juice_lines, print, print_queries, steps_json, tenant_wide_line, turns};
 use super::sign_in::{auth_config, connect, forget_refresh, load_refresh, resume, save_rotated};
 use super::through_app::{app_command, tenant_choice, through_app, APP_ONLY};
-use super::until_ready::{until_ready, SUMMARY_LATER};
+use super::until_ready::{summary_line, until_ready, SUMMARY_LATER};
 use super::updates::{prereqs, update};
 use crate::{bootstrap, readiness, AppState};
 use crate::auth::{self, AuthConfig, Resource};
@@ -436,6 +436,9 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             save_rotated(&state, &id).await?;
             print(&steps_json(&state, &id)?);
             let yours = turns(&state.journal.steps(&id)?, &only, !args.flag(SUMMARY_LATER));
+            if !args.flag(SUMMARY_LATER) {
+                println!("{}", summary_line(&state.journal, &id, &only)?);
+            }
             result.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
             // Nothing failed but steps wait for you: exit 3, as with --until-ready.
             if !yours.is_empty() {

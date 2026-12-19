@@ -23,6 +23,15 @@ pub(super) fn summary(journal: &crate::engine::journal::Journal, lab_id: &str, o
     Ok((done, of(StepState::WaitingForUser), of(StepState::Failed)))
 }
 
+/// The line a hydrate ends with: what is done, what waits for you (blocked
+/// steps too) and what failed, of the steps it covers.
+pub(super) fn summary_line(journal: &crate::engine::journal::Journal, lab_id: &str, only: &[String]) -> Result<String, String> {
+    let (done, waiting, failed) = summary(journal, lab_id, only)?;
+    let blocked = crate::engine::blocked_steps(journal, lab_id)?.into_iter().filter(|(id, _)| only.is_empty() || only.contains(id)).count();
+    let total = if only.is_empty() { crate::engine::steps::catalog().len() } else { only.len() };
+    Ok(format!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len() + blocked, failed.len()))
+}
+
 /// hydrate --until-ready: runs up to three times (failed steps retried twice) with
 /// a growing pause, and ends with what is done, what waits for you and
 /// what failed (and why).
@@ -64,7 +73,7 @@ pub(super) async fn until_ready(mut args: Args) -> Result<(), String> {
     // A step blocked by a missing role or license is your turn too.
     let blocked: StepList = crate::engine::blocked_steps(&state.journal, &lab)?.into_iter().filter(|(id, _)| only.is_empty() || only.contains(id)).collect();
     let total = if only.is_empty() { crate::engine::steps::catalog().len() } else { only.len() };
-    println!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len() + blocked.len(), failed.len());
+    println!("{}", summary_line(&state.journal, &lab, &only)?);
     for (id, message) in &waiting {
         println!("YOUR TURN {id}: {message}");
     }

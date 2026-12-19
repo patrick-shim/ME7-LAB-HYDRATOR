@@ -177,8 +177,20 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         // Only rows this run wrote: a run refused before it started (busy,
         // another computer, sign-in) has no steps of its own.
         steps.retain(|s| chrono::DateTime::parse_from_rfc3339(&s.updated_at).is_ok_and(|t| t >= started));
+        if let Ok(value) = &result {
+            print(value);
+        }
         let yours = turns(&steps, &only, !args.flag(SUMMARY_LATER));
-        print(&result?);
+        // The whole lab's record, not only this run's rows: a step built
+        // before and left as it was counts as done.
+        if !args.flag(SUMMARY_LATER) {
+            if let (Some(l), Ok(state)) = (lab.as_deref(), AppState::new()) {
+                if let Ok(line) = super::until_ready::summary_line(&state.journal, l, &only) {
+                    println!("{line}");
+                }
+            }
+        }
+        result?;
         return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
     }
     let value = result?;
