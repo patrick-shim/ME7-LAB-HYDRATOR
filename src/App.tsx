@@ -15,6 +15,7 @@ import { AUTHOR, CLOSING_LINE, PRODUCT_NAME, PRODUCT_TAGLINE } from "./copy/tagl
 import { LANGUAGES, T, english, isLang, mark, sentences, setLang, t, tx, useLang } from "./i18n";
 import type { LogLine, Operation, ActiveSession, DehydrateReport, LabOptions, LabProfile, LicenseSku, PersonaInfo, SignedIn, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
+import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
 import { ConnectPage } from "./ConnectPage";
 import { OverviewPage } from "./OverviewPage";
@@ -344,7 +345,7 @@ export default function App() {
         {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>{t("Desktop runtime required.")}</strong> <T text="This browser preview cannot reach a tenant. Start the app with {command}." command={<code>npm run desktop</code>} /></div></div>}
         {updates?.justUpdated && !updateSeen && <div className="notice success" role="status"><Icon name="check" size={17} /><div>
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
-          {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><pre>{updates.justUpdated.notes}</pre></details>}
+          {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
         {!operation && ended && <div ref={endedRef} tabIndex={-1} className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
