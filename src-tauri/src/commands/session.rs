@@ -217,8 +217,16 @@ pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state:
     .await;
     let (auth, info, role_warning) = match resumed {
         Ok(resumed) => resumed,
+        // No network at start: the kept sign-in is fine, so the window says
+        // what is wrong instead of only asking to sign in (unless a sign-in
+        // started meanwhile).
+        Err(error) if error.starts_with(auth::UNREACHABLE) => {
+            let message = format!("{error} {}", "Restart the app once the network is back, or sign in on Connect.");
+            activitylog::note(&lab_id, "", &message);
+            return if state.generation.load(Ordering::SeqCst) == generation { Err(message) } else { Ok(None) };
+        }
         Err(error) => {
-            activitylog::note(&lab_id, "", &format!("The sign-in kept on this computer was not accepted: {error} Sign in on Connect."));
+            activitylog::note(&lab_id, "", &format!("The sign-in kept on this computer could not be used: {error} Sign in on Connect."));
             return Ok(None);
         }
     };

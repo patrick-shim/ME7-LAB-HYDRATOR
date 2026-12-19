@@ -157,6 +157,9 @@ function Write-Status([string]$Run = 'running') {
 }
 
 $Labels = @{ webview2 = 'WebView2 runtime'; powershell = 'PowerShell 7'; 'Microsoft.Graph.Authentication' = 'Microsoft Graph module'; ExchangeOnlineManagement = 'Exchange Online module' }
+# A module's product, for a sentence that goes on after "module" (a translation
+# then finds where the name ends).
+$Products = @{ 'Microsoft.Graph.Authentication' = 'Microsoft Graph'; ExchangeOnlineManagement = 'Exchange Online' }
 $Attempt = @{}
 
 # The same change as a machine line for the app's ready check:
@@ -736,7 +739,7 @@ function Install-Modules([string]$Shell, [string]$Label, [version]$ShellVersion,
                 if ($state -eq 'MISSING') {
                     Set-Step $name 'optional' 'Not on this PC (optional)' "Not installed. Fix everything installs it for your user account. $($Purpose[$name])"
                 } else {
-                    $Result.details[$name] = "The $($Labels[$name]) $why. Fix everything adds a version that works, for your user account; the one there stays as it is. $($Purpose[$name])"
+                    $Result.details[$name] = "The $($Products[$name]) module $why. Fix everything adds a version that works, for your user account; the one there stays as it is. $($Purpose[$name])"
                     if ($state -like 'BROKEN *' -and $state -match $CloudPattern) { $Result.details[$name] = "Your Documents folder is in OneDrive and the module's files are online-only. Connect to the internet and make sure OneDrive is running, then check again." }
                     Set-Step $name 'optional' $(if ($state -like 'BROKEN *') { 'Does not load (optional)' } else { 'Wrong version (optional)' }) $Result.details[$name]
                 }

@@ -183,19 +183,30 @@ impl AuthSession {
         self.refresh_token.as_ref().map(|t| t.secret().to_owned())
     }
 
-    /// Rebuild a session from the refresh token kept on this computer.
+    /// Rebuild a session from the refresh token kept on this computer. When
+    /// login.microsoftonline.com cannot be reached (a network that comes up a
+    /// moment after the app, say) it tries again a few times, and then says
+    /// so with [`UNREACHABLE`]: the sign-in is not the problem then.
     pub async fn resume(config: AuthConfig, refresh_token: String) -> Result<Self, String> {
         let config = config.validate()?;
         let http = token_http_client()?;
         let refresh = RefreshToken::new(refresh_token);
         let client = oauth_client(&config, None)?;
-        let mut exchange = client.exchange_refresh_token(&refresh);
-        for scope in resource_scopes(Resource::Graph) {
-            exchange = exchange.add_scope(Scope::new(scope));
-        }
-        let response = exchange.request_async(&http).await.map_err(|error| {
-            format!("The stored sign-in could not be resumed; run sign-in again.{}", token_error_reason(&error))
-        })?;
+        let mut waits = RESUME_WAITS.iter();
+        let response = loop {
+            let mut exchange = client.exchange_refresh_token(&refresh);
+            for scope in resource_scopes(Resource::Graph) {
+                exchange = exchange.add_scope(Scope::new(scope));
+            }
+            match exchange.request_async(&http).await {
+                Ok(response) => break response,
+                Err(oauth2::RequestTokenError::Request(_)) => match waits.next() {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => return Err(unreachable_message()),
+                },
+                Err(error) => return Err(format!("The stored sign-in could not be resumed; run sign-in again.{}", token_error_reason(&error))),
+            }
+        };
         Ok(AuthSession {
             config,
             graph: cached_token(&response)?,
@@ -657,6 +668,20 @@ where
         refresh_token: response.refresh_token().cloned(),
         http,
     })
+}
+
+/// The waits before trying a kept sign-in again when Microsoft's sign-in
+/// service could not be reached.
+const RESUME_WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
+
+/// How a kept sign-in that could not be used for want of a network begins.
+pub const UNREACHABLE: &str = "Could not reach login.microsoftonline.com";
+
+fn unreachable_message() -> String {
+    format!(
+        "Could not reach login.microsoftonline.com in {} tries (network, proxy or timeout), so the sign-in kept on this computer was not used. It is still kept, for when the network is back.",
+        RESUME_WAITS.len() + 1
+    )
 }
 
 fn token_http_client() -> Result<reqwest::Client, String> {
@@ -1127,6 +1152,14 @@ mod tests {
         assert!(reason.starts_with(" Microsoft said: AADSTS65001"), "{reason}");
         assert!(!reason.contains("Trace ID"));
         assert!(resource_scopes(Resource::GraphWrite) == vec!["https://graph.microsoft.com/.default".to_owned()]);
+    }
+
+    #[test]
+    fn a_kept_sign_in_without_a_network_says_so_and_stays_kept() {
+        let message = unreachable_message();
+        assert!(message.starts_with(UNREACHABLE), "{message}");
+        assert!(message.contains("in 4 tries") && message.contains("still kept"), "{message}");
+        assert!(!message.contains("run sign-in again"));
     }
 
     #[test]

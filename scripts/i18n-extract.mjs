@@ -170,8 +170,11 @@ export function engineTemplates() {
 export function ps1Templates(source) {
   const found = new Set();
   for (const line of source.replace(/^\uFEFF/, "").split(/\r?\n/)) {
-    const code = line.trim();
-    if (code.startsWith("#") || /(^|[\s;{(])Say\s/.test(code)) continue;
+    const trimmed = line.trim();
+    if (trimmed.startsWith("#")) continue;
+    // Say writes the log (in English): only what comes before it on the line.
+    const say = trimmed.search(/(^|[\s;{(])Say\s/);
+    const code = say < 0 ? trimmed : trimmed.slice(0, say);
     let i = 0;
     while (i < code.length) {
       const c = code[i];
@@ -217,10 +220,14 @@ export function ps1Templates(source) {
   }
   function add(text) {
     const t = text.trim();
-    // Single words, regular expressions, wildcards, markers and settings are code.
-    if (!t.includes(" ") || /[|^\\]|\*$|^E7[A-Z]|^O=|=\d|Support$/.test(t)) return;
-    // Also "{0}, try {1} of {2}..." and "Downloading {0}...": a row's progress.
-    if (isProse(t) || /^\{0\}[ ,]|^[A-Z][a-z]+ \{\d+\}/.test(t)) found.add(t);
+    // A row's progress in one word: "Checking...", "Installing...".
+    if (/^[A-Z][a-z]+\.\.\.$/.test(t)) { found.add(t); return; }
+    // Single words, regular expressions, wildcards, markers and settings are
+    // code; a URL in a sentence (?LinkId=2124703) is not.
+    const bare = t.replace(/https?:\/\/\S+/g, "URL");
+    if (!t.includes(" ") || /[|^\\]|\*$|^E7[A-Z]|^O=|=\d|Support$/.test(bare)) return;
+    // Also "{0}, try {1} of {2}...", "Downloading {0}..." and "Installed - {0}": a row's progress.
+    if (isProse(t) || /^\{0\}[ ,]|^[A-Z][a-z]+ (- )?\{\d+\}/.test(t)) found.add(t);
   }
   return [...found];
 }
