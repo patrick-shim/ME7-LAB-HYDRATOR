@@ -572,7 +572,8 @@ fn retry_wait(method: Method, url: &str, status: u16, text: &str, retry_after: O
 /// Microsoft refused a change because the tenant or the resource was busy
 /// with another change: 409 with "Error due to concurrent requests being
 /// made to the tenant. Please wait briefly and retry." (Entra licensing) or
-/// AnotherOperationInProgress (Azure). Nothing was applied, so the same
+/// AnotherOperationInProgress (Azure), or a VM's Run Command action while
+/// another one runs on that VM. Nothing was applied, so the same
 /// request can be sent again after a pause, whatever its method. A 409 that
 /// says the object already exists is not one of these.
 /// What a busy 409 says once the retries are used up.
@@ -595,6 +596,8 @@ pub(crate) fn busy_conflict(status: u16, text: &str) -> bool {
         "retry later",
         "try again later",
         "provisioning state is not terminal",
+        // A VM's Run Command action while another one still runs there.
+        "execution is in progress",
     ]
         .iter()
         .any(|p| text.contains(p))
@@ -801,7 +804,8 @@ mod resend_tests {
         let azure = r#"{"error":{"code":"AnotherOperationInProgress","message":"Another operation on this or dependent resource is in progress."}}"#;
         let exists = r#"{"error":{"code":"RoleAssignmentExists","message":"The role assignment already exists."}}"#;
         let duplicate = r#"{"error":{"code":"Request_BadRequest","message":"Another object with the same value for property userPrincipalName already exists."}}"#;
-        assert!(busy_conflict(409, licensing) && busy_conflict(409, azure));
+        let run_command = r#"{"error":{"code":"Conflict","message":"Run command extension execution is in progress. Please wait for completion before invoking a run command."}}"#;
+        assert!(busy_conflict(409, licensing) && busy_conflict(409, azure) && busy_conflict(409, run_command));
         assert!(!busy_conflict(409, exists) && !busy_conflict(409, duplicate) && !busy_conflict(400, licensing));
         let assign = "https://graph.microsoft.com/v1.0/users/u/assignLicense";
         // Refused, so nothing was made: a POST is sent again too, about two minutes in all.
