@@ -43,6 +43,10 @@ pub const SIGNALS_SENT: &str = "scenarioSignals";
 pub const SIGNALS_PROBLEMS: &str = "scenarioSignalProblems";
 /// Which kinds went then: endpoint, cloud and phish, comma-separated.
 pub const SIGNAL_KINDS: &str = "scenarioSignalKinds";
+/// The Defender for Cloud location that last took the request for sample
+/// alerts: asked first next time. A fact about the subscription, so it stays
+/// when a set of signals is forgotten.
+pub const ALERT_LOCATION: &str = "scenarioAlertLocation";
 /// What a set sent before 1.0.29 (which named no kinds) gave Perception.
 pub const KINDS_BEFORE_1029: &str = "endpoint,cloud";
 /// Set by Reset the scenario: the next run deploys the resources again.
@@ -889,6 +893,12 @@ impl ScenarioSignals {
         if queue.is_empty() {
             return Err("Defender for Cloud gave no home location for this subscription.".into());
         }
+        // The location that took it last time goes first, so a demo's new set
+        // does not ask the home location again only to be refused.
+        if let Some(took) = ctx.output(ALERT_LOCATION)?.filter(|l| !l.is_empty()) {
+            queue.retain(|l| *l != took);
+            queue.insert(0, took);
+        }
         let body = json!({ "properties": { "kind": "Bundles", "bundles": bundles } });
         let mut tried: Vec<String> = Vec::new();
         while !queue.is_empty() {
@@ -899,7 +909,10 @@ impl ScenarioSignals {
             tried.push(location.clone());
             let url = format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security/locations/{location}/alerts/default/simulate?api-version=2022-01-01");
             match ctx.api.call(Method::Post, &url, Some(body.clone())).await {
-                Ok(_) => return Ok(bundles),
+                Ok(_) => {
+                    ctx.set_output(ALERT_LOCATION, &location)?;
+                    return Ok(bundles);
+                }
                 Err(e) => {
                     // The home location may not take the request (seen 2026-12-18:
                     // westcentralus, when Azure takes it only in centralus and

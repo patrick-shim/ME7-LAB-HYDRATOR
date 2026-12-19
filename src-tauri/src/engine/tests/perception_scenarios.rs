@@ -521,6 +521,17 @@ async fn sample_alerts_go_where_azure_takes_them_when_the_home_location_does_not
     assert!(message.contains("Asked Defender for Cloud for sample alerts (StorageAccounts).") && !message.contains("Partly"), "{message}");
     // The US location before the European one, for a lab in eastus2; never westeurope once one took it.
     assert!(api.calls_matching(Method::Post, "locations/westeurope").is_empty());
+    assert_eq!(journal.output("abc123", scenarios::ALERT_LOCATION).unwrap().as_deref(), Some("centralus"));
+    // The next set (Send the signals again) asks where it was taken last time, first.
+    scenarios::forget_signal_set(&journal, "abc123").unwrap();
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "westcentralus"}]}))
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    let again = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(again.contains("Asked Defender for Cloud for sample alerts (StorageAccounts).") && !again.contains("Partly"), "{again}");
+    assert_eq!(api.calls_matching(Method::Post, "locations/westcentralus").len(), 1, "the refused location is not asked again");
+    assert_eq!(journal.output("abc123", scenarios::ALERT_LOCATION).unwrap().as_deref(), Some("centralus"), "forgetting a set keeps it");
     assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'centralus, westeurope'.", "westeurope"), vec!["westeurope", "centralus"]);
     assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'West Europe, Central US'.", "koreacentral"), vec!["westeurope", "centralus"]);
     assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'westeurope, centralus'.", "eastus2"), vec!["centralus", "westeurope"]);

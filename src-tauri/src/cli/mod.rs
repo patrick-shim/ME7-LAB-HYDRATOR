@@ -1,8 +1,34 @@
 //! Headless mode for end-to-end testing: `e7-lab-hydrator cli <command> ...`.
 //!
-//! `sign-in --remember` keeps the refresh token in the system keychain (Windows Credential Manager, macOS Keychain)
+//! `sign-in --remember`, and the window's sign-in, keep the refresh token in the system keychain (Windows Credential Manager, macOS Keychain)
 //! (target "E7LabHydrator", user "refresh:<lab>") so later commands run without
 //! a browser. `forget-sign-in` deletes it. Tokens are never printed.
+
+// Output nobody reads any more (a pipe to `head` or `Select-Object -First`
+// that closed early) is dropped: std's println! would panic there and end
+// the command in the middle of its work. These shadow std's macros in every
+// module of the command line.
+macro_rules! println {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout());
+    }};
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
+macro_rules! eprintln {
+    () => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr());
+    }};
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
 
 mod args;
 mod help;

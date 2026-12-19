@@ -526,9 +526,8 @@ Section Install
   ${If} $UpdateMode <> 1
   ${AndIf} $PassiveMode <> 1
   ${AndIfNot} ${Silent}
-    ; Windows language ids (Korean 1042, Japanese 1041), not the LANG_KOREAN and
-    ; LANG_JAPANESE defines: makensis did not expand them in this comparison
-    ; (warning 6000), so Korean and Japanese were written as "en".
+    ; Windows language ids (Korean 1042, Japanese 1041), as on the
+    ; "Getting your PC ready" page (prereqs-page.nsh).
     StrCpy $R9 "en"
     ${If} $LANGUAGE = 1042
       StrCpy $R9 "ko"

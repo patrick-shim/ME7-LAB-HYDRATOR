@@ -334,10 +334,14 @@ Function E7Launch
   System::Call 'user32::AllowSetForegroundWindow(i -1)'
 
   ; The rows' details and hints in the installer's language (prereqs-text.json).
+  ; Windows language ids (Korean 1042, Japanese 1041): this file is included
+  ; before the language files define LANG_KOREAN and LANG_JAPANESE, so those
+  ; names were not expanded here (makensis warning 6000) and every row was in
+  ; English.
   StrCpy $E7Lang "en"
-  ${If} $LANGUAGE = ${LANG_KOREAN}
+  ${If} $LANGUAGE = 1042
     StrCpy $E7Lang "ko"
-  ${ElseIf} $LANGUAGE = ${LANG_JAPANESE}
+  ${ElseIf} $LANGUAGE = 1041
     StrCpy $E7Lang "ja"
   ${EndIf}
   ; CreateProcess with CREATE_NO_WINDOW (0x08000000): a console with no

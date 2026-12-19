@@ -410,11 +410,15 @@ mod tests {
         let guard = &nsi[..ask];
         assert!(guard.ends_with("${AndIf} $UpdateMode <> 1\n      ") || guard.contains("${AndIf} $UpdateMode <> 1"), "no language question in an update");
         assert!(nsi.contains("FileOpen $R8 \"$LOCALAPPDATA\\E7LabHydrator\\ui-language\" w"), "the window's language");
-        for (id, code) in [("${LANG_KOREAN}", "ko"), ("${LANG_JAPANESE}", "ja")] {
+        // Windows language ids, not ${LANG_KOREAN}: the page is included before
+        // the language files define those, and an undefined one never equals
+        // the id, so every choice read as English (makensis warning 6000).
+        for (id, code) in [("1042", "ko"), ("1041", "ja")] {
             assert!(nsi.contains(&format!("$LANGUAGE = {id}\n      StrCpy $R9 \"{code}\"")), "{code}");
             assert!(page.contains(&format!("$LANGUAGE = {id}\n    StrCpy $E7Lang \"{code}\"")), "{code}");
             assert!(crate::UI_LANGUAGES.contains(&code));
         }
+        assert!(!nsi.contains("$LANGUAGE = ${LANG_") && !page.contains("$LANGUAGE = ${LANG_"), "no language define in a comparison");
         assert!(page.contains("-StatusFile \"$E7Ini\" -Lang $E7Lang"));
         let prereqs = include_str!("../installer/prereqs.ps1");
         assert!(prereqs.contains("[string]$Lang = ''") && prereqs.contains("'prereqs-text.json'"));
