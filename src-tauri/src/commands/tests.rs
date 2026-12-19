@@ -193,7 +193,8 @@ async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_
     assert_eq!(report.removed, vec!["Entra group LAB-E7-old999".to_string()], "{report:?}");
     assert!(api.calls_matching(Method::Delete, "abc123").is_empty(), "this lab is never touched");
     // Lab old999 was marked as running in the tenant while its objects went.
-    let marks = api.calls_matching(Method::Patch, "/groups/g2");
+    let mut marks = api.calls_matching(Method::Patch, "/groups/g2");
+    marks.extend(api.calls_matching(Method::Post, "/groups/g2/extensions"));
     assert!(!marks.is_empty(), "run mark written");
     // What lab old999's record says about its options and subscription is kept.
     for body in marks.iter().flatten() {

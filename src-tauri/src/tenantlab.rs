@@ -268,11 +268,23 @@ fn body(mark: &Mark, running: bool, now: DateTime<Utc>) -> Value {
     })
 }
 
-async fn write(api: &dyn Api, group_id: &str, body: Value) -> Result<(), ApiError> {
-    match api.call(Method::Patch, &extension_url(group_id), Some(body.clone())).await {
-        Ok(_) => Ok(()),
-        Err(ApiError::NotFound(_)) => api.call(Method::Post, &format!("{GRAPH}/v1.0/groups/{group_id}/extensions"), Some(body)).await.map(|_| ()),
-        Err(e) => Err(e),
+/// Writes the lab's record on its group: a change when the last read found
+/// it, else a new one (a new group has none). Each falls back to the other
+/// when the record went or appeared since that read.
+async fn write(api: &dyn Api, group_id: &str, body: Value, exists: bool) -> Result<(), ApiError> {
+    let (record, records) = (extension_url(group_id), format!("{GRAPH}/v1.0/groups/{group_id}/extensions"));
+    let change = || api.call(Method::Patch, &record, Some(body.clone()));
+    let create = || api.call(Method::Post, &records, Some(body.clone()));
+    if exists {
+        match change().await {
+            Err(ApiError::NotFound(_)) => create().await.map(|_| ()),
+            other => other.map(|_| ()),
+        }
+    } else {
+        match create().await {
+            Err(e) if e.status() == Some(409) => change().await.map(|_| ()),
+            other => other.map(|_| ()),
+        }
     }
 }
 
@@ -345,16 +357,20 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
         taken: Default::default(),
     });
     if let Some(group) = &group {
-        match read(api.as_ref(), group).await {
+        let exists = match read(api.as_ref(), group).await {
             Ok(Some(extension)) => {
                 if let Some(busy) = busy_elsewhere(&extension, &mark.machine_id, now) {
                     return Err(busy);
                 }
+                true
             }
-            Ok(None) => {}
-            Err(e) => crate::activitylog::note(lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); going on without it.")),
-        }
-        if let Err(e) = write(api.as_ref(), group, body(&mark, true, now)).await {
+            Ok(None) => false,
+            Err(e) => {
+                crate::activitylog::note(lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); going on without it."));
+                true
+            }
+        };
+        if let Err(e) = write(api.as_ref(), group, body(&mark, true, now), exists).await {
             crate::activitylog::note(lab_id, "", &format!("Could not mark the lab as running in the tenant ({e}); going on without it."));
         }
     }
@@ -415,7 +431,7 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
     // No mark where this run wrote one: the group may be gone. Look before
     // writing, so nothing is written to a group Dehydrate removed.
     let missing = extension.is_none() && gone().await;
-    if !missing && !matches!(write(api, &id, body(mark, true, Utc::now())).await, Err(ApiError::NotFound(_))) {
+    if !missing && !matches!(write(api, &id, body(mark, true, Utc::now()), extension.is_some()).await, Err(ApiError::NotFound(_))) {
         return Beat::Done;
     }
     // The group was deleted: by this run's own Dehydrate, by a rebuild on
@@ -470,20 +486,21 @@ impl RunMark {
         if let Some(id) = group.as_ref() {
             // Clear only this computer's own mark (or none): never one that
             // another computer wrote meanwhile.
-            match read(self.api.as_ref(), id).await {
+            let exists = match read(self.api.as_ref(), id).await {
                 Ok(Some(extension)) => {
                     let holder = s(&extension, "runMachineId");
                     if !holder.is_empty() && holder != self.mark.machine_id {
                         return;
                     }
+                    true
                 }
                 Err(e) => {
                     crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes."));
                     return;
                 }
-                Ok(None) => {}
-            }
-            match write(self.api.as_ref(), id, body(&self.mark, false, Utc::now())).await {
+                Ok(None) => false,
+            };
+            match write(self.api.as_ref(), id, body(&self.mark, false, Utc::now()), exists).await {
                 // The lab group is gone (Dehydrate deleted it): nothing is left to clear.
                 Ok(()) | Err(ApiError::NotFound(_)) => {}
                 Err(e) => crate::activitylog::note(&self.mark.lab_id, "", &format!("Could not clear the lab's run mark in the tenant ({e}); it lapses after {STALE_MINUTES} minutes.")),
@@ -822,6 +839,34 @@ mod takeover_tests {
         assert_eq!(beat_once(&api, &hydrate).await, Beat::Stop);
         assert!(hydrate.taken.load(std::sync::atomic::Ordering::SeqCst));
         crate::engine::stop::clear("gone02");
+    }
+
+    /// A new lab group, with no record on it yet.
+    struct Fresh {
+        calls: std::sync::Mutex<Vec<(Method, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Api for Fresh {
+        async fn send(&self, method: Method, url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, ApiError> {
+            self.calls.lock().unwrap().push((method, url.to_owned()));
+            let (status, body) = match method {
+                Method::Get if url.contains("/extensions/") => (404, json!({"error": {"code": "ResourceNotFound", "message": "Extension with given id not found."}})),
+                Method::Post => (201, json!({})),
+                _ => (200, json!({"id": "g1"})),
+            };
+            Ok(crate::api::ApiResponse { status, body })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_run_mark_on_a_new_group_is_made_without_trying_a_change_first() {
+        let api = Fresh { calls: Default::default() };
+        let hydrate = Mark { lab_id: "fresh01".into(), group: Mutex::new(Some("g1".into())), ..mark() };
+        assert_eq!(beat_once(&api, &hydrate).await, Beat::Done);
+        let calls = api.calls.lock().unwrap();
+        assert!(!calls.iter().any(|(m, _)| *m == Method::Patch), "{calls:?}");
+        assert_eq!(calls.iter().filter(|(m, u)| *m == Method::Post && u.ends_with("/groups/g1/extensions")).count(), 1, "{calls:?}");
     }
 
     #[tokio::test]
