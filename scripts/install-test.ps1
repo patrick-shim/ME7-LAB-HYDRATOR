@@ -64,8 +64,28 @@ function Start-Basic([string]$CommandLine) {
     $script = Join-Path $env:TEMP ('e7-basic-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.cmd')
     if ($script -match ' ') { throw "The temporary folder's path has a space: $script" }
     Set-Content -Path $script -Value "@echo off`r`n$CommandLine`r`n" -Encoding ascii
-    $p = Start-Process runas.exe -ArgumentList '/trustlevel:0x20000', $script -NoNewWindow -Wait -PassThru
+    # Waits for runas alone: Start-Process -Wait waits for everything it
+    # starts too, so an app started this way would hold the test until it ends.
+    $p = Start-Process runas.exe -ArgumentList '/trustlevel:0x20000', $script -NoNewWindow -PassThru
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { throw "runas did not return within 60 s for $CommandLine." }
     if ($p.ExitCode) { throw "runas could not start $CommandLine (exit $($p.ExitCode))." }
+}
+
+# Runs e7lab.cmd as a person does in a terminal, with a time limit, so a
+# command that never ends fails its case instead of holding the whole test.
+function Cli($App, [string[]]$Arguments, [int]$Seconds = 180) {
+    $job = Start-Job -ScriptBlock {
+        param($Cmd, $Arguments)
+        $lines = & $Cmd @Arguments 2>&1 | ForEach-Object { "$_" }
+        [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($lines) }
+    } -ArgumentList $App.Cmd, $Arguments
+    if (-not (Wait-Job $job -Timeout $Seconds)) {
+        Stop-Job $job; Remove-Job $job -Force
+        throw "e7lab $($Arguments -join ' ') did not finish within $Seconds s."
+    }
+    $result = Receive-Job $job; Remove-Job $job
+    $result
 }
 
 function Install([switch]$Basic) {
@@ -121,8 +141,8 @@ function Start-App($App, [string]$Name, [switch]$Basic) {
     $webview = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $proc.Id })
     if (-not $webview.Count) { throw 'The window has no WebView2 process: its page cannot show.' }
     # The command line reaches the open window (session needs it).
-    $answer = & $App.Cmd session 2>&1
-    if ($LASTEXITCODE) { throw "The command line could not reach the window: $answer" }
+    $answer = Cli $App 'session' 60
+    if ($answer.Code) { throw "The command line could not reach the window (exit $($answer.Code)): $($answer.Lines -join ' ')" }
     Start-Sleep -Seconds 8
     Shot $Name
     if ($proc.HasExited -or (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) -eq $null) { throw 'The app ended by itself after starting.' }
@@ -199,14 +219,14 @@ Clear-App
 
 Run-Case 'fresh' 'Install, first start, close, start again, close while minimized, uninstall' {
     $app = Install
-    $v = & $app.Cmd version 2>&1
-    if ($LASTEXITCODE -or "$v" -notmatch [regex]::Escape($Version)) { throw "e7lab version printed '$v'." }
+    $v = Cli $app 'version' 60
+    if ($v.Code -or "$($v.Lines)" -notmatch [regex]::Escape($Version)) { throw "e7lab version printed '$($v.Lines)' (exit $($v.Code))." }
     $shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) "$Product.lnk"
     if (-not (Test-Path $shortcut)) { Write-Host "::warning::No desktop shortcut at $shortcut" }
     $proc = Start-App $app 'fresh-first-start'
-    $check = & $app.Cmd prereqs --check-only 2>&1
-    Note "Computer check (e7lab prereqs, exit $LASTEXITCODE):"
-    $check | ForEach-Object { Note "  $_" }
+    $check = Cli $app 'prereqs', '--check-only'
+    Note "Computer check (e7lab prereqs, exit $($check.Code)):"
+    $check.Lines | ForEach-Object { Note "  $_" }
     Close-App $proc
     $proc = Start-App $app 'fresh-second-start'
     Close-App $proc -Minimized
@@ -239,18 +259,19 @@ Run-Case 'gallery' 'PowerShell Gallery blocked: the install finishes and the app
     $stash = Join-Path $env:TEMP 'e7-module-stash'
     try {
         $names = 'Microsoft.Graph.Authentication', 'ExchangeOnlineManagement'
-        $found = & powershell.exe -NoProfile -Command "Get-Module -ListAvailable $($names -join ',') | ForEach-Object { Split-Path -Parent (Split-Path -Parent `$_.ModuleBase) } | Sort-Object -Unique"
-        foreach ($dir in @($found | Where-Object { $_ -and (Test-Path $_) })) {
-            foreach ($n in $names) {
-                $m = Join-Path $dir $n
-                if (Test-Path $m) {
-                    $to = Join-Path $stash ([guid]::NewGuid().ToString('N'))
-                    New-Item -ItemType Directory -Force -Path $to | Out-Null
-                    Move-Item $m $to
-                    $moved += @{ from = $m; to = (Join-Path $to $n) }
-                }
-            }
+        # Both PowerShells: the app uses PowerShell 7, which also sees the
+        # Windows PowerShell module folders. A module's folder is its name,
+        # with or without a version folder inside.
+        $list = "Get-Module -ListAvailable $($names -join ',') | ForEach-Object { if ((Split-Path -Leaf `$_.ModuleBase) -eq `$_.Name) { `$_.ModuleBase } else { Split-Path -Parent `$_.ModuleBase } }"
+        $found = foreach ($shell in 'pwsh.exe', 'powershell.exe') { & $shell -NoProfile -Command $list }
+        foreach ($m in @($found | Where-Object { $_ -and (Test-Path $_) } | Sort-Object -Unique)) {
+            $to = Join-Path $stash ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path $to | Out-Null
+            Move-Item $m $to
+            $moved += @{ from = $m; to = (Join-Path $to (Split-Path -Leaf $m)) }
         }
+        $left = & pwsh.exe -NoProfile -Command "Get-Module -ListAvailable $($names -join ',') | ForEach-Object ModuleBase"
+        if ($left) { throw "These modules could not be put away: $($left -join ', ')" }
         Note "Modules put away: $($moved.Count)"
         $block = @('www.powershellgallery.com', 'powershellgallery.com', 'psg-prod-eastus.azureedge.net', 'psg-prod-centralus.azureedge.net', 'onegetcdn.azureedge.net', 'az818661.vo.msecnd.net', 'cdn.powershellgallery.com') | ForEach-Object { "0.0.0.0 $_" }
         Add-Content -Path $hosts -Value ("`r`n" + ($block -join "`r`n"))
