@@ -827,7 +827,10 @@ impl Step for AgentPublish {
             return Ok(Inspection::Needed { changes: vec![format!("{publish} (the agent was made again since it was published)")] });
         }
         let version = parts.get(3).copied().unwrap_or("?");
-        let evidence = if scope == "Tenant" {
+        let approved = ctx.output(&super::secops::attested_key(APPROVAL_STEP))?.is_some();
+        let evidence = if scope == "Tenant" && approved {
+            format!("'{}' is published for your organization (app version {version}) and approved: everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.", published_name(lab))
+        } else if scope == "Tenant" {
             format!("'{}' is published for your organization (app version {version}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.", published_name(lab))
         } else {
             format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))

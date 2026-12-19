@@ -35,8 +35,13 @@ pub const TEMPLATE: &str = include_str!("../../templates/perception-scenario.jso
 pub const CLOUD_STEP: &str = "scenario-cloud";
 pub const PLANS_STEP: &str = "scenario-defender";
 pub const SIGNALS_STEP: &str = "scenario-signals";
-/// When the signals were last sent; Send the signals again clears it.
+/// When the signals were last sent.
 pub const SIGNALS_AT: &str = "scenarioSignalsAt";
+/// Set by Send the signals again: the step sends a new set. The last set
+/// stays on record until the new one goes out, so a run stopped halfway (the
+/// window closed, say) leaves the record and its alerts as they were, and
+/// Continue hydrating sends the new set.
+pub const SEND_AGAIN: &str = "scenarioSendAgain";
 /// What was sent then, in whole sentences.
 pub const SIGNALS_SENT: &str = "scenarioSignals";
 /// What did not go then and why, in whole sentences; gone when all went.
@@ -884,10 +889,10 @@ pub fn forget_signals(journal: &Journal, lab_id: &str) -> Result<(), String> {
 }
 
 /// Forgets everything the app recorded about the last set of signals, so
-/// nothing describes a set that is history: before Send the signals again,
-/// and once what the set was sent to is gone.
+/// nothing describes a set that is history: once what the set was sent to
+/// is gone.
 pub fn forget_signal_set(journal: &Journal, lab_id: &str) -> Result<(), String> {
-    for key in [SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SIGNAL_KINDS, scenario_phish::PHISH_TO, scenario_phish::PHISH_SUBJECT_KEY, scenario_phish::PHISH_AT] {
+    for key in [SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SIGNAL_KINDS, SEND_AGAIN, scenario_phish::PHISH_TO, scenario_phish::PHISH_SUBJECT_KEY, scenario_phish::PHISH_AT] {
         journal.delete_output(lab_id, key)?;
     }
     Ok(())
@@ -1038,7 +1043,7 @@ impl Step for ScenarioSignals {
         if !chosen(ctx) {
             return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
         }
-        if let Some(at) = ctx.output(SIGNALS_AT)? {
+        if let Some(at) = ctx.output(SIGNALS_AT)?.filter(|_| ctx.output(SEND_AGAIN).ok().flatten().is_none()) {
             let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();
             // That set's problems are history: named, not repeated as if they just happened.
             let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
@@ -1119,6 +1124,7 @@ impl Step for ScenarioSignals {
             ctx.set_output(SIGNALS_PROBLEMS, &problems)?;
         }
         ctx.set_output(SIGNALS_AT, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        ctx.journal.delete_output(&ctx.lab.lab_id, SEND_AGAIN)?;
         Ok(if problems.is_empty() {
             [went.as_str(), "Alerts appear in the Defender portal in about 10 minutes."].join(" ")
         } else {

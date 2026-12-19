@@ -409,10 +409,13 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
         Inspection::Needed { changes } => assert!(changes.iter().any(|c| c.contains("Set up again: Storage account ste7abc123aaaa accepts plain HTTP")), "{changes:?}"),
         other => panic!("{other:?}"),
     }
-    // Send the signals again clears when they were sent, so the step runs again.
+    // Send the signals again runs the step again, and keeps the last set
+    // on record until the new one goes out.
     journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
     crate::scenario_prepare(&journal, "abc123", "signals").unwrap();
-    assert!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().is_none());
+    assert_eq!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().as_deref(), Some("2026-12-18 18:00"));
+    let signals = StepCtx { step_id: scenarios::SIGNALS_STEP, ..ctx };
+    assert!(matches!(scenarios::ScenarioSignals.inspect(&signals).await.unwrap(), Inspection::Needed { .. }));
 }
 
 #[tokio::test]
@@ -523,13 +526,15 @@ async fn sample_alerts_go_where_azure_takes_them_when_the_home_location_does_not
     assert!(api.calls_matching(Method::Post, "locations/westeurope").is_empty());
     assert_eq!(journal.output("abc123", scenarios::ALERT_LOCATION).unwrap().as_deref(), Some("centralus"));
     // The next set (Send the signals again) asks where it was taken last time, first.
-    scenarios::forget_signal_set(&journal, "abc123").unwrap();
+    crate::scenario_prepare(&journal, "abc123", "signals").unwrap();
     api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
         .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "westcentralus"}]}))
         .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
         .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
     let again = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
     assert!(again.contains("Asked Defender for Cloud for sample alerts (StorageAccounts).") && !again.contains("Partly"), "{again}");
+    assert!(journal.output("abc123", scenarios::SEND_AGAIN).unwrap().is_none(), "the new set is the one on record");
+    assert!(matches!(scenarios::ScenarioSignals.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     assert_eq!(api.calls_matching(Method::Post, "locations/westcentralus").len(), 1, "the refused location is not asked again");
     assert_eq!(journal.output("abc123", scenarios::ALERT_LOCATION).unwrap().as_deref(), Some("centralus"), "forgetting a set keeps it");
     assert_eq!(scenarios::alert_locations("NoRegisteredProviderFound: The supported locations are 'centralus, westeurope'.", "westeurope"), vec!["westeurope", "centralus"]);
@@ -943,4 +948,28 @@ fn the_window_states_the_scenario_cost_the_engine_plans() {
     assert!(app.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
     assert!(app.contains(&format!("const SCENARIO_MOST_USD = {};", scenarios::most_usd())), "most {}", scenarios::most_usd());
     assert!(app.contains(&format!("const CSPM_USD = \"{:.2}\";", scenarios::CSPM_USD)));
+}
+
+/// Seen live on 1.0.31-12: Send the signals again stopped halfway (the
+/// window was closed) and the earlier set's record was gone, so the alerts
+/// it had raised were no longer counted. The record stays until a new set
+/// goes out, and Continue hydrating sends the new set.
+#[tokio::test]
+async fn a_new_set_that_does_not_go_out_leaves_the_last_set_on_record() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    for (key, value) in [(scenarios::SIGNALS_AT, "2026-12-19 16:21"), (scenarios::SIGNAL_KINDS, "cloud,phish"), (scenarios::SIGNALS_SENT, "Asked Defender for Cloud for sample alerts (StorageAccounts).")] {
+        journal.set_output("abc123", key, value).unwrap();
+    }
+    crate::scenario_prepare(&journal, "abc123", "signals").unwrap();
+    // Nothing answers: no sample alerts, no mail.
+    assert!(scenarios::ScenarioSignals.apply(&ctx).await.is_err());
+    assert_eq!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().as_deref(), Some("2026-12-19 16:21"));
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish"));
+    assert!(matches!(scenarios::ScenarioSignals.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }), "the new set is still to send");
+    // Dehydrate forgets the set and the request together.
+    scenarios::forget_signal_set(&journal, "abc123").unwrap();
+    assert!(journal.output("abc123", scenarios::SEND_AGAIN).unwrap().is_none());
 }

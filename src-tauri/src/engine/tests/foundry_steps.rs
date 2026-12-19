@@ -201,6 +201,10 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     assert!(changes[0].contains("Agents > Requests") && changes[0].contains("the newest"), "{changes:?}");
     super::secops::attest(&approval).unwrap();
     assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Done { .. }));
+    // Approved: the publish step no longer says "once you approve it".
+    nothing_left_behind(&api);
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published") };
+    assert!(evidence.contains("and approved: everyone finds it") && !evidence.contains("Once you approve"), "{evidence}");
     // A new agent (new identity) is published again, as a new app version
     // that waits for its own approval.
     ctx.set_output("agentIdentityId", "agent-sp-2").unwrap();

@@ -7,6 +7,7 @@
   "'{0}' is not a lab id.",
   "'{0}' is not waiting for you yet. Choose Continue hydrating first.",
   "'{0}' is published for you (app version {1}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.",
+  "'{0}' is published for your organization (app version {1}) and approved: everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.",
   "'{0}' is published for your organization (app version {1}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.",
   "(the server key)",
   "(try {0} of {1})",

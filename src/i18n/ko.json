@@ -878,6 +878,7 @@
   "'{0}' is not a lab id.": "'{0}'은(는) 랩 ID가 아닙니다.",
   "'{0}' is not waiting for you yet. Choose Continue hydrating first.": "'{0}' 단계는 아직 본인의 조치를 기다리는 상태가 아닙니다. 먼저 [구축 계속]을 선택하세요.",
   "'{0}' is published for you (app version {1}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.": "'{0}'이(가) 본인용으로 게시되었습니다(앱 버전 {1}): Microsoft 365 Copilot > Agents > Your agents 및 Teams > Apps. 새 에이전트가 그곳에 표시되기까지 최대 1시간이 걸릴 수 있습니다.",
+  "'{0}' is published for your organization (app version {1}) and approved: everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.": "'{0}'이(가) 조직용으로 게시되고 승인되었습니다(앱 버전 {1}). 모든 사용자가 Microsoft 365 Copilot의 Agents > Built by your org에서 찾을 수 있습니다.",
   "'{0}' is published for your organization (app version {1}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.": "'{0}'이(가) 조직용으로 게시되었습니다(앱 버전 {1}). 승인하면 모든 사용자가 Microsoft 365 Copilot의 Agents > Built by your org에서 찾을 수 있습니다.",
   "(the server key)": "(서버 키)",
   "(try {0} of {1})": "({1}회 중 {0}회째 시도)",

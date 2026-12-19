@@ -878,6 +878,7 @@
   "'{0}' is not a lab id.": "「{0}」はラボ ID ではありません。",
   "'{0}' is not waiting for you yet. Choose Continue hydrating first.": "[{0}] ステップは、まだあなたの操作を待っていません。先に [構築を続ける] を選択してください。",
   "'{0}' is published for you (app version {1}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.": "「{0}」があなた向けに公開されました (アプリ バージョン {1}): Microsoft 365 Copilot > Agents > Your agents、および Teams > Apps。新しいエージェントが表示されるまで最大 1 時間かかることがあります。",
+  "'{0}' is published for your organization (app version {1}) and approved: everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.": "「{0}」が組織向けに公開され、承認されました (アプリ バージョン {1})。全員が Microsoft 365 Copilot の Agents > Built by your org で見つけられます。",
   "'{0}' is published for your organization (app version {1}). Once you approve it, everyone finds it in Microsoft 365 Copilot under Agents > Built by your org.": "「{0}」が組織向けに公開されました (アプリ バージョン {1})。承認すると、全員が Microsoft 365 Copilot の Agents > Built by your org で見つけられるようになります。",
   "(the server key)": "(サーバー キー)",
   "(try {0} of {1})": "(試行 {0}/{1})",

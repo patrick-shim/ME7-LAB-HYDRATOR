@@ -46,10 +46,11 @@ pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
     }
 }
 
-/// Makes the step run again: new signals, or the resources set up wrong again.
+/// Makes the step run again: new signals, or the resources set up wrong
+/// again. The last set of signals stays on record until a new one is sent.
 pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
     match action {
-        "signals" => engine::scenarios::forget_signal_set(journal, lab_id),
+        "signals" => journal.set_output(lab_id, engine::scenarios::SEND_AGAIN, "1"),
         _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
     }
 }
