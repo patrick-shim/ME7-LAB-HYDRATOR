@@ -155,8 +155,9 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
         ? <p className="panel-copy">{t("Deletes the lab users, group, resource group (VM, network, Log Analytics, Foundry) and role assignments, and restores the tenant settings the lab changed. Licenses the lab borrowed from sample users go back to them. Deleted users and groups are purged so names can be reused. Objects of this lab made on another computer are found by their marker and removed too.")}</p>
         : <p className="panel-copy">{t("This computer has nothing of this lab left on its record: the lab was built on another computer, or what was recorded here is already undone. Dehydrate still finds what carries this lab's marker in the tenant and in Azure (users, group, resource group, policies, scripts), removes it, and checks that nothing billable is left. Other tenant settings changed on another computer are undone from that computer's Dehydrate.")}</p>}
       {entries.length > 0 && <details className="undo-list"><summary>{t("See all {count} recorded changes", { count: entries.length })}</summary>
-        {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{t(kinds[entry.change.kind])}</span><strong>{tx(entry.change.label)}</strong>
-          {entry.change.kind === "manual" && <span>{tx(entry.change.undo_hint)}</span>}<span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
+        {entries.map(entry => <div key={entry.id} className="history-row"><span className={`badge kind-${entry.change.kind}`}>{t(kinds[entry.change.kind])}</span>
+          <div className="history-main"><strong>{tx(entry.change.label)}</strong>{entry.change.kind === "manual" && <span className="history-hint">{tx(entry.change.undo_hint)}</span>}</div>
+          <span className="timestamp">{readableDate(entry.createdAt)}</span></div>)}
       </details>}
       {tenantWide.length > 0 && <div className="tenant-wide">
         <div className="mini-head">{t("These changes reach beyond the lab, or are kept for next time. Choose for each.")}</div>

@@ -482,6 +482,10 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .timestamp { font-size: 12px; color: var(--faint); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .undo-list summary { cursor: pointer; font-weight: 600; color: var(--accent-text); font-size: 13px; }
 .undo-list .history-row { grid-template-columns: auto minmax(0, 1fr) auto; padding-inline: 0; }
+/* The change and, for one undone in a portal, how: one column that wraps by words. */
+.history-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+:lang(ko) .history-main { word-break: keep-all; }
+.history-hint { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 
 /* ------------------------------------------------------------ dehydrate */
 .verdict { display: flex; align-items: center; gap: 14px; padding: 16px 18px; margin-bottom: 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); }
