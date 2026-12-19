@@ -54,7 +54,7 @@ $log = Join-Path $logDir 'prerequisites.log'
 # progress still returns only its value.
 function Say([string]$Text) {
     [Console]::Out.WriteLine($Text)
-    Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date), $Text) -ErrorAction SilentlyContinue
+    Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date).ToUniversalTime(), $Text) -ErrorAction SilentlyContinue
 }
 
 # One check at a time: the installer page, the app's computer check and
@@ -768,7 +768,8 @@ function Install-Modules([string]$Shell, [string]$Label, [version]$ShellVersion,
         } catch {
             $reason = $_.Exception.Message
             if ($reason -match $BlockedPattern) { Say "  $name : $reason"; $script:GalleryBlocked = $true }
-            elseif ($reason -match $DownPattern) { $script:GalleryDown = $reason }
+            # Kept for the next module without its name ("... and module name 'X'").
+            elseif ($reason -match $DownPattern) { $script:GalleryDown = $reason -replace " and module name '[^']*'", '' }
             Set-ModuleNotInstalled $name $reason
         }
     }

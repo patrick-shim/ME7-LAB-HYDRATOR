@@ -74,7 +74,7 @@ function Start-Basic([string]$CommandLine) {
 
 # Runs e7lab.cmd as a person does in a terminal, with a time limit, so a
 # command that never ends fails its case instead of holding the whole test.
-function Cli($App, [string[]]$Arguments, [int]$Seconds = 180) {
+function Invoke-E7Lab($App, [string[]]$Arguments, [int]$Seconds = 180) {
     $job = Start-Job -ScriptBlock {
         param($Cmd, $Arguments)
         $lines = & $Cmd @Arguments 2>&1 | ForEach-Object { "$_" }
@@ -141,7 +141,7 @@ function Start-App($App, [string]$Name, [switch]$Basic) {
     $webview = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $proc.Id })
     if (-not $webview.Count) { throw 'The window has no WebView2 process: its page cannot show.' }
     # The command line reaches the open window (session needs it).
-    $answer = Cli $App 'session' 60
+    $answer = Invoke-E7Lab $App 'session' 60
     if ($answer.Code) { throw "The command line could not reach the window (exit $($answer.Code)): $($answer.Lines -join ' ')" }
     Start-Sleep -Seconds 8
     Shot $Name
@@ -219,12 +219,12 @@ Clear-App
 
 Run-Case 'fresh' 'Install, first start, close, start again, close while minimized, uninstall' {
     $app = Install
-    $v = Cli $app 'version' 60
+    $v = Invoke-E7Lab $app 'version' 60
     if ($v.Code -or "$($v.Lines)" -notmatch [regex]::Escape($Version)) { throw "e7lab version printed '$($v.Lines)' (exit $($v.Code))." }
     $shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) "$Product.lnk"
     if (-not (Test-Path $shortcut)) { Write-Host "::warning::No desktop shortcut at $shortcut" }
     $proc = Start-App $app 'fresh-first-start'
-    $check = Cli $app 'prereqs', '--check-only'
+    $check = Invoke-E7Lab $app 'prereqs', '--check-only'
     Note "Computer check (e7lab prereqs, exit $($check.Code)):"
     $check.Lines | ForEach-Object { Note "  $_" }
     Close-App $proc
