@@ -29,7 +29,8 @@ pub(super) fn summary_line(journal: &crate::engine::journal::Journal, lab_id: &s
     let (done, waiting, failed) = summary(journal, lab_id, only)?;
     let blocked = crate::engine::blocked_steps(journal, lab_id)?.into_iter().filter(|(id, _)| only.is_empty() || only.contains(id)).count();
     let total = if only.is_empty() { crate::engine::steps::catalog().len() } else { only.len() };
-    Ok(format!("SUMMARY {done} of {total} steps done, {} waiting for you, {} failed", waiting.len() + blocked, failed.len()))
+    let steps = if total == 1 { "step" } else { "steps" };
+    Ok(format!("SUMMARY {done} of {total} {steps} done, {} waiting for you, {} failed", waiting.len() + blocked, failed.len()))
 }
 
 /// hydrate --until-ready: runs up to three times (failed steps retried twice) with

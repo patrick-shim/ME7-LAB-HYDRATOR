@@ -144,7 +144,7 @@ fn until_ready_sums_up_only_the_steps_it_ran() {
     journal.set_step("abc123", "licenses", StepState::Pending, &format!("{}No free license.", crate::engine::BLOCKED)).unwrap();
     let total = crate::engine::steps::catalog().len();
     assert_eq!(summary_line(&journal, "abc123", &[]).unwrap(), format!("SUMMARY 1 of {total} steps done, 1 waiting for you, 1 failed"));
-    assert_eq!(summary_line(&journal, "abc123", &["sentinel".to_owned()]).unwrap(), "SUMMARY 1 of 1 steps done, 0 waiting for you, 0 failed");
+    assert_eq!(summary_line(&journal, "abc123", &["sentinel".to_owned()]).unwrap(), "SUMMARY 1 of 1 step done, 0 waiting for you, 0 failed");
 }
 
 #[test]
