@@ -134,6 +134,14 @@ pub trait Api: Send + Sync {
         classify(Method::Delete, url, response).map(|_| ())
     }
 
+    /// Whether the Microsoft Graph token has this delegated permission: `None`
+    /// when that cannot be told (no sign-in, a token without permissions
+    /// listed, or a fake in tests).
+    async fn has_scope(&self, scope: &'static str) -> Option<bool> {
+        let _ = scope;
+        None
+    }
+
     /// Follows `@odata.nextLink` / `nextLink` on the same host, at most 50 pages.
     async fn list(&self, url: &str) -> Result<Vec<Value>, ApiError> {
         let origin = origin_of(url);
@@ -285,6 +293,12 @@ fn app_not_authorized(status: u16, text: &str) -> bool {
     status == 403 && text.contains("Application is not authorized")
 }
 
+/// Graph refuses a token without the permission a call needs with this text,
+/// naming the permissions that would do (the Teams app list, for example).
+fn missing_scope(status: u16, text: &str) -> bool {
+    status == 403 && text.contains("Missing scope permissions")
+}
+
 /// Who and what a token is for, from its claims only (never the token):
 /// shown when Intune refuses it, so the cause is visible.
 pub fn token_summary(token: &str) -> String {
@@ -396,6 +410,12 @@ impl HttpApi {
 
 #[async_trait]
 impl Api for HttpApi {
+    async fn has_scope(&self, scope: &'static str) -> Option<bool> {
+        let token = self.tokens.token(Audience::Graph).await.ok()?;
+        crate::auth::token_claim(&token, "scp")?;
+        Some(crate::auth::missing_scopes(&token, &[scope]).is_empty())
+    }
+
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         if let Some(query) = url.strip_prefix(PURVIEW_READ) {
             if method != Method::Get {
@@ -505,6 +525,14 @@ impl Api for HttpApi {
                     if detail.is_empty() { String::new() } else { format!(" ({detail})") }
                 );
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }), follow: None });
+            }
+            // A token minted before a permission was granted lacks it (Set up
+            // this tenant again while the app was signed in): a fresh one has it.
+            if missing_scope(status, &text) && !renewed {
+                renewed = true;
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 403 for a permission its token lacks (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
+                token = self.tokens.renew(audience).await?;
+                continue;
             }
             if app_not_authorized(status, &text) {
                 // A cached token can predate a newly granted permission:
@@ -724,6 +752,10 @@ mod tests {
         assert!(app_not_authorized(403, r#"{"error":{"message":"{"Message": "Application is not authorized to perform this operation."}"}}"#));
         assert!(!app_not_authorized(403, "Insufficient privileges"));
         assert!(!app_not_authorized(200, "Application is not authorized"));
+        let teams = r#"{"error":{"code":"Forbidden","message":"Missing scope permissions on the request. API requires one of 'AppCatalog.ReadWrite.All, Directory.ReadWrite.All'. Scopes on the request 'User.Read'"}}"#;
+        assert!(missing_scope(403, teams));
+        assert!(!missing_scope(403, "Insufficient privileges to complete the operation."));
+        assert!(!missing_scope(401, teams));
     }
 
     #[test]

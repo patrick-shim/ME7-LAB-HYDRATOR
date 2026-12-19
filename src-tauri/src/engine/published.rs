@@ -36,8 +36,10 @@ pub const IDENTITIES_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AA
 /// Application Administrator).
 pub const TEAMS_DELETE_SCOPE: &str = "AppCatalog.ReadWrite.All";
 /// What Hydrate last tried to delete, so it does not try again on every run:
-/// "deleted|<what>", "refused|<what>" or "failed|<what>", where <what> is
-/// the whole set it tried (see [`Leftovers::signature`]).
+/// "<how>|<what>", where <what> is the whole set it tried (see
+/// [`Leftovers::signature`]) and <how> is "deleted"; "refused" (a Teams copy,
+/// while the lab app's token lacked [`TEAMS_DELETE_SCOPE`]: tried again once
+/// it has it); "denied" (refused for your account's role); or "failed".
 pub const TIDY_KEY: &str = "agentLeftoversTried";
 const BLUEPRINT_SUFFIX: &str = "-agentidentityblueprint";
 
@@ -282,12 +284,20 @@ pub struct Deleted {
     pub failed: Vec<(String, String, &'static str)>,
     /// Microsoft refused one for lack of a permission or role.
     pub refused: bool,
+    /// When Microsoft refused a Teams copy: whether the lab app's token had
+    /// [`TEAMS_DELETE_SCOPE`] then (`None`: it could not be told), which says
+    /// whose the refusal was, the lab app's or your account's.
+    pub teams_scope: Option<bool>,
+    /// Microsoft refused a Teams copy and the token may have lacked the permission.
+    pub unscoped: bool,
 }
 
 /// Why a delete did not happen, and where to do it by hand. `hydrate`: in
 /// Hydrate, which tries again after Set up this tenant again (see
 /// [`TIDY_KEY`]); Dehydrate does not come back to it.
-fn could_not(lab_id: &str, error: &ApiError, teams: bool, hydrate: bool) -> String {
+/// `scoped`: whether the lab app's token had [`TEAMS_DELETE_SCOPE`] when
+/// Microsoft refused a Teams copy.
+fn could_not(lab_id: &str, error: &ApiError, teams: bool, scoped: Option<bool>, hydrate: bool) -> String {
     let name = published_name(lab_id);
     let by_hand = if teams {
         format!("delete it in the Teams admin center: Teams apps > Manage apps > '{name}' > Actions > Delete")
@@ -296,6 +306,10 @@ fn could_not(lab_id: &str, error: &ApiError, teams: bool, hydrate: bool) -> Stri
     };
     match error {
         ApiError::Permission(_) if !teams => format!("Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So {by_hand}."),
+        // The lab app has the permission: setting the tenant up again changes nothing.
+        ApiError::Permission(_) if scoped == Some(true) => format!(
+            "Microsoft refused to delete it, though the lab app has the {TEAMS_DELETE_SCOPE} permission: that needs a Global Administrator or Teams Administrator role on your account. So {by_hand}."
+        ),
         ApiError::Permission(_) if hydrate => format!(
             "Microsoft refused to delete it: that needs the lab app's {TEAMS_DELETE_SCOPE} permission and a Global Administrator or Teams Administrator role. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating; or {by_hand}."
         ),
@@ -314,18 +328,26 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
             Ok(()) => done.removed.push(blueprint_label(blueprint)),
             Err(e) => {
                 done.refused |= matches!(e, ApiError::Permission(_));
-                done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, false, hydrate), BLUEPRINTS_URL));
+                done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, false, None, hydrate), BLUEPRINTS_URL));
             }
         }
     }
+    let mut teams_failed = Vec::new();
     for (app, versions) in apps(copies) {
         match delete_teams_app(api, &app, &versions).await {
             Ok(()) => done.removed.push(teams_label(lab_id, &versions)),
-            Err(e) => {
-                done.refused |= matches!(e, ApiError::Permission(_));
-                done.failed.push((teams_label(lab_id, &versions), could_not(lab_id, &e, true, hydrate), TEAMS_APPS_URL));
-            }
+            Err(e) => teams_failed.push((teams_label(lab_id, &versions), e)),
         }
+    }
+    if teams_failed.iter().any(|(_, e)| matches!(e, ApiError::Permission(_))) {
+        // Asked after the deletes: a refused call already tried a fresh token.
+        done.teams_scope = api.has_scope(TEAMS_DELETE_SCOPE).await;
+        done.refused = true;
+        done.unscoped = done.teams_scope != Some(true);
+    }
+    for (label, e) in teams_failed {
+        let why = could_not(lab_id, &e, true, done.teams_scope, hydrate);
+        done.failed.push((label, why, TEAMS_APPS_URL));
     }
     done
 }
@@ -340,7 +362,15 @@ pub async fn tidy(ctx: &StepCtx<'_>, left: &Leftovers, version: &str) -> Result<
         return Ok(note(lab_id, left, version, None));
     }
     let done = delete(ctx.api, lab_id, &left.blueprints, &left.copies, true).await;
-    let outcome = if done.failed.is_empty() { "deleted" } else if done.refused { "refused" } else { "failed" };
+    let outcome = if done.failed.is_empty() {
+        "deleted"
+    } else if done.unscoped {
+        "refused"
+    } else if done.refused {
+        "denied"
+    } else {
+        "failed"
+    };
     ctx.set_output(TIDY_KEY, &format!("{outcome}|{}", left.signature()))?;
     let mut note: Vec<String> = own(left).into_iter().collect();
     if !done.removed.is_empty() {
@@ -360,13 +390,18 @@ fn own(left: &Leftovers) -> Option<String> {
 /// Whether Hydrate already tried to delete everything in this set, and how
 /// it went. What is left after a delete that went partly through, or what
 /// Microsoft still lists for a while after a delete, is part of the set it
-/// tried, so it counts as tried too.
-pub fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>, String> {
-    Ok(ctx.output(TIDY_KEY)?.and_then(|t| {
+/// tried, so it counts as tried too. Teams copies refused while the lab app's
+/// token lacked [`TEAMS_DELETE_SCOPE`] count as not tried once it has it.
+pub async fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>, String> {
+    let how = ctx.output(TIDY_KEY)?.and_then(|t| {
         let (how, what) = t.split_once('|')?;
         let tried: Vec<&str> = what.split(',').collect();
         left.ids().iter().all(|id| tried.contains(id)).then(|| how.to_owned())
-    }))
+    });
+    if how.as_deref() == Some("refused") && !left.copies.is_empty() && ctx.api.has_scope(TEAMS_DELETE_SCOPE).await == Some(true) {
+        return Ok(None);
+    }
+    Ok(how)
 }
 
 /// What the publish step says about the lab's agent beyond its own result:
@@ -410,6 +445,14 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
                     note.push(format!(
                         "Hydrate could not delete the Teams copies: that needs the lab app's {TEAMS_DELETE_SCOPE} permission. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating, and the app deletes them."
                     ));
+                }
+                if !left.blueprints.is_empty() {
+                    note.push("Hydrate could not delete the agent blueprints: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account.".into());
+                }
+            }
+            Some("denied") => {
+                if !left.copies.is_empty() {
+                    note.push(format!("Hydrate could not delete the Teams copies, though the lab app has the {TEAMS_DELETE_SCOPE} permission: that needs a Global Administrator or Teams Administrator role on your account."));
                 }
                 if !left.blueprints.is_empty() {
                     note.push("Hydrate could not delete the agent blueprints: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account.".into());

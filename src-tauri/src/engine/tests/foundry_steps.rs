@@ -501,3 +501,67 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
     assert_eq!(api.remaining(), 0);
 }
+
+#[tokio::test]
+async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_token_has_it() {
+    use super::foundry::{AgentPublish, PUBLISHED_KEY};
+    use super::published::TIDY_KEY;
+    /// A Graph token that has the Teams permission, or lacks it.
+    struct Scoped<'a>(&'a FakeApi, bool);
+    #[async_trait::async_trait]
+    impl crate::api::Api for Scoped<'_> {
+        async fn send(&self, method: Method, url: &str, body: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+            self.0.send(method, url, body).await
+        }
+        async fn has_scope(&self, scope: &'static str) -> Option<bool> {
+            assert_eq!(scope, "AppCatalog.ReadWrite.All");
+            Some(self.1)
+        }
+    }
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.agent_org_share = true;
+    let listed = |api: &FakeApi| {
+        api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+                {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
+            ]}))
+            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+                {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
+            ]}));
+    };
+    let missing = json!({"error": {"code": "Forbidden", "message": "Missing scope permissions on the request. API requires one of 'AppCatalog.ReadWrite.All, Directory.ReadWrite.All'."}});
+    // Refused while the token lacked the permission, and it still lacks it: not tried again.
+    let lacks = Scoped(&api, false);
+    let ctx = StepCtx { lab: &lab, api: &lacks, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "sp2").unwrap();
+    ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    ctx.set_output(TIDY_KEY, "refused|app-old").unwrap();
+    listed(&api);
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
+    assert!(evidence.contains("Set up this tenant again"), "{evidence}");
+    // Granted since (Set up this tenant again in another window, say): tried again.
+    let has = Scoped(&api, true);
+    let ctx = StepCtx { lab: &lab, api: &has, journal: &journal, step_id: "agent-publish" };
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // Refused again though the token has it: the account's role, said as such, and not tried again.
+    listed(&api);
+    api.expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 403, missing.clone());
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Microsoft refused to delete it, though the lab app has the AppCatalog.ReadWrite.All permission: that needs a Global Administrator or Teams Administrator role on your account."), "{message}");
+    assert!(!message.contains("Set up this tenant again"), "{message}");
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("denied|app-old"));
+    listed(&api);
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
+    assert!(evidence.contains("though the lab app has the AppCatalog.ReadWrite.All permission") && !evidence.contains("Set up this tenant again"), "{evidence}");
+    // Refused for the permission, which the token has by the next run: deleted then.
+    ctx.set_output(TIDY_KEY, "refused|app-old").unwrap();
+    listed(&api);
+    api.expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 204, json!(null));
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Deleted what agents this lab had before left behind: Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337)."), "{message}");
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("deleted|app-old"));
+    assert_eq!(api.remaining(), 0);
+}

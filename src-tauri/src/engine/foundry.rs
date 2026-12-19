@@ -836,7 +836,7 @@ impl Step for AgentPublish {
             format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
         };
         let left = super::published::leftovers(ctx.api, lab, &identity, version).await;
-        let tried = super::published::tried(ctx, &left)?;
+        let tried = super::published::tried(ctx, &left).await?;
         if left.deletable() && tried.is_none() {
             return Ok(Inspection::Needed { changes: left.changes(lab) });
         }
