@@ -161,7 +161,17 @@ mod tests {
         // Held by this process: not "elsewhere".
         assert!(held_elsewhere_in(&dir).is_empty());
         drop(lock);
-        assert!(held_in(&dir, "abc123").is_none());
+        // A process another test starts at this moment can hold a copy of the
+        // lock's handle until it has started (seen on macOS): allow a moment.
+        let mut free = false;
+        for _ in 0..50 {
+            if held_in(&dir, "abc123").is_none() {
+                free = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(free, "the lab is free once its lock is dropped");
         assert_eq!(kind_of("Removing billable resources of lab x"), "remove-billable");
         assert_eq!(kind_of("Checking a step of lab x"), "other");
         let _ = std::fs::remove_dir_all(&dir);

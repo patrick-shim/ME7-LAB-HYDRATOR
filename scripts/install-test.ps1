@@ -201,7 +201,7 @@ function Run-Case([string]$Name, [string]$What, [scriptblock]$Body) {
     catch {
         if ($_.Exception.Data['Skip']) { $result = 'skipped' } else { $result = 'FAILED' }
         $detail = $_.Exception.Message
-        Write-Host "::error::$Name - $detail"
+        Write-Host ("::{0}::$Name - $detail" -f $(if ($result -eq 'skipped') { 'notice' } else { 'error' }))
     } finally {
         Save-Logs $Name
         Clear-App
