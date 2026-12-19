@@ -193,6 +193,7 @@ fn button_names_reach_the_same_commands() {
     assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
     assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
     assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
+    assert_eq!(app_command(&parse_args(&v(&["forget-sign-in", "--lab", "abc123"])).unwrap()), Some("sign-out"), "the open window is signed out too, so it does not keep the sign-in again");
     // With the window's sign-in, no sign-in saved here needed.
     assert_eq!(app_command(&parse_args(&v(&["agent-chat", "--lab", "abc123", "--message", "Weather in Seoul?"])).unwrap()), Some("agent-chat"));
     assert_eq!(app_command(&parse_args(&v(&["perception-cost", "--lab", "abc123"])).unwrap()), Some("perception-cost"));

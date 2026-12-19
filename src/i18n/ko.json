@@ -2268,6 +2268,7 @@
   "Signed in as {0} with the sign-in kept on this computer.": "이 컴퓨터에 저장된 로그인으로 {0}(으)로 로그인했습니다.",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.": "로그인했지만 이 컴퓨터에 로그인을 저장하지 못했습니다({0}). 앱을 다시 시작한 뒤에는 연결 페이지에서 다시 로그인하세요.",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.": "로그인했습니다. 이제 설정이 테넌트를 변경하고 스스로 완료되며, 더 이상 취소할 수 없습니다.",
+  "Signed out from the command line; the sign-in kept on this computer is forgotten.": "명령줄에서 로그아웃했습니다. 이 컴퓨터에 저장된 로그인도 지웠습니다.",
   "Signed out; the sign-in kept on this computer is forgotten.": "로그아웃했습니다. 이 컴퓨터에 저장된 로그인도 지웠습니다.",
   "Signs in to the VM, runs local agents": "VM에 로그인하고 로컬 에이전트를 실행합니다",
   "Skipped permissions this tenant does not offer yet: {0}. The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.": "이 테넌트가 아직 제공하지 않는 권한을 건너뛰었습니다: {0}. 해당 권한이 필요한 기능은 직접 확인하도록 요청합니다. Microsoft가 해당 권한을 제공하면 [이 테넌트 다시 설정]을 선택하세요.",

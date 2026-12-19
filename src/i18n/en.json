@@ -1397,6 +1397,7 @@
   "Signed in as {0} with the sign-in kept on this computer.",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.",
+  "Signed out from the command line; the sign-in kept on this computer is forgotten.",
   "Signed out; the sign-in kept on this computer is forgotten.",
   "Signs in to the VM, runs local agents",
   "Skipped permissions this tenant does not offer yet: {0}. The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.",

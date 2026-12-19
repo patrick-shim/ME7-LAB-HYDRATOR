@@ -143,7 +143,18 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
             session::signed_in(&state(), &lab()?).await?;
             value(lab_app_permission_gaps(lab()?, None, state()).await)
         }
-        "sign-out" => value(sign_out(app.clone(), state()).await),
+        "sign-out" => {
+            let lab = lab()?;
+            let here = state().session.lock().await.as_ref().map(|s| s.lab_id.clone());
+            if here.as_deref() != Some(lab.as_str()) {
+                // The window is on another lab (or signed out): only this lab's kept sign-in goes.
+                crate::cli::forget_refresh(&lab)?;
+                return Ok(json!({ "signedOut": false, "forgotten": lab }));
+            }
+            sign_out(app.clone(), state()).await?;
+            let _ = app.emit("session-ended", json!({ "labId": lab, "reason": "Signed out from the command line; the sign-in kept on this computer is forgotten." }));
+            Ok(json!({ "signedOut": true, "forgotten": lab }))
+        }
         "stop" => value(stop_operation(lab()?)),
         other => Err(format!("Unknown app command {other}. Commands: {}", control::COMMANDS.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", "))),
     }

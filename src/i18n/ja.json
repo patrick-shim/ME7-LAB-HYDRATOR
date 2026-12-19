@@ -2268,6 +2268,7 @@
   "Signed in as {0} with the sign-in kept on this computer.": "このコンピューターに保存されたサインインで {0} としてサインインしました。",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.": "サインインしましたが、このコンピューターにサインインを保存できませんでした ({0})。アプリを再起動した後は [接続] ページで再度サインインしてください。",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.": "サインインしました。セットアップがテナントを変更し、自動的に完了します。これ以降はキャンセルできません。",
+  "Signed out from the command line; the sign-in kept on this computer is forgotten.": "コマンドラインからサインアウトしました。このコンピューターに保存されたサインインも削除しました。",
   "Signed out; the sign-in kept on this computer is forgotten.": "サインアウトしました。このコンピューターに保存されたサインインも削除しました。",
   "Signs in to the VM, runs local agents": "VM にサインインし、ローカル エージェントを実行します",
   "Skipped permissions this tenant does not offer yet: {0}. The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.": "このテナントがまだ提供していないアクセス許可をスキップしました: {0}。これらを必要とする機能では、手動での確認を求められます。Microsoft が提供を開始したら、[このテナントを再セットアップ] を選択してください。",

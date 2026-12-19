@@ -37,6 +37,9 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "licenses" => "licenses",
         "readiness" => "readiness",
         "forget-lab" => "forget-lab",
+        // Sign out: the window forgets the kept sign-in and is signed out too,
+        // so it does not save the sign-in again at its next renewal.
+        "forget-sign-in" => "sign-out",
         // The window's sign-in: no sign-in saved here needed.
         "agent-chat" => "agent-chat",
         "perception-cost" => "perception-cost",
