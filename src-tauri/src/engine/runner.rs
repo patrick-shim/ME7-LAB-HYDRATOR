@@ -254,11 +254,17 @@ async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, S
 
 /// Check now (`done` false) or I've done it (`done` true) on a step that
 /// waits for the user. Only "I've done it" records the user's word for steps
-/// Microsoft offers no way to check.
+/// Microsoft offers no way to check. A step already done answers true and
+/// stays as it is.
 pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, step: &dyn Step, done: bool) -> Result<bool, String> {
     let info = step.info();
     let ctx = StepCtx { lab, api, journal, step_id: info.id };
     let state = journal.step_state(&lab.lab_id, info.id)?;
+    // Already done (confirmed earlier, here or elsewhere): asking again is
+    // answered as such and changes nothing, so a script can repeat it.
+    if state == StepState::Done {
+        return Ok(true);
+    }
     if state != StepState::WaitingForUser {
         return Err(format!("'{}' is not waiting for you yet. Choose Continue hydrating first.", info.title));
     }

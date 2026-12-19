@@ -10,7 +10,7 @@ export function Heading({ kicker, title, text, children }: { kicker: string; tit
 }
 
 export function NeedSignIn({ onGo }: { onGo?: () => void }) {
-  return <div className="notice turn"><Icon name="key" size={17} /><div><T text="Sign in on the {page} page to continue. Each app start needs a sign-in." page={<strong>{t("Connect")}</strong>} />
+  return <div className="notice turn"><Icon name="key" size={17} /><div><T text="Sign in on the {page} page to continue. The app keeps the sign-in on this computer until you sign out." page={<strong>{t("Connect")}</strong>} />
     {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</div></div>;
 }
 

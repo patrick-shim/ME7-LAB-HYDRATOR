@@ -30,7 +30,7 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
 **Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, in the window or the command line, the installer and the uninstaller say so and ask first: choose **No**, let the run finish, then run the setup again. A silent (`/S`) or passive (`/P`) install or uninstall stops instead and changes nothing. The installer then exits with code 5; the uninstaller does too only when started as `uninstall.exe /S _?=<install folder>`, because otherwise it hands over to a copy of itself and returns at once. Automatic updates never install during a run. A note left by a run that crashed is cleared without asking.
 
-**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins remembered for the command line, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them. A silent or passive uninstall with `/DELETEAPPDATA` keeps the labs unless you also pass `/DELETELABS`.
+**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins kept on this computer, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them. A silent or passive uninstall with `/DELETEAPPDATA` keeps the labs unless you also pass `/DELETELABS`.
 
 ## First run on Windows
 
@@ -91,7 +91,7 @@ Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
 **Uninstall on a Mac.** Uninstalling never changes the tenant, so dehydrate a lab you no longer want first.
 
-1. In Terminal, forget the sign-ins remembered for the command line: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
+1. In Terminal, forget the sign-ins kept on this computer: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
 2. Quit the app and drag **E7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
 3. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 

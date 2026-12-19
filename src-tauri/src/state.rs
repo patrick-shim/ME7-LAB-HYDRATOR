@@ -4,7 +4,7 @@
 
 use crate::{activitylog, engine, lablock, profiles};
 use crate::api::{ApiError, Audience, HttpApi, TokenSource};
-use crate::auth::{AuthSession, Resource};
+use crate::auth::{AuthSession, Refreshed, Resource};
 use crate::engine::journal::Journal;
 use crate::models::SessionInfo;
 use crate::profiles::ProfileStore;
@@ -21,6 +21,23 @@ pub(crate) struct ConnectedSession {
     pub(crate) lab_id: String,
     pub(crate) auth: AuthSession,
     pub(crate) info: SessionInfo,
+    /// The sign-in is kept on this computer (the window always keeps it;
+    /// the command line with --remember), so a refresh token Microsoft
+    /// rotates is saved again.
+    pub(crate) remember: bool,
+}
+
+impl ConnectedSession {
+    /// Keeps a refreshed access token and returns it. A kept sign-in also
+    /// saves the rotated refresh token, off the session lock.
+    pub(crate) fn store(&mut self, resource: Resource, refreshed: Refreshed) -> String {
+        let rotates = refreshed.rotates();
+        let value = self.auth.store(resource, refreshed);
+        if rotates && self.remember {
+            crate::cli::keep_rotated(&self.lab_id, self.auth.export_refresh_token());
+        }
+        value
+    }
 }
 
 type SharedSession = Arc<Mutex<Option<ConnectedSession>>>;
@@ -144,7 +161,7 @@ impl TokenSource for SessionTokens {
         })?;
         let mut guard = self.session.lock().await;
         let session = guard.as_mut().filter(|s| s.lab_id == self.lab_id).ok_or_else(signed_out)?;
-        Ok(session.auth.store(resource, refreshed))
+        Ok(session.store(resource, refreshed))
     }
 
     async fn renew(&self, audience: Audience) -> Result<String, ApiError> {

@@ -451,12 +451,13 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             let catalog = engine::steps::catalog();
             let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
             let done = !args.flag("check-only");
+            let already = state.journal.step_state(&id, step_id)? == engine::journal::StepState::Done;
             let ok = engine::confirm_guided(&ctx, &api, &state.journal, step.as_ref(), done).await?;
             if !ok {
                 let message = state.journal.steps(&id)?.into_iter().find(|r| r.step_id == step_id).map(|r| r.message).unwrap_or_default();
                 return Err(format!("Not confirmed yet: {message}"));
             }
-            println!("CONFIRMED {step_id}");
+            println!("CONFIRMED {step_id}{}", if already { " (already done)" } else { "" });
         }
         "check-edr-api" => {
             // Creates an unassigned EDR policy by API, reads it back, deletes it.

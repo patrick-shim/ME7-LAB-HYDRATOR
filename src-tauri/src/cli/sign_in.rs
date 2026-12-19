@@ -1,4 +1,5 @@
-//! The remembered sign-in: the refresh token in the system keychain, and a
+//! The sign-in kept on this computer: the refresh token in the system
+//! credential store (the window's, and `cli sign-in --remember`), and a
 //! session resumed from it.
 
 use crate::{readiness, AppState, ConnectedSession};
@@ -50,6 +51,21 @@ fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
     store_refresh_token(lab_id, &token)
 }
 
+/// A refresh token Microsoft rotated, saved again so the kept sign-in stays
+/// the newest. Off the async thread: the macOS Keychain can stop to ask.
+pub(crate) fn keep_rotated(lab_id: &str, token: Option<String>) {
+    let Some(token) = token else { return };
+    let lab_id = lab_id.to_owned();
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = store_refresh_token(&lab_id, &token) {
+            crate::activitylog::note(&lab_id, "", &format!("Could not save the renewed sign-in on this computer: {error}"));
+        }
+    });
+}
+
 /// A sign-in remembered for one lab id now serves another: this computer
 /// continues the tenant's lab under that lab's id.
 pub(crate) fn move_refresh(from: &str, to: &str) {
@@ -70,7 +86,7 @@ fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
 /// Said when the Keychain holds the sign-in but would not hand it over.
 pub(crate) const KEYCHAIN_REFUSED: &str = "macOS did not let the command line read its saved sign-in from your Keychain. After each app update macOS asks again, because the app is not signed with an Apple Developer ID. Run the command in Terminal on the Mac itself and choose Always Allow, or run cli sign-in --lab <id> --remember again.";
 
-fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+pub(crate) fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         mac_entry(lab_id)?.set_password(token).map_err(|e| format!("System credential store: {e}"))?;
         // The split form of an earlier version, if any, goes.
@@ -104,7 +120,7 @@ fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
 
 /// The remembered sign-in: None when there is none, an error when the
 /// credential store has one but refused it.
-pub(super) fn load_refresh(lab_id: &str) -> Result<Option<String>, String> {
+pub(crate) fn load_refresh(lab_id: &str) -> Result<Option<String>, String> {
     if cfg!(target_os = "macos") {
         match mac_entry(lab_id)?.get_password() {
             Ok(token) if !token.is_empty() => return Ok(Some(token)),
@@ -163,7 +179,7 @@ pub(super) async fn connect(state: &AppState, lab_id: &str, mut auth: AuthSessio
     profile.default_domain = info.default_domain.clone();
     state.profiles.upsert(profile)?;
     let summary = json!({ "user": info.user_principal_name, "tenantId": info.tenant_id, "defaultDomain": info.default_domain });
-    *state.session.lock().await = Some(ConnectedSession { lab_id: lab_id.into(), auth, info });
+    *state.session.lock().await = Some(ConnectedSession { lab_id: lab_id.into(), auth, info, remember });
     Ok(summary)
 }
 
@@ -176,7 +192,7 @@ pub(super) fn auth_config(state: &AppState, lab_id: &str) -> Result<AuthConfig, 
 }
 
 pub(super) async fn resume(state: &AppState, lab_id: &str) -> Result<(), String> {
-    let token = load_refresh(lab_id)?.ok_or("No stored sign-in for this lab. Run: cli sign-in --lab <id> --remember")?;
+    let token = load_refresh(lab_id)?.ok_or("No stored sign-in for this lab. Sign in once in the app window (it keeps the sign-in), or run: cli sign-in --lab <id> --remember")?;
     let auth = AuthSession::resume(auth_config(state, lab_id)?, token).await?;
     connect(state, lab_id, auth, true).await.map(|_| ())
 }

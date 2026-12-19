@@ -172,12 +172,13 @@ impl AuthSession {
         &self.config.tenant
     }
 
-    /// For the headless CLI only, which keeps it in Windows Credential Manager.
+    /// For the sign-in kept on this computer (Windows Credential Manager or
+    /// the macOS Keychain): the window's, and `cli sign-in --remember`.
     pub fn export_refresh_token(&self) -> Option<String> {
         self.refresh_token.as_ref().map(|t| t.secret().to_owned())
     }
 
-    /// Rebuild a session from a stored refresh token (headless CLI).
+    /// Rebuild a session from the refresh token kept on this computer.
     pub async fn resume(config: AuthConfig, refresh_token: String) -> Result<Self, String> {
         let config = config.validate()?;
         let http = token_http_client()?;
@@ -409,6 +410,13 @@ pub struct Refresher {
 pub struct Refreshed {
     token: CachedToken,
     refresh_token: Option<RefreshToken>,
+}
+
+impl Refreshed {
+    /// Microsoft sent a new refresh token with it (it usually does).
+    pub fn rotates(&self) -> bool {
+        self.refresh_token.is_some()
+    }
 }
 
 /// Why a refresh failed: the network, or Microsoft refused (with its reason).

@@ -145,10 +145,12 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
     let catalog = engine::steps::catalog();
     let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
     let done = done.unwrap_or(false);
+    let already = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::Done;
     let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
     // Every check and confirmation is in the lab's log, whoever asked for it.
     let what = if done { "I've done it" } else if automatic == Some(true) { "Automatic check" } else { "Check now" };
     let line = match &result {
+        Ok(true) if already => format!("{what}: already done."),
         Ok(true) => format!("{what}: done."),
         Ok(false) => format!("{what}: not visible yet."),
         Err(e) => format!("{what}: {e}"),

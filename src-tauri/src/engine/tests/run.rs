@@ -41,7 +41,10 @@ async fn self_attested_step_waits_then_is_done_after_confirmation() {
     assert!(!confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap(), "Check now never takes your word for it");
     assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.unwrap());
     assert_eq!(journal.step_state("abc123", "defender-urbac").unwrap(), StepState::Done);
-    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.is_err(), "no longer waiting");
+    let before = journal.steps("abc123").unwrap();
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), true).await.unwrap(), "already done: confirming again is answered as done");
+    assert!(confirm_guided(&lab(), &api, &journal, steps[0].as_ref(), false).await.unwrap());
+    assert_eq!(journal.steps("abc123").unwrap().iter().map(|r| (&r.step_id, &r.state, &r.message)).collect::<Vec<_>>(), before.iter().map(|r| (&r.step_id, &r.state, &r.message)).collect::<Vec<_>>(), "and nothing changes");
     let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
     assert!(matches!(planned[0].inspection, Inspection::Done { .. }));
     // The portal change can only be undone by the user, so dehydrate lists it.

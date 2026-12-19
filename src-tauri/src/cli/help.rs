@@ -26,6 +26,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("setup_tenant", "setup"),
     ("set_client_id", "setup --id <app id>"),
     ("sign_in", "sign-in"),
+    ("resume_sign_in", "sign-in --remember (keeps it; every later command resumes it)"),
     ("cancel_sign_in", "sign-in (Ctrl+C cancels)"),
     ("cancel_access_sign_in", "sign-in (Ctrl+C stops waiting for a browser sign-in)"),
     ("cancel_setup", "setup (Ctrl+C cancels)"),

@@ -146,7 +146,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, onLab, 
     </StepPanel>
 
     <StepPanel n={2} done={!!session} locked={!ready} brand="entra-id" icon="user" title={t("Sign in")}
-      text={t("Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in in memory only, so you sign in again after you restart it. If another of your computers already made a lab in this tenant, this computer continues that lab.")}>
+      text={t("Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in on this computer, so it signs in by itself when you restart or update it; Sign out forgets it. If another of your computers already made a lab in this tenant, this computer continues that lab.")}>
       <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
       {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{tx(notice.message)}</div></div>}
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{t("{tenant}, tenant {id}", { tenant: session.info.tenantName, id: session.info.tenantId })}</div></div>

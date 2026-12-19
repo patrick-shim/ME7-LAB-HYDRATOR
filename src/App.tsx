@@ -13,7 +13,7 @@ import { ScenariosPage } from "./components/Scenarios";
 import { Logo } from "./components/Logo";
 import { AUTHOR, CLOSING_LINE, PRODUCT_NAME, PRODUCT_TAGLINE } from "./copy/taglines";
 import { LANGUAGES, T, english, isLang, mark, sentences, setLang, t, tx, useLang } from "./i18n";
-import type { LogLine, Operation, ActiveSession, DehydrateReport, LabOptions, LabProfile, LicenseSku, PersonaInfo, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
+import type { LogLine, Operation, ActiveSession, DehydrateReport, LabOptions, LabProfile, LicenseSku, PersonaInfo, SignedIn, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 import { LabsPage } from "./LabsPage";
 import { ConnectPage } from "./ConnectPage";
@@ -83,6 +83,7 @@ export default function App() {
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   // A browser sign-in an operation waits for: named here, with a way to stop waiting.
   const [accessSignIn, setAccessSignIn] = useState<string | null>(null);
+  const [resuming, setResuming] = useState(false);
   useEvent<{ labId: string; name: string | null }>("access-sign-in", useCallback(next => setAccessSignIn(next.name), []));
   // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
   useEffect(() => {
@@ -261,7 +262,21 @@ export default function App() {
       let last: string | null = null;
       try { last = localStorage.getItem(LAST_LAB_KEY); } catch { /* private mode */ }
       const pick = list.find(item => item.labId === last) ?? (list.length === 1 ? list[0] : null);
-      if (pick) { setLabIdState(pick.labId); setPage("connect"); }
+      if (!pick) return;
+      setLabIdState(pick.labId); setPage("connect");
+      if (!pick.clientId) return;
+      // The sign-in kept on this computer signs the window in again, also
+      // after an update; without one (or when Microsoft no longer takes it)
+      // Connect asks as usual.
+      setResuming(true);
+      invoke<SignedIn | null>("resume_sign_in", { labId: pick.labId }).then(async resumed => {
+        if (!resumed) return;
+        const fresh = await refreshLabs();
+        setSession({ labId: resumed.labId, info: resumed.info });
+        setLabId(resumed.labId);
+        const open = fresh.find(item => item.labId === resumed.labId);
+        setPage(current => current === "connect" ? (!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate") : current);
+      }).catch(fail).finally(() => setResuming(false));
     }).catch(fail);
   }, [refreshLabs, fail, setLabId]);
 
@@ -340,6 +355,7 @@ export default function App() {
           <button className="dismiss" onClick={() => setEnded(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button>
         </div>}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
+        {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><div>{t("Signing in with the sign-in kept on this computer…")}</div></div>}
         {accessSignIn && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div><strong>{t("Your turn: sign in for {name} in the browser window that opened.", { name: tx(accessSignIn) })}</strong> {t("Microsoft asks for it (extra verification, or the sign-in ended). Use the same account; the app waits up to 5 minutes.")}
           {" "}<button className="button small ghost" onClick={() => invoke("cancel_access_sign_in").catch(fail)}>{t("Cancel sign-in")}</button></div></div>}
         {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><div>{error}</div><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}

@@ -129,7 +129,7 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         previous.cancel();
     }
     *state.session.lock().await = None;
-    let result: Result<(SessionInfo, Option<String>), String> = async {
+    let result: Result<(SessionInfo, Option<String>, Option<String>), String> = async {
         let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
             browser::open(url)
         })
@@ -143,14 +143,16 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         }
         let mut session = state.session.lock().await;
         state.ensure_current(generation)?;
-        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone() });
-        Ok((info, warning))
+        let kept = authenticated.export_refresh_token();
+        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone(), remember: true });
+        Ok((info, warning, kept))
     }
     .await;
     if state.generation.load(Ordering::SeqCst) == generation {
         state.auth_cancel.lock().await.take();
     }
-    let (info, role_warning) = result?;
+    let (info, role_warning, kept) = result?;
+    keep_sign_in(&lab_id, kept).await;
     // The sign-in can take minutes: change the lab as it is saved now, so a
     // Lab options change made meanwhile (on the command line) is kept.
     state.profiles.update(&lab_id, |profile| {
@@ -164,6 +166,79 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         let _ = app.emit("lab-continued", notice);
     }
     Ok(SignedIn { lab_id: now, info, notice, role_warning })
+}
+
+/// The window keeps its sign-in on this computer, as `cli sign-in
+/// --remember` does: the next start, also after an update, signs in without
+/// a browser (`resume_sign_in`). Sign out forgets it. Saved before a lab
+/// another computer made is continued, which moves it to that lab's id.
+async fn keep_sign_in(lab_id: &str, token: Option<String>) {
+    let Some(token) = token else { return };
+    let lab = lab_id.to_owned();
+    let saved = tokio::task::spawn_blocking(move || cli::store_refresh_token(&lab, &token)).await.unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(error) = saved {
+        activitylog::note(lab_id, "", &format!("Signed in, but this computer could not keep the sign-in ({error}): after a restart, sign in on Connect again."));
+    }
+}
+
+/// At start: the sign-in kept on this computer (the window's, or `cli
+/// sign-in --remember`) signs the window in to the lab without a browser.
+/// None when there is none, or Microsoft no longer accepts it (a password
+/// change, a sign-in ended by policy, 90 days unused): Connect then asks as
+/// usual. A sign-in started meanwhile wins.
+#[tauri::command]
+pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Option<SignedIn>, String> {
+    let profile = state.profiles.get(&lab_id)?;
+    if profile.client_id.is_empty() || state.session.lock().await.is_some() {
+        return Ok(None);
+    }
+    let generation = state.generation.load(Ordering::SeqCst);
+    let lab = lab_id.clone();
+    let token = match tokio::task::spawn_blocking(move || cli::load_refresh(&lab)).await.unwrap_or_else(|e| Err(e.to_string())) {
+        Ok(Some(token)) => token,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            activitylog::note(&lab_id, "", &format!("The sign-in kept on this computer could not be read ({error}). Sign in on Connect."));
+            return Ok(None);
+        }
+    };
+    let config = AuthConfig { tenant: profile.tenant.clone(), client_id: profile.client_id.clone() };
+    let resumed: Result<(auth::AuthSession, SessionInfo, Option<String>), String> = async {
+        let mut auth = auth::AuthSession::resume(config, token).await?;
+        let graph = auth.access_token(Resource::Graph).await?;
+        let info = readiness::get_profile(&state.client, &graph, auth.requested_tenant()).await?;
+        let warning = readiness::admin_role_warning(&state.client, &graph, &info).await;
+        Ok((auth, info, warning))
+    }
+    .await;
+    let (auth, info, role_warning) = match resumed {
+        Ok(resumed) => resumed,
+        Err(error) => {
+            activitylog::note(&lab_id, "", &format!("The sign-in kept on this computer was not accepted: {error} Sign in on Connect."));
+            return Ok(None);
+        }
+    };
+    let kept = auth.export_refresh_token();
+    {
+        let mut session = state.session.lock().await;
+        if session.is_some() || state.generation.load(Ordering::SeqCst) != generation {
+            return Ok(None);
+        }
+        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth, info: info.clone(), remember: true });
+    }
+    keep_sign_in(&lab_id, kept).await;
+    state.profiles.update(&lab_id, |profile| {
+        profile.tenant_id = info.tenant_id.clone();
+        profile.tenant_name = info.tenant_name.clone();
+        profile.default_domain = info.default_domain.clone();
+    })?;
+    activitylog::note(&lab_id, "", &format!("Signed in as {} with the sign-in kept on this computer.", info.user_principal_name));
+    let notice = continue_tenant_lab(&state, &lab_id).await?;
+    let now = notice.as_ref().filter(|n| n.continued).map_or(lab_id, |n| n.tenant_lab.clone());
+    if let Some(notice) = &notice {
+        let _ = app.emit("lab-continued", notice);
+    }
+    Ok(Some(SignedIn { lab_id: now, info, notice, role_warning }))
 }
 
 /// Cancel on Connect while tenant setup waits for the browser sign-in.
@@ -207,12 +282,12 @@ pub(crate) fn stop_operation(lab_id: String) -> Result<String, String> {
 pub(crate) async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     portal::close(&app);
-    // Signing out forgets a sign-in remembered for the command line too
-    // (cli sign-in --remember), so nothing of it stays on this PC.
+    // Signing out forgets the sign-in kept on this computer (the window's,
+    // and cli sign-in --remember), so nothing of it stays here.
     let lab = state.session.lock().await.as_ref().map(|s| s.lab_id.clone());
     if let Some(lab) = lab {
         cli::forget_refresh(&lab)?;
-        activitylog::write(&lab, "note", "", "Signed out; the remembered sign-in on this PC is forgotten.");
+        activitylog::write(&lab, "note", "", "Signed out; the sign-in kept on this computer is forgotten.");
     }
     cancel_sign_in(state).await
 }
@@ -239,7 +314,7 @@ pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Vec<St
         Some(token) => token,
         None => match session.auth.refresher() {
             Ok(refresher) => match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
-                Ok(refreshed) => session.auth.store(Resource::GraphWrite, refreshed),
+                Ok(refreshed) => session.store(Resource::GraphWrite, refreshed),
                 Err(_) => return vec![],
             },
             Err(_) => return vec![],
@@ -408,7 +483,7 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     state.ensure_current(generation)?;
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or("You were signed out. Sign in on Connect, then run it again.")?;
-    session.auth.store(resource, refreshed);
+    session.store(resource, refreshed);
     Ok(())
 }
 

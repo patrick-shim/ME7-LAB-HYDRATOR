@@ -259,7 +259,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::labs::copy_secret, commands::labs::list_labs, commands::labs::start_lab, commands::labs::forget_lab, commands::labs::setup_tenant, commands::labs::set_client_id,
-            commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::cancel_sign_in, commands::session::cancel_access_sign_in, commands::session::cancel_setup, commands::session::sign_out, commands::session::stop_operation,
+            commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_access_sign_in, commands::session::cancel_setup, commands::session::sign_out, commands::session::stop_operation,
             commands::options::list_subscriptions, commands::options::select_subscription, commands::options::list_license_skus, commands::options::license_plan, commands::options::persona_catalog, commands::options::default_options, commands::options::time_zones, commands::options::save_options, commands::options::scan_readiness,
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
             commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
