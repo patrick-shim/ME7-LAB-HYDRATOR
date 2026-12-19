@@ -33,6 +33,10 @@ describe("what the lab made, by name", () => {
     expect(txIn("ko", "Agent 'E7 Lab helpdesk ab12' in Teams and Microsoft 365 Copilot (your organization)")).toContain("(조직 전체)");
   });
 
+  it("translates a sentence that starts with an abbreviation", () => {
+    expect(txIn("ko", "GSA forwarding and MDM scope use Microsoft Graph beta; their schema and availability can change.")).toMatch(/^GSA 전달/);
+  });
+
   it("still translates a hint an older version recorded with other words", () => {
     const old = "Tenant-wide. To revert, turn the policies off in Purview > Data Security Posture Management > Policies. Purview Audit is usually left on.";
     expect(txIn("ko", old)).not.toBe(old);

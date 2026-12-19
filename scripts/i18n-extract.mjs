@@ -140,7 +140,7 @@ export function isProse(text) {
   if (/^(https?:|\/|\$|[a-z][a-z0-9]*[.:/_-][a-z0-9])/.test(text)) return false;
   if (/\b(eq|ne|and|or) '|\$filter|\$select|=>|::|;\s*$|\|\s*(where|project|summarize|extend)\b|^\s*[\[{<]/.test(text)) return false;
   if (/^[a-z0-9_.-]+( [a-z0-9_.-]+)*$/.test(plain.trim()) && !/\s[a-z]+\s[a-z]+\s/.test(plain)) return false;
-  if (/^[A-Z][A-Z0-9_]+( |$)/.test(text) && !/^[A-Z][a-z]/.test(text)) return false;
+  if (/^[A-Z][A-Z0-9_]+( |$)/.test(text) && !/^[A-Z][a-z]/.test(text) && !/^[A-Z]{2,5} [a-z]+ (and|[a-z]+) [A-Za-z]+ [a-z]+ [a-z]+/.test(text)) return false;
   // Time zones, permission scopes, resource types, VM sizes, markers: names, not text.
   if (/^[A-Z][A-Za-z]*(\/[A-Za-z0-9_+-]+)+$|Standard Time$|^\(UTC|^[A-Za-z0-9]+(\.[A-Za-z0-9*]+)+$|^Microsoft\.[A-Za-z]|^Standard_|^"[A-Za-z]+":|^[A-Z0-9-]+:$|\.app$|\/$/.test(text)) return false;
   // Command-line answers that the window never shows.
