@@ -305,6 +305,7 @@ async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_re
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
     assert!(error.contains("403 Forbidden") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.starts_with(super::SETTLING), "a role still settling: the run asks again at its end: {error}");
     assert_eq!(api.calls_matching(Method::Post, "/responses").len(), 7, "asked again for a few minutes");
 
     // It passes on a later run, and is not asked again after that.
@@ -334,6 +335,7 @@ async fn a_weather_server_that_cannot_reach_open_meteo_fails_the_check_and_says_
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
     assert!(error.contains("CERTIFICATE_VERIFY_FAILED") && error.contains("could not reach Open-Meteo") && error.contains("Log stream"), "{error}");
+    assert!(!error.starts_with(super::SETTLING), "not something Microsoft settles: {error}");
     assert!(!error.contains("30 minutes"), "not a role that is still settling: {error}");
     assert!(ctx.output("mcpWeatherCheck").unwrap().is_none(), "not passed");
 }
@@ -348,6 +350,7 @@ async fn an_agent_that_cannot_be_asked_fails_the_check_and_is_asked_again_next_t
     api.expect(Method::Post, "/conversations", 400, json!({"error": {"code": "BadRequest", "message": "unsupported"}}));
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
     assert!(error.contains("could not ask agent e7lab-abc123-helpdesk") && error.contains("unsupported") && error.contains("Continue hydrating"), "{error}");
+    assert!(!error.starts_with(super::SETTLING), "{error}");
     assert_eq!(api.calls_matching(Method::Post, "/conversations").len(), 1, "not a role or deployment that settles: not asked again");
     // Only a passed check makes the step done, also for a check 1.0.30 kept as skipped.
     agent_tool_in_place(&api);
@@ -390,6 +393,7 @@ async fn a_model_deployment_foundry_does_not_serve_yet_is_waited_for() {
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
     assert!(error.contains("model deployment") && error.contains("Models + endpoints") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.starts_with(super::SETTLING), "{error}");
     assert!(ctx.output("mcpWeatherCheck").unwrap().is_none(), "not passed");
 }
 

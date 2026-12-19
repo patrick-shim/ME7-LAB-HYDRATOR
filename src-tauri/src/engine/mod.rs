@@ -433,6 +433,12 @@ pub trait Step: Send + Sync {
 /// switch). The engine then waits for the user instead of failing.
 pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
 
+/// An automatic step's apply returns an error starting with this when
+/// Microsoft is still settling what the step made (a new model deployment, a
+/// new role): the run goes on with the other steps and asks the step again at
+/// its end, a few times, before it counts as failed.
+pub const SETTLING: &str = "SETTLING:";
+
 /// The lab VM's first name (and Windows host name). Windows computer names
 /// are limited to 15 characters.
 pub fn default_vm_name(lab_id: &str) -> String {

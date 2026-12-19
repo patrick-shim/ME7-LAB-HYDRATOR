@@ -3,7 +3,7 @@
 
 use super::errors::{access_lost, readable_message};
 use super::journal::{Journal, StepState};
-use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepMode, NEEDS_PORTAL};
+use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepMode, NEEDS_PORTAL, SETTLING};
 use crate::api::Api;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -71,12 +71,34 @@ where
     result
 }
 
+/// How many times, at the end of a run, a step is asked again while Microsoft
+/// settles what it made. Each ask may wait a few minutes itself: a new model
+/// deployment was seen to take about 20 minutes before agents could use it.
+const SETTLE_ROUNDS: u32 = 4;
+/// Said after a settling step's own words (each sentence is translated on its own).
+const ASK_AT_END: &str = "The app asks again at the end of this run.";
+const ASK_IN_A_MINUTE: &str = "Asking again in a minute.";
+const ASK_ON_CONTINUE: &str = "Choose Continue hydrating to ask again.";
+/// Said after a step's own words when Microsoft took the change but does not show it yet.
+const NOT_SHOWN_YET: &str = "Microsoft accepted the change but does not show it yet. Choose Continue hydrating in a few minutes to check again.";
+
+/// Writes a step's state and tells the pages. A stop asked for mid-step leaves
+/// the step to build again, not failed.
+fn record<F: FnMut(StepUpdate)>(journal: &Journal, lab_id: &str, notify: &mut F, step_id: &str, state: StepState, message: String) -> Result<(), String> {
+    let state = if state == StepState::Failed && stop::is_stopped(&message) { StepState::Pending } else { state };
+    journal.set_step(lab_id, step_id, state.clone(), &message)?;
+    notify(StepUpdate { step_id: step_id.into(), state, message });
+    Ok(())
+}
+
 async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
 where
     F: FnMut(StepUpdate) + Send,
 {
     // A failed step stops only the steps that depend on it; the rest go on.
     let mut failures: Vec<String> = Vec::new();
+    // Steps whose change Microsoft is still settling: asked again at the end.
+    let mut later: Vec<&dyn Step> = Vec::new();
     for step in catalog {
         let info = step.info();
         if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
@@ -84,13 +106,7 @@ where
         }
         stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
         let ctx = StepCtx { lab, api, journal, step_id: info.id };
-        let mut update = |state: StepState, message: String| -> Result<(), String> {
-            // A stop asked for mid-step leaves the step to build again, not failed.
-            let state = if state == StepState::Failed && stop::is_stopped(&message) { StepState::Pending } else { state };
-            journal.set_step(&lab.lab_id, info.id, state.clone(), &message)?;
-            notify(StepUpdate { step_id: info.id.into(), state, message });
-            Ok(())
-        };
+        let mut update = |state: StepState, message: String| record(journal, &lab.lab_id, notify, info.id, state, message);
         let mut waiting_on = None;
         for dep in info.depends_on {
             if (selected.is_empty() || selected.iter().any(|s| s == dep)) && journal.step_state(&lab.lab_id, dep)? != StepState::Done {
@@ -191,6 +207,11 @@ where
                 update(StepState::WaitingForUser, e[NEEDS_PORTAL.len()..].trim().to_owned())?;
                 continue;
             }
+            Err(e) if e.starts_with(SETTLING) => {
+                update(StepState::Pending, format!("{} {ASK_AT_END}", e[SETTLING.len()..].trim()))?;
+                later.push(step.as_ref());
+                continue;
+            }
             Err(e) => {
                 update(StepState::Failed, e.clone())?;
                 if stop::is_stopped(&e) {
@@ -218,9 +239,14 @@ where
         if verified {
             update(StepState::Done, applied)?;
         } else {
-            let message = format!("{applied} Microsoft accepted the change but does not show it yet. Choose Continue hydrating in a few minutes to check again.");
+            let message = format!("{applied} {NOT_SHOWN_YET}");
             update(StepState::Failed, message.clone())?;
             failures.push(format!("{}: {message}", info.title));
+        }
+    }
+    for step in later {
+        if let Some(failure) = settle(step, lab, api, journal, notify).await? {
+            failures.push(failure);
         }
     }
     match failures.len() {
@@ -238,6 +264,62 @@ pub(crate) fn run_wide(error: &str, title: &str) -> Option<String> {
         "The network or your sign-in was lost at '{title}', so nothing after it was tried. Choose Continue hydrating once it is back (choose Sign in again on Connect if the app asks). {}",
         readable_message(error)
     ))
+}
+
+/// At the end of a run, asks a step again while Microsoft settles what it made,
+/// up to SETTLE_ROUNDS times. Ok(Some(failure)) when it still did not work.
+async fn settle<F>(step: &dyn Step, lab: &LabContext, api: &dyn Api, journal: &Journal, notify: &mut F) -> Result<Option<String>, String>
+where
+    F: FnMut(StepUpdate) + Send,
+{
+    let info = step.info();
+    let ctx = StepCtx { lab, api, journal, step_id: info.id };
+    for round in 1..=SETTLE_ROUNDS {
+        stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
+        record(journal, &lab.lab_id, notify, info.id, StepState::Running, format!("Asking again ({round} of {SETTLE_ROUNDS})…"))?;
+        let error = match step.apply(&ctx).await {
+            Ok(applied) => {
+                return match verify_with_retry(step, &ctx).await {
+                    Ok(true) => record(journal, &lab.lab_id, notify, info.id, StepState::Done, applied).map(|_| None),
+                    Ok(false) => {
+                        let message = format!("{applied} {NOT_SHOWN_YET}");
+                        record(journal, &lab.lab_id, notify, info.id, StepState::Failed, message.clone())?;
+                        Ok(Some(format!("{}: {message}", info.title)))
+                    }
+                    Err(e) => {
+                        record(journal, &lab.lab_id, notify, info.id, StepState::Failed, e.clone())?;
+                        if stop::is_stopped(&e) {
+                            return Err(e);
+                        }
+                        Ok(Some(format!("{}: {}", info.title, readable_message(&e))))
+                    }
+                };
+            }
+            Err(e) => e,
+        };
+        let settling = error.strip_prefix(SETTLING).map(|said| said.trim().to_owned());
+        match settling {
+            Some(said) if round < SETTLE_ROUNDS => {
+                record(journal, &lab.lab_id, notify, info.id, StepState::Running, format!("{said} {ASK_IN_A_MINUTE}"))?;
+                if let Err(stopped) = stop::pause(&lab.lab_id, super::POLL * 6).await {
+                    record(journal, &lab.lab_id, notify, info.id, StepState::Pending, format!("{said} {ASK_ON_CONTINUE}"))?;
+                    return Err(stopped);
+                }
+            }
+            _ => {
+                let message = settling.unwrap_or(error);
+                record(journal, &lab.lab_id, notify, info.id, StepState::Failed, message.clone())?;
+                if stop::is_stopped(&message) {
+                    return Err(message);
+                }
+                if let Some(lost) = run_wide(&message, info.title) {
+                    return Err(lost);
+                }
+                return Ok(Some(format!("{}: {}", info.title, readable_message(&message))));
+            }
+        }
+    }
+    Ok(None)
 }
 
 async fn verify_with_retry(step: &dyn Step, ctx: &StepCtx<'_>) -> Result<bool, String> {

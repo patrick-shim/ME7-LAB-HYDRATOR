@@ -192,6 +192,55 @@ impl Step for Probe {
     }
 }
 
+/// A step whose change Microsoft settles for a while: SETTLING until asked `ready_after` times.
+struct Settles {
+    asked: std::sync::atomic::AtomicU32,
+    ready_after: u32,
+}
+
+#[async_trait::async_trait]
+impl Step for Settles {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "settles", mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if asked < self.ready_after { Err(format!("{}The new deployment does not answer yet.", super::SETTLING)) } else { Ok("Answered.".into()) }
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_step_microsoft_still_settles_is_asked_again_after_the_others() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Settles { asked: 0.into(), ready_after: 3 }),
+        Box::new(Probe { id: "other", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.step_id, u.state, u.message))).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "settles").unwrap(), StepState::Done);
+    let first = seen.iter().position(|(id, state, message)| id == "settles" && *state == StepState::Pending && message.ends_with("The app asks again at the end of this run.")).expect("left for later");
+    let other = seen.iter().position(|(id, state, _)| id == "other" && *state == StepState::Done).unwrap();
+    let done = seen.iter().position(|(id, state, _)| id == "settles" && *state == StepState::Done).unwrap();
+    assert!(first < other && other < done, "the other step is built first: {seen:?}");
+
+    // Still settling after every round: failed, with the step's own words and no marker.
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Settles { asked: 0.into(), ready_after: 100 })];
+    let error = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(error.contains("does not answer yet") && !error.contains("SETTLING"), "{error}");
+    let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "settles").unwrap();
+    assert_eq!(row.state, StepState::Failed);
+    assert_eq!(row.message, "The new deployment does not answer yet.");
+}
+
 /// A guided step you confirm (I've done it) while the run is looking at it.
 struct ConfirmedMeanwhile;
 

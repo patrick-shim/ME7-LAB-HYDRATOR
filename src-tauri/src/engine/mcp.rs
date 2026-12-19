@@ -1008,8 +1008,9 @@ fn check_mark(endpoint: &str, identity: &str) -> String {
 /// Asks the agent about the weather once, through its own endpoint, to prove
 /// the agent, the gateway and the weather server work together. A tool that
 /// is refused or not called, or a role or model deployment still settling, is
-/// asked again for a few minutes, then fails the step; anything else fails it
-/// at once. The step is done only once the check has passed.
+/// asked again for a few minutes; if it still settles, the run asks again at
+/// its end (see SETTLING). Anything else fails the step at once. The step is
+/// done only once the check has passed.
 async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> {
     let lab = &ctx.lab.lab_id;
     let name = ctx.agent_name()?;
@@ -1040,10 +1041,12 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
             super::stop::pause(lab, super::POLL * 6).await?;
         }
     }
-    Err(format!(
+    let failed = format!(
         "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview.",
         check_hint(&last)
-    ))
+    );
+    // A role or model deployment still settling: the run asks again at its end.
+    Err(if last.contains(UNREACHED) { failed } else { format!("{}{failed}", super::SETTLING) })
 }
 
 /// While the check waits: what is most likely still settling.
