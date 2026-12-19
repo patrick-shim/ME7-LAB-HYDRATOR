@@ -3,6 +3,11 @@ name: Release
 # Push a tag like v0.3.9 (or run it by hand on a tag) to build the installers and
 # attach them to a draft GitHub Release. Run it by hand with build_only to get
 # the installers of any branch as run artifacts, with no release.
+# The clean-machine install test (job install-test) runs by default. For a
+# small fix (window text or layout, nothing the installers or the first start
+# touch), leave it out: put [skip install test] in the tag's message
+# (git tag -a v1.2.3 -m "1.2.3 [skip install test]"), or turn off install_test
+# when starting a run by hand.
 # Every installer is signed with the project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and latest.json tells installed apps
 # about the release once it is published.
@@ -27,6 +32,10 @@ on:
         description: Build and test the installers as this run's artifacts only, with no draft release
         type: boolean
         default: false
+      install_test:
+        description: Install and start the installers on clean machines (turn off for a small fix, such as window text or layout)
+        type: boolean
+        default: true
 
 # Read only by default; the release job alone may write (it makes the draft).
 permissions:
@@ -37,6 +46,8 @@ jobs:
   # carries it, and the tests and lints pass on the tagged commit.
   check:
     runs-on: windows-latest
+    outputs:
+      install_test: ${{ steps.scope.outputs.install_test }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -64,6 +75,30 @@ jobs:
           done
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             [ "$GITHUB_REF_NAME" = "v$package" ] || { echo "::error::Tag $GITHUB_REF_NAME is not v$package"; exit 1; }
+          fi
+      # On by default. Off when the run was started by hand with install_test
+      # off, or when the tag's message says [skip install test].
+      - name: Whether the installers are tried on clean machines
+        id: scope
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TURNED_OFF: ${{ github.event_name == 'workflow_dispatch' && !inputs.install_test }}
+        run: |
+          set -euo pipefail
+          run=yes
+          why=""
+          if [ "$TURNED_OFF" = "true" ]; then run=no; why="install_test was turned off for this run"; fi
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            read -r kind sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+            if [ "$kind" = "tag" ] && gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message | grep -qiF '[skip install test]'; then
+              run=no; why="the message of tag $GITHUB_REF_NAME says [skip install test]"
+            fi
+          fi
+          echo "install_test=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = "no" ]; then
+            echo "::notice::The clean-machine install test is left out: $why."
+            echo "The clean-machine install test is left out: $why." >> "$GITHUB_STEP_SUMMARY"
           fi
       - run: npm ci
       - run: npm test
@@ -376,8 +411,10 @@ jobs:
   # administrator rights, with the PowerShell Gallery blocked and without
   # WebView2 on Windows; the disk image with its download mark, the one-line
   # install and a standard account on the Mac. A failure stops the draft.
+  # Left out for a small fix (see the top of this file).
   install-test:
-    needs: [build, windows-universal]
+    needs: [check, build, windows-universal]
+    if: needs.check.outputs.install_test == 'yes'
     strategy:
       fail-fast: false
       matrix:
@@ -422,12 +459,17 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    needs: [build, windows-universal, install-test]
+    needs: [check, build, windows-universal, install-test]
     # A hand-started run with build_only leaves the installers as artifacts
     # (windows-universal, windows-x64, windows-arm64, macos-apple-silicon) and
     # makes no release. Only a version tag makes a draft: a run of a branch
     # could otherwise fill a tag's draft with another commit's installers.
-    if: ${{ !inputs.build_only && startsWith(github.ref, 'refs/tags/v') }}
+    # The install test must pass, unless it was left out on purpose.
+    if: >-
+      ${{ !cancelled() && !inputs.build_only && startsWith(github.ref, 'refs/tags/v')
+      && needs.build.result == 'success' && needs.windows-universal.result == 'success'
+      && (needs.install-test.result == 'success'
+      || (needs.install-test.result == 'skipped' && needs.check.outputs.install_test == 'no')) }}
     runs-on: ubuntu-latest
     # Explicit, whatever the repository default for workflow tokens is.
     permissions:
