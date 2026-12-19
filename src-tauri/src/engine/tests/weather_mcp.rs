@@ -339,17 +339,58 @@ async fn a_weather_server_that_cannot_reach_open_meteo_fails_the_check_and_says_
 }
 
 #[tokio::test]
-async fn an_agent_that_cannot_be_asked_does_not_hold_up_hydrate() {
+async fn an_agent_that_cannot_be_asked_fails_the_check_and_is_asked_again_next_time() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let lab = mcp_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
     agent_tool_in_place(&api);
     api.expect(Method::Post, "/conversations", 400, json!({"error": {"code": "BadRequest", "message": "unsupported"}}));
-    let message = super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
-    assert!(message.contains("could not ask the agent") && message.contains("Lab overview"), "{message}");
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("could not ask agent e7lab-abc123-helpdesk") && error.contains("unsupported") && error.contains("Continue hydrating"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "/conversations").len(), 1, "not a role or deployment that settles: not asked again");
+    // Only a passed check makes the step done, also for a check 1.0.30 kept as skipped.
     agent_tool_in_place(&api);
-    assert!(matches!(super::mcp::McpAgentTool.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    assert!(matches!(super::mcp::McpAgentTool.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    let mark = "https://gw.example/default/toolservers/weather/mcp|agent-sp-1|".to_owned() + &super::mcp::server_version();
+    ctx.set_output("mcpWeatherCheck", &format!("skipped|{mark}")).unwrap();
+    agent_tool_in_place(&api);
+    let Inspection::Needed { changes } = super::mcp::McpAgentTool.inspect(&ctx).await.unwrap() else { panic!("asked again") };
+    assert!(changes.len() == 1 && changes[0].contains("weather once"), "{changes:?}");
+}
+
+#[tokio::test]
+async fn a_model_deployment_foundry_does_not_serve_yet_is_waited_for() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    // Seen live five minutes after the deployment was made: the agent is there, its model is not served yet.
+    let not_served = json!({"error": {"code": "DeploymentNotFound", "message": "The API deployment for this resource does not exist. If you created the deployment within the last 5 minutes, please wait a moment and try again."}});
+    for _ in 0..2 {
+        api.expect(Method::Post, "/conversations", 200, json!({"id": "c"}))
+            .expect(Method::Post, "/responses", 404, not_served.clone())
+            .expect(Method::Get, "/agents/e7lab-abc123-helpdesk?", 200, json!({"name": "e7lab-abc123-helpdesk"}));
+    }
+    api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, weather_answer());
+    let message = super::mcp::McpAgentTool.apply(&ctx).await.unwrap();
+    assert!(message.contains("Weather check passed"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, "/responses").len(), 3, "asked again while the deployment settled");
+    assert!(ctx.output("mcpWeatherCheck").unwrap().is_some_and(|c| c.starts_with("passed|")));
+
+    // Still not served after the last try: the step fails and says where to look.
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    for _ in 0..7 {
+        api.expect(Method::Post, "/conversations", 200, json!({"id": "c"}))
+            .expect(Method::Post, "/responses", 404, not_served.clone())
+            .expect(Method::Get, "/agents/e7lab-abc123-helpdesk?", 200, json!({"name": "e7lab-abc123-helpdesk"}));
+    }
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("model deployment") && error.contains("Models + endpoints") && error.contains("Continue hydrating"), "{error}");
+    assert!(ctx.output("mcpWeatherCheck").unwrap().is_none(), "not passed");
 }
 
 #[tokio::test]

@@ -204,6 +204,10 @@ pub fn readable(lab_id: &str, e: &ApiError) -> String {
             "Foundry refused you as a user of project {}: talking to its agents needs Foundry User there, which Hydrate gives you (step 'Give the lab access to the Foundry project'). A new role can take up to 30 minutes to work. ({m})",
             project_name(lab_id)
         ),
+        e if model_settling(e) => format!(
+            "The lab's model deployment in project {} is not answering yet: Foundry can take a few minutes after a new deployment before agents can use it. ({e})",
+            project_name(lab_id)
+        ),
         e if super::foundry::host_not_ready(e) => format!(
             "The lab's Foundry resource {}.services.ai.azure.com does not answer: Hydrate has not built it yet, Dehydrate removed it, or its new address is still reaching your network. Check the Foundry steps on the Hydrate page.",
             account_name(lab_id)
@@ -217,11 +221,22 @@ pub fn role_propagating(e: &ApiError) -> bool {
     matches!(e, ApiError::Permission(m) if !crate::auth::renewal_refused(m)) && !super::foundry::is_unauthorized(e)
 }
 
+/// Foundry's error code for a model deployment it does not serve (yet); [`readable`] keeps it.
+pub const MODEL_SETTLING: &str = "DeploymentNotFound";
+
+/// Whether the agent's model deployment is new and not served yet: Foundry
+/// answers 404 DeploymentNotFound for a few minutes after it is made (seen live
+/// on a rebuilt lab, five minutes after the deployment).
+pub fn model_settling(e: &ApiError) -> bool {
+    matches!(e, ApiError::NotFound(m) | ApiError::Failed(m) if m.contains(MODEL_SETTLING))
+}
+
 /// Why chatting failed, and whether waiting a few minutes may fix it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatError {
     pub message: String,
-    pub propagating: bool,
+    /// A new role, model deployment or address that is still settling: asking again in a few minutes may work.
+    pub settling: bool,
 }
 
 impl From<ChatError> for String {
@@ -231,7 +246,7 @@ impl From<ChatError> for String {
 }
 
 fn chat_error(lab_id: &str, e: &ApiError) -> ChatError {
-    ChatError { message: readable(lab_id, e), propagating: role_propagating(e) }
+    ChatError { message: readable(lab_id, e), settling: role_propagating(e) || model_settling(e) || super::foundry::host_not_ready(e) }
 }
 
 async fn no_agent_left(api: &dyn Api, agent: LabAgent<'_>) -> Result<bool, ChatError> {
@@ -248,7 +263,7 @@ fn no_agent(agent: LabAgent<'_>) -> ChatError {
             project_name(agent.lab_id),
             agent.name
         ),
-        propagating: false,
+        settling: false,
     }
 }
 
@@ -262,7 +277,7 @@ async fn new_conversation(api: &dyn Api, agent: LabAgent<'_>) -> Result<(String,
             Ok(answer) => {
                 let id = answer.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
                 if id.is_empty() {
-                    return Err(ChatError { message: "Foundry started a conversation but gave no id for it. Try again.".into(), propagating: false });
+                    return Err(ChatError { message: "Foundry started a conversation but gave no id for it. Try again.".into(), settling: false });
                 }
                 return Ok((id, route));
             }
@@ -285,10 +300,10 @@ pub async fn chat(api: &dyn Api, agent: LabAgent<'_>, conversation: Option<&str>
     let lab_id = agent.lab_id;
     let message = message.trim();
     if message.is_empty() {
-        return Err(ChatError { message: "Type a message for the agent first.".into(), propagating: false });
+        return Err(ChatError { message: "Type a message for the agent first.".into(), settling: false });
     }
     if message.chars().count() > MAX_MESSAGE {
-        return Err(ChatError { message: format!("Keep the message under {MAX_MESSAGE} characters."), propagating: false });
+        return Err(ChatError { message: format!("Keep the message under {MAX_MESSAGE} characters."), settling: false });
     }
     let given = conversation.map(str::trim).filter(|c| !c.is_empty()).map(str::to_owned);
     let (mut conversation, mut routes) = match given.clone() {
@@ -461,7 +476,7 @@ mod tests {
         let api = FakeApi::new();
         api.expect(Method::Post, "/conversations", 403, json!({ "error": { "code": "PermissionDenied" } }));
         let e = chat(&api, AGENT, None, "hi").await.unwrap_err();
-        assert!(e.propagating && e.message.contains("Foundry User"), "{e:?}");
+        assert!(e.settling && e.message.contains("Foundry User"), "{e:?}");
         assert!(chat(&api, AGENT, None, "  ").await.unwrap_err().message.contains("Type a message"));
     }
 }

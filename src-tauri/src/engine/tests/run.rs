@@ -192,6 +192,38 @@ impl Step for Probe {
     }
 }
 
+/// A guided step you confirm (I've done it) while the run is looking at it.
+struct ConfirmedMeanwhile;
+
+#[async_trait::async_trait]
+impl Step for ConfirmedMeanwhile {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "approval", mode: StepMode::Guided, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        ctx.journal.set_step(&ctx.lab.lab_id, "approval", StepState::Done, "Confirmed by you.")?;
+        Ok("Waiting for you to confirm.".into())
+    }
+}
+
+#[tokio::test]
+async fn a_step_confirmed_while_the_run_looks_at_it_stays_done_and_the_run_goes_on() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(ConfirmedMeanwhile),
+        Box::new(Probe { id: "after", deps: &["approval"], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.step_id, u.state))).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "approval").unwrap(), StepState::Done, "not put back to waiting");
+    assert!(seen.contains(&("approval".to_owned(), StepState::Done)), "the pages are told: {seen:?}");
+    assert_eq!(journal.step_state("abc123", "after").unwrap(), StepState::Done, "the step that waited for it is built in the same run");
+}
+
 #[tokio::test]
 async fn a_done_dependent_of_a_waiting_step_stays_done() {
     let api = FakeApi::new();

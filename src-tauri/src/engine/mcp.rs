@@ -16,6 +16,7 @@
 //!
 //! Everything Azure lives in the lab resource group, so Dehydrate removes it.
 
+use super::agentchat::MODEL_SETTLING;
 use super::foundry::{account_name, project_name, MODEL};
 use super::journal::Change;
 use super::secops::{attested, attested_key, register_provider};
@@ -915,9 +916,7 @@ impl Step for McpAgentTool {
             if checked == format!("passed|{mark}") {
                 return Ok(Inspection::Done { evidence: format!("Agent {agent_name} calls {GATEWAY_TOOL} through the gateway with its own identity; the weather check passed.") });
             }
-            if checked == format!("skipped|{mark}") {
-                return Ok(Inspection::Done { evidence: format!("Agent {agent_name} has {GATEWAY_TOOL} through the gateway with its own identity. The weather check could not ask the agent: try it on Lab overview.") });
-            }
+            // A check that could not ask the agent (1.0.30 kept "skipped|…") is asked again: only a passed check counts.
             needed.push(format!("Ask agent {agent_name} about the weather once, to check the agent, the gateway and the weather server work together (a fraction of a cent in model tokens)"));
         }
         Ok(Inspection::Needed { changes: needed })
@@ -995,7 +994,7 @@ async fn add_tool_version(ctx: &StepCtx<'_>, endpoint: &str) -> Result<(), Strin
     }
 }
 
-/// Where the weather check's result is kept: passed|<mark> or skipped|<mark>.
+/// Where the weather check's result is kept: passed|<mark>.
 const CHECK_KEY: &str = "mcpWeatherCheck";
 /// About six minutes in all: a new role on the gateway takes a few minutes to work.
 const CHECK_TRIES: u32 = 7;
@@ -1008,8 +1007,9 @@ fn check_mark(endpoint: &str, identity: &str) -> String {
 
 /// Asks the agent about the weather once, through its own endpoint, to prove
 /// the agent, the gateway and the weather server work together. A tool that
-/// is refused or not called is asked again for a few minutes, then fails the
-/// step; an agent that cannot be asked at all is reported, not held against Hydrate.
+/// is refused or not called, or a role or model deployment still settling, is
+/// asked again for a few minutes, then fails the step; anything else fails it
+/// at once. The step is done only once the check has passed.
 async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> {
     let lab = &ctx.lab.lab_id;
     let name = ctx.agent_name()?;
@@ -1027,10 +1027,12 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
                 let said: String = reply.text.chars().take(160).collect();
                 last = reply.weather_problem().unwrap_or_else(|| format!("the agent answered without calling the weather tool (\"{said}\")"));
             }
-            Err(e) if e.propagating => last = e.message,
+            Err(e) if e.settling => last = e.message,
             Err(e) => {
-                ctx.set_output(CHECK_KEY, &format!("skipped|{mark}"))?;
-                return Ok(format!("The weather check could not ask the agent: {} Try the agent on Lab overview.", e.message));
+                return Err(format!(
+                    "The weather tool is set up, but the weather check could not ask agent {name}: {} Choose Continue hydrating to check again, or ask the agent about the weather on Lab overview.",
+                    e.message
+                ))
             }
         }
         if attempt < CHECK_TRIES {
@@ -1048,6 +1050,8 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
 fn check_wait(problem: &str) -> &'static str {
     if problem.contains(UNREACHED) {
         "The weather server could not reach Open-Meteo; that is often brief."
+    } else if problem.contains(MODEL_SETTLING) {
+        "Foundry can take a few minutes to serve a new model deployment."
     } else {
         "A new role on the gateway takes a few minutes to work."
     }
@@ -1055,7 +1059,9 @@ fn check_wait(problem: &str) -> &'static str {
 
 /// After the last try: what to look at.
 fn check_hint(problem: &str) -> &'static str {
-    if problem.contains(UNREACHED) {
+    if problem.contains(MODEL_SETTLING) {
+        "Foundry still does not serve the lab's model deployment: the Foundry portal shows it under the lab project's Models + endpoints."
+    } else if problem.contains(UNREACHED) {
         "The agent and the gateway work, but the weather server could not reach Open-Meteo (api.open-meteo.com); its log in the Azure portal (Container App > Monitoring > Log stream) shows why."
     } else {
         "The agent's AI Gateway Tools User role can take up to 30 minutes to work."

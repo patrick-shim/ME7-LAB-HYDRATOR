@@ -176,6 +176,11 @@ where
             } else {
                 "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once.".to_owned()
             };
+            // Confirmed (I've done it, Check now) while this run looked at it: keep that.
+            if let Some(confirmed) = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id && r.state == StepState::Done) {
+                notify(StepUpdate { step_id: info.id.into(), state: StepState::Done, message: confirmed.message });
+                continue;
+            }
             update(StepState::WaitingForUser, ask)?;
             continue;
         }

@@ -85,7 +85,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
                 value(hydrate_only(lab()?, only, app.clone(), state()).await)
             }
         }
-        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, state()).await),
+        "check" => value(verify_guided(lab()?, step()?, args.get("done").and_then(Value::as_bool), None, app.clone(), state()).await),
         "portal" => value(run_in_portal(lab()?, step()?, app.clone(), state()).await),
         "status" => value(lab_status(lab()?, state())),
         "access-pass" => {

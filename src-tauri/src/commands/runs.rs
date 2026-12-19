@@ -134,12 +134,19 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
 }
 
 #[tauri::command]
-pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, state: State<'_, AppState>) -> Result<bool, String> {
-    if let Some(running) = running_operation(&state) {
-        // The running operation re-checks this step itself.
-        return Err(format!("{} is running; it checks this step itself.", running.label));
-    }
-    let _lock = lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?;
+pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    let waits = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::WaitingForUser;
+    let _lock = match running_operation(&state) {
+        None => Some(lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?),
+        // A Hydrate of this lab passed this step, left it to you and does not come
+        // back to it: your word (or a check) goes in beside the run, which holds
+        // the lab, and the steps after it in the run can use it.
+        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id && waits => None,
+        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id => {
+            return Err(format!("{} is running and has not left this step to you yet. When it shows Your turn, try again.", running.label))
+        }
+        Some(running) => return Err(format!("{} is running. Try this again when it ends.", running.label)),
+    };
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let catalog = engine::steps::catalog();
@@ -147,6 +154,11 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
     let done = done.unwrap_or(false);
     let already = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::Done;
     let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
+    if matches!(result, Ok(true)) && !already {
+        // Every page (and a run's progress) shows it at once, without reading the tenant again.
+        let message = state.journal.steps(&lab_id)?.into_iter().find(|r| r.step_id == step_id).map(|r| r.message).unwrap_or_default();
+        let _ = app.emit("lab-progress", StepUpdate { step_id: step_id.clone(), state: engine::journal::StepState::Done, message });
+    }
     // Every check and confirmation is in the lab's log, whoever asked for it.
     let what = if done { "I've done it" } else if automatic == Some(true) { "Automatic check" } else { "Check now" };
     let line = match &result {
