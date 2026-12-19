@@ -481,13 +481,14 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
     assert!(message.starts_with("'E7 Lab helpdesk abc123' is published (app version 1.20261219.60803). Its Entra agent blueprint is"), "{message}");
     assert!(message.contains("Deleted what agents this lab had before left behind: Entra agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint."), "{message}");
     assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337): Microsoft refused to delete it: that needs the lab app's AppCatalog.ReadWrite.All permission and a Global Administrator or Teams Administrator role."), "{message}");
-    assert!(message.contains("Set up this tenant again") && message.contains("Actions > Delete"), "{message}");
+    assert!(message.contains("Set up this tenant again") && message.contains("'E7 Lab helpdesk abc123', the one whose app version is 1.20261218.83337 (check it: the lab's apps share that name) > Actions > Delete"), "{message}");
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("refused|app-old,bp-old|{today}")));
     // Done, with what is left: the step does not fail over what went through and is no longer listed.
     listed(&api, false);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
     assert!(evidence.contains("Teams also lists an older copy") && evidence.contains("Hydrate could not delete the Teams copies") && evidence.contains("Set up this tenant again"), "{evidence}");
+    assert!(evidence.contains("the one whose app version is 1.20261218.83337 (not 1.20261219.60803: that is the agent in use, with the same name) > Actions > Delete"), "{evidence}");
     assert!(!evidence.contains("agent blueprints"), "the blueprint went: {evidence}");
     // Not tried again either while Entra still lists the deleted blueprint for a while.
     listed(&api, true);
@@ -603,12 +604,14 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_mo
         .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old/appDefinitions/def-1", 403, orphan);
     let message = AgentPublish.apply(&ctx).await.unwrap();
     assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.55141): Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours"), "{message}");
-    assert!(message.contains("only Microsoft support can remove it") && !message.contains("Administrator role") && !message.contains("Set up this tenant again"), "{message}");
+    assert!(message.contains("Only Microsoft support can remove it") && !message.contains("Administrator role") && !message.contains("Set up this tenant again") && !message.contains("Actions > Delete"), "{message}");
     assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("orphaned-again|app-old|{today}")));
     // Tried again once: not on later days.
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried twice") };
-    assert!(evidence.contains("could not delete an older copy Hydrate tried") && evidence.contains("only Microsoft support"), "{evidence}");
+    assert!(evidence.contains("could not delete the older copies Hydrate tried last") && evidence.contains("Only Microsoft support"), "{evidence}");
+    // No way by hand that the admin center cannot take: its app of that name is the agent in use.
+    assert!(!evidence.contains("Actions > Delete"), "{evidence}");
     // A first try on the same day stands too.
     ctx.set_output(TIDY_KEY, &format!("orphaned|app-old|{today}")).unwrap();
     listed(&api);

@@ -308,17 +308,18 @@ pub struct Deleted {
 /// [`TIDY_KEY`]); Dehydrate does not come back to it.
 /// `scoped`: whether the lab app's token had [`TEAMS_DELETE_SCOPE`] when
 /// Microsoft refused a Teams copy.
-fn could_not(lab_id: &str, error: &ApiError, teams: bool, scoped: Option<bool>, hydrate: bool) -> String {
+/// `teams`: for a Teams copy, its app versions. The lab's apps share one
+/// name, so the way by hand always names the version: a delete by name alone
+/// could take the agent in use.
+fn could_not(lab_id: &str, error: &ApiError, teams: Option<&str>, scoped: Option<bool>, hydrate: bool) -> String {
     let name = published_name(lab_id);
-    let by_hand = if teams {
-        format!("delete it in the Teams admin center: Teams apps > Manage apps > '{name}' > Actions > Delete")
-    } else {
-        "delete it in the Entra admin center: Entra ID > Agents > Agent blueprints".to_owned()
+    let by_hand = match teams {
+        Some(version) => format!("delete it in the Teams admin center: Teams apps > Manage apps > '{name}', the one whose app version is {version} (check it: the lab's apps share that name) > Actions > Delete"),
+        None => "delete it in the Entra admin center: Entra ID > Agents > Agent blueprints".to_owned(),
     };
+    let teams = teams.is_some();
     match error {
-        _ if teams && orphaned(error) => format!(
-            "Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours, though Teams lists it in your organization. No permission or role changes that. It never answers and costs nothing. If the Teams admin center lists it (Teams apps > Manage apps > '{name}', that app version), delete it there; if not, only Microsoft support can remove it."
-        ),
+        _ if teams && orphaned(error) => "Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours, though Teams lists it in your organization. No permission or role changes that. It never answers and costs nothing. Only Microsoft support can remove it: the Teams admin center does not open an app with this fault, and the app it lists under the same name is the agent in use.".to_owned(),
         ApiError::Permission(_) if !teams => format!("Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So {by_hand}."),
         // The lab app has the permission: setting the tenant up again changes nothing.
         ApiError::Permission(_) if scoped == Some(true) => format!(
@@ -342,7 +343,7 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
             Ok(()) => done.removed.push(blueprint_label(blueprint)),
             Err(e) => {
                 done.refused |= matches!(e, ApiError::Permission(_));
-                done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, false, None, hydrate), BLUEPRINTS_URL));
+                done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, None, None, hydrate), BLUEPRINTS_URL));
             }
         }
     }
@@ -350,18 +351,18 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
     for (app, versions) in apps(copies) {
         match delete_teams_app(api, &app, &versions).await {
             Ok(()) => done.removed.push(teams_label(lab_id, &versions)),
-            Err(e) => teams_failed.push((teams_label(lab_id, &versions), e)),
+            Err(e) => teams_failed.push((teams_label(lab_id, &versions), self::versions(&versions), e)),
         }
     }
-    if teams_failed.iter().any(|(_, e)| matches!(e, ApiError::Permission(_)) && !orphaned(e)) {
+    if teams_failed.iter().any(|(_, _, e)| matches!(e, ApiError::Permission(_)) && !orphaned(e)) {
         // Asked after the deletes: a refused call already tried a fresh token.
         done.teams_scope = api.has_scope(TEAMS_DELETE_SCOPE).await;
         done.refused = true;
         done.unscoped = done.teams_scope != Some(true);
     }
-    done.orphaned = teams_failed.iter().any(|(_, e)| orphaned(e));
-    for (label, e) in teams_failed {
-        let why = could_not(lab_id, &e, true, done.teams_scope, hydrate);
+    done.orphaned = teams_failed.iter().any(|(_, _, e)| orphaned(e));
+    for (label, version, e) in teams_failed {
+        let why = could_not(lab_id, &e, Some(&version), done.teams_scope, hydrate);
         done.failed.push((label, why, TEAMS_APPS_URL));
     }
     done
@@ -468,15 +469,26 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
     let name = published_name(lab_id);
     let mut note: Vec<String> = own(left).into_iter().collect();
     let older = apps(&left.copies);
+    // Microsoft could not delete them and the admin center does not open
+    // them: no way by hand to give (see the last part of the note).
+    let orphans = tried == Some("orphaned");
     if let [(_, one)] = older.as_slice() {
-        note.push(format!("Teams also lists an older copy of '{name}' (app version {}), made for an agent this lab had before. It never answers: delete it in the Teams admin center, Teams apps > Manage apps > '{name}' > Actions > Delete.", versions(one)));
+        note.push(if orphans {
+            format!("Teams also lists an older copy of '{name}' (app version {}), made for an agent this lab had before. It never answers.", versions(one))
+        } else {
+            format!("Teams also lists an older copy of '{name}' (app version {}), made for an agent this lab had before. It never answers: delete it in the Teams admin center, Teams apps > Manage apps > '{name}', the one whose app version is {} (not {version}: that is the agent in use, with the same name) > Actions > Delete.", versions(one), versions(one))
+        });
     } else if !older.is_empty() {
         let all: Vec<&TeamsCopy> = older.iter().flat_map(|(_, v)| v.iter().copied()).collect();
-        note.push(format!(
-            "Teams also lists {} older copies of '{name}' (app versions {}), made for agents this lab had before. They never answer: delete them in the Teams admin center, Teams apps > Manage apps > '{name}' > each of those versions > Actions > Delete.",
-            older.len(),
-            versions(&all)
-        ));
+        note.push(if orphans {
+            format!("Teams also lists {} older copies of '{name}' (app versions {}), made for agents this lab had before. They never answer.", older.len(), versions(&all))
+        } else {
+            format!(
+                "Teams also lists {} older copies of '{name}' (app versions {}), made for agents this lab had before. They never answer: delete them in the Teams admin center, Teams apps > Manage apps > '{name}', each one whose app version is one of those (not {version}: that is the agent in use, with the same name) > Actions > Delete.",
+                older.len(),
+                versions(&all)
+            )
+        });
     }
     if !older.is_empty() {
         note.push(format!("In Teams, use version {version}: Teams can list it hours after Microsoft 365 Copilot does. A Teams chat with an older copy never answers: remove that copy under Apps > Manage your apps."));
@@ -507,7 +519,7 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
                 }
             }
             Some("orphaned") => note.push(
-                "Microsoft's Teams service could not delete an older copy Hydrate tried: it reports that the app's tenant does not match yours. No permission or role changes that; it never answers and costs nothing. If the Teams admin center does not list it, only Microsoft support can remove it.".into(),
+                "Microsoft's Teams service could not delete the older copies Hydrate tried last: it reports that their tenant does not match yours. No permission or role changes that; they never answer and cost nothing. Only Microsoft support can remove them: the Teams admin center does not open an app with this fault, and the app it lists under the same name is the agent in use.".into(),
             ),
             Some("denied") => {
                 if !left.copies.is_empty() {
