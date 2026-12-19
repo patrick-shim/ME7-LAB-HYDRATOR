@@ -128,6 +128,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
             let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
+            // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
+            let _ = state.journal.delete_output(&id, engine::published::TIDY_KEY);
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
                 profile.tenant_id = result.tenant_id;

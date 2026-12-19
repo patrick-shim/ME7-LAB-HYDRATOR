@@ -479,37 +479,66 @@ fn every_leftover_kind_is_the_one_the_window_shows() {
 }
 
 #[tokio::test]
-async fn after_the_agent_is_deleted_its_teams_copies_and_blueprints_are_named_with_where_to_delete_them() {
+async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_deleted() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     let lab = lab();
     journal.set_output("abc123", "agentIdentityId", "agent-sp").unwrap();
     journal.set_output("abc123", super::foundry::PUBLISHED_KEY, "Tenant|agent-sp|T_1|1.20261219.60803").unwrap();
-    api.expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 404, json!(null))
+    api.expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
-            {"id": "a1", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "old"}}]},
-            {"id": "a2", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"version": "1.20261219.33630", "publishingState": "published", "bot": {"id": "older"}}]},
+            {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]},
+            // Only sent for approval: Microsoft takes it back by its version.
+            {"id": "a2", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d2", "version": "1.20261218.234755", "publishingState": "submitted", "bot": null}]},
             {"id": "a3", "displayName": "Someone's helpdesk", "appDefinitions": []}
         ]}))
         .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
-            {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
+            {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"},
+            {"id": "b0", "appId": "b0", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
             {"id": "b2", "appId": "b2", "displayName": "aif-e7lab-zzz999-lab-zzz999-AgentIdentityBlueprint"}
-        ]}));
+        ]}))
+        .expect(Method::Delete, "/v1.0/applications/b1/microsoft.graph.agentIdentityBlueprint", 204, json!(null))
+        .expect(Method::Delete, "/v1.0/applications/b0/microsoft.graph.agentIdentityBlueprint", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges to complete the operation."}}))
+        .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a1", 204, json!(null))
+        .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a2/appDefinitions/d2", 204, json!(null))
+        // Its blueprint is deleted: the identity goes with it.
+        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 404, json!(null));
     let mut report = DehydrateReport { removed: vec!["Foundry resource aif-e7lab-abc123".into()], residuals: vec![] };
     super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
     assert_eq!(api.remaining(), 0);
-    let teams = report.residuals.iter().find(|r| r.label == "Teams app 'E7 Lab helpdesk abc123'").expect("the Teams copies are named");
-    assert!(teams.reason.contains("2 copies") && teams.reason.contains("1.20261218.83337, 1.20261219.33630") && teams.reason.contains("Actions > Delete"), "{}", teams.reason);
-    assert_eq!(teams.portal_url.as_deref(), Some(super::published::TEAMS_APPS_URL));
-    let blueprints: Vec<&Residual> = report.residuals.iter().filter(|r| r.label.starts_with("Entra agent blueprint")).collect();
-    assert_eq!(blueprints.len(), 1, "only the lab's");
-    assert!(blueprints[0].label.ends_with("-002ce-AgentIdentityBlueprint"));
-    // Pointers to a portal: they neither make the result Not clean nor keep the lab's record.
-    assert!(report.residuals.iter().all(|r| r.kind() == ResidualKind::Portal));
+    for removed in [
+        "Entra agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint",
+        "Teams app 'E7 Lab helpdesk abc123' (app version 1.20261219.60803)",
+        "Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.234755)",
+    ] {
+        assert!(report.removed.iter().any(|r| r == removed), "{removed}: {:?}", report.removed);
+    }
+    assert!(!report.removed.iter().chain(report.residuals.iter().map(|r| &r.label)).any(|r| r.contains("zzz999") || r.contains("Someone")), "only the lab's");
+    // Refused: named with the permission it needs and where to delete it by hand.
+    let [left] = report.residuals.as_slice() else { panic!("{:?}", report.residuals) };
+    assert_eq!(left.label, "Entra agent blueprint aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint");
+    assert!(left.reason.contains("AgentIdentityBlueprint.DeleteRestore.All") && left.reason.contains("So delete it in the Entra admin center: Entra ID > Agents > Agent blueprints. With Set up this tenant again"), "{}", left.reason);
+    assert_eq!(left.portal_url.as_deref(), Some(super::published::BLUEPRINTS_URL));
+    // A pointer to a portal: it neither makes the result Not clean nor keeps the lab's record.
+    assert_eq!(left.kind(), ResidualKind::Portal);
     assert_eq!(not_removed(&report), 0);
+
+    // An identity still listed after its blueprint is deleted: Entra is still at it.
+    api.expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
+        .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": []}))
+        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
+        ]}))
+        .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))
+        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 200, json!({"id": "agent-sp"}));
+    let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
+    assert_eq!(api.remaining(), 0);
+    let [identity] = report.residuals.as_slice() else { panic!("{:?}", report.residuals) };
+    assert!(identity.label.starts_with("Entra agent identity of e7lab-abc123-helpdesk") && identity.reason.contains("which Dehydrate deleted"), "{identity:?}");
 
     // Nothing deleted the agent in this run: nothing to look for.
     let mut report = DehydrateReport { removed: vec!["Entra group LAB-E7-abc123".into()], residuals: vec![] };
     super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
-    assert!(report.residuals.is_empty());
+    assert!(report.residuals.is_empty() && report.removed.len() == 1);
 }

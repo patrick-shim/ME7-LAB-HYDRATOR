@@ -560,7 +560,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agents" /><h2>{t("Sample agent in Teams and Microsoft 365 Copilot")}</h2></div>
       <p className="panel-copy">{t("Hydrate publishes the lab's Foundry agent to Teams and Microsoft 365 Copilot, so you can chat with it there as well as on Lab overview. By default only you see it, under Agents in Copilot and Apps in Teams, with no approval.")}</p>
       <label className="check-line"><input type="checkbox" checked={!!options.agentOrgShare} onChange={event => set("agentOrgShare", event.target.checked)} />{t("Share the sample agent with your organization: everyone in the tenant, once you approve it in the Microsoft 365 admin center")}</label>
-      <span className="field-hint">{t("Cost: nothing extra; each answer uses a fraction of a cent of model tokens. Microsoft offers no way for an app to take a published agent back: Dehydrate deletes the agent so it stops answering, and lists where to remove its entry by hand.")}</span>
+      <span className="field-hint">{t("Cost: nothing extra; each answer uses a fraction of a cent of model tokens. Dehydrate deletes the agent with its Entra agent blueprint and its copies in your organization's Teams apps, and lists anything left to remove by hand.")}</span>
     </section>
 
     <section className="panel form-panel">

@@ -788,7 +788,7 @@ fn by_hand(lab_id: &str, agent: &str) -> String {
 fn remove_hint(scope: &str, lab_id: &str) -> String {
     let name = published_name(lab_id);
     if scope == "Tenant" {
-        format!("Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{name}' stops answering. To take it out of your organization's list: Microsoft 365 admin center > Agents > All agents > '{name}' > Remove (or Block).")
+        format!("Dehydrate deletes the agent, so '{name}' stops answering, and its copies in your organization's Teams apps. Microsoft 365 Copilot can list it for a while longer: to take it out of your organization's list, Microsoft 365 admin center > Agents > All agents > '{name}' > Remove (or Block).")
     } else {
         format!("Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{name}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{name}' > Remove, and in Teams: Apps > Manage your apps > '{name}' > Remove.")
     }
@@ -805,7 +805,7 @@ impl Step for AgentPublish {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "agent-publish", stage: "AI agents", title: "Publish the sample agent to Teams and Microsoft 365 Copilot",
-            why: "So you can chat with the lab's Foundry agent where people work: it appears under Agents > Your agents in Microsoft 365 Copilot and as an app in Teams, only for you and with no approval. With Share the sample agent with your organization in Lab options it goes to everyone instead, once you approve it in the Microsoft 365 admin center. Answers use the same agent, model and tools as in Foundry.",
+            why: "So you can chat with the lab's Foundry agent where people work: it appears under Agents > Your agents in Microsoft 365 Copilot and as an app in Teams, only for you and with no approval. With Share the sample agent with your organization in Lab options it goes to everyone instead, once you approve it in the Microsoft 365 admin center. Answers use the same agent, model and tools as in Foundry. When the lab's agent is made again, this step also deletes the Teams copy and Entra agent blueprint of the one before; Dehydrate deletes them all.",
             mode: StepMode::Auto, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot",
             portal_url: Some(COPILOT_URL),
@@ -835,13 +835,24 @@ impl Step for AgentPublish {
         } else {
             format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
         };
-        Ok(Inspection::Done { evidence: with_note(evidence, super::published::older_copies_note(ctx.api, lab, &identity, version).await) })
+        let left = super::published::leftovers(ctx.api, lab, &identity, version).await;
+        let tried = super::published::tried(ctx, &left)?;
+        if left.deletable() && tried.is_none() {
+            return Ok(Inspection::Needed { changes: left.changes(lab) });
+        }
+        Ok(Inspection::Done { evidence: with_note(evidence, super::published::note(lab, &left, version, tried.as_deref())) })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let lab = ctx.lab.lab_id.clone();
         let name = ctx.agent_name()?;
         let scope = publish_scope(&ctx.lab.options);
+        if let Some((identity, version)) = still_published(ctx)? {
+            // Published as it is: only what earlier agents left is to delete.
+            let left = super::published::leftovers(ctx.api, &lab, &identity, &version).await;
+            let note = super::published::tidy(ctx, &left, &version).await?;
+            return Ok(with_note(format!("'{}' is published (app version {version}).", published_name(&lab)), note));
+        }
         let agent = ctx
             .api
             .get_opt(&agent_url(ctx)?)
@@ -888,8 +899,21 @@ impl Step for AgentPublish {
         } else {
             format!("Published '{}' for you (app version {version}). Find it in Microsoft 365 Copilot under Agents > Your agents, or in Teams under Apps; a new agent can take up to an hour to show there.", published_name(&lab))
         };
-        Ok(with_note(done, super::published::older_copies_note(ctx.api, &lab, &identity, &version).await))
+        // A new agent leaves a new set behind: try it.
+        ctx.journal.delete_output(&lab, super::published::TIDY_KEY)?;
+        let left = super::published::leftovers(ctx.api, &lab, &identity, &version).await;
+        Ok(with_note(done, super::published::tidy(ctx, &left, &version).await?))
     }
+}
+
+/// The identity and app version of the last publish, when it still stands:
+/// for the same audience and the same agent (as `inspect` checks).
+fn still_published(ctx: &StepCtx<'_>) -> Result<Option<(String, String)>, String> {
+    let Some(published) = ctx.output(PUBLISHED_KEY)? else { return Ok(None) };
+    let parts: Vec<&str> = published.splitn(4, '|').collect();
+    let identity = ctx.output("agentIdentityId")?.unwrap_or_default();
+    let version = parts.get(3).copied().unwrap_or_default();
+    Ok((parts.first() == Some(&publish_scope(&ctx.lab.options)) && parts.get(1).copied().unwrap_or_default() == identity && !version.is_empty()).then(|| (identity, version.to_owned())))
 }
 
 const APPROVAL_STEP: &str = "agent-approval";

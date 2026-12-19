@@ -149,16 +149,30 @@ Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server opti
 
 A newly published agent can take up to an hour to show in Copilot. Teams can list it hours after Copilot does (seen live: more than three hours); until then, use it in Copilot. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
 
-**Older copies in Teams.** Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) is published as a new Teams app with the same name, and Teams keeps listing the apps of the agents before it. Those never answer: a Teams chat that stays silent is with one of them. The publish step names their app versions and the version to use. Delete the older ones in the Teams admin center: https://admin.teams.microsoft.com/policies/manage-apps > search **E7 Lab helpdesk \<id\>** > open the copy with an older version > **Actions** > **Delete**. Do not approve an older version that waits there for approval. In Teams, remove a silent copy under **Apps** > **Manage your apps** and add the current one. The step also names an Entra agent blueprint left by an earlier agent; it costs nothing, and you can delete it in the Entra admin center under **Entra ID** > **Agents** > **Agent blueprints**.
+**How the lab names its agent, and what it cleans up.** Everything the lab makes for its sample agent carries the lab id, so you can find it by that id:
+
+| What | Name | Where to see it |
+|---|---|---|
+| Foundry agent | `e7lab-<id>-helpdesk` | Foundry portal > project `lab-<id>` > **Agents** |
+| Teams and Microsoft 365 Copilot app | **E7 Lab helpdesk \<id\>** | Teams admin center > **Teams apps** > **Manage apps**; Microsoft 365 admin center > **Agents** > **All agents** |
+| Entra agent blueprint | `aif-e7lab-<id>-lab-<id>-e7lab-<id>-helpdesk-<5 characters>-AgentIdentityBlueprint` | Entra admin center > **Entra ID** > **Agents** > **Agent blueprints** |
+| Entra agent identity | listed under its blueprint | Entra admin center > **Entra ID** > **Agents** > **Agent identities** |
+
+Foundry makes the blueprint and its agent identity and names them itself; no app can choose those names. The 5 characters are the start of the agent's id, and the Teams app's id starts with the same 5. The project has one more blueprint of its own, `aif-e7lab-<id>-lab-<id>-AgentIdentityBlueprint`. A lab keeps one agent: one agent blueprint and one Teams app. Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) gets a new blueprint and a new Teams app with the same name, and Microsoft keeps the earlier ones; a Teams chat with an earlier copy never answers. So:
+
+- **Hydrate** deletes the Teams copies and agent blueprints of the agents the lab had before, right after it publishes the current one, and the publish step says what it deleted and names the current blueprint. It tells the current app apart by its version, by the agent that answers in it and by its id, and deletes nothing when it cannot tell for sure: then the step names the earlier copies and where to delete them by hand.
+- **Dehydrate** deletes every Teams copy and blueprint with the lab's name once it has deleted the agent. Deleting a blueprint deletes its agent identity too (Entra keeps both restorable for 30 days). The Entra admin center cannot delete an agent identity on its own: delete its blueprint.
+- Deleting needs the lab app's **AppCatalog.ReadWrite.All** and **AgentIdentityBlueprint.DeleteRestore.All** permissions, added in 1.0.31. A tenant set up with an earlier version: choose **Set up this tenant again** on **Connect** once, as a Global Administrator. Until then the app names what is left and where to delete it: the Teams admin center > **Teams apps** > **Manage apps** > search **E7 Lab helpdesk \<id\>** > open the copy > **Actions** > **Delete**, and **Entra ID** > **Agents** > **Agent blueprints**.
+
+In Teams, use the current version, which the publish step names; remove a silent copy under **Apps** > **Manage your apps** and add the current one. Do not approve an older version that waits in the Teams admin center for approval.
 
 **If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
 
-**Removing it.** Microsoft offers no way for an app to take back a published agent. Dehydrate deletes the agent in Foundry, so the published entry stops answering, and the Dehydrate result lists the entry as one you remove yourself:
+**Removing it.** Dehydrate deletes the agent in Foundry, so the published entry stops answering, and deletes its Teams copies and agent blueprints (see above). Microsoft 365 Copilot can list the agent for a while longer; to take it off the list yourself:
 
 - Published for you: in Microsoft 365 Copilot, **Agents** > the agent > **Remove**. In Teams, **Apps** > **Manage your apps** > the agent > **Remove**.
 - Shared with your organization: Microsoft 365 admin center > **Agents** > **All agents** > the agent > **Remove** (or **Block**).
-- Either way, Teams keeps its copies for your organization: the Dehydrate result names them and their versions. Delete each in the Teams admin center > **Teams apps** > **Manage apps** > the agent > **Actions** > **Delete**.
-- An Entra agent identity or agent blueprint of the lab's agents that is still listed after Dehydrate is named too, with a link to **Entra ID** > **Agents**. Foundry usually removes them with the agent; delete one that is still there an hour later.
+- Anything Microsoft refused to delete is named in the Dehydrate result, with where to delete it.
 
 ## Approve the sample agent for your organization (Global Administrator or AI Administrator)
 

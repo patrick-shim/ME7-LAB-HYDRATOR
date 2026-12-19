@@ -368,11 +368,15 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
         // Seen live: the agents before this one keep their Teams app (one
         // still waiting for approval) and, here, an agent blueprint.
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
-            {"id": "app-old", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [
-                {"version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}},
-                {"version": "1.20261218.234755", "publishingState": "submitted", "bot": null}
+            {"id": "app-old", "externalId": "002ce765-0000", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [
+                {"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}},
+                {"id": "def-2", "version": "1.20261218.234755", "publishingState": "submitted", "bot": null}
             ]},
-            {"id": "app-other", "displayName": "E7 Lab helpdesk zzz999", "appDefinitions": [{"version": "1.0.0", "publishingState": "published", "bot": {"id": "x"}}]}
+            // The new agent's app, listed before its new version is: its id tells it apart.
+            {"id": "app-new", "externalId": "F6F74C83-0000", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [
+                {"id": "def-3", "version": "1.20261219.1", "publishingState": "submitted", "bot": null}
+            ]},
+            {"id": "app-other", "displayName": "E7 Lab helpdesk zzz999", "appDefinitions": [{"id": "def-4", "version": "1.0.0", "publishingState": "published", "bot": {"id": "x"}}]}
         ]}))
         .expect(Method::Get, "/beta/servicePrincipals/sp2?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
         .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
@@ -380,12 +384,31 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
             {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"},
             {"id": "bp-project", "appId": "bp-project", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
             {"id": "bp-else", "appId": "bp-else", "displayName": "aif-e7lab-abc1234-lab-abc1234-e7lab-abc1234-helpdesk-11111-AgentIdentityBlueprint"}
-        ]}));
+        ]}))
+        // Only the lab's older ones go: not the new agent's, not the project's, not another lab's.
+        .expect(Method::Delete, "/v1.0/applications/bp-old-object/microsoft.graph.agentIdentityBlueprint", 204, json!(null))
+        .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 204, json!(null));
     let message = AgentPublish.apply(&publish).await.unwrap();
-    assert!(message.contains("Teams also lists 2 older copies of 'E7 Lab helpdesk abc123' (app versions 1.20261218.83337, 1.20261218.234755)"), "{message}");
-    assert!(message.contains("Do not approve version 1.20261218.234755") && message.contains("In Teams, use version 1."), "{message}");
-    assert!(message.contains("the agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint of an agent"), "{message}");
-    assert!(!message.contains("2612181857-f6f74") && !message.contains("abc1234") && !message.contains("zzz999"), "only the lab's older ones: {message}");
+    assert!(message.contains("Its Entra agent blueprint is aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint."), "{message}");
+    assert!(
+        message.contains("Deleted what agents this lab had before left behind: Entra agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint; Teams app 'E7 Lab helpdesk abc123' (app versions 1.20261218.83337, 1.20261218.234755)."),
+        "{message}"
+    );
+    assert!(!message.contains("abc1234") && !message.contains("zzz999") && !message.contains("Could not"), "{message}");
+    assert_eq!(journal.output("abc123", super::published::TIDY_KEY).unwrap().as_deref(), Some("deleted|app-old,bp-old-object"));
+    assert_eq!(api.remaining(), 0);
+
+    // Microsoft still listing them a moment later: not deleted again, and said so.
+    api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+            {"id": "app-old", "externalId": "002ce765-0000", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
+        ]}))
+        .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
+            {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"}
+        ]}));
+    let Inspection::Done { evidence } = AgentPublish.inspect(&publish).await.unwrap() else { panic!("already tried") };
+    assert!(evidence.contains("Hydrate deleted these already"), "{evidence}");
     assert_eq!(api.remaining(), 0);
 }
 
@@ -418,4 +441,47 @@ async fn a_foundry_project_that_never_reaches_the_agent_service_says_to_continue
     assert!(error.contains("not ready for agents yet") && error.contains("Continue hydrating"), "{error}");
     assert_eq!(api.calls_matching(Method::Post, "agents?").len(), 31, "about five minutes of tries, then a clear message");
     assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing recorded when nothing was made");
+}
+
+#[tokio::test]
+async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_again() {
+    use super::foundry::{AgentPublish, PUBLISHED_KEY};
+    use super::published::TIDY_KEY;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.agent_org_share = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "sp2").unwrap();
+    ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    let listed = |api: &FakeApi| {
+        api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+                {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
+            ]}))
+            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+                {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
+            ]}));
+    };
+    listed(&api);
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("an older copy to delete") };
+    assert_eq!(changes, ["Delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337): a copy for an agent this lab had before, which never answers"]);
+    // The lab app set up before 1.0.31 may not delete it.
+    listed(&api);
+    api.expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 403, json!({"error": {"code": "Forbidden", "message": "Insufficient privileges."}}));
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "/microsoft365/publish").is_empty(), "published already: not again");
+    assert!(message.starts_with("'E7 Lab helpdesk abc123' is published (app version 1.20261219.60803). Its Entra agent blueprint is"), "{message}");
+    assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337): Microsoft refused to delete it: that needs the lab app's AppCatalog.ReadWrite.All permission"), "{message}");
+    assert!(message.contains("Set up this tenant again") && message.contains("Actions > Delete"), "{message}");
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("refused|app-old"));
+    // Not tried again on every run: named, with what to do.
+    listed(&api);
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
+    assert!(evidence.contains("Teams also lists an older copy") && evidence.contains("Hydrate could not delete them") && evidence.contains("Set up this tenant again"), "{evidence}");
+    // Set up this tenant again forgets the attempt: the next Hydrate tries again.
+    journal.delete_output("abc123", TIDY_KEY).unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert_eq!(api.remaining(), 0);
 }

@@ -1,13 +1,27 @@
-//! What Microsoft keeps of the lab's sample agent once the agent is made
-//! again or deleted. Each new agent is published as a new Teams app with the
-//! same name, and the copies of the agents before it stay in the
-//! organization's Teams app list, where a chat with one never answers. Foundry
-//! also makes an Entra agent blueprint for each agent, and one can outlive
-//! its agent. The lab's permissions can list both but not delete them, so the
-//! app names them and where to delete them.
+//! The lab's sample agent in Teams, Microsoft 365 Copilot and Entra, and
+//! what Microsoft keeps of it once the agent is made again or deleted.
+//!
+//! Naming rule: everything the lab makes for its agent carries the lab id.
+//! - Foundry agent: `e7lab-<lab>-helpdesk` (with a time added when Foundry
+//!   keeps an old one, see foundry.rs).
+//! - Teams and Microsoft 365 Copilot app: `E7 Lab helpdesk <lab>`.
+//! - Entra agent blueprint: Foundry names it, and the name cannot be changed:
+//!   `<resource>-<project>-<agent>-<first 5 characters of the agent's id>-AgentIdentityBlueprint`,
+//!   such as `aif-e7lab-<lab>-lab-<lab>-e7lab-<lab>-helpdesk-f6f74-AgentIdentityBlueprint`.
+//!   The agent's Entra agent identity sits under it. The project has one of
+//!   its own: `<resource>-<project>-AgentIdentityBlueprint`.
+//!
+//! A lab keeps one agent: one blueprint (besides the project's) and one
+//! Teams app. Each new agent gets a new blueprint and a new Teams app with
+//! the same name, whose external id starts with the same 5 characters, and
+//! the earlier ones stay: a Teams chat with one never answers. So after a
+//! publish, Hydrate deletes the lab's older ones, and once the agent is
+//! deleted, Dehydrate deletes them all. Deleting a blueprint also deletes
+//! its agent identities (a soft delete Entra can undo for 30 days).
 
 use super::foundry::{account_name, agent_name, project_name, published_name};
-use crate::api::{Api, GRAPH};
+use super::StepCtx;
+use crate::api::{Api, ApiError, GRAPH};
 use serde_json::Value;
 
 /// Teams admin center > Teams apps > Manage apps.
@@ -16,17 +30,50 @@ pub const TEAMS_APPS_URL: &str = "https://admin.teams.microsoft.com/policies/man
 pub const BLUEPRINTS_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AllAgents.MenuView/~/allAgentBlueprints";
 /// Entra admin center > Entra ID > Agents > Agent identities.
 pub const IDENTITIES_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AllAgents.MenuView/~/allAgentIds";
+/// The permissions that delete them (added in 1.0.31).
+pub const TEAMS_DELETE_SCOPE: &str = "AppCatalog.ReadWrite.All";
+pub const BLUEPRINT_DELETE_SCOPE: &str = "AgentIdentityBlueprint.DeleteRestore.All";
+/// What Hydrate last tried to delete, so it does not try the same again on
+/// every run: "deleted|<what>", "refused|<what>" or "failed|<what>".
+pub const TIDY_KEY: &str = "agentLeftoversTried";
+const BLUEPRINT_SUFFIX: &str = "-agentidentityblueprint";
 
 /// One version of the lab's agent in the organization's Teams app list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamsCopy {
     /// The Teams app it belongs to: one per agent.
     pub app: String,
+    /// The app's id in its manifest: for a Foundry agent, the agent's id.
+    pub external: String,
+    /// This version's id in the app.
+    pub definition: String,
     pub version: String,
     /// The agent that answers in it; none while it waits for approval.
     pub bot: Option<String>,
     /// Sent for approval and not approved.
     pub submitted: bool,
+}
+
+/// An Entra agent blueprint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blueprint {
+    pub id: String,
+    pub app_id: String,
+    pub name: String,
+}
+
+impl Blueprint {
+    /// The first characters of its agent's id, which Foundry puts last in
+    /// the name: "...-helpdesk-f6f74-AgentIdentityBlueprint" gives "f6f74".
+    fn agent_key(&self) -> Option<String> {
+        let name = self.name.to_ascii_lowercase();
+        let (_, key) = name.strip_suffix(BLUEPRINT_SUFFIX)?.rsplit_once('-')?;
+        (key.len() >= 4 && key.chars().all(|c| c.is_ascii_hexdigit())).then(|| key.to_owned())
+    }
+
+    fn is(&self, id: &str) -> bool {
+        self.id == id || self.app_id == id
+    }
 }
 
 fn s(value: &Value, key: &str) -> String {
@@ -35,19 +82,20 @@ fn s(value: &Value, key: &str) -> String {
 
 /// Every version of the lab's agent in the organization's Teams app list.
 /// Directory.Read.All, which the lab app has, is enough to list them.
-pub async fn teams_copies(api: &dyn Api, lab_id: &str) -> Result<Vec<TeamsCopy>, String> {
+pub async fn teams_copies(api: &dyn Api, lab_id: &str) -> Result<Vec<TeamsCopy>, ApiError> {
     let name = published_name(lab_id);
     let apps = api
         .list(&format!("{GRAPH}/v1.0/appCatalogs/teamsApps?$filter=distributionMethod eq 'organization'&$expand=appDefinitions($expand=bot)"))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     Ok(apps
         .iter()
         .filter(|app| s(app, "displayName") == name)
         .flat_map(|app| {
-            let id = s(app, "id");
+            let (id, external) = (s(app, "id"), s(app, "externalId"));
             app.get("appDefinitions").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().map(move |definition| TeamsCopy {
                 app: id.clone(),
+                external: external.clone(),
+                definition: s(&definition, "id"),
                 version: s(&definition, "version"),
                 bot: definition.pointer("/bot/id").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned),
                 submitted: s(&definition, "publishingState").eq_ignore_ascii_case("submitted"),
@@ -57,142 +105,394 @@ pub async fn teams_copies(api: &dyn Api, lab_id: &str) -> Result<Vec<TeamsCopy>,
 }
 
 /// The copies that belong to an agent other than the published one: a Teams
-/// app none of whose versions is the published version or answers as the
-/// published agent.
-pub fn older_copies(copies: &[TeamsCopy], identity: &str, version: &str) -> Vec<TeamsCopy> {
-    let current = |app: &str| copies.iter().any(|c| c.app == app && (c.version == version || (!identity.is_empty() && c.bot.as_deref() == Some(identity))));
-    copies.iter().filter(|c| !current(&c.app)).cloned().collect()
+/// app none of whose versions is the published version, answers as the
+/// published agent (`identity`) or carries its id (`key`, see
+/// [`Blueprint::agent_key`]).
+pub fn older_copies(copies: &[TeamsCopy], identity: &str, version: &str, key: Option<&str>) -> Vec<TeamsCopy> {
+    let current = |c: &TeamsCopy| {
+        c.version == version
+            || (!identity.is_empty() && c.bot.as_deref() == Some(identity))
+            || key.is_some_and(|k| c.external.to_ascii_lowercase().starts_with(k))
+    };
+    copies.iter().filter(|c| !copies.iter().any(|other| other.app == c.app && current(other))).cloned().collect()
 }
 
-fn versions(copies: &[TeamsCopy]) -> String {
+fn versions(copies: &[&TeamsCopy]) -> String {
     copies.iter().map(|c| c.version.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// The Entra agent blueprints whose name starts with `prefix`:
-/// (object id, app id, name).
-async fn blueprints(api: &dyn Api, prefix: &str) -> Result<Vec<(String, String, String)>, String> {
-    let all = api
-        .list(&format!("{GRAPH}/beta/applications/microsoft.graph.agentIdentityBlueprint?$select=id,appId,displayName"))
-        .await
-        .map_err(|e| e.to_string())?;
-    let prefix = prefix.to_ascii_lowercase();
-    Ok(all.iter().map(|b| (s(b, "id"), s(b, "appId"), s(b, "displayName"))).filter(|(_, _, name)| name.to_ascii_lowercase().starts_with(&prefix)).collect())
+/// The Teams apps among `copies`, each with its versions, in the order listed.
+fn apps(copies: &[TeamsCopy]) -> Vec<(String, Vec<&TeamsCopy>)> {
+    let mut apps: Vec<(String, Vec<&TeamsCopy>)> = vec![];
+    for copy in copies {
+        match apps.iter_mut().find(|(app, _)| *app == copy.app) {
+            Some((_, versions)) => versions.push(copy),
+            None => apps.push((copy.app.clone(), vec![copy])),
+        }
+    }
+    apps
 }
 
-/// Foundry names an agent's blueprint "<resource>-<project>-<agent>-<id>-AgentIdentityBlueprint"
-/// and the project's own "<resource>-<project>-AgentIdentityBlueprint".
+/// How a Teams app of the lab is named in results.
+pub fn teams_label(lab_id: &str, copies: &[&TeamsCopy]) -> String {
+    let name = published_name(lab_id);
+    if copies.len() == 1 {
+        format!("Teams app '{name}' (app version {})", copies[0].version)
+    } else {
+        format!("Teams app '{name}' (app versions {})", versions(copies))
+    }
+}
+
+pub fn blueprint_label(blueprint: &Blueprint) -> String {
+    format!("Entra agent blueprint {}", blueprint.name)
+}
+
+/// The Entra agent blueprints whose name starts with `prefix`.
+async fn blueprints(api: &dyn Api, prefix: &str) -> Result<Vec<Blueprint>, ApiError> {
+    let all = api.list(&format!("{GRAPH}/beta/applications/microsoft.graph.agentIdentityBlueprint?$select=id,appId,displayName")).await?;
+    let prefix = prefix.to_ascii_lowercase();
+    Ok(all
+        .iter()
+        .map(|b| Blueprint { id: s(b, "id"), app_id: s(b, "appId"), name: s(b, "displayName") })
+        .filter(|b| b.name.to_ascii_lowercase().starts_with(&prefix))
+        .collect())
+}
+
+/// Every blueprint Foundry makes for the lab starts with this.
 fn lab_prefix(lab_id: &str) -> String {
     format!("{}-{}-", account_name(lab_id), project_name(lab_id))
 }
 
-/// Blueprints of the lab's agents other than the published one (whose
-/// identity is `identity`). None when the published agent's own blueprint
-/// cannot be read: then the app cannot tell which one is current.
-async fn older_blueprints(api: &dyn Api, lab_id: &str, identity: &str) -> Option<Vec<String>> {
-    let agent = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{identity}?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
-    let current = s(&agent, "agentIdentityBlueprintId");
-    if current.is_empty() {
-        return None;
-    }
-    // The usual agent name starts every name the lab's agent can move to.
-    let found = blueprints(api, &format!("{}{}-", lab_prefix(lab_id), agent_name(lab_id))).await.ok()?;
-    Some(found.into_iter().filter(|(id, app_id, _)| *id != current && *app_id != current).map(|(_, _, name)| name).collect())
+/// Every blueprint of the lab's agents (not its project's) starts with this:
+/// the usual agent name starts every name the lab's agent can move to.
+fn agent_prefix(lab_id: &str) -> String {
+    format!("{}{}-", lab_prefix(lab_id), agent_name(lab_id))
 }
 
-/// What a published lab agent leaves behind from the agents before it, in
-/// sentences for the publish step: the older Teams copies to delete, and
-/// the older blueprints. Empty when there are none or they cannot be read;
-/// the step's own result never depends on it.
-pub async fn older_copies_note(api: &dyn Api, lab_id: &str, identity: &str, version: &str) -> String {
-    let name = published_name(lab_id);
-    let mut note = vec![];
-    if let Ok(copies) = teams_copies(api, lab_id).await {
-        let older = older_copies(&copies, identity, version);
-        if let [one] = older.as_slice() {
-            note.push(format!("Teams also lists an older copy of '{name}' (app version {}), made for an agent this lab had before. It never answers, so delete it: Teams admin center > Teams apps > Manage apps > '{name}' > Actions > Delete.", one.version));
-        } else if !older.is_empty() {
-            note.push(format!(
-                "Teams also lists {} older copies of '{name}' (app versions {}), made for agents this lab had before. They never answer, so delete them: Teams admin center > Teams apps > Manage apps > '{name}' > each of those versions > Actions > Delete.",
-                older.len(),
-                versions(&older)
-            ));
-        }
-        if !older.is_empty() {
-            note.push(format!("In Teams, use version {version}: Teams can list it hours after Microsoft 365 Copilot does. A Teams chat with an older copy never answers: remove that copy under Apps > Manage your apps."));
-        }
-        for waiting in older.iter().filter(|c| c.submitted) {
-            note.push(format!("Do not approve version {} in the Teams admin center: it is one of the older copies.", waiting.version));
+/// The blueprint an agent identity belongs to.
+async fn blueprint_of(api: &dyn Api, identity: &str) -> Option<String> {
+    let agent = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{identity}?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
+    Some(s(&agent, "agentIdentityBlueprintId")).filter(|b| !b.is_empty())
+}
+
+/// What the agents a lab had before its published one left behind.
+#[derive(Clone, Debug, Default)]
+pub struct Leftovers {
+    /// Their Teams copies.
+    pub copies: Vec<TeamsCopy>,
+    /// Their blueprints.
+    pub blueprints: Vec<Blueprint>,
+    /// The published agent's own blueprint, when Entra lists it.
+    pub current: Option<Blueprint>,
+}
+
+impl Leftovers {
+    pub fn is_empty(&self) -> bool {
+        self.copies.is_empty() && self.blueprints.is_empty()
+    }
+
+    /// The app deletes them only once it knows the published agent's own
+    /// blueprint, so its Teams app is told apart by its id as well.
+    pub fn deletable(&self) -> bool {
+        !self.is_empty() && self.current.as_ref().and_then(Blueprint::agent_key).is_some()
+    }
+
+    /// Stands for this set, to tell whether Hydrate already tried it.
+    pub fn signature(&self) -> String {
+        let mut ids: Vec<&str> = self.copies.iter().map(|c| c.app.as_str()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut blueprints: Vec<&str> = self.blueprints.iter().map(|b| b.id.as_str()).collect();
+        blueprints.sort_unstable();
+        ids.extend(blueprints);
+        ids.join(",")
+    }
+
+    /// What deleting them changes, for the plan.
+    pub fn changes(&self, lab_id: &str) -> Vec<String> {
+        let mut changes: Vec<String> = apps(&self.copies)
+            .iter()
+            .map(|(_, copies)| format!("Delete {}: a copy for an agent this lab had before, which never answers", teams_label(lab_id, copies)))
+            .collect();
+        changes.extend(self.blueprints.iter().map(|b| format!("Delete {} of an agent this lab had before, with its agent identity", blueprint_label(b))));
+        changes
+    }
+}
+
+/// What the agents before the published one (whose identity is `identity`
+/// and app version `version`) left behind. Empty when it cannot be read.
+pub async fn leftovers(api: &dyn Api, lab_id: &str, identity: &str, version: &str) -> Leftovers {
+    let copies = teams_copies(api, lab_id).await.unwrap_or_default();
+    let mut left = Leftovers::default();
+    if !identity.is_empty() {
+        if let Some(current) = blueprint_of(api, identity).await {
+            let mine = blueprints(api, &agent_prefix(lab_id)).await.unwrap_or_default();
+            // Entra not listing the agent's own one yet: none is told apart.
+            if let Some(own) = mine.iter().find(|b| b.is(&current)).cloned() {
+                left.blueprints = mine.into_iter().filter(|b| !b.is(&current)).collect();
+                left.current = Some(own);
+            }
         }
     }
-    if let Some(older) = older_blueprints(api, lab_id, identity).await {
-        if let [one] = older.as_slice() {
-            note.push(format!("Entra also keeps the agent blueprint {one} of an agent this lab had before. It costs nothing; to remove it, delete it in the Entra admin center under Entra ID > Agents > Agent blueprints."));
-        } else if !older.is_empty() {
-            note.push(format!(
-                "Entra also keeps {} agent blueprints of agents this lab had before ({}). They cost nothing; to remove them, delete them in the Entra admin center under Entra ID > Agents > Agent blueprints.",
-                older.len(),
-                older.join(", ")
-            ));
+    let key = left.current.as_ref().and_then(Blueprint::agent_key);
+    left.copies = older_copies(&copies, identity, version, key.as_deref());
+    left
+}
+
+/// Deletes one Teams app of the lab. Microsoft takes back an app only sent
+/// for approval by its version, and a published app as a whole.
+async fn delete_teams_app(api: &dyn Api, app: &str, copies: &[&TeamsCopy]) -> Result<(), ApiError> {
+    let url = format!("{GRAPH}/v1.0/appCatalogs/teamsApps/{app}");
+    let by_version = || async {
+        let ids: Vec<&str> = copies.iter().map(|c| c.definition.as_str()).filter(|d| !d.is_empty()).collect();
+        if ids.is_empty() {
+            return Err(ApiError::Failed("Microsoft listed no version id for it".into()));
+        }
+        for id in ids {
+            api.delete(&format!("{url}/appDefinitions/{id}")).await?;
+        }
+        Ok::<(), ApiError>(())
+    };
+    let first = if copies.iter().all(|c| c.submitted) { by_version().await } else { api.delete(&url).await };
+    match first {
+        Err(e) if !matches!(e, ApiError::Permission(_)) => {
+            let second = if copies.iter().all(|c| c.submitted) { api.delete(&url).await } else { by_version().await };
+            second.map_err(|_| e)
+        }
+        other => other,
+    }
+}
+
+async fn delete_blueprint(api: &dyn Api, blueprint: &Blueprint) -> Result<(), ApiError> {
+    api.delete(&format!("{GRAPH}/v1.0/applications/{}/microsoft.graph.agentIdentityBlueprint", blueprint.id)).await
+}
+
+/// What a delete pass did: what it deleted, and what it could not with why.
+#[derive(Debug, Default)]
+pub struct Deleted {
+    pub removed: Vec<String>,
+    pub failed: Vec<(String, String, &'static str)>,
+    /// Microsoft refused one for lack of a permission or role.
+    pub refused: bool,
+}
+
+/// Why a delete did not happen, and where to do it by hand. `hydrate`: in
+/// Hydrate, which tries again after Set up this tenant again (see
+/// [`TIDY_KEY`]); Dehydrate does not come back to it.
+fn could_not(lab_id: &str, error: &ApiError, teams: bool, hydrate: bool) -> String {
+    let name = published_name(lab_id);
+    let by_hand = if teams {
+        format!("delete it in the Teams admin center: Teams apps > Manage apps > '{name}' > Actions > Delete")
+    } else {
+        "delete it in the Entra admin center: Entra ID > Agents > Agent blueprints".to_owned()
+    };
+    match error {
+        ApiError::Permission(_) => {
+            let (scope, role) = if teams { (TEAMS_DELETE_SCOPE, "Teams Administrator") } else { (BLUEPRINT_DELETE_SCOPE, "Agent ID Administrator") };
+            if hydrate {
+                format!("Microsoft refused to delete it: that needs the lab app's {scope} permission, added in 1.0.31, and a Global Administrator or {role} role. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating; or {by_hand}.")
+            } else {
+                format!("Microsoft refused to delete it: that needs the lab app's {scope} permission, added in 1.0.31, and a Global Administrator or {role} role. So {by_hand}. With Set up this tenant again on Connect, the app deletes these itself from then on.")
+            }
+        }
+        other => format!("Microsoft did not delete it ({}); {by_hand}.", super::errors::readable_message(&other.to_string()).trim_end_matches('.')),
+    }
+}
+
+/// Deletes these blueprints, then these Teams copies.
+async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &[TeamsCopy], hydrate: bool) -> Deleted {
+    let mut done = Deleted::default();
+    for blueprint in blueprints {
+        match delete_blueprint(api, blueprint).await {
+            Ok(()) => done.removed.push(blueprint_label(blueprint)),
+            Err(e) => {
+                done.refused |= matches!(e, ApiError::Permission(_));
+                done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, false, hydrate), BLUEPRINTS_URL));
+            }
+        }
+    }
+    for (app, versions) in apps(copies) {
+        match delete_teams_app(api, &app, &versions).await {
+            Ok(()) => done.removed.push(teams_label(lab_id, &versions)),
+            Err(e) => {
+                done.refused |= matches!(e, ApiError::Permission(_));
+                done.failed.push((teams_label(lab_id, &versions), could_not(lab_id, &e, true, hydrate), TEAMS_APPS_URL));
+            }
+        }
+    }
+    done
+}
+
+/// Hydrate, after a publish: deletes what the agents before the published
+/// one left, and says so with the agent's blueprint; or, when the app cannot
+/// tell them apart for sure, names them (see [`note`]). Never fails the
+/// step: the published agent works either way.
+pub async fn tidy(ctx: &StepCtx<'_>, left: &Leftovers, version: &str) -> Result<String, String> {
+    let lab_id = &ctx.lab.lab_id;
+    if !left.deletable() {
+        return Ok(note(lab_id, left, version, None));
+    }
+    let done = delete(ctx.api, lab_id, &left.blueprints, &left.copies, true).await;
+    let outcome = if done.failed.is_empty() { "deleted" } else if done.refused { "refused" } else { "failed" };
+    ctx.set_output(TIDY_KEY, &format!("{outcome}|{}", left.signature()))?;
+    let mut note: Vec<String> = own(left).into_iter().collect();
+    if !done.removed.is_empty() {
+        note.push(format!("Deleted what agents this lab had before left behind: {}.", done.removed.join("; ")));
+    }
+    for (label, why, _) in &done.failed {
+        note.push(format!("Could not delete {label}: {why}"));
+    }
+    Ok(note.join(" "))
+}
+
+/// Which blueprint is the published agent's, so it is easy to find.
+fn own(left: &Leftovers) -> Option<String> {
+    left.current.as_ref().map(|own| format!("Its Entra agent blueprint is {}.", own.name))
+}
+
+/// Whether Hydrate already tried to delete this set, and how it went.
+pub fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>, String> {
+    Ok(ctx.output(TIDY_KEY)?.and_then(|t| t.split_once('|').filter(|(_, what)| *what == left.signature()).map(|(how, _)| how.to_owned())))
+}
+
+/// What the publish step says about the lab's agent beyond its own result:
+/// its blueprint, and what earlier agents left that is still listed
+/// (`tried`: how Hydrate's delete of exactly these went). Empty when there
+/// is nothing to say.
+pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) -> String {
+    let name = published_name(lab_id);
+    let mut note: Vec<String> = own(left).into_iter().collect();
+    let older = apps(&left.copies);
+    if let [(_, one)] = older.as_slice() {
+        note.push(format!("Teams also lists an older copy of '{name}' (app version {}), made for an agent this lab had before. It never answers: delete it in the Teams admin center, Teams apps > Manage apps > '{name}' > Actions > Delete.", versions(one)));
+    } else if !older.is_empty() {
+        let all: Vec<&TeamsCopy> = older.iter().flat_map(|(_, v)| v.iter().copied()).collect();
+        note.push(format!(
+            "Teams also lists {} older copies of '{name}' (app versions {}), made for agents this lab had before. They never answer: delete them in the Teams admin center, Teams apps > Manage apps > '{name}' > each of those versions > Actions > Delete.",
+            older.len(),
+            versions(&all)
+        ));
+    }
+    if !older.is_empty() {
+        note.push(format!("In Teams, use version {version}: Teams can list it hours after Microsoft 365 Copilot does. A Teams chat with an older copy never answers: remove that copy under Apps > Manage your apps."));
+    }
+    for waiting in left.copies.iter().filter(|c| c.submitted) {
+        note.push(format!("Do not approve version {} in the Teams admin center: it is one of the older copies.", waiting.version));
+    }
+    if let [one] = left.blueprints.as_slice() {
+        note.push(format!("Entra also keeps the agent blueprint {} of an agent this lab had before. It costs nothing; to remove it, delete it in the Entra admin center under Entra ID > Agents > Agent blueprints.", one.name));
+    } else if !left.blueprints.is_empty() {
+        note.push(format!(
+            "Entra also keeps {} agent blueprints of agents this lab had before ({}). They cost nothing; to remove them, delete them in the Entra admin center under Entra ID > Agents > Agent blueprints.",
+            left.blueprints.len(),
+            left.blueprints.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if !left.is_empty() {
+        match tried {
+            Some("deleted") => note.push("Hydrate deleted these already; Microsoft can keep listing them for a while.".into()),
+            Some("refused") => note.push(format!(
+                "Hydrate could not delete them: that needs the lab app's {TEAMS_DELETE_SCOPE} and {BLUEPRINT_DELETE_SCOPE} permissions, added in 1.0.31. On Connect, choose Set up this tenant again as a Global Administrator, then Continue hydrating, and the app deletes them."
+            )),
+            _ => {}
         }
     }
     note.join(" ")
 }
 
-/// After Dehydrate deleted the lab's agent: its Teams copies and the lab's
-/// blueprints still listed, each as (label, what to do, where). Nothing
-/// when they cannot be read.
-pub async fn left_after_delete(api: &dyn Api, lab_id: &str, published: bool, had_agent: bool) -> Vec<(String, String, &'static str)> {
-    let name = published_name(lab_id);
-    let mut left = vec![];
-    if published {
-        if let Ok(copies) = teams_copies(api, lab_id).await {
-            let reason = if let [one] = copies.as_slice() {
-                Some(format!("Its agent is deleted, so it never answers, but Teams still lists it for your organization (app version {}). Delete it in the Teams admin center: Teams apps > Manage apps > '{name}' > Actions > Delete.", one.version))
-            } else if !copies.is_empty() {
-                Some(format!(
-                    "Its agent is deleted, so it never answers, but Teams still lists {} copies of it for your organization (app versions {}). Delete each in the Teams admin center: Teams apps > Manage apps > '{name}' > Actions > Delete.",
-                    copies.len(),
-                    versions(&copies)
-                ))
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                left.push((format!("Teams app '{name}'"), reason, TEAMS_APPS_URL));
-            }
+/// Dehydrate, once the lab's agent is deleted (with its Foundry resource or
+/// resource group): deletes every Teams copy and blueprint the lab's name
+/// is on, then checks that the agent's identity went with its blueprint.
+pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
+    let blueprint = match identity {
+        Some(id) => api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| s(&a, "agentIdentityBlueprintId")),
+        None => None,
+    };
+    let mut done = Deleted::default();
+    let copies = match teams_copies(api, lab_id).await {
+        Ok(copies) => copies,
+        Err(e) => {
+            done.failed.push((
+                format!("Teams app '{}'", published_name(lab_id)),
+                format!("Could not check whether Teams still lists the lab's agent ({}). Look in the Teams admin center: Teams apps > Manage apps > '{}'; delete any copy listed there.", super::errors::readable_message(&e.to_string()).trim_end_matches('.'), published_name(lab_id)),
+                TEAMS_APPS_URL,
+            ));
+            vec![]
         }
-    }
-    if had_agent {
-        for (_, _, blueprint) in blueprints(api, &lab_prefix(lab_id)).await.unwrap_or_default() {
-            left.push((
-                format!("Entra agent blueprint {blueprint}"),
-                "The lab's Foundry agents are deleted, but this blueprint of theirs is still listed. It costs nothing. Delete it in Entra ID > Agents > Agent blueprints if it does not go within an hour.".into(),
+    };
+    let found = match blueprints(api, &lab_prefix(lab_id)).await {
+        Ok(found) => found,
+        Err(e) => {
+            done.failed.push((
+                format!("Entra agent blueprints of lab {lab_id}"),
+                format!("Could not check whether Entra still lists the lab's agent blueprints ({}). Look in Entra ID > Agents > Agent blueprints; delete any whose name starts with {}.", super::errors::readable_message(&e.to_string()).trim_end_matches('.'), lab_prefix(lab_id)),
                 BLUEPRINTS_URL,
             ));
+            vec![]
+        }
+    };
+    let deleted = delete(api, lab_id, &found, &copies, false).await;
+    let blueprint_deleted = blueprint.as_deref().filter(|b| !b.is_empty()).is_some_and(|b| found.iter().any(|f| f.is(b) && deleted.removed.contains(&blueprint_label(f))));
+    done.removed.extend(deleted.removed);
+    done.failed.extend(deleted.failed);
+    done.refused |= deleted.refused;
+    // The identity: deleted with its blueprint, or listed still.
+    if let (Some(id), Some(_)) = (identity, &blueprint) {
+        if let Ok(Some(_)) = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id")).await {
+            let reason = if blueprint_deleted {
+                "Entra deletes it with its agent blueprint, which Dehydrate deleted; that can take a few minutes. It costs nothing.".to_owned()
+            } else {
+                "The agent is deleted but its Entra agent identity is still listed. It costs nothing. Entra deletes it with its agent blueprint: delete that in Entra ID > Agents > Agent blueprints (the admin center cannot delete an agent identity itself).".to_owned()
+            };
+            done.failed.push((format!("Entra agent identity of {agent}"), reason, if blueprint_deleted { IDENTITIES_URL } else { BLUEPRINTS_URL }));
         }
     }
-    left
+    done
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn copy(app: &str, version: &str, bot: Option<&str>) -> TeamsCopy {
-        TeamsCopy { app: app.into(), version: version.into(), bot: bot.map(str::to_owned), submitted: bot.is_none() }
+    fn copy(app: &str, external: &str, version: &str, bot: Option<&str>) -> TeamsCopy {
+        TeamsCopy { app: app.into(), external: external.into(), definition: format!("d-{version}"), version: version.into(), bot: bot.map(str::to_owned), submitted: bot.is_none() }
     }
 
     #[test]
-    fn a_copy_is_current_by_its_version_or_its_agent_and_the_rest_of_its_app_with_it() {
+    fn a_copy_is_current_by_its_version_its_agent_or_its_id_and_the_rest_of_its_app_with_it() {
         let copies = [
-            copy("old", "1.20261218.83337", Some("bot-old")),
-            copy("old", "1.20261218.234755", None),
-            copy("now", "1.20261219.60803", None),
-            copy("same-agent", "1.20261219.1", Some("agent-now")),
+            copy("old", "002ce765", "1.20261218.83337", Some("bot-old")),
+            copy("old", "002ce765", "1.20261218.234755", None),
+            copy("now", "f6f74c83", "1.20261219.60803", None),
+            copy("same-agent", "aaaa1111", "1.20261219.1", Some("agent-now")),
+            // The published agent's app, with only a version that waits for
+            // approval listed yet: its id tells it apart.
+            copy("listed-late", "F6F74C83", "1.20261219.2", None),
         ];
-        let older = older_copies(&copies, "agent-now", "1.20261219.60803");
+        let older = older_copies(&copies, "agent-now", "1.20261219.60803", Some("f6f74"));
         assert_eq!(older.iter().map(|c| c.version.as_str()).collect::<Vec<_>>(), ["1.20261218.83337", "1.20261218.234755"]);
+        // Without the agent's id, an app with only a waiting version is not told apart.
+        assert_eq!(older_copies(&copies, "agent-now", "1.20261219.60803", None).len(), 3);
         // No identity known: the version alone tells the current one.
-        assert_eq!(older_copies(&copies, "", "1.20261219.60803").len(), 3);
+        assert_eq!(older_copies(&copies, "", "1.20261219.60803", None).len(), 4);
+    }
+
+    #[test]
+    fn the_agent_key_is_the_last_part_of_an_agent_blueprint_name() {
+        let b = |name: &str| Blueprint { id: "x".into(), app_id: "x".into(), name: name.into() };
+        assert_eq!(b("aif-e7lab-ccb502-lab-ccb502-e7lab-ccb502-helpdesk-f6f74-AgentIdentityBlueprint").agent_key().as_deref(), Some("f6f74"));
+        assert_eq!(b("aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-002CE-AgentIdentityBlueprint").agent_key().as_deref(), Some("002ce"));
+        assert_eq!(b("aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-AgentIdentityBlueprint").agent_key(), None);
+        assert_eq!(b("something else").agent_key(), None);
+    }
+
+    #[test]
+    fn a_set_is_known_by_its_apps_and_blueprints_in_any_order() {
+        let bp = |id: &str| Blueprint { id: id.into(), app_id: id.into(), name: id.into() };
+        let one = Leftovers { copies: vec![copy("b", "", "1", None), copy("a", "", "2", None), copy("a", "", "3", None)], blueprints: vec![bp("y"), bp("x")], current: None };
+        let two = Leftovers { copies: vec![copy("a", "", "3", None), copy("b", "", "1", None)], blueprints: vec![bp("x"), bp("y")], current: None };
+        assert_eq!(one.signature(), "a,b,x,y");
+        assert_eq!(one.signature(), two.signature());
+        assert!(!one.deletable(), "not without the published agent's own blueprint");
     }
 }
