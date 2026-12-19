@@ -189,10 +189,17 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     assert_eq!(api.calls_matching(Method::Post, "/microsoft365/publish")[2].as_ref().unwrap()["publishScope"], "Tenant");
     let approval = StepCtx { step_id: "agent-approval", ..ctx };
     let Inspection::Needed { changes } = AgentApproval.inspect(&approval).await.unwrap() else { panic!("waits for your approval") };
-    assert!(changes[0].contains("Agents > Requests"), "{changes:?}");
-    // A new agent (new identity) is published again.
+    assert!(changes[0].contains("Agents > Requests") && changes[0].contains("the newest"), "{changes:?}");
+    super::secops::attest(&approval).unwrap();
+    assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Done { .. }));
+    // A new agent (new identity) is published again, as a new app version
+    // that waits for its own approval.
     ctx.set_output("agentIdentityId", "agent-sp-2").unwrap();
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("made again")));
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-2"}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    AgentPublish.apply(&ctx).await.unwrap();
+    assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Needed { .. }), "the approval you gave was for the version before");
 }
 
 #[tokio::test]

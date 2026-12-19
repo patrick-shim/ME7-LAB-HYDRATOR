@@ -911,6 +911,7 @@
   "Microsoft 365 E5 Developer",
   "Microsoft 365 E7",
   "Microsoft 365 admin center > Agents > Requests: approve '{0}' (Global Administrator or AI Administrator)",
+  "Microsoft 365 admin center > Agents > Requests: approve '{0}' version {1}, the newest (Global Administrator or AI Administrator)",
   "Microsoft 365 admin center > Agents > Settings > Gateways: turn on Microsoft Azure and accept the permissions (Global Administrator)",
   "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)",
   "Microsoft 365 tenant",

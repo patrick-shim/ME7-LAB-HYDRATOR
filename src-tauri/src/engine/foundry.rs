@@ -872,6 +872,11 @@ impl Step for AgentPublish {
             portal_url: if scope == "Tenant" { ALL_AGENTS_URL.into() } else { COPILOT_URL.into() },
         })?;
         ctx.set_output(PUBLISHED_KEY, &format!("{scope}|{identity}|{title}|{version}"))?;
+        if scope == "Tenant" {
+            // Each app version waits for its own approval in the admin center:
+            // the approval you confirmed was for the one before.
+            ctx.journal.delete_output(&lab, &super::secops::attested_key(APPROVAL_STEP))?;
+        }
         Ok(if scope == "Tenant" {
             format!("Sent '{}' to your organization's agent list (app version {version}). It waits for an admin's approval: the next step shows where.", published_name(&lab))
         } else {
@@ -880,13 +885,20 @@ impl Step for AgentPublish {
     }
 }
 
+const APPROVAL_STEP: &str = "agent-approval";
+
+/// The app version the last publish sent ("scope|identity|title|version").
+fn published_version(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    Ok(ctx.output(PUBLISHED_KEY)?.and_then(|p| p.splitn(4, '|').nth(3).map(str::to_owned)).filter(|v| !v.is_empty()))
+}
+
 pub struct AgentApproval;
 
 #[async_trait]
 impl Step for AgentApproval {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: "agent-approval", stage: "AI agents", title: "Approve the sample agent for your organization",
+            id: APPROVAL_STEP, stage: "AI agents", title: "Approve the sample agent for your organization",
             why: "An agent shared with the whole organization waits for an admin's approval in the Microsoft 365 admin center. Once approved, everyone in the tenant finds it in Microsoft 365 Copilot under Agents > Built by your org. Microsoft offers no API for the approval.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot",
@@ -900,7 +912,10 @@ impl Step for AgentApproval {
             return Ok(Inspection::Done { evidence: "Not chosen in Lab options: the sample agent is published only for you, with no approval.".into() });
         }
         super::secops::attested(ctx, vec![
-            format!("Microsoft 365 admin center > Agents > Requests: approve '{}' (Global Administrator or AI Administrator)", published_name(&ctx.lab.lab_id)),
+            match published_version(ctx)? {
+                Some(version) => format!("Microsoft 365 admin center > Agents > Requests: approve '{}' version {version}, the newest (Global Administrator or AI Administrator)", published_name(&ctx.lab.lab_id)),
+                None => format!("Microsoft 365 admin center > Agents > Requests: approve '{}' (Global Administrator or AI Administrator)", published_name(&ctx.lab.lab_id)),
+            },
             "Once approved, everyone in the tenant finds it in Microsoft 365 Copilot under Agents > Built by your org; that can take up to an hour".into(),
         ])
     }

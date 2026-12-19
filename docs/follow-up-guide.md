@@ -158,12 +158,13 @@ A newly published agent can take up to an hour to show in Copilot and Teams. Cop
 
 ## Approve the sample agent for your organization (Global Administrator or AI Administrator)
 
-In the app: the **Approve the sample agent for your organization** step. It waits for you only when **Lab options** > **Share the sample agent with your organization** is on (`cli options --lab <lab> --agent-share org`). Without that option the agent is published only for you and needs no approval. Microsoft offers no API for the approval, so choose **I've done it** when the end state below is true.
+In the app: the **Approve the sample agent for your organization** step. It waits for you only when **Lab options** > **Share the sample agent with your organization** is on (`cli options --lab <lab> --agent-share org`). Without that option the agent is published only for you and needs no approval. Microsoft offers no API for the approval, so choose **I've done it** when the end state below is true. Each app version waits for its own approval: when Hydrate publishes the agent again (for example after it was made again), the step waits for you again and names the version to approve.
 
 1. Microsoft 365 admin center: https://admin.cloud.microsoft/?#/agents/all/requested (**Agents** > **Requests**).
-2. Select **E7 Lab helpdesk \<id\>** and choose **Approve**.
+2. Select **E7 Lab helpdesk \<id\>** with the version the step names (an older version may still be listed; leave it) and choose **Publish to store**.
+3. Choose who gets it (for the lab, **All users**), no pre-install, the default security template (**Default protection for agents**), accept its permissions, and choose **Publish**.
 
-**Done when:** the request leaves the list, and the agent shows under **Agents** > **All agents**. Within an hour everyone in the tenant finds it in Microsoft 365 Copilot under **Agents** > **Built by your org**.
+**Done when:** the page says **You published E7 Lab helpdesk \<id\>**, and the agent shows under **Agents** > **All agents**. Within an hour everyone in the tenant finds it in Microsoft 365 Copilot under **Agents** > **Built by your org**.
 
 ## Purview Data Security Posture Management
 
