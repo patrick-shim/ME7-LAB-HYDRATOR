@@ -636,13 +636,18 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
   </div>;
 }
 
+/** The steps behind the run's long wait: the VM build and its Intune enrollment. */
+const VM_WAIT_STEPS = ["session-host", "intune-enrollment"];
+
 function OperationBanner({ operation, step, titles }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string> }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
   const clock = (value: number) => `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
+  // The long wait is named only while it is the step under way: a run that
+  // only sends signals or publishes the agent is a matter of minutes.
   const hint = operation.kind === "update" ? t("The app closes and opens again by itself in a moment. Lab runs wait until it is back.")
-    : operation.kind === "hydrate" ? t("Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running.")
+    : operation.kind === "hydrate" && step && VM_WAIT_STEPS.includes(step.id) ? t("Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running.")
     : operation.kind === "portal" ? t("Sign in to the Defender window if it asks; the app then makes this change.") : t("You can switch pages; it keeps running.");
   const stepSeconds = step ? Math.max(0, Math.floor((now - step.since) / 1000)) : 0;
   const label = tx(operation.label);
