@@ -522,7 +522,7 @@
   "Defender portal > Perception > Agents: pause or remove each agent, then turn off pay as you go in Perception settings (billing placed in the lab resource group also ends when that group is deleted). Check Entra ID > Agent identities for leftovers. Charges continue while agents run.",
   "Defender portal > Perception > Set up Perception (needs Security Administrator)",
   "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings",
-  "Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace",
+  "Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces",
   "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.",
   "Defender runtime protection for AI agents on lab devices, in audit mode. Managed by E7 Lab Hydrator.",
   "Defender scans the prompts and network traffic of AI agents on the lab devices (OpenClaw, coding agents) and keeps prompt evidence for investigations. Audit mode logs detections without blocking, so you can see what it would stop.",

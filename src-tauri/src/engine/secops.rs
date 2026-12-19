@@ -128,7 +128,7 @@ impl Step for DefenderPortalConnect {
             why: "Connecting Sentinel to the Defender portal brings incidents and hunting into one place and turns on the Defender XDR connector. If the tenant already has a primary workspace, the lab workspace connects as a secondary and the primary is left alone. Microsoft only offers this in the portal.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/unified-secops/microsoft-sentinel-onboard",
-            portal_url: Some("https://security.microsoft.com/securitysettings/sentinel"),
+            portal_url: Some("https://security.microsoft.com/sentinelsettings/siem-workspaces"),
             depends_on: &["sentinel"], est_monthly_usd: 0,
         }
     }
@@ -171,7 +171,7 @@ impl Step for DefenderPortalConnect {
             Inspection::Needed {
                 changes: vec![
                     "Sign in with your admin account (Security Administrator, and Owner on the lab subscription)".into(),
-                    "Defender portal > System > Settings > Microsoft Sentinel > Connect a workspace".into(),
+                    "Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces".into(),
                     format!("On law-e7lab-{}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.lab_id),
                     "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Check now alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
                 ],
@@ -183,7 +183,7 @@ impl Step for DefenderPortalConnect {
         ctx.record(Change::Manual {
             label: "Sentinel workspace connected to the Defender portal".into(),
             undo_hint: DEFENDER_PORTAL_UNDO.into(),
-            portal_url: "https://security.microsoft.com/securitysettings/sentinel".into(),
+            portal_url: "https://security.microsoft.com/sentinelsettings/siem-workspaces".into(),
         })?;
         Ok("Waiting for the portal step.".into())
     }
