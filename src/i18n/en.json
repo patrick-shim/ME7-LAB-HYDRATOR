@@ -1394,6 +1394,7 @@
   "Sign-in timed out after five minutes. Start sign-in again.",
   "Sign-in was cancelled.",
   "Signals last sent on {0}.",
+  "Signed in as {0} in the browser.",
   "Signed in as {0} with the sign-in kept on this computer.",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.",

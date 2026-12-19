@@ -28,7 +28,7 @@ In PowerShell the app returns at once (it is a window program); use the installe
 - **App closed:** the same commands run on their own in the terminal, with the sign-in the window keeps on this computer (or one saved by `cli sign-in --remember`). Only Do it for me (it needs the Defender window) and the session and readiness checks need the window, and say so. `check` and `confirm` run here too.
 - `--local` runs a command in the terminal even while the app is open.
 - Exit codes: 0 done or ready, 1 failed or stopped, 2 wrong command, option or step id (found before anything signs in), 3 waiting for you (also from a plain `hydrate` that leaves steps waiting, and from `check` or `portal` when the step is not confirmed yet: `Not confirmed yet: …`). Any other error of `portal`, such as a window that is not signed in or a step with no in-app action, exits 1.
-- `help` (or `--help`, `-h`, `/?`) lists every command. `steps` lists the step ids that `--step` and `--only` take.
+- `help` (or `--help`, `-h`, `/?`) lists every command, on standard output (after a mistyped command, the list goes to standard error). `steps` lists the step ids that `--step` and `--only` take.
 
 The app listens for these on this PC only (127.0.0.1), with a random key in a file only your Windows account can read. Cookies, tokens and the Defender session never leave the app.
 

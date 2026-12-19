@@ -53,14 +53,14 @@ use run::run;
 /// Entry point for `e7-lab-hydrator cli ...`. Returns the process exit code.
 pub fn main(args: Vec<String>) -> i32 {
     if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h" | "/?")) {
-        usage();
+        usage(true);
         return 0;
     }
     let parsed = match parse_args(&args).and_then(|parsed| check_usage(&parsed).map(|()| parsed)) {
         Ok(parsed) => parsed,
         Err(error) => {
             eprintln!("ERROR: {error}");
-            usage();
+            usage(false);
             return 2;
         }
     };

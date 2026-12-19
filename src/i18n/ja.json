@@ -2265,6 +2265,7 @@
   "Sign-in timed out after five minutes. Start sign-in again.": "5 分後にサインインがタイムアウトしました。サインインをもう一度開始してください。",
   "Sign-in was cancelled.": "サインインがキャンセルされました。",
   "Signals last sent on {0}.": "シグナルの前回送信日時: {0}。",
+  "Signed in as {0} in the browser.": "ブラウザーで {0} としてサインインしました。",
   "Signed in as {0} with the sign-in kept on this computer.": "このコンピューターに保存されたサインインで {0} としてサインインしました。",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.": "サインインしましたが、このコンピューターにサインインを保存できませんでした ({0})。アプリを再起動した後は [接続] ページで再度サインインしてください。",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.": "サインインしました。セットアップがテナントを変更し、自動的に完了します。これ以降はキャンセルできません。",

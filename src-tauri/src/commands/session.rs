@@ -160,6 +160,8 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         profile.tenant_name = info.tenant_name.clone();
         profile.default_domain = info.default_domain.clone();
     })?;
+    // The log always says how the window got signed in (see resume_sign_in).
+    activitylog::note(&lab_id, "", &format!("Signed in as {} in the browser.", info.user_principal_name));
     let notice = continue_tenant_lab(&state, &lab_id).await?;
     let now = notice.as_ref().filter(|n| n.continued).map_or(lab_id, |n| n.tenant_lab.clone());
     if let Some(notice) = &notice {

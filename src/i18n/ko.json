@@ -2265,6 +2265,7 @@
   "Sign-in timed out after five minutes. Start sign-in again.": "로그인이 5분 후 시간 초과되었습니다. 로그인을 다시 시작하세요.",
   "Sign-in was cancelled.": "로그인이 취소되었습니다.",
   "Signals last sent on {0}.": "마지막 신호 전송: {0}.",
+  "Signed in as {0} in the browser.": "브라우저에서 {0}(으)로 로그인했습니다.",
   "Signed in as {0} with the sign-in kept on this computer.": "이 컴퓨터에 저장된 로그인으로 {0}(으)로 로그인했습니다.",
   "Signed in, but this computer could not keep the sign-in ({0}): after a restart, sign in on Connect again.": "로그인했지만 이 컴퓨터에 로그인을 저장하지 못했습니다({0}). 앱을 다시 시작한 뒤에는 연결 페이지에서 다시 로그인하세요.",
   "Signed in. The setup now changes the tenant and finishes by itself; it can no longer be cancelled.": "로그인했습니다. 이제 설정이 테넌트를 변경하고 스스로 완료되며, 더 이상 취소할 수 없습니다.",

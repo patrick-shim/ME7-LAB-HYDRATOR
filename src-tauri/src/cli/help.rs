@@ -68,11 +68,18 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("computer_status", "prereqs --check-only"),
 ];
 
-pub(super) fn usage() {
-    eprintln!("Every app action has a command (all but labs/language/add-lab/steps/personas/time-zones take --lab <id>):");
+/// The command list: on stdout when asked for (`help`, so it pipes into
+/// `more` or `Select-String`), on stderr after a usage error.
+pub(super) fn usage(asked: bool) {
+    let mut text = String::from("Every app action has a command (all but labs/language/add-lab/steps/personas/time-zones take --lab <id>):\n");
     for (action, command) in PARITY {
-        eprintln!("  {command:<70} {}", action.replace('_', " "));
+        text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
-    eprintln!("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.");
-    eprintln!("While the app is open, these run through its window (you see them there); --local runs here instead.");
+    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--wait], get --url [--write], check-edr-api, sign-in --remember.\n");
+    text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
+    if asked {
+        println!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
 }
