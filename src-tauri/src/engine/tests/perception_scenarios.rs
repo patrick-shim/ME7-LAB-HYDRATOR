@@ -539,6 +539,29 @@ async fn sample_alerts_go_where_azure_takes_them_when_the_home_location_does_not
 }
 
 #[tokio::test]
+async fn sample_alerts_are_asked_first_where_azure_says_it_takes_them() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    // The Security provider's own list (seen 2026-12-19), in display names.
+    let provider = json!({"namespace": "Microsoft.Security", "resourceTypes": [
+        {"resourceType": "pricings", "locations": []},
+        {"resourceType": "locations/alerts", "locations": ["West Europe", "Central US"]}]});
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "westcentralus"}]}))
+        .expect(Method::Get, "providers/Microsoft.Security?api-version", 200, provider.clone())
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("Asked Defender for Cloud for sample alerts") && !message.contains("Partly"), "{message}");
+    assert!(api.calls_matching(Method::Post, "locations/westcentralus").is_empty(), "the home location Azure does not offer is not asked");
+    assert_eq!(scenarios::alert_types_locations(&provider, "eastus2"), vec!["centralus", "westeurope"]);
+    assert_eq!(scenarios::alert_types_locations(&provider, "swedencentral"), vec!["westeurope", "centralus"]);
+    assert!(scenarios::alert_types_locations(&json!({"resourceTypes": []}), "eastus2").is_empty());
+}
+
+#[tokio::test]
 async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();

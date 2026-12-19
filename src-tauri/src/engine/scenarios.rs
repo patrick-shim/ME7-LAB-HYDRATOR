@@ -834,6 +834,23 @@ pub fn alert_locations(error: &str, region: &str) -> Vec<String> {
     found
 }
 
+/// Where the Microsoft.Security provider takes sample alert requests
+/// (resource type locations/alerts), as region names, the ones in
+/// `region`'s part of the world first.
+pub fn alert_types_locations(provider: &Value, region: &str) -> Vec<String> {
+    let types = provider.get("resourceTypes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let Some(alerts) = types.iter().find(|t| text(t, "/resourceType").eq_ignore_ascii_case("locations/alerts")) else { return Vec::new() };
+    let mut found: Vec<String> = alerts
+        .get("locations")
+        .and_then(Value::as_array)
+        .map(|l| l.iter().filter_map(Value::as_str).map(|l| l.to_ascii_lowercase().replace(' ', "")).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default();
+    found.dedup();
+    let home = area(region);
+    found.sort_by_key(|l| area(l) != home);
+    found
+}
+
 /// The part of the world an Azure region is in, by its name.
 fn area(region: &str) -> &'static str {
     let r = region.to_ascii_lowercase();
@@ -892,6 +909,17 @@ impl ScenarioSignals {
         let mut queue: Vec<String> = homes.iter().map(|l| text(l, "/name")).filter(|n| !n.is_empty()).collect();
         if queue.is_empty() {
             return Err("Defender for Cloud gave no home location for this subscription.".into());
+        }
+        // Azure says where it takes sample alert requests (seen 2026-12-19:
+        // only centralus and westeurope, while the home location was
+        // westcentralus). Asked there first, nearest first; the home location
+        // stays as the last resort, and an unreadable answer changes nothing.
+        if let Ok(provider) = ctx.api.get(&format!("{ARM}/subscriptions/{sub}/providers/Microsoft.Security?api-version=2021-04-01")).await {
+            let taken = alert_types_locations(&provider, &ctx.lab.options.region);
+            if !taken.is_empty() {
+                queue.retain(|l| !taken.contains(l));
+                queue.splice(0..0, taken);
+            }
         }
         // The location that took it last time goes first, so a demo's new set
         // does not ask the home location again only to be refused.
