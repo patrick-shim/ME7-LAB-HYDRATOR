@@ -495,6 +495,8 @@ async fn arm_checks(client: &Client, token: &str, session: &SessionInfo, subscri
             let url = format!("{ARM}{workspace}/providers/Microsoft.SecurityInsights/dataConnectors?api-version=2025-09-01");
             match collection(client,token,&url,ARM).await {
                 Ok(connectors) => {
+                    // This list leaves the Defender XDR connector out: an empty one still means Sentinel is on.
+                    if connectors.is_empty() { sentinel.evidence.push(format!("{workspace}: Microsoft Sentinel is on; no data connectors listed")); }
                     for connector in &connectors {
                         any = true;
                         sentinel.evidence.push(format!("{}: kind={}",workspace,field(connector,"kind")));
