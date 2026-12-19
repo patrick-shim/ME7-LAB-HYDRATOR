@@ -829,6 +829,7 @@ fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
     let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
     let paths = get(&view, "Identify attack paths");
     assert!(paths.contains("no longer has SSH open to the internet") && paths.contains("may find no path"), "{paths}");
+    assert_eq!(view.playbooks.iter().find(|p| p.name == "Identify attack paths").unwrap().state, "partly");
     assert!(get(&view, "Reduce exposures risk").ends_with("such as the storage account that accepts plain HTTP."));
     // Nothing of the examples left.
     keep(vec![finding("ssh-open", FindingState::Blocked), finding("storage-http", FindingState::Fixed)]);

@@ -129,7 +129,7 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
         .map(|k| match k.kind.as_str() {
             "endpoint" => "the endpoint test's alert comes in about 10 minutes",
             "cloud" => "Defender for Cloud's sample alerts come within minutes",
-            _ => "the reported phish's comes 10 to 30 minutes after you report it",
+            _ => "the reported phish's alert comes 10 to 30 minutes after you report it",
         })
         .collect();
     if !waits.is_empty() {

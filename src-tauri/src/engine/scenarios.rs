@@ -1325,7 +1325,11 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     add(
         ATTACK_PATHS,
         "An Azure subscription",
-        pick(cloud && plans, attack_paths, "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate."),
+        match pick(cloud && plans, attack_paths, "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate.") {
+            // Its main path starts at the open SSH port.
+            ("ready", how) if !ssh_open => ("partly", how),
+            other => other,
+        },
         subscription_id.to_owned(),
     );
     add(POSTURE, "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());

@@ -22,7 +22,8 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "access-pass" => "access-pass",
         "vm" => "vm",
         "vm-access" => "vm-access",
-        "billable" => "billable",
+        // cost: what the lab costs now, a month, as Save cost lists it.
+        "billable" | "cost" => "billable",
         "remove-billable" | "save-cost" => "remove-billable",
         "scenario-signals" => "scenario-signals",
         "scenario-reset" => "scenario-reset",

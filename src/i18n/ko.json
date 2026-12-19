@@ -2907,7 +2907,7 @@
   "the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again": "랩의 부여 목록입니다. 정리가 랩 그룹을 제거하기 전에 읽을 수 없었습니다. 이 랩을 다시 구축할 때까지 이 컴퓨터에서 정리할 때마다 이 안내가 표시됩니다",
   "the made-up secret {0} in key vault {1}": "키 자격 증명 모음 {1}의 가짜 비밀 {0}",
   "the network or your sign-in was lost ({0})": "네트워크 또는 로그인 연결이 끊김({0})",
-  "the reported phish's comes 10 to 30 minutes after you report it": "신고한 피싱의 경고는 신고 후 10~30분 뒤에 옵니다",
+  "the reported phish's alert comes 10 to 30 minutes after you report it": "신고한 피싱의 경고는 신고 후 10~30분 뒤에 옵니다",
   "the set-up run said nothing the app could read ({0})": "구성 실행이 앱이 읽을 수 있는 결과를 내지 않았습니다({0})",
   "the test phish, once you report it in Outlook": "테스트 피싱(Outlook에서 신고한 후)",
   "the {0} call answered without the weather: {1}": "{0} 호출이 날씨 정보 없이 응답했습니다: {1}",

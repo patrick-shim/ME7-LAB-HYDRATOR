@@ -17,10 +17,12 @@ const MAX_PAGES: usize = 100;
 struct ProbeError {
     permission: bool,
     message: String,
+    /// Azure answered that the workspace has no Microsoft Sentinel (400).
+    not_sentinel: bool,
 }
 
 impl ProbeError {
-    fn unknown(message: impl Into<String>) -> Self { Self { permission: false, message: message.into() } }
+    fn unknown(message: impl Into<String>) -> Self { Self { permission: false, message: message.into(), not_sentinel: false } }
     fn status(&self) -> CheckStatus {
         if self.permission { CheckStatus::PermissionRequired } else { CheckStatus::Unknown }
     }
@@ -34,7 +36,7 @@ fn http_error(status: u16) -> ProbeError {
         429 => "Microsoft throttled this read, also after the app tried again. Try again in a few minutes; no absence was inferred.",
         _ => "The Microsoft API did not complete this read, also after the app tried again. Try again; no absence was inferred.",
     };
-    ProbeError { permission: matches!(status, 401 | 403), message: format!("HTTP {status}: {message}") }
+    ProbeError { permission: matches!(status, 401 | 403), message: format!("HTTP {status}: {message}"), not_sentinel: false }
 }
 
 /// Validate every page URL before attaching its audience-specific bearer token.
@@ -68,7 +70,12 @@ async fn get(client: &Client, token: &str, raw: &str, audience: &str) -> Result<
                 let status = response.status().as_u16();
                 let passing = matches!(status, 429 | 500 | 502 | 503 | 504);
                 let named = response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok()).map(|s| s.min(30));
-                (READ_WAITS.get(attempt).copied().filter(|_| passing).map(|w| named.unwrap_or(w)), http_error(status))
+                let mut error = http_error(status);
+                // A workspace without Microsoft Sentinel answers its connector list with 400.
+                if status == 400 {
+                    error.not_sentinel = response.text().await.unwrap_or_default().contains("not onboarded to Microsoft Sentinel");
+                }
+                (READ_WAITS.get(attempt).copied().filter(|_| passing).map(|w| named.unwrap_or(w)), error)
             }
         };
         match wait {
@@ -407,7 +414,7 @@ fn manual_checks() -> Vec<ReadinessCheck> {
 }
 
 fn arm_unavailable(message: &str) -> Vec<ReadinessCheck> {
-    let error = ProbeError { permission: true, message: message.into() };
+    let error = ProbeError { permission: true, message: message.into(), not_sentinel: false };
     [
         ("azure-subscription", "Selected Azure subscription", CheckCategory::Payg, all()),
         ("azure-roles", "Azure provisioning role assignments", CheckCategory::Roles, all()),
@@ -493,6 +500,8 @@ async fn arm_checks(client: &Client, token: &str, session: &SessionInfo, subscri
                         sentinel.evidence.push(format!("{}: kind={}",workspace,field(connector,"kind")));
                     }
                 }
+                // Another workspace of the subscription that does not use Sentinel.
+                Err(error) if error.not_sentinel => sentinel.evidence.push(format!("{workspace}: not onboarded to Microsoft Sentinel")),
                 Err(error) => { failure = Some(error); }
             }
         }

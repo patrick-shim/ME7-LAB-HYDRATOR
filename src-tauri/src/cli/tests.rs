@@ -192,6 +192,8 @@ fn button_names_reach_the_same_commands() {
     assert_eq!(app_command(&args), Some("hydrate"), "a single-step retry runs in the open window too, just that step");
     assert_eq!(app_command(&parse_args(&v(&["hydrate", "--lab", "abc123", "--yes", "--only", "scenario-cloud,scenario-signals"])).unwrap()), Some("hydrate"));
     assert_eq!(app_command(&parse_args(&v(&["retry", "--lab", "abc123"])).unwrap()), Some("hydrate"));
+    // cost is Save cost's list: with the window open, the window counts its licenses.
+    assert_eq!(app_command(&parse_args(&v(&["cost", "--lab", "abc123"])).unwrap()), Some("billable"));
     assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
     assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
     assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");

@@ -2907,7 +2907,7 @@
   "the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again": "ラボの付与の一覧 ([撤去] でラボ グループが削除される前に読み取れませんでした)。このラボを再び構築するまで、このコンピューターで撤去するたびにこの内容が表示されます",
   "the made-up secret {0} in key vault {1}": "キー コンテナー {1} の架空のシークレット {0}",
   "the network or your sign-in was lost ({0})": "ネットワークまたはサインインが失われました ({0})",
-  "the reported phish's comes 10 to 30 minutes after you report it": "報告したフィッシングのアラートは報告の 10～30 分後に届きます",
+  "the reported phish's alert comes 10 to 30 minutes after you report it": "報告したフィッシングのアラートは報告の 10～30 分後に届きます",
   "the set-up run said nothing the app could read ({0})": "構成の実行結果に、アプリが読み取れる内容がありませんでした ({0})",
   "the test phish, once you report it in Outlook": "テスト用フィッシング メール (Outlook で報告した後)",
   "the {0} call answered without the weather: {1}": "{0} の呼び出しは天気なしで応答しました: {1}",

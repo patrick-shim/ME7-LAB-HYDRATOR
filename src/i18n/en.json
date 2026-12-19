@@ -2036,7 +2036,7 @@
   "the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again",
   "the made-up secret {0} in key vault {1}",
   "the network or your sign-in was lost ({0})",
-  "the reported phish's comes 10 to 30 minutes after you report it",
+  "the reported phish's alert comes 10 to 30 minutes after you report it",
   "the set-up run said nothing the app could read ({0})",
   "the test phish, once you report it in Outlook",
   "the {0} call answered without the weather: {1}",
