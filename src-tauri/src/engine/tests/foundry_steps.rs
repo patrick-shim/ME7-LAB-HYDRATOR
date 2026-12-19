@@ -395,7 +395,7 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
         "{message}"
     );
     assert!(!message.contains("abc1234") && !message.contains("zzz999") && !message.contains("Could not"), "{message}");
-    assert_eq!(journal.output("abc123", super::published::TIDY_KEY).unwrap().as_deref(), Some("deleted|app-old,bp-old-object"));
+    assert_eq!(journal.output("abc123", super::published::TIDY_KEY).unwrap().as_deref(), Some(format!("deleted|app-old,bp-old-object|{}", chrono::Utc::now().format("%Y-%m-%d")).as_str()));
     assert_eq!(api.remaining(), 0);
 
     // Microsoft still listing them a moment later: not deleted again, and said so.
@@ -482,7 +482,8 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
     assert!(message.contains("Deleted what agents this lab had before left behind: Entra agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint."), "{message}");
     assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337): Microsoft refused to delete it: that needs the lab app's AppCatalog.ReadWrite.All permission and a Global Administrator or Teams Administrator role."), "{message}");
     assert!(message.contains("Set up this tenant again") && message.contains("Actions > Delete"), "{message}");
-    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("refused|app-old,bp-old"));
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("refused|app-old,bp-old|{today}")));
     // Done, with what is left: the step does not fail over what went through and is no longer listed.
     listed(&api, false);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
@@ -532,12 +533,13 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
             ]}));
     };
     let missing = json!({"error": {"code": "Forbidden", "message": "Missing scope permissions on the request. API requires one of 'AppCatalog.ReadWrite.All, Directory.ReadWrite.All'."}});
-    // Refused while the token lacked the permission, and it still lacks it: not tried again.
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    // Refused while the token lacked the permission, and it still lacks it: not tried again that day.
     let lacks = Scoped(&api, false);
     let ctx = StepCtx { lab: &lab, api: &lacks, journal: &journal, step_id: "agent-publish" };
     ctx.set_output("agentIdentityId", "sp2").unwrap();
     ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
-    ctx.set_output(TIDY_KEY, "refused|app-old").unwrap();
+    ctx.set_output(TIDY_KEY, &format!("refused|app-old|{today}")).unwrap();
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
     assert!(evidence.contains("Set up this tenant again"), "{evidence}");
@@ -552,16 +554,64 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
     let message = AgentPublish.apply(&ctx).await.unwrap();
     assert!(message.contains("Microsoft refused to delete it, though the lab app has the AppCatalog.ReadWrite.All permission: that needs a Global Administrator or Teams Administrator role on your account."), "{message}");
     assert!(!message.contains("Set up this tenant again"), "{message}");
-    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("denied|app-old"));
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("denied-again|app-old|{today}")));
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
     assert!(evidence.contains("though the lab app has the AppCatalog.ReadWrite.All permission") && !evidence.contains("Set up this tenant again"), "{evidence}");
     // Refused for the permission, which the token has by the next run: deleted then.
-    ctx.set_output(TIDY_KEY, "refused|app-old").unwrap();
+    ctx.set_output(TIDY_KEY, &format!("refused|app-old|{today}")).unwrap();
     listed(&api);
     api.expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 204, json!(null));
     let message = AgentPublish.apply(&ctx).await.unwrap();
     assert!(message.contains("Deleted what agents this lab had before left behind: Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.83337)."), "{message}");
-    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap().as_deref(), Some("deleted|app-old"));
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("deleted|app-old|{today}")));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_more_on_a_later_day() {
+    use super::foundry::{AgentPublish, PUBLISHED_KEY};
+    use super::published::TIDY_KEY;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.agent_org_share = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "sp2").unwrap();
+    ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    let listed = |api: &FakeApi| {
+        api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+                {"id": "app-old", "externalId": "741d04fa", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.55141", "publishingState": "published", "bot": {"id": "sp1"}}]}
+            ]}))
+            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+                {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
+            ]}));
+    };
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    // Tried on an earlier day (or before the day was kept), and it did not go: once more.
+    ctx.set_output(TIDY_KEY, "denied|app-old|2026-01-01").unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    ctx.set_output(TIDY_KEY, "denied|app-old").unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // Microsoft lists the app but its delete service finds no tenant on it, as a whole or by version.
+    let orphan = json!({"error": {"code": "Forbidden", "message": "Current user's tenant id does not match the app definition's tenant id. ExternalId: '', appDefinitionItem.TenantId: ''"}});
+    listed(&api);
+    api.expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old", 403, orphan.clone())
+        .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/app-old/appDefinitions/def-1", 403, orphan);
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Could not delete Teams app 'E7 Lab helpdesk abc123' (app version 1.20261218.55141): Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours"), "{message}");
+    assert!(message.contains("only Microsoft support can remove it") && !message.contains("Administrator role") && !message.contains("Set up this tenant again"), "{message}");
+    assert_eq!(journal.output("abc123", TIDY_KEY).unwrap(), Some(format!("orphaned-again|app-old|{today}")));
+    // Tried again once: not on later days.
+    listed(&api);
+    let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried twice") };
+    assert!(evidence.contains("could not delete an older copy Hydrate tried") && evidence.contains("only Microsoft support"), "{evidence}");
+    // A first try on the same day stands too.
+    ctx.set_output(TIDY_KEY, &format!("orphaned|app-old|{today}")).unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     assert_eq!(api.remaining(), 0);
 }

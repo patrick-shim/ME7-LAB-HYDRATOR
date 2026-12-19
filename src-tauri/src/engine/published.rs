@@ -36,10 +36,12 @@ pub const IDENTITIES_URL: &str = "https://entra.microsoft.com/#view/Microsoft_AA
 /// Application Administrator).
 pub const TEAMS_DELETE_SCOPE: &str = "AppCatalog.ReadWrite.All";
 /// What Hydrate last tried to delete, so it does not try again on every run:
-/// "<how>|<what>", where <what> is the whole set it tried (see
-/// [`Leftovers::signature`]) and <how> is "deleted"; "refused" (a Teams copy,
-/// while the lab app's token lacked [`TEAMS_DELETE_SCOPE`]: tried again once
-/// it has it); "denied" (refused for your account's role); or "failed".
+/// "<how>|<what>|<day>", where <what> is the whole set it tried (see
+/// [`Leftovers::signature`]), <day> the UTC date of the try, and <how>
+/// "deleted"; "refused" (a Teams copy, while the lab app's token lacked
+/// [`TEAMS_DELETE_SCOPE`]: tried again once it has it); "denied" (refused for
+/// your account's role); "orphaned" (see [`orphaned`]); or "failed". What did not go is tried once more on a
+/// later day, and <how> then ends in "-again" (see [`tried`]).
 pub const TIDY_KEY: &str = "agentLeftoversTried";
 const BLUEPRINT_SUFFIX: &str = "-agentidentityblueprint";
 
@@ -249,6 +251,13 @@ pub async fn leftovers(api: &dyn Api, lab_id: &str, identity: &str, version: &st
     left
 }
 
+/// Microsoft's Teams service can list an app it cannot delete: it finds no
+/// tenant on the app's entry and refuses the delete (403) with this text.
+/// Not a missing permission or role, so the app says so.
+fn orphaned(error: &ApiError) -> bool {
+    matches!(error, ApiError::Permission(m) if m.contains("tenant id does not match"))
+}
+
 /// Deletes one Teams app of the lab. Microsoft takes back an app only sent
 /// for approval by its version, and a published app as a whole.
 async fn delete_teams_app(api: &dyn Api, app: &str, copies: &[&TeamsCopy]) -> Result<(), ApiError> {
@@ -265,7 +274,7 @@ async fn delete_teams_app(api: &dyn Api, app: &str, copies: &[&TeamsCopy]) -> Re
     };
     let first = if copies.iter().all(|c| c.submitted) { by_version().await } else { api.delete(&url).await };
     match first {
-        Err(e) if !matches!(e, ApiError::Permission(_)) => {
+        Err(e) if !matches!(e, ApiError::Permission(_)) || orphaned(&e) => {
             let second = if copies.iter().all(|c| c.submitted) { api.delete(&url).await } else { by_version().await };
             second.map_err(|_| e)
         }
@@ -290,6 +299,8 @@ pub struct Deleted {
     pub teams_scope: Option<bool>,
     /// Microsoft refused a Teams copy and the token may have lacked the permission.
     pub unscoped: bool,
+    /// Microsoft's Teams service could not delete a copy it lists (see [`orphaned`]).
+    pub orphaned: bool,
 }
 
 /// Why a delete did not happen, and where to do it by hand. `hydrate`: in
@@ -305,6 +316,9 @@ fn could_not(lab_id: &str, error: &ApiError, teams: bool, scoped: Option<bool>, 
         "delete it in the Entra admin center: Entra ID > Agents > Agent blueprints".to_owned()
     };
     match error {
+        _ if teams && orphaned(error) => format!(
+            "Microsoft's Teams service could not delete it: it reports that the app's tenant does not match yours, though Teams lists it in your organization. No permission or role changes that. It never answers and costs nothing. If the Teams admin center lists it (Teams apps > Manage apps > '{name}', that app version), delete it there; if not, only Microsoft support can remove it."
+        ),
         ApiError::Permission(_) if !teams => format!("Microsoft refused to delete it: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. So {by_hand}."),
         // The lab app has the permission: setting the tenant up again changes nothing.
         ApiError::Permission(_) if scoped == Some(true) => format!(
@@ -339,12 +353,13 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
             Err(e) => teams_failed.push((teams_label(lab_id, &versions), e)),
         }
     }
-    if teams_failed.iter().any(|(_, e)| matches!(e, ApiError::Permission(_))) {
+    if teams_failed.iter().any(|(_, e)| matches!(e, ApiError::Permission(_)) && !orphaned(e)) {
         // Asked after the deletes: a refused call already tried a fresh token.
         done.teams_scope = api.has_scope(TEAMS_DELETE_SCOPE).await;
         done.refused = true;
         done.unscoped = done.teams_scope != Some(true);
     }
+    done.orphaned = teams_failed.iter().any(|(_, e)| orphaned(e));
     for (label, e) in teams_failed {
         let why = could_not(lab_id, &e, true, done.teams_scope, hydrate);
         done.failed.push((label, why, TEAMS_APPS_URL));
@@ -361,6 +376,7 @@ pub async fn tidy(ctx: &StepCtx<'_>, left: &Leftovers, version: &str) -> Result<
     if !left.deletable() {
         return Ok(note(lab_id, left, version, None));
     }
+    let last = ctx.output(TIDY_KEY)?.as_deref().and_then(Attempt::parse).filter(|a| a.covers(left));
     let done = delete(ctx.api, lab_id, &left.blueprints, &left.copies, true).await;
     let outcome = if done.failed.is_empty() {
         "deleted"
@@ -368,10 +384,14 @@ pub async fn tidy(ctx: &StepCtx<'_>, left: &Leftovers, version: &str) -> Result<
         "refused"
     } else if done.refused {
         "denied"
+    } else if done.orphaned {
+        "orphaned"
     } else {
         "failed"
     };
-    ctx.set_output(TIDY_KEY, &format!("{outcome}|{}", left.signature()))?;
+    // A set that did not go before: this was its try again.
+    let again = outcome != "deleted" && last.is_some_and(|a| a.how != "deleted");
+    ctx.set_output(TIDY_KEY, &format!("{outcome}{}|{}|{}", if again { "-again" } else { "" }, left.signature(), today()))?;
     let mut note: Vec<String> = own(left).into_iter().collect();
     if !done.removed.is_empty() {
         note.push(format!("Deleted what agents this lab had before left behind: {}.", done.removed.join("; ")));
@@ -393,15 +413,51 @@ fn own(left: &Leftovers) -> Option<String> {
 /// tried, so it counts as tried too. Teams copies refused while the lab app's
 /// token lacked [`TEAMS_DELETE_SCOPE`] count as not tried once it has it.
 pub async fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>, String> {
-    let how = ctx.output(TIDY_KEY)?.and_then(|t| {
-        let (how, what) = t.split_once('|')?;
-        let tried: Vec<&str> = what.split(',').collect();
-        left.ids().iter().all(|id| tried.contains(id)).then(|| how.to_owned())
-    });
-    if how.as_deref() == Some("refused") && !left.copies.is_empty() && ctx.api.has_scope(TEAMS_DELETE_SCOPE).await == Some(true) {
+    let Some(last) = ctx.output(TIDY_KEY)?.as_deref().and_then(Attempt::parse).filter(|a| a.covers(left)) else {
+        return Ok(None);
+    };
+    if last.how == "refused" && !left.copies.is_empty() && ctx.api.has_scope(TEAMS_DELETE_SCOPE).await == Some(true) {
         return Ok(None);
     }
-    Ok(how)
+    // Once more on a later day: Microsoft's own trouble often passes, and a
+    // role can be given meanwhile. Never more, so the step stays done.
+    if last.how != "deleted" && !last.again && last.day.as_deref().is_none_or(|day| day < today().as_str()) {
+        return Ok(None);
+    }
+    Ok(Some(last.how))
+}
+
+/// A saved try (see [`TIDY_KEY`]).
+struct Attempt {
+    how: String,
+    /// It was the try again of a set that did not go.
+    again: bool,
+    ids: Vec<String>,
+    /// None in a record from before the day was kept.
+    day: Option<String>,
+}
+
+impl Attempt {
+    fn parse(saved: &str) -> Option<Self> {
+        let mut parts = saved.split('|');
+        let how = parts.next()?;
+        let ids = parts.next()?.split(',').map(str::to_owned).collect();
+        let day = parts.next().map(str::to_owned);
+        let (how, again) = match how.strip_suffix("-again") {
+            Some(how) => (how, true),
+            None => (how, false),
+        };
+        Some(Self { how: how.to_owned(), again, ids, day })
+    }
+
+    /// This try covered everything in the set.
+    fn covers(&self, left: &Leftovers) -> bool {
+        left.ids().iter().all(|id| self.ids.iter().any(|t| t == id))
+    }
+}
+
+fn today() -> String {
+    chrono::Utc::now().format("%Y-%m-%d").to_string()
 }
 
 /// What the publish step says about the lab's agent beyond its own result:
@@ -450,6 +506,9 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
                     note.push("Hydrate could not delete the agent blueprints: that needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account.".into());
                 }
             }
+            Some("orphaned") => note.push(
+                "Microsoft's Teams service could not delete an older copy Hydrate tried: it reports that the app's tenant does not match yours. No permission or role changes that; it never answers and costs nothing. If the Teams admin center does not list it, only Microsoft support can remove it.".into(),
+            ),
             Some("denied") => {
                 if !left.copies.is_empty() {
                     note.push(format!("Hydrate could not delete the Teams copies, though the lab app has the {TEAMS_DELETE_SCOPE} permission: that needs a Global Administrator or Teams Administrator role on your account."));
