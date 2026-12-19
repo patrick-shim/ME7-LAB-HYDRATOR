@@ -50,12 +50,15 @@ function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n:
   </section>;
 }
 
-export function ConnectPage({ lab, session, log, notice, gaps, updating, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
+export function ConnectPage({ lab, session, log, notice, gaps, updating, resuming = false, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
   lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null;
   /** Permissions this version needs that the tenant's lab app lacks: Set up this tenant again adds them. */
   gaps: string[];
   /** An update is installing: the app restarts when it is done, so nothing starts meanwhile. */
   updating: boolean;
+  /** The window is signing in with the sign-in kept on this computer: Sign in
+   * waits for it, as a browser sign-in started now would replace it. */
+  resuming?: boolean;
   onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
   onNotice: (notice: TenantLabNotice) => Promise<void>; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
@@ -152,7 +155,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, onLab, 
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{t("{tenant}, tenant {id}", { tenant: session.info.tenantName, id: session.info.tenantId })}</div></div>
           <button className="button small" onClick={signIn} disabled={!desktop || !ready || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : t("Sign in again, for example after activating a role in PIM or with another account of this tenant.")}><Icon name="refresh" size={14} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in again")}</button>
           {busy === "sign-in" && <button className="button small ghost" onClick={cancel}>{t("Cancel")}</button>}</div>
-        : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy || updating} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "sign-in" ? "refresh" : "arrow"} size={15} spin={busy === "sign-in"} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in with Microsoft")}</button>
+        : <div className="form-actions"><button className="button primary" onClick={signIn} disabled={!desktop || !ready || !!busy || updating || resuming} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "sign-in" || resuming ? "refresh" : "arrow"} size={15} spin={busy === "sign-in" || resuming} />{busy === "sign-in" ? t("Waiting for Microsoft sign-in…") : resuming ? t("Signing in with the sign-in kept on this computer…") : t("Sign in with Microsoft")}</button>
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>{t("Cancel")}</button>}</div>}
       {session && roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(roleWarning)}</div></div>}
       {busy === "sign-in" && <p className="field-hint">{t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account.")}</p>}

@@ -269,6 +269,9 @@ export default function App() {
       // after an update; without one (or when Microsoft no longer takes it)
       // Connect asks as usual.
       setResuming(true);
+      // Sign in on Connect waits for it, 30 seconds at most: a browser
+      // sign-in started after that wins, and a late resume then gives way.
+      const limit = window.setTimeout(() => setResuming(false), 30_000);
       invoke<SignedIn | null>("resume_sign_in", { labId: pick.labId }).then(async resumed => {
         if (!resumed) return;
         const fresh = await refreshLabs();
@@ -276,7 +279,7 @@ export default function App() {
         setLabId(resumed.labId);
         const open = fresh.find(item => item.labId === resumed.labId);
         setPage(current => current === "connect" ? (!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate") : current);
-      }).catch(fail).finally(() => setResuming(false));
+      }).catch(fail).finally(() => { window.clearTimeout(limit); setResuming(false); });
     }).catch(fail);
   }, [refreshLabs, fail, setLabId]);
 
@@ -368,7 +371,7 @@ export default function App() {
           await refreshLabs();
           return message;
         }} onError={fail} />}
-        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} resuming={resuming && !session} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
         {page === "readiness" && lab && signedIn && <>
           <Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} />
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
