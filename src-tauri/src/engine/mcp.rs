@@ -1080,7 +1080,7 @@ impl Step for McpAgent365 {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "mcp-agent365", stage: "AI agents", title: "Let Agent 365 discover the gateway's MCP servers",
-            why: "Once Microsoft Azure is connected as a gateway in Agent 365, the weather server appears under Agents > Tools with publisher AI Gateway, and an admin can block the server or its tool there; the gateway enforces it on every call. Connecting is a one-time consent for the tenant that only a Global Administrator can give, in the Microsoft 365 admin center, and Microsoft offers no API for it. Microsoft marks this connection as preview.",
+            why: "Once Microsoft Azure is connected as a gateway in Agent 365, the weather server appears under Agents > Tools with source AI Gateway, and an admin can block the server or its tool there; the gateway enforces it on every call. Connecting is a one-time consent for the tenant that only a Global Administrator can give, in the Microsoft 365 admin center, and Microsoft offers no API for it. Microsoft marks this connection as preview.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-tools-gateway",
             portal_url: Some(AGENT365_TOOLS),
@@ -1094,7 +1094,7 @@ impl Step for McpAgent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents > Settings > Gateways: turn on Microsoft Azure and accept the permissions (Global Administrator)".into(),
-            format!("After a few minutes, Agents > Tools lists the weather server of lab {} with publisher AI Gateway", ctx.lab.lab_id),
+            format!("After a few minutes, Agents > Tools > MCP servers lists \"E7 Lab {} weather\", with source AI Gateway and the lab's gateway as publisher", ctx.lab.lab_id),
         ])
     }
 

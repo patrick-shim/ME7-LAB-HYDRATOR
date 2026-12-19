@@ -123,7 +123,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Review the permissions and accept them. This is a one-time consent for the tenant"),
             GuideItem {
                 control: Some("Agents > Tools"),
-                expect: Some("After a few minutes the lab's weather server is listed, with publisher AI Gateway. Refresh the page if it is not there yet."),
+                expect: Some("After a few minutes the lab's weather server (E7 Lab <lab id> weather) is listed under MCP servers, with source AI Gateway and the lab's gateway as publisher. Refresh the page if it is not there yet."),
                 ..item("Open")
             },
             item("Come back here and choose \"I've done it\"."),
