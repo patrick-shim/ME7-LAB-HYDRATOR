@@ -12,6 +12,8 @@
 #
 # E7LAB_VERSION=1.2.3 installs that published version instead of the newest.
 # E7LAB_NO_OPEN=1 does not open the app at the end (for tests and scripts).
+# E7LAB_ARCHIVE=<file> installs that .app.tar.gz instead of downloading one
+# (the release build tries an unpublished build this way).
 set -euo pipefail
 
 repo="https://github.com/patrick-shim/ME7-LAB-HYDRATOR"
@@ -27,27 +29,37 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 version=${E7LAB_VERSION:-}
-if [ -z "$version" ]; then
+archive=${E7LAB_ARCHIVE:-}
+if [ -n "$archive" ]; then
+  [ -f "$archive" ] || fail "there is no file $archive."
+  version=$(basename "$archive" | sed -n 's/^E7-Lab-Hydrator-\([0-9][0-9.]*[0-9]\)-macos-apple-silicon\.app\.tar\.gz$/\1/p')
+elif [ -z "$version" ]; then
   say "Looking up the newest version..."
   curl -fsSL --retry 3 --retry-delay 2 -o "$work/latest.json" "$repo/releases/latest/download/latest.json" \
     || fail "could not reach github.com. Check the network, VPN or proxy, then run the line again."
   version=$(plutil -extract version raw -o - "$work/latest.json" 2>/dev/null) || fail "the release information could not be read."
 fi
+[ -z "$archive" ] || [ -n "$version" ] || fail "$archive is not named E7-Lab-Hydrator-<version>-macos-apple-silicon.app.tar.gz."
 case "$version" in
   [0-9]*.[0-9]*.[0-9]*) ;;
   *) fail "the release information names no version." ;;
 esac
 file="E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz"
 
-say "Downloading E7 Lab Hydrator $version..."
-curl -fSL --retry 3 --retry-delay 2 --progress-bar -o "$work/$file" "$repo/releases/download/v$version/$file" \
-  || fail "the download stopped. Check the network, then run the line again."
-curl -fsSL --retry 3 --retry-delay 2 -o "$work/SHA256SUMS" "$repo/releases/download/v$version/SHA256SUMS" \
-  || fail "the release's checksums could not be downloaded."
-expected=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
-actual=$(shasum -a 256 "$work/$file" | awk '{ print $1 }')
-[ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the download does not match the release's SHA256SUMS, so it was not installed."
-say "Checksum matches the release."
+if [ -n "$archive" ]; then
+  say "Installing E7 Lab Hydrator $version from $archive..."
+  cp "$archive" "$work/$file"
+else
+  say "Downloading E7 Lab Hydrator $version..."
+  curl -fSL --retry 3 --retry-delay 2 --progress-bar -o "$work/$file" "$repo/releases/download/v$version/$file" \
+    || fail "the download stopped. Check the network, then run the line again."
+  curl -fsSL --retry 3 --retry-delay 2 -o "$work/SHA256SUMS" "$repo/releases/download/v$version/SHA256SUMS" \
+    || fail "the release's checksums could not be downloaded."
+  expected=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$work/SHA256SUMS")
+  actual=$(shasum -a 256 "$work/$file" | awk '{ print $1 }')
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] || fail "the download does not match the release's SHA256SUMS, so it was not installed."
+  say "Checksum matches the release."
+fi
 
 mkdir "$work/app"
 tar -xzf "$work/$file" -C "$work/app"

@@ -371,8 +371,58 @@ jobs:
           name: windows-universal
           path: out/*
 
-  release:
+  # The installers people get, tried on clean machines before any draft is
+  # made: a first install and start, closing (also while minimized), without
+  # administrator rights, with the PowerShell Gallery blocked and without
+  # WebView2 on Windows; the disk image with its download mark, the one-line
+  # install and a standard account on the Mac. A failure stops the draft.
+  install-test:
     needs: [build, windows-universal]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            runner: windows-latest
+            artifact: windows-universal
+          - name: windows-arm64
+            runner: windows-11-arm
+            artifact: windows-universal
+          - name: macos-apple-silicon
+            runner: macos-latest
+            artifact: macos-apple-silicon
+    name: install-test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: installers
+      - name: Install and start the app as people do (Windows)
+        if: startsWith(matrix.name, 'windows-')
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/install-test.ps1 -Setup (Resolve-Path "installers/E7-Lab-Hydrator-$version-windows-setup.exe").Path -Version $version -Out install-test
+      - name: Install and start the app as people do (Mac)
+        if: startsWith(matrix.name, 'macos-')
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          bash scripts/install-test-mac.sh "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.dmg" "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz" "$version" install-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: install-test-${{ matrix.name }}
+          path: install-test
+          if-no-files-found: ignore
+
+  release:
+    needs: [build, windows-universal, install-test]
     # A hand-started run with build_only leaves the installers as artifacts
     # (windows-universal, windows-x64, windows-arm64, macos-apple-silicon) and
     # makes no release. Only a version tag makes a draft: a run of a branch
