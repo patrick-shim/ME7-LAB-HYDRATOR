@@ -309,7 +309,7 @@ The four Perception steps are explained in [Microsoft Perception](#microsoft-per
 | Create the lab's Foundry project | Automatic | Creates the project `lab-<id>` |
 | Deploy a small model for agents | Automatic | Deploys gpt-5.4-mini as a Global Standard deployment, billed per token |
 | Give the lab access to the Foundry project | Automatic | Gives the lab group and you Foundry User on the project, you Foundry User on the lab's Foundry resource too (so the app can create the sample agent), and the lab group Reader on the Foundry resource. Foundry User also lets the app publish the sample agent through Foundry's API; the **Publish** button in the Foundry portal asks for Foundry Project Manager, which the lab does not grant |
-| Create a sample agent with its own Entra Agent ID | Automatic | Creates the agent `e7lab-<id>-helpdesk` on the model and waits for its Entra agent identity. An agent of that name left from an earlier Foundry project (Foundry can keep one after Dehydrate deletes the Foundry resource) is deleted and made again |
+| Create a sample agent with its own Entra Agent ID | Automatic | Creates the agent `e7lab-<id>-helpdesk` on the model and waits for its Entra agent identity. An agent of that name left from an earlier Foundry project (Foundry can keep one after Dehydrate deletes the Foundry resource) is deleted and made again. When Foundry cannot delete it, the lab moves to a new name, `e7lab-<id>-helpdesk-<yymmddHHMM>` (when the project was made, UTC); Lab overview shows the name in use |
 
 ### AI agents
 

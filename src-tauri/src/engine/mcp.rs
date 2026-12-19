@@ -16,7 +16,7 @@
 //!
 //! Everything Azure lives in the lab resource group, so Dehydrate removes it.
 
-use super::foundry::{account_name, agent_name, project_name, MODEL};
+use super::foundry::{account_name, project_name, MODEL};
 use super::journal::Change;
 use super::secops::{attested, attested_key, register_provider};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -175,13 +175,14 @@ fn connection_url(ctx: &StepCtx<'_>) -> String {
     )
 }
 
-fn agent_base(ctx: &StepCtx<'_>) -> String {
-    format!(
+/// The lab's agent, under the lab's current name for it.
+fn agent_base(ctx: &StepCtx<'_>) -> Result<String, String> {
+    Ok(format!(
         "https://{}.services.ai.azure.com/api/projects/{}/agents/{}",
         account_name(&ctx.lab.lab_id),
         project_name(&ctx.lab.lab_id),
-        agent_name(&ctx.lab.lab_id)
-    )
+        ctx.agent_name()?
+    ))
 }
 
 fn role_url(ctx: &StepCtx<'_>, principal: &str) -> String {
@@ -886,9 +887,10 @@ impl Step for McpAgentTool {
             }
             Some(_) => {}
         }
-        let add_tool = format!("Add the weather tool to agent {}", agent_name(&ctx.lab.lab_id));
+        let agent_name = ctx.agent_name()?;
+        let add_tool = format!("Add the weather tool to agent {agent_name}");
         let mut identity = None;
-        match ctx.api.get_opt(&format!("{}?api-version=v1", agent_base(ctx))).await {
+        match ctx.api.get_opt(&format!("{}?api-version=v1", agent_base(ctx)?)).await {
             Ok(Some(agent)) => {
                 identity = agent_identity(&agent);
                 match &identity {
@@ -911,12 +913,12 @@ impl Step for McpAgentTool {
             let checked = ctx.output(CHECK_KEY)?.unwrap_or_default();
             let mark = check_mark(&endpoint, identity.as_deref().unwrap_or_default());
             if checked == format!("passed|{mark}") {
-                return Ok(Inspection::Done { evidence: format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own identity; the weather check passed.", agent_name(&ctx.lab.lab_id)) });
+                return Ok(Inspection::Done { evidence: format!("Agent {agent_name} calls {GATEWAY_TOOL} through the gateway with its own identity; the weather check passed.") });
             }
             if checked == format!("skipped|{mark}") {
-                return Ok(Inspection::Done { evidence: format!("Agent {} has {GATEWAY_TOOL} through the gateway with its own identity. The weather check could not ask the agent: try it on Lab overview.", agent_name(&ctx.lab.lab_id)) });
+                return Ok(Inspection::Done { evidence: format!("Agent {agent_name} has {GATEWAY_TOOL} through the gateway with its own identity. The weather check could not ask the agent: try it on Lab overview.") });
             }
-            needed.push(format!("Ask agent {} about the weather once, to check the agent, the gateway and the weather server work together (a fraction of a cent in model tokens)", agent_name(&ctx.lab.lab_id)));
+            needed.push(format!("Ask agent {agent_name} about the weather once, to check the agent, the gateway and the weather server work together (a fraction of a cent in model tokens)"));
         }
         Ok(Inspection::Needed { changes: needed })
     }
@@ -944,14 +946,15 @@ impl Step for McpAgentTool {
             }
         }
 
+        let agent_name = ctx.agent_name()?;
         let agent = ctx
             .api
-            .get_opt(&format!("{}?api-version=v1", agent_base(ctx)))
+            .get_opt(&format!("{}?api-version=v1", agent_base(ctx)?))
             .await
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Agent {} is not there yet. Choose Continue hydrating: its step creates it first.", agent_name(&id)))?;
+            .ok_or_else(|| format!("Agent {agent_name} is not there yet. Choose Continue hydrating: its step creates it first."))?;
         let identity = agent_identity(&agent).ok_or_else(|| {
-            format!("Agent {} has no Entra agent identity yet. Foundry makes it a few minutes after the agent; choose Continue hydrating then.", agent_name(&id))
+            format!("Agent {agent_name} has no Entra agent identity yet. Foundry makes it a few minutes after the agent; choose Continue hydrating then.")
         })?;
         let role = role_url(ctx, &identity);
         if ctx.api.get_opt(&role).await?.is_none() {
@@ -961,14 +964,14 @@ impl Step for McpAgentTool {
                     "principalId": identity, "principalType": "ServicePrincipal"
                 }})))
                 .await?;
-            ctx.record(Change::Created { label: format!("AI Gateway Tools User for agent {}", agent_name(&id)), delete_url: role, purge_url: None })?;
+            ctx.record(Change::Created { label: format!("AI Gateway Tools User for agent {agent_name}"), delete_url: role, purge_url: None })?;
         }
 
         if !agent_has_tool(&agent, &endpoint) {
             add_tool_version(ctx, &endpoint).await?;
         }
         let check = weather_check(ctx, &check_mark(&endpoint, &identity)).await?;
-        Ok(format!("Agent {} calls {GATEWAY_TOOL} through the gateway with its own Entra agent identity. {check}", agent_name(&id)))
+        Ok(format!("Agent {agent_name} calls {GATEWAY_TOOL} through the gateway with its own Entra agent identity. {check}"))
     }
 }
 
@@ -976,16 +979,16 @@ impl Step for McpAgentTool {
 /// with all its versions. Refused with 409 "The project workspace identity
 /// changed during version creation" (seen live, again on every try): the
 /// agent was made for an earlier Foundry project of the same name. It is
-/// marked, and the next run deletes it and makes it again.
+/// marked, and the next run replaces it.
 async fn add_tool_version(ctx: &StepCtx<'_>, endpoint: &str) -> Result<(), String> {
     let lab = &ctx.lab.lab_id;
-    match ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)), Some(agent_version_body(lab, endpoint))).await {
+    match ctx.api.call(Method::Post, &format!("{}/versions?api-version=v1", agent_base(ctx)?), Some(agent_version_body(lab, endpoint))).await {
         Ok(_) => Ok(()),
         Err(e) if e.status() == Some(409) && e.to_string().to_ascii_lowercase().contains("identity changed") => {
-            ctx.set_output(super::foundry::LEFT_BEHIND_KEY, &agent_name(lab))?;
+            let name = ctx.agent_name()?;
+            ctx.set_output(super::foundry::LEFT_BEHIND_KEY, &name)?;
             Err(format!(
-                "Foundry refuses changes to agent {}: it was made for an earlier Foundry project with the same name. Choose Continue hydrating: the app deletes the agent, makes it again and publishes it again. {e}",
-                agent_name(lab)
+                "Foundry refuses changes to agent {name}: it was made for an earlier Foundry project with the same name. Choose Continue hydrating: the app makes the agent again, under a new name if Foundry cannot delete the old one, and publishes it again. {e}"
             ))
         }
         Err(e) => Err(e.to_string()),
@@ -1009,10 +1012,12 @@ fn check_mark(endpoint: &str, identity: &str) -> String {
 /// step; an agent that cannot be asked at all is reported, not held against Hydrate.
 async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> {
     let lab = &ctx.lab.lab_id;
+    let name = ctx.agent_name()?;
+    let agent = super::agentchat::LabAgent { lab_id: lab, name: &name };
     let mut last = String::new();
     for attempt in 1..=CHECK_TRIES {
-        ctx.note(format!("Weather check: asking agent {} about the weather ({attempt} of {CHECK_TRIES})…", agent_name(lab)));
-        match super::agentchat::chat(ctx.api, lab, None, super::agentchat::WEATHER_QUESTION).await {
+        ctx.note(format!("Weather check: asking agent {name} about the weather ({attempt} of {CHECK_TRIES})…"));
+        match super::agentchat::chat(ctx.api, agent, None, super::agentchat::WEATHER_QUESTION).await {
             Ok(reply) if reply.weather_answered() => {
                 ctx.set_output(CHECK_KEY, &format!("passed|{mark}"))?;
                 let answer: String = reply.text.chars().take(200).collect();

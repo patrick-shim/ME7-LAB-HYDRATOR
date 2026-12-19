@@ -7,7 +7,7 @@
 //! prompt-agent quickstart calls it. A project that does not serve that route
 //! is asked through the project's Responses endpoint with an agent reference.
 
-use super::foundry::{account_name, agent_name, project_name};
+use super::foundry::{account_name, project_name};
 use crate::api::{Api, ApiError, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -20,9 +20,38 @@ pub fn project_endpoint(lab_id: &str) -> String {
     format!("https://{}.services.ai.azure.com/api/projects/{}", account_name(lab_id), project_name(lab_id))
 }
 
-/// The sample agent's own OpenAI-compatible endpoint (conversations and responses).
-pub fn agent_endpoint(lab_id: &str) -> String {
-    format!("{}/agents/{}/endpoint/protocols/openai", project_endpoint(lab_id), agent_name(lab_id))
+/// The lab's sample agent: its lab, and its name there (the usual one
+/// unless Hydrate moved the lab to another: `foundry::lab_agent_name`).
+#[derive(Clone, Copy, Debug)]
+pub struct LabAgent<'a> {
+    pub lab_id: &'a str,
+    pub name: &'a str,
+}
+
+impl LabAgent<'_> {
+    /// The agent itself, in the lab project.
+    fn url(&self) -> String {
+        format!("{}/agents/{}?api-version=v1", project_endpoint(self.lab_id), self.name)
+    }
+
+    /// The agent's own OpenAI-compatible endpoint (conversations and responses).
+    pub fn endpoint(&self) -> String {
+        format!("{}/agents/{}/endpoint/protocols/openai", project_endpoint(self.lab_id), self.name)
+    }
+
+    fn conversations_url(&self, route: Route) -> String {
+        match route {
+            Route::Agent => format!("{}/conversations?api-version=v1", self.endpoint()),
+            Route::Project => format!("{}/openai/v1/conversations", project_endpoint(self.lab_id)),
+        }
+    }
+
+    fn responses_url(&self, route: Route) -> String {
+        match route {
+            Route::Agent => format!("{}/responses?api-version=v1", self.endpoint()),
+            Route::Project => format!("{}/openai/v1/responses", project_endpoint(self.lab_id)),
+        }
+    }
 }
 
 /// One tool call the agent made while answering.
@@ -82,28 +111,14 @@ enum Route {
     Project,
 }
 
-fn conversations_url(lab_id: &str, route: Route) -> String {
-    match route {
-        Route::Agent => format!("{}/conversations?api-version=v1", agent_endpoint(lab_id)),
-        Route::Project => format!("{}/openai/v1/conversations", project_endpoint(lab_id)),
-    }
-}
-
-fn responses_url(lab_id: &str, route: Route) -> String {
-    match route {
-        Route::Agent => format!("{}/responses?api-version=v1", agent_endpoint(lab_id)),
-        Route::Project => format!("{}/openai/v1/responses", project_endpoint(lab_id)),
-    }
-}
-
-/// The body that asks the agent one thing in a conversation.
-pub fn response_body(lab_id: &str, conversation: &str, message: &str, by_reference: bool) -> Value {
+/// The body that asks agent `agent` one thing in a conversation.
+pub fn response_body(agent: &str, conversation: &str, message: &str, by_reference: bool) -> Value {
     let mut body = json!({
         "conversation": conversation,
         "input": [{ "role": "user", "content": message }]
     });
     if by_reference {
-        body["agent_reference"] = json!({ "name": agent_name(lab_id), "type": "agent_reference" });
+        body["agent_reference"] = json!({ "name": agent, "type": "agent_reference" });
     }
     body
 }
@@ -126,9 +141,9 @@ fn shorten(text: &str, limit: usize) -> String {
     format!("{}…", text.chars().take(limit).collect::<String>())
 }
 
-/// Reads the agent's answer, its tool calls and anything that went wrong.
-pub fn read_reply(lab_id: &str, conversation: &str, response: &Value) -> AgentReply {
-    let mut reply = AgentReply { agent: agent_name(lab_id), conversation: conversation.to_owned(), ..Default::default() };
+/// Reads agent `agent`'s answer, its tool calls and anything that went wrong.
+pub fn read_reply(agent: &str, conversation: &str, response: &Value) -> AgentReply {
+    let mut reply = AgentReply { agent: agent.to_owned(), conversation: conversation.to_owned(), ..Default::default() };
     let mut parts = Vec::new();
     for item in response.get("output").and_then(Value::as_array).into_iter().flatten() {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
@@ -219,20 +234,19 @@ fn chat_error(lab_id: &str, e: &ApiError) -> ChatError {
     ChatError { message: readable(lab_id, e), propagating: role_propagating(e) }
 }
 
-async fn no_agent_left(api: &dyn Api, lab_id: &str) -> Result<bool, ChatError> {
-    let url = format!("{}/agents/{}?api-version=v1", project_endpoint(lab_id), agent_name(lab_id));
-    match api.get_opt(&url).await {
+async fn no_agent_left(api: &dyn Api, agent: LabAgent<'_>) -> Result<bool, ChatError> {
+    match api.get_opt(&agent.url()).await {
         Ok(found) => Ok(found.is_none()),
-        Err(e) => Err(chat_error(lab_id, &e)),
+        Err(e) => Err(chat_error(agent.lab_id, &e)),
     }
 }
 
-fn no_agent(lab_id: &str) -> ChatError {
+fn no_agent(agent: LabAgent<'_>) -> ChatError {
     ChatError {
         message: format!(
             "Project {} has no agent {}: Hydrate makes it (step 'Create a sample agent with its own Entra Agent ID'), and Dehydrate removes it.",
-            project_name(lab_id),
-            agent_name(lab_id)
+            project_name(agent.lab_id),
+            agent.name
         ),
         propagating: false,
     }
@@ -240,10 +254,11 @@ fn no_agent(lab_id: &str) -> ChatError {
 
 /// Starts a conversation with the agent, on the agent's endpoint when the
 /// project serves it, else on the project's.
-async fn new_conversation(api: &dyn Api, lab_id: &str) -> Result<(String, Route), ChatError> {
+async fn new_conversation(api: &dyn Api, agent: LabAgent<'_>) -> Result<(String, Route), ChatError> {
+    let lab_id = agent.lab_id;
     let mut last = None;
     for route in [Route::Agent, Route::Project] {
-        match api.call(Method::Post, &conversations_url(lab_id, route), Some(json!({}))).await {
+        match api.call(Method::Post, &agent.conversations_url(route), Some(json!({}))).await {
             Ok(answer) => {
                 let id = answer.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
                 if id.is_empty() {
@@ -252,8 +267,8 @@ async fn new_conversation(api: &dyn Api, lab_id: &str) -> Result<(String, Route)
                 return Ok((id, route));
             }
             Err(ApiError::NotFound(m)) if route == Route::Agent => {
-                if no_agent_left(api, lab_id).await? {
-                    return Err(no_agent(lab_id));
+                if no_agent_left(api, agent).await? {
+                    return Err(no_agent(agent));
                 }
                 last = Some(ApiError::NotFound(m));
             }
@@ -266,7 +281,8 @@ async fn new_conversation(api: &dyn Api, lab_id: &str) -> Result<(String, Route)
 /// Sends one message to the lab's agent and reads its answer. Without a
 /// conversation, starts one; one that Foundry no longer has (they are kept
 /// 60 days) is replaced by a new one.
-pub async fn chat(api: &dyn Api, lab_id: &str, conversation: Option<&str>, message: &str) -> Result<AgentReply, ChatError> {
+pub async fn chat(api: &dyn Api, agent: LabAgent<'_>, conversation: Option<&str>, message: &str) -> Result<AgentReply, ChatError> {
+    let lab_id = agent.lab_id;
     let message = message.trim();
     if message.is_empty() {
         return Err(ChatError { message: "Type a message for the agent first.".into(), propagating: false });
@@ -278,7 +294,7 @@ pub async fn chat(api: &dyn Api, lab_id: &str, conversation: Option<&str>, messa
     let (mut conversation, mut routes) = match given.clone() {
         Some(id) => (id, vec![Route::Agent, Route::Project]),
         None => {
-            let (id, route) = new_conversation(api, lab_id).await?;
+            let (id, route) = new_conversation(api, agent).await?;
             (id, vec![route])
         }
     };
@@ -286,10 +302,10 @@ pub async fn chat(api: &dyn Api, lab_id: &str, conversation: Option<&str>, messa
     loop {
         let mut last = None;
         for route in routes.clone() {
-            let body = response_body(lab_id, &conversation, message, route == Route::Project);
-            match api.call(Method::Post, &responses_url(lab_id, route), Some(body)).await {
+            let body = response_body(agent.name, &conversation, message, route == Route::Project);
+            match api.call(Method::Post, &agent.responses_url(route), Some(body)).await {
                 Ok(answer) => {
-                    let mut reply = read_reply(lab_id, &conversation, &answer);
+                    let mut reply = read_reply(agent.name, &conversation, &answer);
                     if restarted {
                         reply.problems.insert(0, "The earlier conversation had ended (Foundry keeps them 60 days), so this is a new one.".into());
                     }
@@ -300,13 +316,13 @@ pub async fn chat(api: &dyn Api, lab_id: &str, conversation: Option<&str>, messa
             }
         }
         // Not found on every route: the agent is gone, or the conversation is.
-        if no_agent_left(api, lab_id).await? {
-            return Err(no_agent(lab_id));
+        if no_agent_left(api, agent).await? {
+            return Err(no_agent(agent));
         }
         if given.is_none() || restarted {
             return Err(chat_error(lab_id, &last.expect("a route was tried")));
         }
-        let (id, route) = new_conversation(api, lab_id).await?;
+        let (id, route) = new_conversation(api, agent).await?;
         conversation = id;
         routes = vec![route];
         restarted = true;
@@ -321,17 +337,19 @@ mod tests {
     use super::*;
     use crate::api::FakeApi;
 
+    const AGENT: LabAgent<'static> = LabAgent { lab_id: "abc123", name: "e7lab-abc123-helpdesk" };
+
     #[test]
     fn the_agent_is_asked_on_its_own_endpoint() {
         assert_eq!(
-            responses_url("abc123", Route::Agent),
+            AGENT.responses_url(Route::Agent),
             "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk/endpoint/protocols/openai/responses?api-version=v1"
         );
-        let body = response_body("abc123", "conv_1", "hello", false);
+        let body = response_body(AGENT.name, "conv_1", "hello", false);
         assert_eq!(body["conversation"], "conv_1");
         assert_eq!(body["input"][0]["content"], "hello");
         assert!(body.get("agent_reference").is_none(), "the URL names the agent");
-        assert_eq!(response_body("abc123", "conv_1", "hello", true)["agent_reference"]["name"], "e7lab-abc123-helpdesk");
+        assert_eq!(response_body(AGENT.name, "conv_1", "hello", true)["agent_reference"]["name"], "e7lab-abc123-helpdesk");
     }
 
     #[test]
@@ -344,7 +362,7 @@ mod tests {
                 { "type": "message", "content": [{ "type": "output_text", "text": "It is 7 °C in Redmond (Open-Meteo)." }] }
             ]
         });
-        let reply = read_reply("abc123", "conv_1", &answer);
+        let reply = read_reply(AGENT.name, "conv_1", &answer);
         assert_eq!(reply.text, "It is 7 °C in Redmond (Open-Meteo).");
         assert_eq!(reply.tools.len(), 1);
         assert!(reply.weather_answered());
@@ -358,11 +376,11 @@ mod tests {
             { "type": "mcp_list_tools", "server_label": "weather", "error": { "message": "401 Unauthorized" } },
             { "type": "message", "content": [{ "type": "output_text", "text": "I can't reach the weather tool." }] }
         ]});
-        let reply = read_reply("abc123", "conv_1", &answer);
+        let reply = read_reply(AGENT.name, "conv_1", &answer);
         assert!(!reply.weather_answered());
         assert!(reply.weather_problem().unwrap().contains("401 Unauthorized"));
         let failed = json!({ "output": [{ "type": "mcp_call", "name": "weather_get_current_weather", "error": "403 Forbidden" }] });
-        let reply = read_reply("abc123", "conv_1", &failed);
+        let reply = read_reply(AGENT.name, "conv_1", &failed);
         assert!(reply.weather_problem().unwrap().contains("403 Forbidden"));
     }
 
@@ -375,7 +393,7 @@ mod tests {
             { "type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Seattle\"}", "output": unreached, "error": null },
             { "type": "message", "content": [{ "type": "output_text", "text": "I couldn't retrieve the current weather for Seattle right now." }] }
         ]});
-        let reply = read_reply("abc123", "conv_1", &answer);
+        let reply = read_reply(AGENT.name, "conv_1", &answer);
         assert!(!reply.weather_answered());
         let problem = reply.weather_problem().unwrap();
         assert!(problem.contains("answered without the weather") && problem.contains("CERTIFICATE_VERIFY_FAILED"), "{problem}");
@@ -386,7 +404,7 @@ mod tests {
         let api = FakeApi::new();
         api.expect(Method::Post, "/endpoint/protocols/openai/conversations?api-version=v1", 200, json!({ "id": "conv_9" }));
         api.expect(Method::Post, "/endpoint/protocols/openai/responses?api-version=v1", 200, json!({ "output_text": "Hello." }));
-        let reply = chat(&api, "abc123", None, " hi ").await.unwrap();
+        let reply = chat(&api, AGENT, None, " hi ").await.unwrap();
         assert_eq!((reply.conversation.as_str(), reply.text.as_str()), ("conv_9", "Hello."));
         assert_eq!(api.calls_matching(Method::Post, "/responses")[0].as_ref().unwrap()["conversation"], "conv_9");
     }
@@ -398,9 +416,22 @@ mod tests {
         api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({ "name": "e7lab-abc123-helpdesk" }));
         api.expect(Method::Post, "/openai/v1/conversations", 200, json!({ "id": "conv_2" }));
         api.expect(Method::Post, "/openai/v1/responses", 200, json!({ "output_text": "Hi." }));
-        let reply = chat(&api, "abc123", None, "hi").await.unwrap();
+        let reply = chat(&api, AGENT, None, "hi").await.unwrap();
         assert_eq!(reply.text, "Hi.");
         assert_eq!(api.calls_matching(Method::Post, "/openai/v1/responses")[0].as_ref().unwrap()["agent_reference"]["type"], "agent_reference");
+    }
+
+    #[tokio::test]
+    async fn an_agent_under_a_new_name_is_asked_by_that_name() {
+        let moved = LabAgent { lab_id: "abc123", name: "e7lab-abc123-helpdesk-2612182340" };
+        let api = FakeApi::new();
+        api.expect(Method::Post, "/agents/e7lab-abc123-helpdesk-2612182340/endpoint/protocols/openai/conversations", 404, json!({}));
+        api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk-2612182340?api-version=v1", 200, json!({}));
+        api.expect(Method::Post, "/openai/v1/conversations", 200, json!({ "id": "conv_3" }));
+        api.expect(Method::Post, "/openai/v1/responses", 200, json!({ "output_text": "Hi." }));
+        let reply = chat(&api, moved, None, "hi").await.unwrap();
+        assert_eq!(reply.agent, moved.name);
+        assert_eq!(api.calls_matching(Method::Post, "/openai/v1/responses")[0].as_ref().unwrap()["agent_reference"]["name"], moved.name);
     }
 
     #[tokio::test]
@@ -408,7 +439,7 @@ mod tests {
         let api = FakeApi::new();
         api.expect(Method::Post, "/conversations", 404, json!({}));
         api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 404, json!({}));
-        let e = chat(&api, "abc123", None, "hi").await.unwrap_err();
+        let e = chat(&api, AGENT, None, "hi").await.unwrap_err();
         assert!(e.message.contains("Hydrate makes it"), "{}", e.message);
     }
 
@@ -420,7 +451,7 @@ mod tests {
         api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({}));
         api.expect(Method::Post, "/endpoint/protocols/openai/conversations", 200, json!({ "id": "conv_new" }));
         api.expect(Method::Post, "/endpoint/protocols/openai/responses", 200, json!({ "output_text": "Back." }));
-        let reply = chat(&api, "abc123", Some("conv_old"), "hi").await.unwrap();
+        let reply = chat(&api, AGENT, Some("conv_old"), "hi").await.unwrap();
         assert_eq!(reply.conversation, "conv_new");
         assert!(reply.problems[0].contains("new one"));
     }
@@ -429,8 +460,8 @@ mod tests {
     async fn a_refusal_names_the_role_and_says_whether_waiting_helps() {
         let api = FakeApi::new();
         api.expect(Method::Post, "/conversations", 403, json!({ "error": { "code": "PermissionDenied" } }));
-        let e = chat(&api, "abc123", None, "hi").await.unwrap_err();
+        let e = chat(&api, AGENT, None, "hi").await.unwrap_err();
         assert!(e.propagating && e.message.contains("Foundry User"), "{e:?}");
-        assert!(chat(&api, "abc123", None, "  ").await.unwrap_err().message.contains("Type a message"));
+        assert!(chat(&api, AGENT, None, "  ").await.unwrap_err().message.contains("Type a message"));
     }
 }

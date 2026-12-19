@@ -28,6 +28,12 @@ describe("Try the sample agent", () => {
     expect(shared).toContain("Agents &gt; Requests");
   });
 
+  it("names the agent the lab uses, also after Hydrate moved it to a new name", () => {
+    expect(renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
+    const moved = renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
+    expect(moved).toContain("e7lab-abc123-helpdesk-2612182340");
+  });
+
   it("shows the tool the agent called, and a failed call with its reason", () => {
     const reply = { agent: "e7lab-abc123-helpdesk", conversation: "c1", text: "It is 7 °C in Seoul.", problems: [], tools: [
       { server: "weather", tool: "weather_get_current_weather", arguments: "{\"city\":\"Seoul\"}", output: "{\"temperature\":7}", error: "" },

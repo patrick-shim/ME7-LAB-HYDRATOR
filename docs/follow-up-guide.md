@@ -140,7 +140,7 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 
 ## The sample agent: where to chat with it
 
-Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools.
+Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools. If Foundry kept an agent of the usual name that it cannot delete, the lab's agent is `e7lab-<id>-helpdesk-<yymmddHHMM>` instead: **Lab overview** > **Try the sample agent** names the one in use.
 
 - **In the app:** **Lab overview** > **Try the sample agent**. Type a question, or pick a suggestion. Each answer shows the tools the agent called through the gateway, with what each sent and got back. **New conversation** starts again. On the command line: `cli agent-chat --lab <lab> --message "What is the weather in Seattle?"`; pass the `CONVERSATION` line it prints as `--conversation <id>` to go on in the same conversation.
 - **In Foundry:** https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Playground**.

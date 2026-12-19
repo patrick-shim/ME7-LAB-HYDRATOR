@@ -311,6 +311,17 @@ pub(crate) fn is_foundry_url(url: &str) -> bool {
         && rest.len() > host.len()
 }
 
+/// Foundry answered 404 for the account's address ("Subdomain does not map
+/// to a resource") or the project ("Project not found"), not for the object
+/// asked for. That does not show the object is gone. Seen live: Dehydrate
+/// took such a 404 for a deleted agent, and the agent came back when Hydrate
+/// made the account and project again with the same names; deleting it again
+/// answered the same 404 for good.
+pub(crate) fn foundry_not_reached(url: &str, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    is_foundry_url(url) && ((body.contains("subdomain") && body.contains("does not map")) || body.contains("project not found"))
+}
+
 /// The error code of an answer that came from the network (a proxy's
 /// page), not from Microsoft.
 pub const NOT_FROM_MICROSOFT: &str = "NotFromMicrosoft";

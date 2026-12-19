@@ -303,6 +303,52 @@ async fn an_agent_left_from_an_earlier_project_is_deleted_and_made_again() {
 }
 
 #[tokio::test]
+async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name() {
+    // Seen live on 19 Dec: the agent left from an earlier project answered
+    // every delete with 404 "Subdomain does not map to a resource", while
+    // Foundry went on listing it.
+    use super::foundry::{AgentPublish, FoundryAgent, AGENT_NAME_KEY, LEFT_BEHIND_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let old_url = "https://aif-e7lab-abc123.services.ai.azure.com/api/projects/lab-abc123/agents/e7lab-abc123-helpdesk?api-version=v1";
+    journal.record("abc123", "foundry-agent", &Change::Created { label: "Foundry agent e7lab-abc123-helpdesk".into(), delete_url: old_url.into(), purge_url: None }).unwrap();
+    journal.set_output("abc123", LEFT_BEHIND_KEY, "e7lab-abc123-helpdesk").unwrap();
+    let old = json!({"name": "e7lab-abc123-helpdesk", "versions": {"latest": {"version": "2", "created_at": 1_797_582_802}}, "instance_identity": {"principal_id": "old-sp"}});
+    let new = json!({"name": "e7lab-abc123-helpdesk-2612181857", "versions": {"latest": {"version": "1", "created_at": 1_797_640_000}}, "instance_identity": {"principal_id": "sp2"}});
+    let unmapped = json!({"error": {"code": "ResourceNotFound", "message": "Subdomain does not map to a resource."}});
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk?", 200, old);
+    for _ in 0..6 {
+        api.expect(Method::Delete, "agents/e7lab-abc123-helpdesk?", 404, unmapped.clone());
+    }
+    api.expect(Method::Get, "projects/lab-abc123?", 200, project_made_at_1857())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk-2612181857?", 404, json!({"error": {"code": "not_found"}}))
+        .expect(Method::Post, "agents?", 200, new.clone())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk-2612181857?", 200, new.clone())
+        .expect(Method::Get, "servicePrincipals/sp2", 200, json!({"id": "sp2", "displayName": "new helpdesk identity"}));
+    let message = FoundryAgent.apply(&ctx).await.unwrap();
+    assert!(message.contains("Agent e7lab-abc123-helpdesk-2612181857 has Entra agent identity 'new helpdesk identity'"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, "agents?")[0].as_ref().unwrap()["name"], "e7lab-abc123-helpdesk-2612181857");
+    assert_eq!(journal.output("abc123", AGENT_NAME_KEY).unwrap().as_deref(), Some("e7lab-abc123-helpdesk-2612181857"));
+    assert_eq!(journal.output("abc123", LEFT_BEHIND_KEY).unwrap(), None);
+    let open = journal.open_entries("abc123").unwrap();
+    assert_eq!(open.len(), 1, "the agent Foundry cannot delete leaves the record, so Dehydrate does not try it forever");
+    assert!(matches!(&open[0].change, Change::Created { delete_url, .. } if delete_url.contains("/agents/e7lab-abc123-helpdesk-2612181857?")));
+    assert_eq!(api.remaining(), 0);
+
+    // The next run finds the agent under its new name, and publishing uses it.
+    api.expect(Method::Get, "projects/lab-abc123?", 200, project_made_at_1857())
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk-2612181857?", 200, new.clone())
+        .expect(Method::Get, "servicePrincipals/sp2", 200, json!({"id": "sp2", "displayName": "new helpdesk identity"}));
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Done { evidence } if evidence.starts_with("Agent e7lab-abc123-helpdesk-2612181857 exists")));
+    let publish = StepCtx { step_id: "agent-publish", ..ctx };
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk-2612181857?", 200, new)
+        .expect(Method::Post, "/agents/e7lab-abc123-helpdesk-2612181857/microsoft365/publish?api-version=v1", 200, json!({"titleId": "T_2"}));
+    AgentPublish.apply(&publish).await.unwrap();
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
 async fn an_agent_made_for_this_project_is_kept() {
     use super::foundry::FoundryAgent;
     let api = FakeApi::new();

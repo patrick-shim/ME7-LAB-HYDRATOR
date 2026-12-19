@@ -375,6 +375,13 @@ impl StepCtx<'_> {
     pub fn vm_name(&self) -> Result<String, String> {
         Ok(self.output("vmName")?.unwrap_or_else(|| self.lab.vm_name()))
     }
+
+    /// The lab's Foundry agent. A lab moves to a new name when Foundry keeps
+    /// an agent under the usual one that it cannot delete (see
+    /// `foundry::FoundryAgent`).
+    pub fn agent_name(&self) -> Result<String, String> {
+        foundry::lab_agent_name(self.journal, &self.lab.lab_id)
+    }
 }
 
 #[async_trait]

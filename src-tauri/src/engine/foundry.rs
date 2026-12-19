@@ -342,8 +342,25 @@ impl Step for FoundryAccess {
 
 // ------------------------------------------------------------ agent
 
+/// The lab agent's usual name.
 pub fn agent_name(lab_id: &str) -> String {
     format!("e7lab-{lab_id}-helpdesk")
+}
+
+/// Where the lab keeps its agent's name once it moved off the usual one.
+pub(crate) const AGENT_NAME_KEY: &str = "agentName";
+
+/// The lab's agent: the usual name, unless Hydrate moved the lab to another
+/// because Foundry kept an agent under the usual name that it cannot delete.
+pub fn lab_agent_name(journal: &super::journal::Journal, lab_id: &str) -> Result<String, String> {
+    Ok(journal.output(lab_id, AGENT_NAME_KEY)?.unwrap_or_else(|| agent_name(lab_id)))
+}
+
+/// The name the lab's agent moves to: the usual name with the time the lab's
+/// Foundry project was made (UTC, yymmddHHMM), so every computer that
+/// continues the lab arrives at the same one.
+pub fn new_agent_name(lab_id: &str, project_made: chrono::DateTime<chrono::Utc>) -> String {
+    format!("{}-{}", agent_name(lab_id), project_made.format("%y%m%d%H%M"))
 }
 
 fn host(ctx: &StepCtx<'_>) -> String {
@@ -367,19 +384,29 @@ fn host_not_ready_message(ctx: &StepCtx<'_>) -> String {
     )
 }
 
-fn agent_url(ctx: &StepCtx<'_>) -> String {
-    format!(
-        "https://{}.services.ai.azure.com/api/projects/{}/agents/{}?api-version=v1",
-        account_name(&ctx.lab.lab_id),
-        project_name(&ctx.lab.lab_id),
-        agent_name(&ctx.lab.lab_id)
-    )
+/// The lab's agent, under the lab's current name for it.
+fn agent_url(ctx: &StepCtx<'_>) -> Result<String, String> {
+    Ok(format!("{}/agents/{}?api-version=v1", super::agentchat::project_endpoint(&ctx.lab.lab_id), ctx.agent_name()?))
 }
 
-/// A prompt agent on the lab model. Foundry gives it an Entra agent identity.
-pub fn agent_body(lab_id: &str) -> Value {
+/// The lab's Foundry project, if Azure lists it.
+async fn read_project(ctx: &StepCtx<'_>) -> Option<Value> {
+    ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten()
+}
+
+/// When Azure made the project.
+fn project_made(project: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    project
+        .pointer("/systemData/createdAt")
+        .and_then(Value::as_str)
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// A prompt agent on the lab model, named `name`. Foundry gives it an Entra agent identity.
+pub fn agent_body(lab_id: &str, name: &str) -> Value {
     json!({
-        "name": agent_name(lab_id),
+        "name": name,
         "description": format!("E7 Lab {lab_id} sample IT helpdesk agent. Managed by E7 Lab Hydrator."),
         "definition": {
             "kind": "prompt",
@@ -411,13 +438,17 @@ pub(crate) fn is_unauthorized(e: &ApiError) -> bool {
 
 pub struct FoundryAgent;
 
-/// Set when Foundry refused a change to the agent because it belongs to an
-/// earlier project of the same name (see [`FoundryAgent::left_behind`]): the
-/// next run deletes the agent and makes it again.
+/// Set to the agent's name when Foundry refused a change to it because it
+/// belongs to an earlier project of the same name (see
+/// [`FoundryAgent::left_behind`]): the next run replaces the agent.
 pub(crate) const LEFT_BEHIND_KEY: &str = "agentLeftBehind";
 
 /// Polls, every POLL, for a deleted agent to be gone before it is made again.
 const GONE_POLLS: u32 = 18;
+
+/// Deletes of a left-behind agent, POLL apart, that Foundry answers for an
+/// address it no longer maps, before the agent is taken as one it cannot delete.
+const STUCK_TRIES: u32 = 6;
 
 impl FoundryAgent {
     /// When the agent's newest version was made, in Unix seconds.
@@ -430,41 +461,87 @@ impl FoundryAgent {
     /// and its project again, yet Foundry still had the agent, tied to the
     /// old project's identity. It refuses every change to such an agent (409
     /// "The project workspace identity changed during version creation"),
-    /// so the agent is deleted and made again.
+    /// so the agent is replaced.
     async fn left_behind(ctx: &StepCtx<'_>, agent: &Value, project: Option<&Value>) -> Result<bool, String> {
-        if ctx.output(LEFT_BEHIND_KEY)?.is_some() {
+        if ctx.output(LEFT_BEHIND_KEY)? == Some(ctx.agent_name()?) {
             return Ok(true);
         }
         let Some(made) = Self::made_at(agent) else { return Ok(false) };
-        let read;
         let project = match project {
-            Some(project) => Some(project),
-            None => {
-                read = ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten();
-                read.as_ref()
-            }
+            Some(project) => project_made(project),
+            None => read_project(ctx).await.as_ref().and_then(project_made),
         };
-        let project_made = project
-            .and_then(|p| p.pointer("/systemData/createdAt"))
-            .and_then(Value::as_str)
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.timestamp());
-        Ok(project_made.is_some_and(|project| made < project))
+        Ok(project.is_some_and(|project| made < project.timestamp()))
+    }
+
+    /// Replaces the agent left from an earlier project: deletes it, or when
+    /// Foundry cannot, moves the lab to a new agent name. Returns the agent
+    /// now under the lab's name: none, or one a try before made under the
+    /// new name.
+    async fn replace_left_behind(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
+        if Self::delete_left_behind(ctx).await? {
+            return Ok(None);
+        }
+        Self::move_to_new_name(ctx).await?;
+        ctx.api.get_opt(&agent_url(ctx)?).await.map_err(|e| e.to_string())
     }
 
     /// Deletes the agent left from an earlier project and waits until
-    /// Foundry no longer lists it, so a new one can take its name.
-    async fn delete_left_behind(ctx: &StepCtx<'_>) -> Result<(), String> {
+    /// Foundry no longer lists it, so a new one can take its name. False when
+    /// Foundry cannot delete it. Seen live: it answered every delete with
+    /// 404 "Subdomain does not map to a resource", since the agent's address
+    /// still pointed at the Foundry resource deleted earlier, and went on
+    /// listing the agent.
+    async fn delete_left_behind(ctx: &StepCtx<'_>) -> Result<bool, String> {
         let lab = &ctx.lab.lab_id;
-        ctx.note(format!("Deleting agent {}: it was made for an earlier Foundry project with the same name, and Foundry refuses changes to it. The app makes it again.", agent_name(lab)));
-        ctx.api.delete(&agent_url(ctx)).await.map_err(|e| e.to_string())?;
-        for _ in 0..GONE_POLLS {
-            if ctx.api.get_opt(&agent_url(ctx)).await.map_err(|e| e.to_string())?.is_none() {
-                return Ok(());
+        let (name, url) = (ctx.agent_name()?, agent_url(ctx)?);
+        ctx.note(format!("Deleting agent {name}: it was made for an earlier Foundry project with the same name, and Foundry refuses changes to it. The app makes it again."));
+        let mut tries = 0;
+        loop {
+            let answer = ctx.api.send(Method::Delete, &url, None).await.map_err(|e| e.to_string())?;
+            if answer.ok() || (answer.status == 404 && !crate::api::foundry_not_reached(&url, &answer.body.to_string())) {
+                break;
+            }
+            if answer.status != 404 {
+                return Err(crate::api::classify(Method::Delete, &url, answer).err().map(|e| e.to_string()).unwrap_or_default());
+            }
+            tries += 1;
+            if tries >= STUCK_TRIES {
+                return Ok(false);
             }
             super::stop::pause(lab, super::POLL).await?;
         }
-        Err(format!("Foundry still lists agent {} three minutes after the app deleted it. Choose Continue hydrating in a few minutes.", agent_name(lab)))
+        for _ in 0..GONE_POLLS {
+            if ctx.api.get_opt(&url).await.map_err(|e| e.to_string())?.is_none() {
+                return Ok(true);
+            }
+            super::stop::pause(lab, super::POLL).await?;
+        }
+        Err(format!("Foundry still lists agent {name} three minutes after the app deleted it. Choose Continue hydrating in a few minutes."))
+    }
+
+    /// Moves the lab to a new agent name and leaves the agent Foundry cannot
+    /// delete where it is: it costs nothing. Its record is closed, so
+    /// Dehydrate does not try to delete it again and again.
+    async fn move_to_new_name(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let lab = &ctx.lab.lab_id;
+        let (old, old_url) = (ctx.agent_name()?, agent_url(ctx)?);
+        let made = read_project(ctx).await.as_ref().and_then(project_made).unwrap_or_else(chrono::Utc::now);
+        let mut name = new_agent_name(lab, made);
+        if name == old {
+            name = format!("{name}-{}", chrono::Utc::now().format("%H%M%S"));
+        }
+        for entry in ctx.journal.open_entries(lab)? {
+            if matches!(&entry.change, Change::Created { delete_url, .. } if delete_url.eq_ignore_ascii_case(&old_url)) {
+                ctx.journal.mark_undone(entry.id)?;
+            }
+        }
+        ctx.set_output(AGENT_NAME_KEY, &name)?;
+        ctx.journal.delete_output(lab, LEFT_BEHIND_KEY)?;
+        ctx.note(format!(
+            "Foundry cannot delete agent {old}: its address still points at a Foundry resource deleted earlier. The lab uses agent {name} from now on; {old} stays listed in the Foundry project and costs nothing."
+        ));
+        Ok(())
     }
 
     /// The agent's Entra agent identity, if Foundry has created it.
@@ -476,9 +553,10 @@ impl FoundryAgent {
     /// GET the agent, retrying while the data-plane role propagates.
     async fn read(ctx: &StepCtx<'_>, wait: bool) -> Result<Option<Value>, String> {
         let polls = if wait { ROLE_POLLS } else { 1 };
+        let url = agent_url(ctx)?;
         let mut host_waits = 0;
         for poll in 0..polls {
-            match ctx.api.get_opt(&agent_url(ctx)).await {
+            match ctx.api.get_opt(&url).await {
                 Ok(agent) => return Ok(agent),
                 // Renewing access was refused: nothing reached Foundry, so no role is propagating.
                 Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
@@ -523,15 +601,16 @@ impl Step for FoundryAgent {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         // The agent lives on the Foundry resource's own address, which exists
         // only once the resource does: never ask it before then.
-        let project = ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten();
+        let (name, url) = (ctx.agent_name()?, agent_url(ctx)?);
+        let project = read_project(ctx).await;
         if project.as_ref().is_none_or(|p| state(p) != "Succeeded") {
-            return Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity, once the Foundry project is ready", agent_name(&ctx.lab.lab_id))] });
+            return Ok(Inspection::Needed { changes: vec![format!("Create agent {name} on {MODEL}, with an Entra agent identity, once the Foundry project is ready")] });
         }
-        let agent = ctx.api.get_opt(&agent_url(ctx)).await;
+        let agent = ctx.api.get_opt(&url).await;
         if let Ok(Some(agent)) = &agent {
             if Self::left_behind(ctx, agent, project.as_ref()).await? {
                 return Ok(Inspection::Needed {
-                    changes: vec![format!("Make agent {} again: the one there was made for an earlier Foundry project with the same name, and Foundry refuses changes to it", agent_name(&ctx.lab.lab_id))],
+                    changes: vec![format!("Make agent {name} again: the one there was made for an earlier Foundry project with the same name, and Foundry refuses changes to it")],
                 });
             }
         }
@@ -539,14 +618,14 @@ impl Step for FoundryAgent {
             Err(e) if host_not_ready(&e) => Ok(Inspection::Needed { changes: vec![host_not_ready_message(ctx)] }),
             // Made by a run that was cut off, or on another computer: take it
             // over, so Dehydrate here removes it and checks its identity went.
-            Ok(Some(_)) if !ctx.recorded(&agent_url(ctx))? => Ok(Inspection::Needed {
-                changes: vec![format!("Continue with agent {}, already made for this lab (by an earlier run that was cut off, or on another computer)", agent_name(&ctx.lab.lab_id))],
+            Ok(Some(_)) if !ctx.recorded(&url)? => Ok(Inspection::Needed {
+                changes: vec![format!("Continue with agent {name}, already made for this lab (by an earlier run that was cut off, or on another computer)")],
             }),
             Ok(Some(agent)) => Ok(match Self::identity(ctx, &agent).await? {
-                Some(name) => Inspection::Done { evidence: format!("Agent {} exists; its Entra agent identity is '{name}'. It appears in Agent 365 once Agent 365 is activated in the tenant.", agent_name(&ctx.lab.lab_id)) },
+                Some(identity) => Inspection::Done { evidence: format!("Agent {name} exists; its Entra agent identity is '{identity}'. It appears in Agent 365 once Agent 365 is activated in the tenant.") },
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
             }),
-            Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {} on {MODEL}, with an Entra agent identity", agent_name(&ctx.lab.lab_id))] }),
+            Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {name} on {MODEL}, with an Entra agent identity")] }),
             Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => Err(m),
             Err(e) if is_unauthorized(&e) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
             // 403: the role is still propagating; apply waits for it.
@@ -556,19 +635,17 @@ impl Step for FoundryAgent {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let url = agent_url(ctx);
         let mut existing = Self::read(ctx, true).await?;
         if let Some(agent) = &existing {
             if Self::left_behind(ctx, agent, None).await? {
-                Self::delete_left_behind(ctx).await?;
-                existing = None;
+                existing = Self::replace_left_behind(ctx).await?;
             }
         }
+        let (mut name, mut url) = (ctx.agent_name()?, agent_url(ctx)?);
         // An agent from an earlier try is reused: never POST it twice.
         if existing.is_some() {
-            ctx.adopt(&format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), &url, None)?;
+            ctx.adopt(&format!("Foundry agent {name}"), &url, None)?;
         } else {
-            let base = url.replace(&format!("/{}?", agent_name(&ctx.lab.lab_id)), "?");
             // Reading an agent that is not there answers 404, which does not
             // show that the role works yet: a 403 on creating it waits for the
             // role like a 403 on reading does.
@@ -576,21 +653,27 @@ impl Step for FoundryAgent {
             let mut project_waits = 0;
             let mut replaced = false;
             for poll in 0..polls {
-                match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id))).await {
+                let base = url.replace(&format!("/{name}?"), "?");
+                match ctx.api.call(Method::Post, &base, Some(agent_body(&ctx.lab.lab_id, &name))).await {
                     Ok(_) => break,
                     // The name is this lab's own, in this lab's project: an
                     // earlier try made it, and it is ours. Seen live, after a
                     // 404 "Project not found" from a project minutes old: an
                     // agent left from an earlier project of the same name,
-                    // which is deleted and made again.
+                    // which is replaced.
                     Err(e) if e.status() == Some(409) && e.to_string().to_ascii_lowercase().contains("already exists") => {
                         match ctx.api.get_opt(&url).await.map_err(|e| e.to_string())? {
                             Some(agent) if !replaced && Self::left_behind(ctx, &agent, None).await? => {
-                                Self::delete_left_behind(ctx).await?;
                                 replaced = true;
+                                let made_before = Self::replace_left_behind(ctx).await?.is_some();
+                                (name, url) = (ctx.agent_name()?, agent_url(ctx)?);
+                                if made_before {
+                                    ctx.note(format!("Agent {name} was made by the try before: continuing with it."));
+                                    break;
+                                }
                             }
                             _ => {
-                                ctx.note(format!("Agent {} was made by the try before: continuing with it.", agent_name(&ctx.lab.lab_id)));
+                                ctx.note(format!("Agent {name} was made by the try before: continuing with it."));
                                 break;
                             }
                         }
@@ -620,24 +703,24 @@ impl Step for FoundryAgent {
             // Dehydrate deletes the agent, then checks its agent identity went
             // too. An agent made again keeps the one entry.
             if !ctx.recorded(&url)? {
-                ctx.record(Change::Created { label: format!("Foundry agent {}", agent_name(&ctx.lab.lab_id)), delete_url: url, purge_url: None })?;
+                ctx.record(Change::Created { label: format!("Foundry agent {name}"), delete_url: url, purge_url: None })?;
             }
             ctx.journal.delete_output(&ctx.lab.lab_id, LEFT_BEHIND_KEY)?;
         }
         for _ in 0..30 {
             if let Some(agent) = Self::read(ctx, false).await? {
-                if let Some(name) = Self::identity(ctx, &agent).await? {
+                if let Some(identity) = Self::identity(ctx, &agent).await? {
                     // Kept so dehydrate can check the identity went with the agent.
                     if let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) {
                         ctx.set_output("agentIdentityId", id)?;
                     }
-                    return Ok(format!("Agent {} has Entra agent identity '{name}'.", agent_name(&ctx.lab.lab_id)));
+                    return Ok(format!("Agent {name} has Entra agent identity '{identity}'."));
                 }
             }
             ctx.note("Waiting for Foundry to create the agent's Entra agent identity…");
             super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
         }
-        Ok(format!("Created agent {}; its Entra agent identity is still being created.", agent_name(&ctx.lab.lab_id)))
+        Ok(format!("Created agent {name}; its Entra agent identity is still being created."))
     }
 }
 
@@ -690,16 +773,15 @@ pub fn publish_body(lab_id: &str, scope: &str, version: &str) -> Value {
     })
 }
 
-fn publish_url(lab_id: &str) -> String {
-    format!("{}/agents/{}/microsoft365/publish?api-version=v1", super::agentchat::project_endpoint(lab_id), agent_name(lab_id))
+fn publish_url(lab_id: &str, agent: &str) -> String {
+    format!("{}/agents/{agent}/microsoft365/publish?api-version=v1", super::agentchat::project_endpoint(lab_id))
 }
 
 /// Where to publish by hand when Microsoft refuses the app.
-fn by_hand(lab_id: &str) -> String {
+fn by_hand(lab_id: &str, agent: &str) -> String {
     format!(
-        "To publish it by hand (the Foundry portal asks for Foundry Project Manager on the Foundry resource): ai.azure.com > project {} > Agents > {} > Publish > Microsoft 365 Copilot and Teams.",
-        project_name(lab_id),
-        agent_name(lab_id)
+        "To publish it by hand (the Foundry portal asks for Foundry Project Manager on the Foundry resource): ai.azure.com > project {} > Agents > {agent} > Publish > Microsoft 365 Copilot and Teams.",
+        project_name(lab_id)
     )
 }
 
@@ -730,7 +812,7 @@ impl Step for AgentPublish {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let lab = &ctx.lab.lab_id;
         let scope = publish_scope(&ctx.lab.options);
-        let publish = format!("Publish agent {} to Teams and Microsoft 365 Copilot as '{}', {}", agent_name(lab), published_name(lab), audience(scope));
+        let publish = format!("Publish agent {} to Teams and Microsoft 365 Copilot as '{}', {}", ctx.agent_name()?, published_name(lab), audience(scope));
         let Some(published) = ctx.output(PUBLISHED_KEY)? else { return Ok(Inspection::Needed { changes: vec![publish] }) };
         let parts: Vec<&str> = published.splitn(4, '|').collect();
         if parts.first() != Some(&scope) {
@@ -752,18 +834,19 @@ impl Step for AgentPublish {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let lab = ctx.lab.lab_id.clone();
+        let name = ctx.agent_name()?;
         let scope = publish_scope(&ctx.lab.options);
         let agent = ctx
             .api
-            .get_opt(&agent_url(ctx))
+            .get_opt(&agent_url(ctx)?)
             .await
             .map_err(|e| super::agentchat::readable(&lab, &e))?
-            .ok_or_else(|| format!("Agent {} is not there yet. Choose Continue hydrating: its step creates it first.", agent_name(&lab)))?;
+            .ok_or_else(|| format!("Agent {name} is not there yet. Choose Continue hydrating: its step creates it first."))?;
         let identity = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let now = chrono::Utc::now();
         let mut answer = None;
         for (attempt, version) in [app_version(now), app_version(now + chrono::Duration::seconds(1))].into_iter().enumerate() {
-            match ctx.api.call(Method::Post, &publish_url(&lab), Some(publish_body(&lab, scope, &version))).await {
+            match ctx.api.call(Method::Post, &publish_url(&lab, &name), Some(publish_body(&lab, scope, &version))).await {
                 Ok(a) => {
                     answer = Some((a, version));
                     break;
@@ -775,13 +858,13 @@ impl Step for AgentPublish {
                     return Err(format!(
                         "Foundry refused publishing the agent. It needs your Foundry User role on project {}, which the step 'Give the lab access to the Foundry project' gives (a new role can take up to 30 minutes to work); choose Continue hydrating later. {} ({m})",
                         project_name(&lab),
-                        by_hand(&lab)
+                        by_hand(&lab, &name)
                     ))
                 }
-                Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &e), by_hand(&lab))),
+                Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &e), by_hand(&lab, &name))),
             }
         }
-        let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused two new app versions in a row. Choose Continue hydrating. {}", by_hand(&lab)))?;
+        let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused two new app versions in a row. Choose Continue hydrating. {}", by_hand(&lab, &name)))?;
         let title = answer.get("titleId").and_then(Value::as_str).unwrap_or_default();
         ctx.record(Change::Manual {
             label: format!("Agent '{}' in Teams and Microsoft 365 Copilot ({})", published_name(&lab), if scope == "Tenant" { "your organization" } else { "you" }),
@@ -847,10 +930,18 @@ mod tests {
 
     #[test]
     fn agent_is_a_prompt_agent_on_the_lab_model() {
-        let body = agent_body("abc123");
+        let body = agent_body("abc123", &agent_name("abc123"));
         assert_eq!(body["name"], "e7lab-abc123-helpdesk");
         assert_eq!(body["definition"]["kind"], "prompt");
         assert_eq!(body["definition"]["model"], MODEL);
+    }
+
+    #[test]
+    fn a_new_agent_name_carries_when_the_project_was_made() {
+        use chrono::TimeZone;
+        let made = chrono::Utc.with_ymd_and_hms(2026, 12, 18, 23, 40, 12).unwrap();
+        assert_eq!(new_agent_name("abc123", made), "e7lab-abc123-helpdesk-2612182340");
+        assert!(new_agent_name("abc123", made).len() <= 63, "Foundry agent names stay within 63 characters");
     }
 
     #[test]

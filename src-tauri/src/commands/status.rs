@@ -26,6 +26,8 @@ pub(crate) struct LabStatus {
     personas: Vec<PersonaStatus>,
     resource_group: String,
     vm_name: String,
+    /// The lab's Foundry agent (see `engine::foundry::lab_agent_name`).
+    agent_name: String,
     open_changes: usize,
 }
 
@@ -52,6 +54,7 @@ pub(crate) fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<L
         personas,
         resource_group: format!("rg-e7lab-{id}"),
         vm_name: state.journal.output(id, "vmName")?.unwrap_or_else(|| format!("e7lab-{id}").chars().take(15).collect()),
+        agent_name: engine::foundry::lab_agent_name(&state.journal, id)?,
         open_changes: state.journal.open_entries(id)?.len(),
     })
 }

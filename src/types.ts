@@ -390,6 +390,8 @@ export interface LabStatus {
   personas: PersonaStatus[];
   resourceGroup: string;
   vmName: string;
+  /** The lab's Foundry agent: the usual name unless Hydrate moved the lab to a new one. */
+  agentName: string;
   openChanges: number;
 }
 

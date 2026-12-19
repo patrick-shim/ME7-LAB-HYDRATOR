@@ -154,7 +154,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab
         </div>
       </section>
 
-      <TryAgentPanel lab={lab} signedIn={signedIn} steps={status.steps} />
+      <TryAgentPanel lab={lab} signedIn={signedIn} steps={status.steps} agent={status.agentName} />
 
       <PerceptionCostPanel lab={lab} signedIn={signedIn} />
 

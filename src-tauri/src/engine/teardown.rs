@@ -558,7 +558,7 @@ pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, j
     }
     if let Ok(Some(_)) = api.get_opt(&format!("{}/beta/servicePrincipals/{id}?$select=id", crate::api::GRAPH)).await {
         report.residuals.push(Residual {
-            label: format!("Entra agent identity of {}", foundry::agent_name(&lab.lab_id)),
+            label: format!("Entra agent identity of {}", foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id))),
             reason: "The agent is deleted but its Entra agent identity is still listed. Delete it in Entra > Agent ID if it does not go within an hour.".into(),
             portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/AgentIdentitiesBlade".into()),
         });

@@ -61,7 +61,7 @@ export function TurnView({ turn }: { turn: Turn }) {
 }
 
 /** Lab overview > Try the agent: chat with the lab's Foundry agent, and where else to find it. */
-export function TryAgentPanel({ lab, signedIn, steps }: { lab: LabProfile; signedIn: boolean; steps: StepRecord[] }) {
+export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labId) }: { lab: LabProfile; signedIn: boolean; steps: StepRecord[]; agent?: string }) {
   const state = agentState(lab, steps);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [conversation, setConversation] = useState<string | null>(null);
@@ -91,13 +91,13 @@ export function TryAgentPanel({ lab, signedIn, steps }: { lab: LabProfile; signe
 
   return <section className="panel form-panel try-agent">
     <div className="panel-title"><span className="brand-chip"><Icon name="agents" size={20} /></span><h2>{t("Try the sample agent")}</h2></div>
-    <p className="panel-copy"><T text="Chat with {agent}, the lab's Microsoft Foundry agent: an IT helpdesk with its own Entra agent identity." agent={<code>{agentName(lab.labId)}</code>} /> {state.weather
+    <p className="panel-copy"><T text="Chat with {agent}, the lab's Microsoft Foundry agent: an IT helpdesk with its own Entra agent identity." agent={<code>{agent}</code>} /> {state.weather
       ? t("Ask about the weather to see it call the weather tool through Azure AI Gateway; the tool call shows under its answer.")
       : lab.options?.mcpGateway ? t("Once Hydrate has given it the weather tool, ask it about the weather.") : t("Turn on the MCP server lab option to give it a weather tool.")} {t("Each message uses a fraction of a cent of model tokens, billed to the lab's subscription.")}</p>
     {!state.built && <p className="guide-note" role="note">{t("The agent is not built yet: Hydrate makes it (step Create a sample agent with its own Entra Agent ID).")}</p>}
     {turns.length > 0 && <div className="chat-log" aria-live="polite">
       {turns.map((turn, index) => <TurnView key={index} turn={turn} />)}
-      {busy && <div className="chat-turn agent waiting"><span className="chat-who">{agentName(lab.labId)}</span><p><Icon name="refresh" size={13} spin />{t("Thinking… a tool call can take up to half a minute.")}</p></div>}
+      {busy && <div className="chat-turn agent waiting"><span className="chat-who">{agent}</span><p><Icon name="refresh" size={13} spin />{t("Thinking… a tool call can take up to half a minute.")}</p></div>}
     </div>}
     <form className="chat-form" onSubmit={submit}>
       <input value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE} placeholder={state.weather ? t("Ask about the weather, or about signing in and devices") : t("Ask about signing in, devices or Microsoft 365")} aria-label={t("Message for the agent")} disabled={!signedIn || !state.built || busy} />

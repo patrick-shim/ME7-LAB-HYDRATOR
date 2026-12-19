@@ -4,7 +4,6 @@
 //! PowerShell) and says what is still missing. Where the read is refused or
 //! unavailable, your confirmation counts instead.
 
-use super::foundry::agent_name;
 use super::journal::Change;
 use super::secops::{attested, attested_key};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -93,7 +92,7 @@ impl Step for Agent365 {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         // Agent 365 lists the lab agent in the package catalog once it is
         // active. A refused read (no permission yet) falls back to you.
-        let name = agent_name(&ctx.lab.lab_id);
+        let name = ctx.agent_name()?;
         match ctx.api.list(&format!("{GRAPH}/v1.0/copilot/admin/catalog/packages")).await {
             Ok(packages) => {
                 if packages.iter().any(|p| p.get("displayName").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
@@ -113,7 +112,7 @@ impl Step for Agent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
-            format!("If the lab's Foundry agent is built, check that Agents > All agents lists e7lab-{}-helpdesk", ctx.lab.lab_id),
+            format!("If the lab's Foundry agent is built, check that Agents > All agents lists {name}"),
         ])
     }
 
