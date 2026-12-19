@@ -5,7 +5,7 @@
 use super::{exit_code, main};
 use super::args::{check_usage, parse_args, step_list, FLAG_OPTIONS, VALUE_OPTIONS};
 use super::help::PARITY;
-use super::output::{headlines, juice_lines, print_queries, turns};
+use super::output::{ascii_json, headlines, juice_lines, print_queries, turns};
 use super::run::{needs_session, COMMANDS};
 use super::sign_in::{checksum, parse_manifest, split_secret, WriteOrder};
 use super::through_app::{app_command, WINDOW_NOT_SIGNED_IN};
@@ -346,4 +346,16 @@ fn remove_setup_runs_in_the_open_window_and_a_repeated_dehydrate_names_what_is_a
     assert_eq!(tenant_choice(&args, std::slice::from_ref(&home)).unwrap(), vec!["juice-home"]);
     let args = parse_args(&v(&["dehydrate", "--lab", "abc123", "--yes", "--undo-tenant-wide", "mdm-scop"])).unwrap();
     assert!(tenant_choice(&args, std::slice::from_ref(&home)).unwrap_err().starts_with("'mdm-scop' is not one of"), "a typo is still refused");
+}
+
+/// Seen live on Korean Windows: a script that kept the JSON in a variable
+/// read it in code page 949 and could not parse it. Written for a pipe, it
+/// holds only ASCII and parses back to the same text.
+#[test]
+fn json_for_a_pipe_holds_only_ascii_and_means_the_same() {
+    let value = serde_json::json!({"shortDescription": "시스템 관리자용 앱", "ja": "日本語のアプリ", "emoji": "🙂", "quote": "\"a\\b\"", "plain": "E7 Lab helpdesk"});
+    let text = ascii_json(&serde_json::to_string_pretty(&value).unwrap());
+    assert!(text.is_ascii(), "{text}");
+    assert!(text.contains("\\ud83d\\ude42"), "a character outside the BMP is a surrogate pair: {text}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), value);
 }

@@ -7,7 +7,30 @@ use crate::engine::journal::StepState;
 use serde_json::Value;
 
 pub(super) fn print(value: &Value) {
-    println!("{}", serde_json::to_string_pretty(value).unwrap_or_default());
+    use std::io::IsTerminal;
+    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    // A pipe, a file or a PowerShell variable decodes the output with the
+    // console's code page (949 on Korean Windows), not as UTF-8: JSON that
+    // holds only ASCII reads the same in every one.
+    println!("{}", if std::io::stdout().is_terminal() { text } else { ascii_json(&text) });
+}
+
+/// JSON with every character outside ASCII written as \uXXXX (two for one
+/// outside the Basic Multilingual Plane). serde_json puts such characters
+/// only inside strings, where the escape means the same character.
+pub(super) fn ascii_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
 }
 
 /// The steps of this run that wait for you (a portal step) or are blocked

@@ -12,6 +12,14 @@ In PowerShell, use `e7lab.cmd` next to it instead: it waits for the command to f
 & "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" <command> --lab <lab> [options]
 ```
 
+Command Prompt reads `&` as the end of a command, also inside a value PowerShell passes on without quotes (a URL with a query, for example). For such a value, put `--%` after `e7lab.cmd` and the value in double quotes; PowerShell then passes the rest of the line as you typed it:
+
+```
+& "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" --% get --url "https://graph.microsoft.com/v1.0/users?$select=id&$top=5" --lab <lab>
+```
+
+Output that goes to a pipe, a file or a PowerShell variable writes JSON with every non-English character as a `\u` escape (`\uc2dc` for 시), so it parses the same whatever the console's code page; `ConvertFrom-Json` turns the escapes back into the characters. In the console itself the characters show as they are.
+
 On a Mac (in Terminal; output appears directly), add this function to `~/.zshrc` once, then open a new Terminal window. It finds the app in Applications in your home folder or in /Applications:
 
 ```
