@@ -1016,6 +1016,8 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
     let name = ctx.agent_name()?;
     let agent = super::agentchat::LabAgent { lab_id: lab, name: &name };
     let mut last = String::new();
+    // Whether the last answer was one that waiting can fix (see still_settling).
+    let mut settling = false;
     for attempt in 1..=CHECK_TRIES {
         ctx.note(format!("Weather check: asking agent {name} about the weather ({attempt} of {CHECK_TRIES})…"));
         match super::agentchat::chat(ctx.api, agent, None, super::agentchat::WEATHER_QUESTION).await {
@@ -1027,8 +1029,12 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
             Ok(reply) => {
                 let said: String = reply.text.chars().take(160).collect();
                 last = reply.weather_problem().unwrap_or_else(|| format!("the agent answered without calling the weather tool (\"{said}\")"));
+                settling = still_settling(&last);
             }
-            Err(e) if e.settling => last = e.message,
+            Err(e) if e.settling => {
+                last = e.message;
+                settling = true;
+            }
             Err(e) => {
                 return Err(format!(
                     "The weather tool is set up, but the weather check could not ask agent {name}: {} Choose Continue hydrating to check again, or ask the agent about the weather on Lab overview.",
@@ -1046,7 +1052,20 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
         check_hint(&last)
     );
     // A role or model deployment still settling: the run asks again at its end.
-    Err(if last.contains(UNREACHED) { failed } else { format!("{}{failed}", super::SETTLING) })
+    // Anything else (a weather server that fails, an agent that never calls
+    // the tool) fails the step now: waiting longer would not change it.
+    Err(if settling { format!("{}{failed}", super::SETTLING) } else { failed })
+}
+
+/// Whether a weather check that did not pass may pass once Microsoft settles
+/// what the run made: the gateway refusing the agent (its new role does not
+/// work yet) or Foundry not serving the new model deployment yet.
+fn still_settling(problem: &str) -> bool {
+    if problem.contains(UNREACHED) {
+        return false;
+    }
+    let lower = problem.to_ascii_lowercase();
+    problem.contains(MODEL_SETTLING) || ["401", "403", "unauthorized", "forbidden", "permission"].iter().any(|word| lower.contains(word))
 }
 
 /// While the check waits: what is most likely still settling.

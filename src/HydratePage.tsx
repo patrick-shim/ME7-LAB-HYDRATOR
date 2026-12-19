@@ -48,6 +48,8 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const [readAt, setReadAt] = useState<number>(cached?.at ?? 0);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
   const [busy, setBusy] = useState<string | null>(null);
+  // The step whose Check now or I've done it is in flight: apart from busy, which a Hydrate holds for its whole run.
+  const [checkingStep, setCheckingStep] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [progress, setProgress] = useState<PlanProgress | null>(null);
   // A message from the app's engine (English, shown translated), or where diagnostics were saved.
@@ -57,9 +59,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const [now, setNow] = useState(() => Date.now());
   const running = operation && operation.labId === lab.labId ? operation : null;
   const otherLab = operation && operation.labId !== lab.labId ? operation : null;
-  const locked = !!operation || !!busy || reading;
+  const locked = !!operation || !!busy || !!checkingStep || reading;
   // A Hydrate of this lab leaves portal steps to you and goes on: Check now and I've done it work beside it.
-  const checkLocked = !!busy || reading || (!!operation && running?.kind !== "hydrate");
+  const hydrating = busy === "hydrate" || running?.kind === "hydrate";
+  const checkLocked = (!!busy && !hydrating) || !!checkingStep || reading || (!!operation && running?.kind !== "hydrate");
+  // Read when a check ends, not when it was pressed: a run may have ended meanwhile.
+  const runningNow = useRef(running);
+  runningNow.current = running;
   const rows = useRef<Record<string, HTMLDivElement | null>>({});
   const areas = useRef<Record<string, HTMLElement | null>>({});
   // A background check in flight; a button press waits for it instead of colliding with it.
@@ -109,9 +115,10 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const runningKind = running?.kind ?? null;
   const previousKind = useRef<string | null>(runningKind);
   useEffect(() => {
-    if (previousKind.current && !runningKind && !busy) loadPlan();
+    // A check in flight reads the plan itself when it ends.
+    if (previousKind.current && !runningKind && !busy && !checkingStep) loadPlan();
     previousKind.current = runningKind;
-  }, [runningKind, busy, loadPlan]);
+  }, [runningKind, busy, checkingStep, loadPlan]);
 
   async function hydrate(costUsd: number) {
     setBusy("hydrate"); setNote(null);
@@ -145,7 +152,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }
 
   async function verify(stepId: string) {
-    setBusy(stepId);
+    setCheckingStep(stepId);
     await checking.current?.catch(() => undefined);
     try {
       // The button reads "I've done it" only on steps Microsoft offers no way to check.
@@ -155,13 +162,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
       if (!ok) setChecks(previous => ({ ...previous, [stepId]: Date.now() }));
       else setChecks(previous => { const next = { ...previous }; delete next[stepId]; return next; });
     } catch (value) { onError(value); }
-    setBusy(null);
+    setCheckingStep(null);
     // During a run the step's new state arrives with the run's progress; the tenant is read when the run ends.
-    if (!running) await loadPlan();
+    if (!runningNow.current) await loadPlan();
   }
 
   // With nothing running, a step the journal left "running" was interrupted: show it as failed.
-  const active = !!running || !!busy;
+  const active = !!running || !!busy || !!checkingStep;
   const { plan, states } = useMemo(() => {
     const liveStates: Record<string, StepState> = Object.fromEntries(Object.entries(live).map(([id, value]) => [id, value.state]));
     if (!rawPlan || active) return { plan: rawPlan, states: liveStates };
@@ -232,7 +239,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -484,6 +491,8 @@ export function Timeline(props: {
   rows: MutableRefObject<Record<string, HTMLDivElement | null>>; areas: MutableRefObject<Record<string, HTMLElement | null>>;
   stepStarted: Record<string, number>; now: number; checks: Record<string, number>;
   busy: string | null; locked: boolean; checkLocked: boolean; reading: boolean; journey: ReturnType<typeof areaProgress>;
+  /** The step whose Check now or I've done it is in flight. */
+  checking: string | null;
   /** Starts a hydrate through the same cost gate as the deck. */
   onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
@@ -546,7 +555,7 @@ export function Timeline(props: {
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>{t("Why it is blocked")}</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
-              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} locked={locked} checkLocked={props.checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
+              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} checkLocked={props.checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
@@ -574,8 +583,8 @@ export function Timeline(props: {
   </div>;
 }
 
-function TurnBox({ step, lab, message, checkedAt, busy, locked, checkLocked, others, onPortal, onVerify, onHydrate, onError }: {
-  step: PlannedStep; lab: LabProfile; message: string; checkedAt: number; busy: string | null; locked: boolean;
+function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, checkLocked, others, onPortal, onVerify, onHydrate, onError }: {
+  step: PlannedStep; lab: LabProfile; message: string; checkedAt: number; busy: string | null; checking: string | null; locked: boolean;
   /** Check now and I've done it: also open while this lab's Hydrate runs. */
   checkLocked: boolean;
   /** Other steps can be built while this one waits for you. */
@@ -607,13 +616,13 @@ function TurnBox({ step, lab, message, checkedAt, busy, locked, checkLocked, oth
       </li>)}</ol>
       <p className="guide-note">{sentences(step.selfAttested ? t("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.") : appBuilt ? t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest.") : t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it."), t("Labels are shown in English; the portal follows your display language."))}</p>
       <div className="turn-actions">
-        <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{step.selfAttested ? t("I've done it") : t("Check now")}</button>
+        <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={checking === step.info.id ? "refresh" : "check"} size={13} spin={checking === step.info.id} />{step.selfAttested ? t("I've done it") : t("Check now")}</button>
         {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? t("Checks this step and carries on with the rest") : t("Builds the steps that do not wait for this one")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>}
         {checkedAt > 0 && <span className="check-result" role="status">{t("Not visible yet (checked {time}). Microsoft can take a minute or two to show the change.", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
       </div>
     </details>}
     {appBuilt && step.guide.length === 0 && <div className="turn-actions">
-      <button className="button small" onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={busy === step.info.id ? "refresh" : "check"} size={13} spin={busy === step.info.id} />{t("Check now")}</button>
+      <button className="button small" onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={checking === step.info.id ? "refresh" : "check"} size={13} spin={checking === step.info.id} />{t("Check now")}</button>
       <button className="button primary small" onClick={onHydrate} disabled={locked} title={t("Checks this step and carries on with the rest")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
       {checkedAt > 0 && <span className="check-result" role="status">{t("Not done yet (checked {time}).", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
     </div>}

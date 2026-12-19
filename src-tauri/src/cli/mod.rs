@@ -40,7 +40,7 @@ mod until_ready;
 mod updates;
 
 // What the app and the engine's tests use of the command line.
-pub(crate) use sign_in::{forget_refresh, keep_rotated, load_refresh, move_refresh, store_refresh_token};
+pub(crate) use sign_in::{forget_refresh, keep_rotated, load_refresh, move_refresh, save_ticket, store_refresh_token_at};
 #[cfg(test)]
 pub(crate) use output::headlines;
 #[cfg(test)]

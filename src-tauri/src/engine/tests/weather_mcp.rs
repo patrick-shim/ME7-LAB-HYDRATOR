@@ -341,6 +341,25 @@ async fn a_weather_server_that_cannot_reach_open_meteo_fails_the_check_and_says_
 }
 
 #[tokio::test]
+async fn a_weather_server_that_fails_every_call_fails_the_step_without_asking_again_at_the_end() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    agent_tool_in_place(&api);
+    let broken = json!({"output": [
+        {"type": "mcp_call", "server_label": "weather", "name": "weather_get_current_weather", "arguments": "{\"city\":\"Seattle\"}", "error": {"message": "500 Internal Server Error"}},
+        {"type": "message", "content": [{"type": "output_text", "text": "The weather service failed."}]}
+    ]});
+    for _ in 0..7 {
+        api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, broken.clone());
+    }
+    let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("500 Internal Server Error") && error.contains("Continue hydrating"), "{error}");
+    assert!(!error.starts_with(super::SETTLING), "a failing server is not something Microsoft settles: the run does not wait for it at its end: {error}");
+}
+
+#[tokio::test]
 async fn an_agent_that_cannot_be_asked_fails_the_check_and_is_asked_again_next_time() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();

@@ -179,22 +179,49 @@ DeviceInfo
     }
 }
 
-fn scenario_alerts() -> HuntingQuery {
+fn scenario_alerts(vms: Option<&LabVms>) -> HuntingQuery {
+    // The detection test's alert carries no fixed title: Defender names what
+    // it saw (run through Azure Run Command: "Suspicious RunCommandExtension.exe
+    // behavior detected", seen 2026-12-19), so any Defender for Endpoint alert
+    // on the lab VM counts.
+    let on_vm = vms.map(|vms| format!(
+        "\nlet LabVm = AlertEvidence
+    | where Timestamp > ago(7d) and DeviceName startswith \"{}\"
+    | distinct AlertId;",
+        vms.prefix
+    ));
+    let endpoint = if on_vm.is_some() { "\n    or (ServiceSource == \"Microsoft Defender for Endpoint\" and AlertId in (LabVm))" } else { "" };
     HuntingQuery {
         title: "Alerts from the Perception scenario's signals".into(),
-        purpose: "The detection test's alert from the lab VM, Defender for Cloud's sample alerts and the alert for the test phish once you report it, of the last 7 days, newest first, with the devices they name. No row for the lab VM 15 minutes after the signals were sent: the VM may not report to Defender for Endpoint yet (see the next query).".into(),
-        text: "// Alerts from the lab's Perception signals, last 7 days
+        purpose: "Defender for Endpoint's alerts on the lab VM (the detection test raises one), Defender for Cloud's sample alerts and the alert for the test phish once you report it, of the last 7 days, newest first, with the devices they name. No row for the lab VM 15 minutes after the signals were sent: the VM may not report to Defender for Endpoint yet (see the next query).".into(),
+        text: format!(
+            "// Alerts from the lab's Perception signals, last 7 days{}
 AlertInfo
 | where Timestamp > ago(7d)
 | where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\"
-    or Title == \"Email reported by user as malware or phish\"
+    or Title == \"Email reported by user as malware or phish\"{endpoint}
 | join kind=leftouter (AlertEvidence
     | where Timestamp > ago(7d) and isnotempty(DeviceName)
     | summarize Devices = make_set(DeviceName, 5) by AlertId) on AlertId
 | project Timestamp, Title, Severity, ServiceSource, Devices
-| sort by Timestamp desc"
-            .into(),
+| sort by Timestamp desc",
+            on_vm.unwrap_or_default()
+        ),
     }
+}
+
+/// When Defender first heard from the lab's current VM: a detection test run
+/// before then is not recorded (seen 2026-12-19, a rebuilt VM's first records
+/// came a minute after its test). One row; First is empty when it has not.
+pub fn first_heard_query(vms: &LabVms) -> String {
+    format!(
+        "union DeviceInfo, DeviceProcessEvents
+| where Timestamp > ago(1d){}
+| where DeviceName startswith \"{}\"
+| summarize First = min(Timestamp)",
+        vms.since_line(),
+        vms.prefix
+    )
 }
 
 /// The queries for a step. `vms` is None when the lab has no VM: both
@@ -203,8 +230,8 @@ pub fn for_step(step_id: &str, vms: Option<&LabVms>) -> Vec<HuntingQuery> {
     match (step_id, vms) {
         ("local-agents", Some(vms)) => vec![agents_on_vm(vms), agents_in_tenant(), vm_reporting(vms)],
         ("mde-onboarding", Some(vms)) => vec![vm_reporting(vms)],
-        ("scenario-signals", Some(vms)) => vec![scenario_alerts(), vm_reporting(vms)],
-        ("scenario-signals", None) => vec![scenario_alerts()],
+        ("scenario-signals", Some(vms)) => vec![scenario_alerts(Some(vms)), vm_reporting(vms)],
+        ("scenario-signals", None) => vec![scenario_alerts(None)],
         _ => vec![],
     }
 }

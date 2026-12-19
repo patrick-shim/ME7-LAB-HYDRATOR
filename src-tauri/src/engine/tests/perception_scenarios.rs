@@ -606,6 +606,99 @@ async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() 
     assert!(journal.output("abc123", scenarios::SIGNALS_PROBLEMS).unwrap().is_none());
 }
 
+fn vm_signals_lab() -> LabContext {
+    let mut lab = scenario_lab();
+    lab.options.include_vm = true;
+    lab
+}
+
+/// The detection test through the VM's Run Command action: Azure accepts
+/// it, runs it, and answers with what it printed.
+fn expect_action(api: &FakeApi, output: &str) {
+    let follow = "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Compute/locations/eastus2/operations/op-1?api-version=2024-07-01";
+    api.expect_accepted(Method::Post, "virtualMachines/e7lab-abc123/runCommand?", follow)
+        .expect(Method::Get, "operations/op-1", 200, json!({"status": "InProgress"}))
+        .expect(Method::Get, "operations/op-1", 200, json!({"status": "Succeeded", "properties": {"output": {"value": [
+            {"code": "ComponentStatus/StdOut/succeeded", "level": "Info", "message": output},
+            {"code": "ComponentStatus/StdErr/succeeded", "level": "Info", "message": ""}]}}}));
+}
+
+fn expect_cloud_and_phish(api: &FakeApi) {
+    api.expect(Method::Get, "Microsoft.Security/pricings?", 200, json!({"value": []}))
+        .expect(Method::Get, "Microsoft.Security/locations?", 200, json!({"value": [{"name": "centralus"}]}))
+        .expect(Method::Post, "locations/centralus/alerts/default/simulate", 202, json!(null))
+        .expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+}
+
+/// A new VM's first records reach Defender minutes after it boots, and a
+/// detection test run before then raises no alert (seen 2026-12-19): the
+/// test waits until Defender has heard from the VM for ten minutes, and runs
+/// after the other signals.
+#[tokio::test]
+async fn the_detection_test_waits_until_defender_has_heard_from_the_vm() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "").unwrap();
+    expect_cloud_and_phish(&api);
+    let just_now = (chrono::Utc::now() - chrono::Duration::minutes(3)).to_rfc3339();
+    let a_while_ago = (chrono::Utc::now() - chrono::Duration::minutes(25)).to_rfc3339();
+    api.expect(Method::Post, "security/runHuntingQuery", 200, json!({"results": [{"First": null}]}))
+        .expect(Method::Post, "security/runHuntingQuery", 200, json!({"results": [{"First": just_now}]}))
+        .expect(Method::Post, "security/runHuntingQuery", 200, json!({"results": [{"First": a_while_ago}]}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_action(&api, "SENSE=Running");
+    let lab = vm_signals_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("Ran Defender for Endpoint's detection test on e7lab-abc123.") && !message.contains("Partly"), "{message}");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish,endpoint"));
+    assert_eq!(api.calls_matching(Method::Post, "runHuntingQuery").len(), 3);
+    let query = api.calls_matching(Method::Post, "runHuntingQuery")[0].clone().unwrap()["Query"].as_str().unwrap().to_owned();
+    assert!(query.contains("DeviceName startswith \"e7lab-abc123\"") && query.contains("min(Timestamp)"), "{query}");
+    // The EDR test Learn gives for Windows clients, through the Run Command
+    // action: through a managed run command it raised no alert.
+    assert!(api.calls_matching(Method::Put, "runCommands/").is_empty());
+    let run = api.calls_matching(Method::Post, "e7lab-abc123/runCommand?")[0].clone().unwrap();
+    assert_eq!(run["commandId"], "RunPowerShellScript");
+    let script: Vec<&str> = run["script"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+    assert!(script.iter().any(|l| l.contains("test-WDATP-test")) && script.last() == Some(&"\"SENSE=$sense\""), "{script:?}");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_vm_defender_has_not_heard_from_keeps_its_test_and_says_to_send_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "").unwrap();
+    expect_cloud_and_phish(&api);
+    for _ in 0..40 {
+        api.expect(Method::Post, "security/runHuntingQuery", 200, json!({"results": [{"First": null}]}));
+    }
+    let lab = vm_signals_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Partly sent.") && message.contains("Defender has not heard from e7lab-abc123 yet, so its detection test waits"), "{message}");
+    assert!(api.calls_matching(Method::Post, "runCommand?").is_empty(), "no test that would raise nothing");
+    assert_eq!(api.calls_matching(Method::Post, "runHuntingQuery").len(), 31, "asked for about 30 minutes, then gave up");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish"));
+}
+
+#[tokio::test]
+async fn a_lab_app_that_may_not_hunt_runs_the_detection_test_as_before() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "").unwrap();
+    expect_cloud_and_phish(&api);
+    api.expect(Method::Post, "security/runHuntingQuery", 403, json!({"error": {"code": "Forbidden", "message": "Missing role permissions on the request. ThreatHunting.Read.All"}}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
+    expect_action(&api, "SENSE=Stopped");
+    let lab = vm_signals_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("Ran Defender for Endpoint's detection test on e7lab-abc123.") && message.contains("sensor is not running on e7lab-abc123 yet"), "{message}");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish"));
+}
+
 #[tokio::test]
 async fn a_test_phish_the_lab_app_may_not_send_says_how_to_allow_it() {
     let journal = Journal::in_memory().unwrap();

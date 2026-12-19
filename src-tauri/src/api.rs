@@ -38,6 +38,9 @@ impl Method {
 pub struct ApiResponse {
     pub status: u16,
     pub body: Value,
+    /// Where Azure says to follow an operation it accepted (202): its
+    /// Azure-AsyncOperation address, else its Location.
+    pub follow: Option<String>,
 }
 
 impl ApiResponse {
@@ -103,6 +106,14 @@ pub trait Api: Send + Sync {
 
     async fn get(&self, url: &str) -> Result<Value, ApiError> {
         self.call(Method::Get, url, None).await
+    }
+
+    /// As [`Api::call`], for a request Azure may accept and finish later:
+    /// also where to follow it (see [`ApiResponse::follow`]).
+    async fn start(&self, method: Method, url: &str, body: Option<Value>) -> Result<(Value, Option<String>), ApiError> {
+        let response = self.send(method, url, body).await?;
+        let follow = response.follow.clone();
+        classify(method, url, response).map(|body| (body, follow))
     }
 
     /// GET that maps 404 to `None` instead of an error.
@@ -454,6 +465,9 @@ impl Api for HttpApi {
             };
             self.set_unreachable(&origin_of(url), false);
             let status = response.status().as_u16();
+            let follow = (status == 202)
+                .then(|| ["azure-asyncoperation", "location"].iter().find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()).map(str::to_owned)))
+                .flatten();
             // Cost Management names its wait in its own header.
             let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"]
                 .iter()
@@ -490,7 +504,7 @@ impl Api for HttpApi {
                     origin_of(url),
                     if detail.is_empty() { String::new() } else { format!(" ({detail})") }
                 );
-                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }) });
+                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }), follow: None });
             }
             if app_not_authorized(status, &text) {
                 // A cached token can predate a newly granted permission:
@@ -501,7 +515,7 @@ impl Api for HttpApi {
                     continue;
                 }
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
-                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }) });
+                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }), follow: None });
             }
             if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt) {
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str(), origin_of(url)));
@@ -539,7 +553,7 @@ impl Api for HttpApi {
             if status >= 400 && !(status == 404 && method == Method::Get) {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&body));
             }
-            return Ok(ApiResponse { status, body });
+            return Ok(ApiResponse { status, body, follow });
         }
     }
 }
@@ -634,7 +648,16 @@ impl FakeApi {
         self.script
             .lock()
             .unwrap()
-            .push_back((method, url_contains.to_owned(), ApiResponse { status, body }));
+            .push_back((method, url_contains.to_owned(), ApiResponse { status, body, follow: None }));
+        self
+    }
+
+    /// Azure accepts the call (202) and says to follow it at `follow`.
+    pub fn expect_accepted(&self, method: Method, url_contains: &str, follow: &str) -> &Self {
+        self.script
+            .lock()
+            .unwrap()
+            .push_back((method, url_contains.to_owned(), ApiResponse { status: 202, body: Value::Null, follow: Some(follow.to_owned()) }));
         self
     }
 
@@ -669,7 +692,7 @@ impl Api for FakeApi {
         if self.lenient {
             // Answers a scripted call by its URL, in any order; anything else is not there (404).
             let position = script.iter().position(|(m, fragment, _)| *m == method && url.contains(fragment.as_str()));
-            return Ok(position.and_then(|i| script.remove(i)).map(|(_, _, r)| r).unwrap_or(ApiResponse { status: 404, body: Value::Null }));
+            return Ok(position.and_then(|i| script.remove(i)).map(|(_, _, r)| r).unwrap_or(ApiResponse { status: 404, body: Value::Null, follow: None }));
         }
         let Some((expected_method, fragment, response)) = script.pop_front() else {
             panic!("unexpected call: {} {url}", method.as_str());
@@ -791,7 +814,7 @@ mod resend_tests {
         assert_eq!(retry_wait(Method::Post, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 1), None);
         assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 4), Some(16));
         assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 5), None);
-        let failed = classify(Method::Post, assign, ApiResponse { status: 409, body: serde_json::from_str(licensing).unwrap() }).unwrap_err();
+        let failed = classify(Method::Post, assign, ApiResponse { status: 409, body: serde_json::from_str(licensing).unwrap(), follow: None }).unwrap_err();
         assert!(failed.to_string().contains("then run it again") && failed.definitely_refused(), "{failed}");
         let foundry = r#"{"error":{"code":"RequestConflict","message":"Cannot modify resource with id 'x' because the resource entity provisioning state is not terminal. Please wait for the provisioning state to become terminal and then retry the request."}}"#;
         assert!(busy_conflict(409, foundry));
@@ -801,7 +824,7 @@ mod resend_tests {
         let summary = crate::engine::summarize_error(&failed.to_string());
         assert_eq!(summary, "Microsoft answered 409 because it was still busy with other changes in this tenant, after the app tried again for a few minutes: wait a few minutes, then choose Continue hydrating.");
         // Busy wording only in the code, as the retry saw it: the same advice.
-        let coded = classify(Method::Put, "https://management.azure.com/x", ApiResponse { status: 409, body: serde_json::json!({"error": {"code": "AnotherOperationInProgress"}}) }).unwrap_err();
+        let coded = classify(Method::Put, "https://management.azure.com/x", ApiResponse { status: 409, body: serde_json::json!({"error": {"code": "AnotherOperationInProgress"}}), follow: None }).unwrap_err();
         assert_eq!(crate::engine::summarize_error(&coded.to_string()), summary);
     }
 }

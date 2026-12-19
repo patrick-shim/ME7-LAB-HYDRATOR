@@ -375,9 +375,12 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
     if ok {
         journal.set_step(&lab.lab_id, info.id, StepState::Done, if step.self_attested() { "Confirmed by you." } else { "Verified." })?;
     } else {
-        // Keep the step's own instruction: it is what the user must do.
+        // Read again now, after the check's wait: a run may have moved the
+        // step on meanwhile, and that stays. Keep the step's own instruction:
+        // it is what the user must do.
         let current = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id);
-        let keep = current.as_ref().is_some_and(|r| r.state == StepState::WaitingForUser && !r.message.is_empty());
+        let moved_on = current.as_ref().is_some_and(|r| r.state != StepState::WaitingForUser);
+        let keep = moved_on || current.as_ref().is_some_and(|r| !r.message.is_empty());
         if !keep {
             journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.")?;
         }

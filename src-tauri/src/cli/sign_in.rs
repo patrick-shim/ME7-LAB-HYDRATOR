@@ -126,8 +126,20 @@ fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
 /// Said when the Keychain holds the sign-in but would not hand it over.
 pub(crate) const KEYCHAIN_REFUSED: &str = "macOS did not let the command line read its saved sign-in from your Keychain. After each app update macOS asks again, because the app is not signed with an Apple Developer ID. Run the command in Terminal on the Mac itself and choose Always Allow, or run cli sign-in --lab <id> --remember again.";
 
-pub(crate) fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
-    WRITES.store(lab_id, WRITES.ticket(), || write_refresh_token(lab_id, token)).map(|_| ())
+fn store_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+    store_refresh_token_at(lab_id, token, WRITES.ticket())
+}
+
+/// The place of a save asked for now and written later: taken when the
+/// window's sign-in is published, so a Sign out after it wins.
+pub(crate) fn save_ticket() -> u64 {
+    WRITES.ticket()
+}
+
+/// Saves the kept sign-in in the place `ticket` gave it: dropped if a newer
+/// save or a forget was written meanwhile.
+pub(crate) fn store_refresh_token_at(lab_id: &str, token: &str, ticket: u64) -> Result<(), String> {
+    WRITES.store(lab_id, ticket, || write_refresh_token(lab_id, token)).map(|_| ())
 }
 
 fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {

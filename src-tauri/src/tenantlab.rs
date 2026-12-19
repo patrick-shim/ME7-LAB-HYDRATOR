@@ -659,7 +659,7 @@ mod tests {
             } else {
                 (200, self.groups.clone())
             };
-            Ok(ApiResponse { status, body })
+            Ok(ApiResponse { status, body, follow: None })
         }
     }
 
@@ -804,7 +804,7 @@ mod takeover_tests {
             if method != Method::Get {
                 *self.writes.lock().unwrap() += 1;
             }
-            Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}) })
+            Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}), follow: None })
         }
     }
 
@@ -818,9 +818,9 @@ mod takeover_tests {
         async fn send(&self, method: Method, url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, ApiError> {
             self.calls.lock().unwrap().push((method, url.to_owned()));
             if url.contains("groups?$filter") {
-                return Ok(crate::api::ApiResponse { status: 200, body: json!({"value": []}) });
+                return Ok(crate::api::ApiResponse { status: 200, body: json!({"value": []}), follow: None });
             }
-            Ok(crate::api::ApiResponse { status: 404, body: json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}}) })
+            Ok(crate::api::ApiResponse { status: 404, body: json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}}), follow: None })
         }
     }
 
@@ -855,7 +855,7 @@ mod takeover_tests {
                 Method::Post => (201, json!({})),
                 _ => (200, json!({"id": "g1"})),
             };
-            Ok(crate::api::ApiResponse { status, body })
+            Ok(crate::api::ApiResponse { status, body, follow: None })
         }
     }
 

@@ -37,13 +37,19 @@ pub struct KindAlerts {
     pub last: Option<String>,
 }
 
-/// The query: the set's alerts since it was sent, counted by kind.
-pub fn query(since_utc: &str) -> String {
+/// The query: the set's alerts since it was sent, counted by kind. The
+/// detection test's alert carries no fixed title (Defender names what it saw),
+/// so every Defender for Endpoint alert on the lab VM (`vm_prefix`) counts
+/// for the endpoint.
+pub fn query(since_utc: &str, vm_prefix: &str) -> String {
     format!(
-        "AlertInfo
+        "let LabVm = AlertEvidence
+| where Timestamp > datetime({since_utc}) and DeviceName startswith \"{vm_prefix}\"
+| distinct AlertId;
+AlertInfo
 | where Timestamp > datetime({since_utc})
 | where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\"
-    or Title == \"{phish}\"
+    or Title == \"{phish}\" or (ServiceSource == \"Microsoft Defender for Endpoint\" and AlertId in (LabVm))
 | extend Kind = case(Title == \"{phish}\", \"phish\", ServiceSource == \"Microsoft Defender for Cloud\" or Title has \"sample alert\", \"cloud\", \"endpoint\")
 | summarize Alerts = count(), Last = max(Timestamp) by Kind",
         phish = scenario_phish::ALERT
@@ -68,7 +74,7 @@ pub async fn read(api: &dyn Api, journal: &Journal, lab_id: &str) -> Result<Sign
     // As the scenarios page reads it: a set sent before 1.0.29 named no kinds.
     let kinds = journal.output(lab_id, SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into());
     let sent: Vec<String> = kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
-    let result = match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query(&since) }))).await {
+    let result = match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query(&since, &super::hunting::vm_prefix(lab_id)) }))).await {
         Ok(result) => result,
         Err(ApiError::Permission(_)) => {
             return Err("The lab app needs Defender hunting read (ThreatHunting.Read.All) to see the alerts. On Connect, choose Set up this tenant again and sign in as a Global Administrator.".into())
@@ -119,8 +125,10 @@ mod tests {
 
     #[test]
     fn the_query_counts_only_the_sets_alerts_by_kind() {
-        let q = query("2026-12-18T16:05:00Z");
+        let q = query("2026-12-18T16:05:00Z", "e7lab-abc123");
         assert!(q.contains("where Timestamp > datetime(2026-12-18T16:05:00Z)"), "{q}");
+        // The detection test's alert has no fixed title: any Defender for Endpoint alert on the lab VM counts.
+        assert!(q.contains("DeviceName startswith \"e7lab-abc123\"") && q.contains("ServiceSource == \"Microsoft Defender for Endpoint\" and AlertId in (LabVm)"), "{q}");
         assert!(q.contains("Title == \"Email reported by user as malware or phish\""), "{q}");
         assert!(q.ends_with("summarize Alerts = count(), Last = max(Timestamp) by Kind"), "{q}");
     }

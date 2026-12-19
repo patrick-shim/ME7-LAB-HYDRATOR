@@ -129,7 +129,7 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         previous.cancel();
     }
     *state.session.lock().await = None;
-    let result: Result<(SessionInfo, Option<String>, Option<String>), String> = async {
+    let result: Result<(SessionInfo, Option<String>, Option<String>, u64), String> = async {
         let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
             browser::open(url)
         })
@@ -144,15 +144,17 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         let mut session = state.session.lock().await;
         state.ensure_current(generation)?;
         let kept = authenticated.export_refresh_token();
+        // Numbered as it is published: a Sign out from now on forgets it.
+        let ticket = cli::save_ticket();
         *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone(), remember: true });
-        Ok((info, warning, kept))
+        Ok((info, warning, kept, ticket))
     }
     .await;
     if state.generation.load(Ordering::SeqCst) == generation {
         state.auth_cancel.lock().await.take();
     }
-    let (info, role_warning, kept) = result?;
-    keep_sign_in(&lab_id, kept).await;
+    let (info, role_warning, kept, ticket) = result?;
+    keep_sign_in(&lab_id, kept, ticket).await;
     // The sign-in can take minutes: change the lab as it is saved now, so a
     // Lab options change made meanwhile (on the command line) is kept.
     state.profiles.update(&lab_id, |profile| {
@@ -174,10 +176,10 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
 /// --remember` does: the next start, also after an update, signs in without
 /// a browser (`resume_sign_in`). Sign out forgets it. Saved before a lab
 /// another computer made is continued, which moves it to that lab's id.
-async fn keep_sign_in(lab_id: &str, token: Option<String>) {
+async fn keep_sign_in(lab_id: &str, token: Option<String>, ticket: u64) {
     let Some(token) = token else { return };
     let lab = lab_id.to_owned();
-    let saved = tokio::task::spawn_blocking(move || cli::store_refresh_token(&lab, &token)).await.unwrap_or_else(|e| Err(e.to_string()));
+    let saved = tokio::task::spawn_blocking(move || cli::store_refresh_token_at(&lab, &token, ticket)).await.unwrap_or_else(|e| Err(e.to_string()));
     if let Err(error) = saved {
         activitylog::note(lab_id, "", &format!("Signed in, but this computer could not keep the sign-in ({error}): after a restart, sign in on Connect again."));
     }
@@ -221,14 +223,17 @@ pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state:
         }
     };
     let kept = auth.export_refresh_token();
-    {
+    let ticket = {
         let mut session = state.session.lock().await;
         if session.is_some() || state.generation.load(Ordering::SeqCst) != generation {
             return Ok(None);
         }
+        // Numbered as it is published: a Sign out from now on forgets it.
+        let ticket = cli::save_ticket();
         *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth, info: info.clone(), remember: true });
-    }
-    keep_sign_in(&lab_id, kept).await;
+        ticket
+    };
+    keep_sign_in(&lab_id, kept, ticket).await;
     state.profiles.update(&lab_id, |profile| {
         profile.tenant_id = info.tenant_id.clone();
         profile.tenant_name = info.tenant_name.clone();
@@ -287,11 +292,14 @@ pub(crate) async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) 
     // Signing out forgets the sign-in kept on this computer (the window's,
     // and cli sign-in --remember), so nothing of it stays here.
     let lab = state.session.lock().await.as_ref().map(|s| s.lab_id.clone());
+    // The session goes first: a renewal saves a rotated sign-in only through
+    // it, so none can come after the forget and bring the sign-in back.
+    cancel_sign_in(state).await?;
     if let Some(lab) = lab {
         cli::forget_refresh(&lab)?;
         activitylog::write(&lab, "note", "", "Signed out; the sign-in kept on this computer is forgotten.");
     }
-    cancel_sign_in(state).await
+    Ok(())
 }
 
 pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionInfo, String> {

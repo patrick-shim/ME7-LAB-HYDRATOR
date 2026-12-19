@@ -70,7 +70,7 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             Ok(Err(_)) => Err(ApiError::Failed("The Purview check could not run.".into())),
             Ok(Ok(output)) => match parse(&String::from_utf8_lossy(&output.stdout)) {
                 Some(body) => {
-                    result = Ok(ApiResponse { status: 200, body });
+                    result = Ok(ApiResponse { status: 200, body, follow: None });
                     break;
                 }
                 None if crate::bootstrap::script_policy_block(&String::from_utf8_lossy(&output.stderr)) => Err(ApiError::Failed(crate::bootstrap::script_policy_message("the Purview check", POLICY_INSTEAD))),

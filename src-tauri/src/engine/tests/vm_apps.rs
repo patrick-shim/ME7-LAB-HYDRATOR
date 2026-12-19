@@ -168,6 +168,45 @@ async fn a_vm_someone_is_signed_in_to_is_not_restarted_for_the_platform() {
 }
 
 #[tokio::test]
+async fn a_platform_package_waiting_for_your_restart_is_not_downloaded_again_only_read() {
+    use super::ai_agents::{LocalAgents, PLATFORM_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "updating", &format!("NONE OFFERED\nPACKAGE 0\nDESKTOPS 1\nPLATFORM {OLD_PLATFORM}"));
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(message.contains("Someone is signed in to e7lab-abc123, so the app did not restart it"), "{message}");
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().ends_with("|package|restart"), "the package is not run again on every pass");
+
+    // Continue hydrating before the restart: the VM is only read.
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "reading", &format!("BOOT 2026-01-01T00:00:00.0000000Z\nDESKTOPS 1\nPLATFORM {OLD_PLATFORM}"));
+    expect_protection(&api, OLD_PLATFORM);
+    let again = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(again.contains("takes effect after a restart") && again.contains("Power > Restart"), "{again}");
+    let script = api.calls_matching(Method::Put, "runCommands/").last().cloned().unwrap().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
+    assert!(script.contains("LastBootUpTime") && !script.contains("Microsoft.Update.Session") && !script.contains("Invoke-WebRequest"), "only reads: {script}");
+
+    // After your restart the new platform is read and kept.
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    let booted = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339();
+    expect_run(&api, "reading", &format!("BOOT {booted}\nDESKTOPS 1\nPLATFORM 4.18.26110.10"));
+    expect_protection(&api, OLD_PLATFORM);
+    let after = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(after.starts_with("Sign in to the lab VM once"), "the platform is no longer the gap: {after}");
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().starts_with("e7lab-abc123|4.18.26110.10|"));
+    assert_eq!(api.calls_matching(Method::Put, "runCommands/e7lab-updating").len(), 1, "the package ran once");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
 async fn a_platform_update_with_terms_to_accept_is_left_to_you() {
     use super::ai_agents::LocalAgents;
     let api = FakeApi::new();

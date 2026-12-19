@@ -361,6 +361,31 @@ impl VmAgents {
         ))
     }
 
+    /// Runs `script` on the VM as SYSTEM with the VM's Run Command action
+    /// (RunPowerShellScript) and returns what it printed. Defender for
+    /// Endpoint raised the EDR detection test's alert when this action's
+    /// handler ran the test, and none when a managed run command
+    /// ([`Self::run_on_vm`]) did (2026-12-19).
+    pub(super) async fn run_action_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
+        let url = format!("{}/runCommand?api-version=2024-07-01", Self::vm_url(ctx, vm));
+        let lines: Vec<&str> = script.lines().collect();
+        let (_, follow) = ctx.api.start(Method::Post, &url, Some(json!({ "commandId": "RunPowerShellScript", "script": lines }))).await?;
+        let follow = follow.ok_or_else(|| format!("Azure took the request on {vm} but did not say where to follow it: {what}. {again}"))?;
+        let started = tokio::time::Instant::now();
+        let deadline = started + timeout + Duration::from_secs(5 * 60);
+        loop {
+            super::stop::pause(&ctx.lab.lab_id, timing::RUN_POLL).await?;
+            let answer = ctx.api.get(&follow).await?;
+            if let Some(found) = action_output(&answer) {
+                return found.map_err(|said| format!("Ended on {vm} with an error: {what}. It said: {said}. {again}"));
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(format!("Not finished on {vm} after {} minutes: {what}. {again}", (timeout.as_secs() + 300) / 60));
+            }
+            ctx.note(format!("Still running on {vm} ({} min so far): {what}…", started.elapsed().as_secs() / 60));
+        }
+    }
+
     /// Intune's run state of the script on the VM: success, fail, pending or none.
     pub(super) async fn intune_state(ctx: &StepCtx<'_>, script_id: &str, vm: &str) -> Result<Option<String>, String> {
         let states = ctx
@@ -483,8 +508,46 @@ impl Step for VmAgents {
     }
 }
 
+/// What a Run Command action printed, once it has finished (its error
+/// stream when it printed nothing else): None while Azure still runs it. Its Location answers with the output itself, its
+/// Azure-AsyncOperation with a status and the output under properties.
+fn action_output(answer: &Value) -> Option<Result<String, String>> {
+    let status = answer.get("status").and_then(Value::as_str).unwrap_or_default();
+    if matches!(status, "Failed" | "Canceled") {
+        let said = answer.pointer("/error/message").and_then(Value::as_str).unwrap_or(status);
+        return Some(Err(said.to_owned()));
+    }
+    let parts = answer.get("value").or_else(|| answer.pointer("/properties/output/value")).and_then(Value::as_array)?;
+    let printed = |stream: &str| {
+        parts
+            .iter()
+            .filter(|p| p.get("code").and_then(Value::as_str).is_some_and(|c| c.contains(stream)))
+            .filter_map(|p| p.get("message").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let error = printed("/StdErr/");
+    let output = printed("/StdOut/");
+    // A script that printed its result ran, whatever else it wrote to its error stream.
+    Some(if !output.trim().is_empty() || error.trim().is_empty() { Ok(output) } else { Err(error.lines().map(str::trim).filter(|l| !l.is_empty()).take(6).collect::<Vec<_>>().join(" | ")) })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_run_command_action_is_read_from_either_answer_azure_gives() {
+        use serde_json::json;
+        assert_eq!(super::action_output(&json!(null)), None);
+        assert_eq!(super::action_output(&json!({"status": "InProgress"})), None);
+        // Its Location answers with the output itself.
+        let location = json!({"value": [{"code": "ComponentStatus/StdOut/succeeded", "message": "SENSE=Running"}, {"code": "ComponentStatus/StdErr/succeeded", "message": ""}]});
+        assert_eq!(super::action_output(&location), Some(Ok("SENSE=Running".to_owned())));
+        let failed = json!({"status": "Failed", "error": {"code": "VMAgentStatusCommunicationError", "message": "VM has reported a failure when processing extension 'RunCommandWindows'."}});
+        assert!(matches!(super::action_output(&failed), Some(Err(said)) if said.contains("RunCommandWindows")));
+        let only_errors = json!({"properties": {"output": {"value": [{"code": "ComponentStatus/StdOut/succeeded", "message": ""}, {"code": "ComponentStatus/StdErr/succeeded", "message": "New-Item : Access is denied.\n\nAt line:3"}]}}});
+        assert_eq!(super::action_output(&only_errors), Some(Err("New-Item : Access is denied. | At line:3".to_owned())));
+    }
+
     use super::*;
 
     #[test]

@@ -120,17 +120,44 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
     }
     // Stop ends this run's waits too.
     let api = engine_api(state, &lab_id, true).stoppable();
+    forget_left(&lab_id);
     let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), selected, |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
+        note_left(&lab_id, &update);
         let _ = app.emit("lab-progress", shown(update));
     })
     .await;
+    forget_left(&lab_id);
     mark.end().await;
     if let Err(e) = &result {
         activitylog::write(&lab_id, "error", "", e);
     }
     let steps = state.journal.steps(&lab_id)?;
     result.map(|_| steps)
+}
+
+/// The steps the Hydrate running now left to you, by lab. A run does not come
+/// back to a step it left to you, so a check or your word on one of these goes
+/// in beside the run. A step only the journal shows waiting (left so by an
+/// earlier run) is not here: this run may still reach it.
+static LEFT_TO_YOU: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn note_left(lab_id: &str, update: &StepUpdate) {
+    let Ok(mut left) = LEFT_TO_YOU.lock() else { return };
+    left.retain(|(lab, step)| !(lab == lab_id && *step == update.step_id));
+    if update.state == engine::journal::StepState::WaitingForUser {
+        left.push((lab_id.to_owned(), update.step_id.clone()));
+    }
+}
+
+fn forget_left(lab_id: &str) {
+    if let Ok(mut left) = LEFT_TO_YOU.lock() {
+        left.retain(|(lab, _)| lab != lab_id);
+    }
+}
+
+fn left_to_you(lab_id: &str, step_id: &str) -> bool {
+    LEFT_TO_YOU.lock().is_ok_and(|left| left.iter().any(|(lab, step)| lab == lab_id && step == step_id))
 }
 
 #[tauri::command]
@@ -141,7 +168,7 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
         // A Hydrate of this lab passed this step, left it to you and does not come
         // back to it: your word (or a check) goes in beside the run, which holds
         // the lab, and the steps after it in the run can use it.
-        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id && waits => None,
+        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id && waits && left_to_you(&lab_id, &step_id) => None,
         Some(running) if running.kind == "hydrate" && running.lab_id == lab_id => {
             return Err(format!("{} is running and has not left this step to you yet. When it shows Your turn, try again.", running.label))
         }

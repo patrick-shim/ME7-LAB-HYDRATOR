@@ -109,7 +109,7 @@ const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocati
 /// Defender CSPM, a month, for each server, storage account and database of the subscription.
 pub const CSPM_USD: f64 = 5.11;
 const ATTACK_PATHS_LEARN: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
-const DETECTION_TEST: &str = "https://learn.microsoft.com/en-us/defender-endpoint/run-detection-test";
+const DETECTION_TEST: &str = "https://learn.microsoft.com/en-us/defender-endpoint/edr-detection";
 
 fn chosen(ctx: &StepCtx<'_>) -> bool {
     ctx.lab.options.perception_scenarios
@@ -788,12 +788,18 @@ impl Step for ScenarioDefender {
 
 // ---------------------------------------------------------------- signals
 
-/// Defender for Endpoint's detection test, as Microsoft gives it, started
-/// detached (it keeps a hidden PowerShell open) and stopped after 30 seconds.
+/// Defender for Endpoint's EDR detection test for Windows, as Microsoft Learn
+/// gives it ("EDR detection test for verifying device's onboarding and
+/// reporting services"), started detached (it keeps a hidden PowerShell
+/// open) and stopped after 30 seconds. It runs through the VM's Run Command
+/// action: run three times through a managed run command on a Windows 11 lab
+/// VM, the test was recorded but raised no alert, while through the action
+/// both forms (this one and Learn's server form) raised one at once
+/// (2026-12-19).
 const DETECTION_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $sense = (Get-Service -Name Sense -ErrorAction SilentlyContinue).Status
-New-Item -ItemType Directory -Force -Path 'C:\test-MDATP-test' | Out-Null
-$test = "-NoExit -ExecutionPolicy Bypass -WindowStyle Hidden `$ErrorActionPreference = 'silentlycontinue';(New-Object System.Net.WebClient).DownloadFile('http://127.0.0.1/1.exe', 'C:\\test-MDATP-test\\invoice.exe');Start-Process 'C:\\test-MDATP-test\\invoice.exe'"
+New-Item -ItemType Directory -Force -Path 'C:\test-WDATP-test' | Out-Null
+$test = "-NoExit -ExecutionPolicy Bypass -WindowStyle Hidden `$ErrorActionPreference='silentlycontinue';(New-Object System.Net.WebClient).DownloadFile('http://127.0.0.1/1.exe', 'C:\\test-WDATP-test\\invoice.exe');Start-Process 'C:\\test-WDATP-test\\invoice.exe'"
 $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -ArgumentList $test -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 30
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
@@ -889,6 +895,12 @@ pub fn forget_signal_set(journal: &Journal, lab_id: &str) -> Result<(), String> 
 
 pub struct ScenarioSignals;
 
+/// How long Defender must have heard from the lab VM before its detection test.
+const HEARD_FOR_MINUTES: i64 = 10;
+/// How long the step waits for that: a rebuilt VM first reported about 15
+/// minutes after it started (seen 2026-12-19).
+const HEARD_WAIT_MINUTES: u32 = 30;
+
 impl ScenarioSignals {
     /// Asks Defender for Cloud for sample alerts of the plans that are on,
     /// and Storage (the scenario's account has it on by itself).
@@ -958,10 +970,53 @@ impl ScenarioSignals {
         Err("Defender for Cloud took the request for sample alerts in none of its locations.".into())
     }
 
+    /// When Defender first heard from the lab's current VM: Ok(None) when the
+    /// lab app may not ask (the test then runs as before), Ok(Some(None))
+    /// when it has not heard from it yet.
+    async fn first_heard(ctx: &StepCtx<'_>) -> Result<Option<Option<chrono::DateTime<chrono::Utc>>>, String> {
+        let vms = super::hunting::LabVms::of(ctx.journal, &ctx.lab.lab_id)?;
+        let query = super::hunting::first_heard_query(&vms);
+        match ctx.api.call(Method::Post, &format!("{}/v1.0/security/runHuntingQuery", crate::api::GRAPH), Some(json!({ "Query": query }))).await {
+            Ok(result) => Ok(Some(
+                result
+                    .pointer("/results/0/First")
+                    .and_then(Value::as_str)
+                    .and_then(|first| chrono::DateTime::parse_from_rfc3339(first).ok())
+                    .map(|first| first.with_timezone(&chrono::Utc)),
+            )),
+            Err(ApiError::Permission(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    /// Waits, up to HEARD_WAIT_MINUTES, until Defender has heard from the VM
+    /// for HEARD_FOR_MINUTES: a test run before then is not recorded and
+    /// raises no alert. False when it has not by then.
+    async fn wait_until_heard(ctx: &StepCtx<'_>, vm: &str) -> Result<bool, String> {
+        for minute in 0..=HEARD_WAIT_MINUTES {
+            match Self::first_heard(ctx).await {
+                Ok(None) => return Ok(true),
+                Ok(Some(Some(first))) if chrono::Utc::now().signed_duration_since(first) >= chrono::Duration::minutes(HEARD_FOR_MINUTES) => return Ok(true),
+                Ok(Some(_)) => {}
+                Err(e) if super::stop::is_stopped(&e) => return Err(e),
+                // Hunting did not answer: the test runs as before.
+                Err(_) => return Ok(true),
+            }
+            if minute == HEARD_WAIT_MINUTES {
+                break;
+            }
+            if minute == 0 {
+                ctx.note(format!("Waiting for Defender to hear from {vm} before its detection test: a test run earlier is not recorded. A new VM reports within about 30 minutes."));
+            }
+            super::stop::pause(&ctx.lab.lab_id, super::POLL * 6).await?;
+        }
+        Ok(false)
+    }
+
     /// Runs the detection test on the lab VM; true when its Defender sensor runs.
     async fn endpoint_test(ctx: &StepCtx<'_>, vm: &str) -> Result<bool, String> {
         super::vm_agents::VmAgents::ensure_running(ctx, vm, format!("The lab VM {vm} is stopped. Starting it for the detection test; it shuts down again at the lab's daily shutdown time.")).await?;
-        let output = super::vm_agents::VmAgents::run_on_vm(ctx, vm, "The detection test", DETECTION_SCRIPT, Duration::from_secs(120), "Choose Send the signals again on Perception scenarios to try again.").await?;
+        let output = super::vm_agents::VmAgents::run_action_on_vm(ctx, vm, "The detection test", DETECTION_SCRIPT, Duration::from_secs(120), "Choose Send the signals again on Perception scenarios to try again.").await?;
         Ok(output.lines().any(|l| l.trim().eq_ignore_ascii_case("SENSE=Running")))
     }
 }
@@ -1009,24 +1064,6 @@ impl Step for ScenarioSignals {
         let mut sent: Vec<String> = Vec::new();
         let mut kinds: Vec<&str> = Vec::new();
         let mut notes: Vec<String> = Vec::new();
-        let vm_built = ctx.lab.options.include_vm && ctx.journal.step_state(&ctx.lab.lab_id, "session-host")? == StepState::Done;
-        if vm_built {
-            let vm = ctx.vm_name()?;
-            match Self::endpoint_test(ctx, &vm).await {
-                Ok(running) => {
-                    sent.push(format!("Ran Defender for Endpoint's detection test on {vm}."));
-                    if running {
-                        kinds.push("endpoint");
-                    } else {
-                        notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
-                    }
-                }
-                Err(e) if super::stop::is_stopped(&e) => return Err(e),
-                Err(e) => notes.push([format!("The detection test did not run on {vm}."), summarize_error(&e)].join(" ")),
-            }
-        } else if ctx.lab.options.include_vm {
-            notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());
-        }
         match Self::sample_alerts(ctx).await {
             Ok(bundles) => {
                 sent.push(format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", ")));
@@ -1042,6 +1079,30 @@ impl Step for ScenarioSignals {
             }
             Err(e) if super::stop::is_stopped(&e) => return Err(e),
             Err(e) => notes.push(["The test phish was not sent.".to_owned(), summarize_error(&e)].join(" ")),
+        }
+        // Last: it may wait for Defender to hear from a new VM, and the
+        // other signals need not wait for it.
+        let vm_built = ctx.lab.options.include_vm && ctx.journal.step_state(&ctx.lab.lab_id, "session-host")? == StepState::Done;
+        if vm_built {
+            let vm = ctx.vm_name()?;
+            if Self::wait_until_heard(ctx, &vm).await? {
+                match Self::endpoint_test(ctx, &vm).await {
+                    Ok(running) => {
+                        sent.push(format!("Ran Defender for Endpoint's detection test on {vm}."));
+                        if running {
+                            kinds.push("endpoint");
+                        } else {
+                            notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
+                        }
+                    }
+                    Err(e) if super::stop::is_stopped(&e) => return Err(e),
+                    Err(e) => notes.push([format!("The detection test did not run on {vm}."), summarize_error(&e)].join(" ")),
+                }
+            } else {
+                notes.push(format!("Defender has not heard from {vm} yet, so its detection test waits: a test run before then raises no alert. Choose Send the signals again on Perception scenarios in a while."));
+            }
+        } else if ctx.lab.options.include_vm {
+            notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());
         }
         if sent.is_empty() {
             notes.push("Choose Continue hydrating to try again.".into());
@@ -1196,13 +1257,13 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         _ => None,
     };
     let choose = match (phish.is_some(), sent("endpoint"), sent("cloud")) {
-        (true, true, true) => format!("Choose that alert, the one Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud."),
-        (true, true, false) => format!("Choose that alert, or the one Defender raised on {vm} after the detection test (its title starts with [Test Alert])."),
+        (true, true, true) => format!("Choose that alert, the one Defender raised on {vm} after the detection test, or a sample alert from Defender for Cloud."),
+        (true, true, false) => format!("Choose that alert, or the one Defender raised on {vm} after the detection test."),
         (true, false, true) => "Choose that alert, or a sample alert from Defender for Cloud.".to_owned(),
         (true, false, false) => "Choose that alert.".to_owned(),
-        (false, true, false) => format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert])."),
+        (false, true, false) => format!("Choose the alert Defender raised on {vm} after the detection test."),
         (false, false, true) => "Choose a sample alert from Defender for Cloud.".to_owned(),
-        (false, _, _) => format!("Choose the alert Defender raised on {vm} after the detection test (its title starts with [Test Alert]), or a sample alert from Defender for Cloud."),
+        (false, _, _) => format!("Choose the alert Defender raised on {vm} after the detection test, or a sample alert from Defender for Cloud."),
     };
     let triage = [phish.clone().unwrap_or_default(), choose, "The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself.".to_owned()]
         .into_iter()
