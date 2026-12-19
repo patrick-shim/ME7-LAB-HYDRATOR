@@ -147,7 +147,7 @@ Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server opti
 - **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **E7 Lab helpdesk \<id\>**.
 - **In Teams:** **Apps** > search for **E7 Lab helpdesk \<id\>**.
 
-A newly published agent can take up to an hour to show in Copilot. Teams can list it hours after Copilot does (seen live: more than three hours); until then, use it in Copilot. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
+A newly published agent can take up to an hour to show in Copilot. Teams can list it hours after Copilot does (seen live: more than three hours); until then, use it in Copilot. Even once Teams lists it, a Teams chat with it can stay silent while Copilot answers (seen live on the day of a publish); use Copilot then, and try Teams again later. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
 
 **How the lab names its agent, and what it cleans up.** Everything the lab makes for its sample agent carries the lab id, so you can find it by that id:
 
@@ -165,7 +165,7 @@ Foundry makes the blueprint and its agent identity and names them itself; no app
 - Deleting the Teams copies needs the lab app's **AppCatalog.ReadWrite.All** permission; deleting a blueprint needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. A tenant set up without that permission: choose **Set up this tenant again** on **Connect** once, as a Global Administrator. Until then the app names what is left and where to delete it: the Teams admin center > **Teams apps** > **Manage apps** > search **E7 Lab helpdesk \<id\>** > open the copy whose app version the app names (the agent in use has the same name, so check the version) > **Actions** > **Delete**, and **Entra ID** > **Agents** > **Agent blueprints**.
 - Microsoft's Teams service can list an older copy that it cannot delete (it answers that the app's tenant does not match yours, and the Teams admin center does not open it). The app says so and tries once more on a later day. Leave it: it never answers and costs nothing.
 
-In Teams, use the current version, which the publish step names; remove a silent copy under **Apps** > **Manage your apps** and add the current one. Do not approve an older version that waits in the Teams admin center for approval.
+In Teams, use the current version, which the publish step names; add the current one from **Apps** (search for **E7 Lab helpdesk \<id\>**) and chat in the new chat it opens; a chat with an older copy stays silent, and Teams may not let you remove that copy. Do not approve an older version that waits in the Teams admin center for approval.
 
 **If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
 
