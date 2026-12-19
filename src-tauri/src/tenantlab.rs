@@ -374,40 +374,63 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
                 if refreshed.elapsed().unwrap_or_default() < BEAT {
                     continue;
                 }
-                let mut group = mark.group.lock().await;
-                if group.is_none() {
-                    // A first run creates the group on the way: mark it once it exists.
-                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
-                }
-                let Some(id) = group.clone() else { continue };
-                // Read before writing: after a sleep or a lost network, another
-                // computer may have taken the lab over. Then this run stops.
-                // A failed read writes nothing (the mark may be another
-                // computer's by now) and is tried again at the next tick.
-                let Ok(extension) = read(api.as_ref(), &id).await else { continue };
-                refreshed = std::time::SystemTime::now();
-                if let Some(taken) = extension.as_ref().and_then(|e| taken_over(e, &mark, Utc::now())) {
-                    mark.give_up(&taken);
-                    return;
-                }
-                if let Err(ApiError::NotFound(_)) = write(api.as_ref(), &id, body(&mark, true, Utc::now())).await {
-                    // The group was deleted: by this run's own Dehydrate, by a
-                    // rebuild on another computer (look it up again), or by a
-                    // Dehydrate on another computer while this Hydrate slept.
-                    let gone = matches!(api.get_opt(&format!("{GRAPH}/v1.0/groups/{id}?$select=id")).await, Ok(None));
-                    *group = group_of(api.as_ref(), &mark.lab_id, None).await;
-                    if gone && group.is_none() && mark.op == "Hydrate" {
-                        mark.give_up(&format!(
-                            "The lab group LAB-E7-{} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
-                            mark.lab_id
-                        ));
-                        return;
-                    }
+                match beat_once(api.as_ref(), &mark).await {
+                    Beat::Again => {}
+                    Beat::Done => refreshed = std::time::SystemTime::now(),
+                    Beat::Stop => return,
                 }
             }
         })
     };
     Ok(RunMark { mark, api, beat: Some(beat) })
+}
+
+/// What one refresh of the run mark came to.
+#[derive(Debug, PartialEq)]
+enum Beat {
+    /// Nothing to mark yet, or the tenant could not be read: try at the next tick.
+    Again,
+    Done,
+    /// Another computer took the lab, or the group went under a Hydrate: the run stops.
+    Stop,
+}
+
+/// Refreshes this run's mark on the lab group, after reading it: after a
+/// sleep or a lost network, another computer may have taken the lab over.
+async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
+    let mut group = mark.group.lock().await;
+    if group.is_none() {
+        // A first run creates the group on the way: mark it once it exists.
+        *group = group_of(api, &mark.lab_id, None).await;
+    }
+    let Some(id) = group.clone() else { return Beat::Again };
+    // A failed read writes nothing (the mark may be another computer's by
+    // now) and is tried again at the next tick.
+    let Ok(extension) = read(api, &id).await else { return Beat::Again };
+    if let Some(taken) = extension.as_ref().and_then(|e| taken_over(e, mark, Utc::now())) {
+        mark.give_up(&taken);
+        return Beat::Stop;
+    }
+    let gone = || async { matches!(api.get_opt(&format!("{GRAPH}/v1.0/groups/{id}?$select=id")).await, Ok(None)) };
+    // No mark where this run wrote one: the group may be gone. Look before
+    // writing, so nothing is written to a group Dehydrate removed.
+    let missing = extension.is_none() && gone().await;
+    if !missing && !matches!(write(api, &id, body(mark, true, Utc::now())).await, Err(ApiError::NotFound(_))) {
+        return Beat::Done;
+    }
+    // The group was deleted: by this run's own Dehydrate, by a rebuild on
+    // another computer (look it up again), or by a Dehydrate on another
+    // computer while this Hydrate slept.
+    let gone = missing || gone().await;
+    *group = group_of(api, &mark.lab_id, None).await;
+    if gone && group.is_none() && mark.op == "Hydrate" {
+        mark.give_up(&format!(
+            "The lab group LAB-E7-{} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
+            mark.lab_id
+        ));
+        return Beat::Stop;
+    }
+    Beat::Done
 }
 
 /// Marks another lab as running while its objects are removed. What its
@@ -766,6 +789,39 @@ mod takeover_tests {
             }
             Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}) })
         }
+    }
+
+    /// A tenant whose lab group Dehydrate removed: every read is 404.
+    struct Removed {
+        calls: std::sync::Mutex<Vec<(Method, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Api for Removed {
+        async fn send(&self, method: Method, url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, ApiError> {
+            self.calls.lock().unwrap().push((method, url.to_owned()));
+            if url.contains("groups?$filter") {
+                return Ok(crate::api::ApiResponse { status: 200, body: json!({"value": []}) });
+            }
+            Ok(crate::api::ApiResponse { status: 404, body: json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}}) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_run_mark_is_not_written_to_a_group_dehydrate_removed() {
+        let api = Removed { calls: Default::default() };
+        let dehydrate = Mark { op: "Dehydrate".into(), lab_id: "gone01".into(), group: Mutex::new(Some("g1".into())), ..mark() };
+        assert_eq!(beat_once(&api, &dehydrate).await, Beat::Done);
+        assert!(api.calls.lock().unwrap().iter().all(|(m, _)| *m == Method::Get), "{:?}", api.calls.lock().unwrap());
+        assert!(dehydrate.group.lock().await.is_none(), "the gone group is forgotten");
+        // Next time there is nothing to mark, and nothing is written.
+        assert_eq!(beat_once(&api, &dehydrate).await, Beat::Again);
+        assert!(api.calls.lock().unwrap().iter().all(|(m, _)| *m == Method::Get));
+        // Under a Hydrate, the group going means another computer's Dehydrate: the run stops.
+        let hydrate = Mark { lab_id: "gone02".into(), group: Mutex::new(Some("g1".into())), ..mark() };
+        assert_eq!(beat_once(&api, &hydrate).await, Beat::Stop);
+        assert!(hydrate.taken.load(std::sync::atomic::Ordering::SeqCst));
+        crate::engine::stop::clear("gone02");
     }
 
     #[tokio::test]
