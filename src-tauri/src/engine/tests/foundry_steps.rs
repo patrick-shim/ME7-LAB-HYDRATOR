@@ -666,3 +666,24 @@ async fn an_agent_published_before_the_e7_icons_is_published_again_once() {
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }), "once only");
     assert_eq!(api.remaining(), 0);
 }
+
+#[tokio::test]
+async fn icons_microsoft_refuses_do_not_stop_the_publish() {
+    use super::foundry::{AgentPublish, ICON_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "agent-sp-1").unwrap();
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "agent-sp-1"}}))
+        .expect(Method::Post, "/microsoft365/publish", 400, json!({"error": {"code": "BadRequest", "message": "colorIconBase64 must be a 192x192 PNG."}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
+    nothing_left_behind(&api);
+    let message = AgentPublish.apply(&ctx).await.unwrap();
+    assert!(message.contains("Microsoft refused the E7 icon"), "{message}");
+    let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
+    assert!(sent[0].as_ref().unwrap().get("colorIconBase64").is_some());
+    assert!(sent[1].as_ref().unwrap().get("colorIconBase64").is_none() && sent[1].as_ref().unwrap().get("outlineIconBase64").is_none());
+    assert!(journal.output("abc123", ICON_KEY).unwrap().is_some(), "not published again for the icon");
+    assert_eq!(api.remaining(), 0);
+}

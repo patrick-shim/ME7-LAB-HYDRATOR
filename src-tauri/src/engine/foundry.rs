@@ -883,14 +883,28 @@ impl Step for AgentPublish {
         let identity = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let now = chrono::Utc::now();
         let mut answer = None;
-        for (attempt, version) in [app_version(now), app_version(now + chrono::Duration::seconds(1))].into_iter().enumerate() {
-            match ctx.api.call(Method::Post, &publish_url(&lab, &name), Some(publish_body(&lab, scope, &version))).await {
+        let mut icons = true;
+        for (attempt, version) in [app_version(now), app_version(now + chrono::Duration::seconds(1)), app_version(now + chrono::Duration::seconds(2))].into_iter().enumerate() {
+            let mut body = publish_body(&lab, scope, &version);
+            if !icons {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("colorIconBase64");
+                    fields.remove("outlineIconBase64");
+                }
+            }
+            match ctx.api.call(Method::Post, &publish_url(&lab, &name), Some(body)).await {
                 Ok(a) => {
                     answer = Some((a, version));
                     break;
                 }
                 // Published a moment ago with this version (a retried run): take the next.
-                Err(e) if attempt == 0 && e.to_string().to_ascii_lowercase().contains("already exists") => continue,
+                Err(e) if attempt < 2 && e.to_string().to_ascii_lowercase().contains("already exists") => continue,
+                // Microsoft refused the icons themselves: publish without them
+                // rather than not at all; the step says so.
+                Err(e) if icons && e.status() == Some(400) && e.to_string().to_ascii_lowercase().contains("icon") => {
+                    icons = false;
+                    continue;
+                }
                 Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                 Err(ApiError::Permission(m)) if !crate::auth::renewal_refused(&m) => {
                     return Err(format!(
@@ -902,7 +916,7 @@ impl Step for AgentPublish {
                 Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &e), by_hand(&lab, &name))),
             }
         }
-        let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused two new app versions in a row. Choose Continue hydrating. {}", by_hand(&lab, &name)))?;
+        let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused every new app version the step sent. Choose Continue hydrating. {}", by_hand(&lab, &name)))?;
         let title = answer.get("titleId").and_then(Value::as_str).unwrap_or_default();
         ctx.record(Change::Manual {
             label: format!("Agent '{}' in Teams and Microsoft 365 Copilot ({})", published_name(&lab), if scope == "Tenant" { "your organization" } else { "you" }),
@@ -910,6 +924,7 @@ impl Step for AgentPublish {
             portal_url: if scope == "Tenant" { ALL_AGENTS_URL.into() } else { COPILOT_URL.into() },
         })?;
         ctx.set_output(PUBLISHED_KEY, &format!("{scope}|{identity}|{title}|{version}"))?;
+        // Without the icons too: publishing again would not change Microsoft's answer.
         ctx.set_output(ICON_KEY, ICON_MARK)?;
         if scope == "Tenant" {
             // Each app version waits for its own approval in the admin center:
@@ -921,6 +936,7 @@ impl Step for AgentPublish {
         } else {
             format!("Published '{}' for you (app version {version}). Find it in Microsoft 365 Copilot under Agents > Your agents, or in Teams under Apps; a new agent can take up to an hour to show there.", published_name(&lab))
         };
+        let done = if icons { done } else { with_note(done, "Microsoft refused the E7 icon, so the app shows Microsoft's default icon.".into()) };
         // A new agent leaves a new set behind: try it.
         ctx.journal.delete_output(&lab, super::published::TIDY_KEY)?;
         let left = super::published::leftovers(ctx.api, &lab, &identity, &version).await;
