@@ -40,8 +40,10 @@ pub const TEAMS_DELETE_SCOPE: &str = "AppCatalog.ReadWrite.All";
 /// [`Leftovers::signature`]), <day> the UTC date of the try, and <how>
 /// "deleted"; "refused" (a Teams copy, while the lab app's token lacked
 /// [`TEAMS_DELETE_SCOPE`]: tried again once it has it); "denied" (refused for
-/// your account's role); "orphaned" (see [`orphaned`]); or "failed". What did not go is tried once more on a
-/// later day, and <how> then ends in "-again" (see [`tried`]).
+/// your account's role); "orphaned" (see [`orphaned`]); or "failed". Only a
+/// "failed" set is tried once more, on a later day, and <how> then ends in
+/// "-again" (see [`tried`]): a refusal or a copy Teams cannot delete stays
+/// as it is, said in the step's note and not listed as a change again.
 pub const TIDY_KEY: &str = "agentLeftoversTried";
 const BLUEPRINT_SUFFIX: &str = "-agentidentityblueprint";
 
@@ -417,12 +419,15 @@ pub async fn tried(ctx: &StepCtx<'_>, left: &Leftovers) -> Result<Option<String>
     let Some(last) = ctx.output(TIDY_KEY)?.as_deref().and_then(Attempt::parse).filter(|a| a.covers(left)) else {
         return Ok(None);
     };
-    if last.how == "refused" && !left.copies.is_empty() && ctx.api.has_scope(TEAMS_DELETE_SCOPE).await == Some(true) {
+    // Once only: a token that cannot be read the same way twice must not
+    // keep the step listed.
+    if last.how == "refused" && !last.again && !left.copies.is_empty() && ctx.api.has_scope(TEAMS_DELETE_SCOPE).await == Some(true) {
         return Ok(None);
     }
-    // Once more on a later day: Microsoft's own trouble often passes, and a
-    // role can be given meanwhile. Never more, so the step stays done.
-    if last.how != "deleted" && !last.again && last.day.as_deref().is_none_or(|day| day < today().as_str()) {
+    // Once more on a later day after Microsoft's own trouble, which often
+    // passes. Never more, and never for a refusal or a copy Teams cannot
+    // delete: those stay as they are, so the plan does not list them again.
+    if last.how == "failed" && !last.again && last.day.as_deref().is_none_or(|day| day < today().as_str()) {
         return Ok(None);
     }
     Ok(Some(last.how))

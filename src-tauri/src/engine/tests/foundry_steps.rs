@@ -559,6 +559,10 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
     assert!(evidence.contains("though the lab app has the AppCatalog.ReadWrite.All permission") && !evidence.contains("Set up this tenant again"), "{evidence}");
+    // Refused for the permission once more though the token reads as having it: not listed again.
+    ctx.set_output(TIDY_KEY, &format!("refused-again|app-old|{today}")).unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     // Refused for the permission, which the token has by the next run: deleted then.
     ctx.set_output(TIDY_KEY, &format!("refused|app-old|{today}")).unwrap();
     listed(&api);
@@ -570,7 +574,7 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
 }
 
 #[tokio::test]
-async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_more_on_a_later_day() {
+async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_not_listed_again() {
     use super::foundry::{AgentPublish, PUBLISHED_KEY};
     use super::published::TIDY_KEY;
     let api = FakeApi::new();
@@ -590,13 +594,18 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_mo
             ]}));
     };
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-    // Tried on an earlier day (or before the day was kept), and it did not go: once more.
+    // Microsoft's own trouble on an earlier day (or before the day was kept): once more.
+    ctx.set_output(TIDY_KEY, "failed|app-old|2026-01-01").unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    ctx.set_output(TIDY_KEY, "failed|app-old").unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // Refused for your account's role, even days ago: said, not listed again.
     ctx.set_output(TIDY_KEY, "denied|app-old|2026-01-01").unwrap();
     listed(&api);
-    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
-    ctx.set_output(TIDY_KEY, "denied|app-old").unwrap();
-    listed(&api);
-    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    ctx.set_output(TIDY_KEY, "failed|app-old|2026-01-01").unwrap();
     // Microsoft lists the app but its delete service finds no tenant on it, as a whole or by version.
     let orphan = json!({"error": {"code": "Forbidden", "message": "Current user's tenant id does not match the app definition's tenant id. ExternalId: '', appDefinitionItem.TenantId: ''"}});
     listed(&api);
@@ -612,8 +621,11 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_tried_once_mo
     assert!(evidence.contains("could not delete the older copies Hydrate tried last") && evidence.contains("Leave them: they never answer and cost nothing.") && !evidence.contains("support"), "{evidence}");
     // No way by hand that the admin center cannot take: its app of that name is the agent in use.
     assert!(!evidence.contains("Actions > Delete"), "{evidence}");
-    // A first try on the same day stands too.
+    // A first try stands too, on the same day or any later one: no role changes it.
     ctx.set_output(TIDY_KEY, &format!("orphaned|app-old|{today}")).unwrap();
+    listed(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    ctx.set_output(TIDY_KEY, "orphaned|app-old|2026-01-01").unwrap();
     listed(&api);
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     assert_eq!(api.remaining(), 0);

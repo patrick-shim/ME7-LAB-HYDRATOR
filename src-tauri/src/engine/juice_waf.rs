@@ -525,8 +525,13 @@ async fn front_door_group(ctx: &StepCtx<'_>) -> Result<(), String> {
 async fn put_ready(ctx: &StepCtx<'_>, url: &str, body: Value, what: &str, again: bool) -> Result<Value, String> {
     let existing = ctx.get_opt_registered(url).await?;
     if needs_put(existing.as_ref()) || again {
-        ctx.note(format!("Creating {what}…"));
-        ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| format!("Could not create {what}: {e}"))?;
+        if existing.is_some() {
+            ctx.note(format!("Writing {what} again…"));
+            ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| format!("Could not write {what} again: {e}"))?;
+        } else {
+            ctx.note(format!("Creating {what}…"));
+            ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| format!("Could not create {what}: {e}"))?;
+        }
     } else if existing.as_ref().is_some_and(|e| state(e) == "Succeeded") {
         return Ok(existing.expect("checked above"));
     }
@@ -814,7 +819,7 @@ impl Step for JuiceWafDns {
         }
         let missing: Vec<&DnsRecord> = records.iter().filter(|r| r.required && r.status != RecordStatus::Found).collect();
         if missing.is_empty() || missing.iter().all(|r| r.status == RecordStatus::Unchecked) && records.iter().any(|r| r.name.starts_with("_dnsauth.") && !r.required) {
-            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}. Next, Continue hydrating waits for Front Door's free certificate for {host}.") });
+            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}. The next step checks Front Door's free certificate for {host} and that Juice Shop answers there.") });
         }
         Ok(Inspection::Needed {
             changes: missing.iter().map(|r| format!("{} {} → {}: {}", r.kind, r.name, r.value, r.note.trim_end_matches('.'))).collect(),
