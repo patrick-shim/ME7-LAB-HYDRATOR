@@ -27,6 +27,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "remove-billable" | "save-cost" => "remove-billable",
         "scenario-signals" => "scenario-signals",
         "scenario-reset" => "scenario-reset",
+        "waf-reset" => "waf-reset",
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
         "tenant-wide" => "tenant-wide",
@@ -84,7 +85,7 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
     for item in items {
         tenant_wide_line(item);
     }
-    Err("These changes reach beyond the lab, or (juice-home) are kept for next time. Choose: --undo-tenant-wide <step,step> (undo or remove those, keep the rest), --keep-all or --undo-all.".into())
+    Err("These changes reach beyond the lab, or (juice-home, juice-waf-home) can be kept for next time. Choose: --undo-tenant-wide <step,step> (undo or remove those, keep the rest), --keep-all or --undo-all.".into())
 }
 
 /// Runs a command through the open app, printing the lab's activity log

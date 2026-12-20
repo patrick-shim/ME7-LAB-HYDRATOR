@@ -5,7 +5,7 @@ use super::errors::{readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
-use super::{guides, hunting, juice, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use super::{guides, hunting, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
 use crate::api::Api;
 use serde::Serialize;
 
@@ -61,7 +61,7 @@ pub enum Effect {
 pub const AZURE_STEPS: &[&str] = &[
     "resource-group", "log-analytics", "entra-diagnostics", "budget", "azure-roles", "session-host", "sentinel",
     "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
-    "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain",
+    "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain",
     "scenario-cloud", "scenario-defender", "scenario-signals",
 ];
 
@@ -240,6 +240,10 @@ where
         } else if info.id == scenarios::CLOUD_STEP {
             if let Some(size) = journal.output(&lab.lab_id, scenarios::SIZE_KEY)? {
                 info.est_monthly_usd = scenarios::monthly_usd(&size);
+            }
+        } else if info.id == juice_waf::STEP {
+            if let Some(tier) = journal.output(&lab.lab_id, juice_waf::TIER_KEY)? {
+                info.est_monthly_usd = juice_waf::front_door_usd(&tier) + juice::MONTHLY_USD;
             }
         }
         planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });

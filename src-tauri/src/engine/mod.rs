@@ -33,6 +33,7 @@ pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
 pub mod juice;
+pub mod juice_waf;
 pub mod licenses;
 pub mod preflight;
 pub mod mcp;
@@ -181,6 +182,21 @@ pub struct LabOptions {
     /// The token Perception shows for the host name under Approved targets (public once in DNS).
     #[serde(default)]
     pub juice_token: String,
+    /// Lab option: a second Juice Shop behind Azure Front Door and a WAF
+    /// policy, for the WAF part of Perception's Protect web app (1.0.33).
+    #[serde(default)]
+    pub juice_waf: bool,
+    /// Its host name label under the Juice Shop domain; empty: Juice Shop's
+    /// own label with -waf, such as juice-waf.
+    #[serde(default)]
+    pub juice_waf_host: String,
+    /// Front Door's tier: standard (custom WAF rules) or premium (also
+    /// Microsoft's managed rule sets). Empty is standard.
+    #[serde(default)]
+    pub juice_waf_tier: String,
+    /// The token Perception shows for the WAF host name under Approved targets.
+    #[serde(default)]
+    pub juice_waf_token: String,
     /// Users of the tenant you agreed may lend their license to the lab when
     /// too few are free (1.0.23). Dehydrate gives the licenses back.
     #[serde(default)]

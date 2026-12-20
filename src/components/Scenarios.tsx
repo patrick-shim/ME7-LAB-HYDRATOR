@@ -4,7 +4,7 @@ import { dateLocale, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, desktop, errorText, openLink } from "../ui";
 import type { CommandResult } from "../lab-view";
-import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts } from "../types";
+import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
 import { ScenarioTree } from "./ScenarioTree";
 import { ALERT_KINDS, STATES, playbookId, sortedPlaybooks } from "./scenario-states";
 
@@ -73,12 +73,15 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     <p>{t("The lab sends test alerts and keeps a few Azure resources set up wrong on purpose, so Perception's playbooks have real input. Pick a ready playbook below, run it in the Defender portal, and give it the value shown.")}</p>
   </div></div>;
 
+  const waf = view?.waf && <WafPanel lab={lab} waf={view.waf} locked={locked} why={why} runOperation={runOperation} onDone={read} onError={onError} />;
+
   if (!chosen) return <>
     {heading}
     <div className="notice turn"><Icon name="hand" size={17} /><div>
       {t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")}
       {" "}<button className="button small" onClick={onOptions}>{t("Open Lab options")}</button>
     </div></div>
+    {waf}
     {view && <PlaybookList view={view} shown={shown} onError={onError} />}
   </>;
 
@@ -114,9 +117,44 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
       {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
     </section>
 
+    {waf}
     {view && view.resources.length > 0 && <section className="panel form-panel"><ScenarioTree view={view} heading="h2" onPlaybook={show} /></section>}
     {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;
+}
+
+/**
+ * Juice Shop behind Azure Front Door's WAF: the host name Perception tests,
+ * the policy its agent changes, and Reset WAF to put the policy back.
+ */
+export function WafPanel({ lab, waf, locked, why, runOperation, onDone, onError }: {
+  lab: LabProfile; waf: WafView; locked: boolean; why?: string;
+  runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
+  onDone: () => void; onError: (value: unknown) => void;
+}) {
+  const [asking, setAsking] = useState(false);
+  async function reset() {
+    setAsking(false);
+    await runOperation(lab.labId, "hydrate", () => invoke("scenario_run", { labId: lab.labId, action: "waf-reset" }));
+    onDone();
+  }
+  return <section className="panel form-panel scenario-waf">
+    <div className="panel-title"><span className="brand-chip"><Icon name="shield" size={20} /></span><h2>{t("Juice Shop behind Azure WAF")}</h2></div>
+    <p className="panel-copy">{t("https://{host} reaches the second Juice Shop through Azure Front Door {tier} and its WAF policy {policy}. Compare it with your first Juice Shop: Perception's Protect web app playbook finds the same weaknesses here, and its Web App Risk Reduction Agent may change this policy to block them.", { host: waf.host, tier: waf.tier, policy: waf.policy })}</p>
+    <p className="panel-copy">{t("Perception tests a host name only after you verify it: in Perception > Approved targets, add {host} and its _msft-verify TXT record.", { host: waf.host })}</p>
+    {asking && <div className="notice turn" role="alertdialog" aria-label={t("Reset WAF")}><Icon name="hand" size={17} /><div>
+      {t("Reset WAF puts policy {policy} back as it started: Detection mode, no custom rules. Rules that you or Perception's agent added are removed. Front Door and Juice Shop stay as they are. It takes 1 to 3 minutes and costs nothing extra.", { policy: waf.policy })}
+      <div className="form-actions">
+        <button className="button primary small" onClick={reset} disabled={locked}><Icon name="undo" size={13} />{t("Reset WAF")}</button>
+        <button className="button ghost small" onClick={() => setAsking(false)}>{t("Cancel")}</button>
+      </div>
+    </div></div>}
+    <div className="form-actions">
+      <button className="button" onClick={() => setAsking(true)} disabled={locked || asking} title={why ?? t("Puts the WAF policy back as it started, after Perception's agent changed it")}><Icon name="undo" size={15} />{t("Reset WAF")}</button>
+      <button className="button ghost" onClick={() => openLink(`https://${waf.host}`).catch(onError)}>{t("Open Juice Shop behind WAF")}<Icon name="external" size={13} /></button>
+      <button className="button ghost" onClick={() => openLink(groupUrl(lab, waf.resourceGroup)).catch(onError)}>{t("Open Front Door and the WAF policy")}<Icon name="external" size={13} /></button>
+    </div>
+  </section>;
 }
 
 /** Perception scenarios > Check the alerts: which of the last set's alerts Defender shows yet. */

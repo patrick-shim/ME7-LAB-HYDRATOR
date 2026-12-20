@@ -35,7 +35,7 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 **Lab options**, off by default, add more:
 
 - **MCP server behind Azure AI Gateway**: a weather tool the agent calls through the gateway, governed in Agent 365 (about US$6 a month).
-- **OWASP Juice Shop** on your own host name, a target for Perception's Web App Pen Test Agent (about US$12 a month).
+- **OWASP Juice Shop** on your own host name, a target for Perception's Web App Pen Test Agent (about US$12 a month), and optionally a second one behind Azure Front Door's WAF, whose policy Perception's Web App Risk Reduction Agent may change (about US$47 a month more).
 - **Perception scenarios**: Azure resources set up wrong on purpose, Defender for Cloud plans and test alerts, so Perception's playbooks have work to do (about US$39 a month plus the plans).
 - **Share the sample agent** with everyone in the organization, not just you.
 
@@ -96,7 +96,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.32.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.33.md) | What changed in this version |
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 
@@ -109,7 +109,7 @@ This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](d
 - **Stop is safe.** **Stop**, `cli stop` and closing the window during a run all end the run after the change under way, never in the middle of one. Closing the window asks first.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender window is signed in to any tenant other than the lab's.
 - **Signed updates only.** The app checks this repository's latest published release when it starts (and every 6 hours while it stays open, only to say a newer version is ready). When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key built into the app, installs it and restarts. Draft releases never reach anyone. Turn this off with **Install updates automatically** in the sidebar, or `cli update --auto off`.
-- **No telemetry.** The app talks only to these hosts: Microsoft sign-in and Microsoft APIs (Graph, Azure Resource Manager, Defender and the other Microsoft 365 services the lab sets up) for the tenant and subscription you signed in to; GitHub (app updates, and PowerShell 7 release information in the **This computer** check); the PowerShell Gallery, or your PC's own registered module feed (optional PowerShell module installs in the **This computer** check); and public DNS resolvers (Cloudflare's or Google's, to check the Juice Shop custom domain, which sees the host name). With the Juice Shop option it also asks Juice Shop for its version. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
+- **No telemetry.** The app talks only to these hosts: Microsoft sign-in and Microsoft APIs (Graph, Azure Resource Manager, Defender and the other Microsoft 365 services the lab sets up) for the tenant and subscription you signed in to; GitHub (app updates, and PowerShell 7 release information in the **This computer** check); the PowerShell Gallery, or your PC's own registered module feed (optional PowerShell module installs in the **This computer** check); and public DNS resolvers (Cloudflare's or Google's, to check the Juice Shop custom domain, which sees the host name). With the Juice Shop option it also asks Juice Shop for its version, directly and, with the WAF option, through Front Door. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
 
 ## Code signing policy
 

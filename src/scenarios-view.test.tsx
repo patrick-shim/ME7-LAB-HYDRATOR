@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PlaybookList, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
+import { PlaybookList, WafPanel, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
 import type { LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
@@ -65,6 +65,15 @@ describe("Perception scenarios page", () => {
 
   it("gives each playbook row an id a tree chip can bring into view", () => {
     expect(playbookId("Close identity attack paths used in your environment")).toBe("playbook-close-identity-attack-paths-used-in-your-environment");
+  });
+
+  it("shows Juice Shop behind WAF with the policy the agent changes and Reset WAF", () => {
+    const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
+    const html = renderToStaticMarkup(<WafPanel lab={lab} waf={{ host: "juice-waf.contoso.com", policy: "e7labjuicewaf", resourceGroup: "rg-e7lab-juice-waf", tier: "Standard" }} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+    expect(html).toContain("https://juice-waf.contoso.com reaches the second Juice Shop through Azure Front Door Standard and its WAF policy e7labjuicewaf");
+    expect(html).toContain("Approved targets");
+    expect(html).toContain("Reset WAF");
+    expect(html).toContain("Open Front Door and the WAF policy");
   });
 
   it("opens the scenario's own resource group in the Azure portal", () => {

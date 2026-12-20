@@ -15,10 +15,12 @@ export const RECORD_STATUS: Record<DnsRecord["status"], string> = {
 
 /**
  * Juice Shop's DNS records, to add at the person's own DNS provider, each
- * with Copy buttons and what public DNS shows now (engine/juice.rs).
+ * with Copy buttons and what public DNS shows now (engine/juice.rs). With
+ * frontDoor, the records of the Juice Shop behind Azure Front Door's WAF
+ * (engine/juice_waf.rs).
  */
-export function DnsRecords({ records, host, domain, token, locked, onSaveToken, onError }: {
-  records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean;
+export function DnsRecords({ records, host, domain, token, locked, frontDoor = false, onSaveToken, onError }: {
+  records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean; frontDoor?: boolean;
   onSaveToken: (token: string) => Promise<void>; onError: (value: unknown) => void;
 }) {
   const [copied, setCopied] = useState<string | null>(null);
@@ -47,10 +49,13 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
       <li>{t("Open the DNS records of {domain} at your DNS provider. In Cloudflare: {domain} > DNS > Records > Add record.", { domain })}</li>
       <li>{caa ? t("For each row below, choose its Type, then copy its Name and its Value. Cloudflare calls the value Target for a CNAME and Content for a TXT; for the CAA row, see its note. Leave TTL at Auto.")
         : t("For each row below, choose its Type, then copy its Name and its Value. Cloudflare calls the value Target for a CNAME and Content for a TXT. Leave TTL at Auto.")}</li>
-      <li>{t("For the CNAME, set Proxy status to DNS only (grey cloud): Azure can't give a certificate through Cloudflare's proxy.")}</li>
+      <li>{frontDoor ? t("For the CNAME, set Proxy status to DNS only (grey cloud): Front Door can't check your host name through Cloudflare's proxy, and Perception's tests must reach Front Door's WAF, not Cloudflare's.")
+        : t("For the CNAME, set Proxy status to DNS only (grey cloud): Azure can't give a certificate through Cloudflare's proxy.")}</li>
       <li>{t("Save. Each row turns Found here, usually within a minute or two.")}</li>
     </ol>
-    <p className="dns-next"><Icon name="info" size={14} /><span>{t("Then choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.", { host })}</span></p>
+    <p className="dns-next"><Icon name="info" size={14} /><span>{frontDoor
+      ? t("Then choose Continue hydrating. Front Door checks the _dnsauth record and gives {host} its free certificate, from a few minutes up to an hour. Until that step is done, https://{host} does not open in a browser: a connection or certificate error is expected.", { host })
+      : t("Then choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.", { host })}</span></p>
     <div className="dns-rows" role="table" aria-label={t("DNS records")}>
       <div className="dns-row head" role="row"><span role="columnheader">{t("Status")}</span><span role="columnheader">{t("Type")}</span><span role="columnheader">{t("Name")}</span><span role="columnheader">{t("Value")}</span></div>
       {records.map(record => {
@@ -69,7 +74,7 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
           <span role="cell" className="dns-value">
             {record.value ? <><code>{record.value}</code>
               <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={t("Copy the value for {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-value` ? t("Copied") : t("Copy")}</button></>
-              : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : t("Known once Juice Shop runs")}</em>}
+              : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : frontDoor ? t("Known once Front Door is ready") : t("Known once Juice Shop runs")}</em>}
           </span>
           {record.status !== "found" && <p className="dns-note" role="cell">{tx(record.note)}</p>}
         </div>;
@@ -83,6 +88,8 @@ export function DnsRecords({ records, host, domain, token, locked, onSaveToken, 
       </label>
       <button className="button small" type="submit" disabled={locked || saving || !!tokenProblem || draft.trim() === token}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{t("Save token")}</button>
     </form>
-    {ready && <p className="dns-ready"><Icon name="check" size={14} />{t("The required records are there. Choose Continue hydrating: the next step connects {host} with Azure's free certificate.", { host })}</p>}
+    {ready && <p className="dns-ready"><Icon name="check" size={14} />{frontDoor
+      ? t("The required records are there. Choose Continue hydrating: the next step waits for Front Door to check {host} and give it its free certificate.", { host })
+      : t("The required records are there. Choose Continue hydrating: the next step connects {host} with Azure's free certificate.", { host })}</p>}
   </section>;
 }

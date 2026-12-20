@@ -57,8 +57,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
         }
         // Perception scenarios: that one step again, as the window's buttons do.
-        "scenario-signals" | "scenario-reset" => {
-            let action = if args.command == "scenario-reset" { "reset" } else { "signals" };
+        "scenario-signals" | "scenario-reset" | "waf-reset" => {
+            let action = match args.command.as_str() {
+                "scenario-reset" => "reset",
+                "waf-reset" => "waf-reset",
+                _ => "signals",
+            };
             scenario = Some(action);
             args.command = "hydrate".into();
             args.values.insert("only".into(), crate::scenario_step(action)?.to_owned());
@@ -80,8 +84,13 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
     let lab_id = || lab.clone().ok_or_else(|| super::MISSING_LAB.to_string());
     if let Some(action) = scenario {
         let id = lab_id()?;
-        if !state.profiles.get(&id)?.options.is_some_and(|o| o.perception_scenarios) {
-            return Err("Turn on Perception scenarios first: options --scenarios on, then hydrate.".into());
+        let options = state.profiles.get(&id)?.options;
+        if crate::scenario_allowed(options.as_ref(), action).is_err() {
+            return Err(if action == "waf-reset" {
+                "Turn on Juice Shop behind Azure WAF first: options --juice-waf on, then hydrate.".into()
+            } else {
+                "Turn on Perception scenarios first: options --scenarios on, then hydrate.".into()
+            });
         }
         crate::scenario_prepare(&state.journal, &id, action)?;
     }
@@ -335,6 +344,23 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
             if let Some(t) = args.value("juice-token") {
                 options.juice_token = cleared(t);
+            }
+            match args.value("juice-waf") {
+                Some("on") => options.juice_waf = true,
+                Some("off") => options.juice_waf = false,
+                Some(_) => return Err("--juice-waf must be on or off.".into()),
+                None => {}
+            }
+            if let Some(h) = args.value("juice-waf-host") {
+                options.juice_waf_host = cleared(h).to_ascii_lowercase();
+            }
+            match args.value("juice-waf-tier").map(|t| t.trim().to_ascii_lowercase()) {
+                Some(t) if t == "standard" || t == "premium" => options.juice_waf_tier = t,
+                Some(_) => return Err("--juice-waf-tier must be standard or premium.".into()),
+                None => {}
+            }
+            if let Some(t) = args.value("juice-waf-token") {
+                options.juice_waf_token = cleared(t);
             }
             // The sample users who may lend their license: the ones listed,
             // none, or (auto) those licenses --lenders suggests.
@@ -678,25 +704,36 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             // The Juice Shop DNS records the window lists with Copy buttons,
             // with what public DNS shows for each; --wait checks every 20
             // seconds until the required ones are there.
+            // --waf: the records of Juice Shop behind Azure WAF instead.
             let id = lab_id()?;
             let ctx = crate::lab_context(&state, &id).await?;
             let api = crate::engine_api(&state, &id, true);
-            let step = engine::StepCtx { lab: &ctx, api: &api, journal: &state.journal, step_id: "juice-dns" };
+            let waf = args.flag("waf");
+            let step_id = if waf { engine::juice_waf::DNS_STEP } else { "juice-dns" };
+            let step = engine::StepCtx { lab: &ctx, api: &api, journal: &state.journal, step_id };
             loop {
-                let records = engine::juice::current_records(&step).await?;
+                let records = if waf { engine::juice_waf::current_records(&step).await? } else { engine::juice::current_records(&step).await? };
                 if records.is_empty() {
-                    println!("No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.");
+                    println!("{}", if waf {
+                        "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-domain <your domain> --juice-host <name> --juice-waf on."
+                    } else {
+                        "No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>."
+                    });
                     break;
                 }
                 for line in juice_lines(&records) {
                     println!("{line}");
                 }
                 if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
-                    println!("READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done.");
+                    println!("{}", if waf {
+                        "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-waf-domain) waits for Front Door's certificate, from a few minutes up to an hour; the host name opens in a browser only once that step is done."
+                    } else {
+                        "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done."
+                    });
                     break;
                 }
                 if !args.flag("wait") {
-                    return Err("Waiting for you on: juice-dns".into());
+                    return Err(format!("Waiting for you on: {step_id}"));
                 }
                 tokio::time::sleep(std::time::Duration::from_secs(20)).await;
             }
@@ -947,7 +984,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
-    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios",
+    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];

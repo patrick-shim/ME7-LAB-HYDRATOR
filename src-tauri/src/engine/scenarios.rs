@@ -1204,6 +1204,20 @@ pub struct Playbook {
     pub how: String,
 }
 
+/// Juice Shop behind Azure Front Door's WAF (`juice_waf`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WafView {
+    /// The host name Perception tests, such as juice-waf.contoso.com.
+    pub host: String,
+    /// The WAF policy Perception's agent changes.
+    pub policy: &'static str,
+    /// Its resource group, for the portal link.
+    pub resource_group: &'static str,
+    /// Standard or Premium.
+    pub tier: String,
+}
+
 /// A resource the cloud scenario made.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1231,6 +1245,9 @@ pub struct ScenarioView {
     /// What did not go in the last set and why, in whole sentences.
     pub signal_problems: Option<String>,
     pub playbooks: Vec<Playbook>,
+    /// Juice Shop behind Azure WAF, once its host name serves it; None when
+    /// the option is off or not built yet.
+    pub waf: Option<WafView>,
     /// What the cloud scenario set up wrong, as the last run saw it.
     pub findings: Vec<FindingView>,
     /// Queries to paste into Defender advanced hunting to see the signals arrive.
@@ -1250,6 +1267,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let signals_at = if chosen { output(SIGNALS_AT)? } else { None };
     let host = super::juice::host_name(options).unwrap_or_default();
     let web = done("juice-domain")? && !host.is_empty();
+    let waf_host = super::juice_waf::host_name(options).filter(|_| options.juice_waf && options.juice_shop).unwrap_or_default();
+    let waf_built = !waf_host.is_empty() && done(super::juice_waf::DOMAIN_STEP)?;
     let identity = identity_name(lab_id);
     let rg = rg_name(lab_id);
     let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));
@@ -1365,12 +1384,16 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         if web { ("ready", "Juice Shop runs at this address; Perception tests it once you verify it under Approved targets.".to_owned()) } else { ("waiting", juice.to_owned()) },
         if web { host.clone() } else { String::new() },
     );
-    add(
-        PROTECT_WEB,
-        "A target domain",
-        if web { ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF, which a later version adds.".to_owned()) } else { ("waiting", juice.to_owned()) },
-        if web { host } else { String::new() },
-    );
+    let protect = if waf_built {
+        ("ready", format!("Juice Shop behind Azure Front Door's WAF runs at this address. Perception tests it once you verify it under Approved targets; its Web App Risk Reduction Agent may change WAF policy {}, which starts in Detection mode with no custom rules. Reset WAF puts the policy back as it started.", super::juice_waf::POLICY))
+    } else if !waf_host.is_empty() {
+        ("waiting", format!("Waits for Juice Shop behind Azure WAF on Hydrate (Wait for Front Door's certificate for {waf_host})."))
+    } else if web {
+        ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF: turn it on in Lab options (Azure Front Door, about US$35 a month for Standard).".to_owned())
+    } else {
+        ("waiting", juice.to_owned())
+    };
+    add(PROTECT_WEB, "A target domain", protect, if waf_built { waf_host.clone() } else if web { host } else { String::new() });
     if !perception {
         for item in list.iter_mut().filter(|p| p.state != "unavailable") {
             item.state = "waiting";
@@ -1396,7 +1419,13 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         Vec::new()
     };
     let signal_kinds = if signals_at.is_some() { kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect() } else { Vec::new() };
-    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries })
+    let waf = waf_built.then(|| WafView {
+        host: waf_host,
+        policy: super::juice_waf::POLICY,
+        resource_group: super::juice_waf::RG,
+        tier: super::juice_waf::tier_name(journal.output(lab_id, super::juice_waf::TIER_KEY).ok().flatten().is_some_and(|t| t == "premium")).to_owned(),
+    });
+    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries, waf })
 }
 
 /// The scenario's lines for the command line.
@@ -1408,6 +1437,9 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     }];
     if let Some(problems) = &view.signal_problems {
         lines.push(format!("SIGNALS  NOT ALL SENT | {problems}"));
+    }
+    if let Some(waf) = &view.waf {
+        lines.push(format!("WAF      https://{} through Azure Front Door {}, WAF policy {} in {} | reset: e7lab waf-reset", waf.host, waf.tier, waf.policy, waf.resource_group));
     }
     for r in &view.resources {
         let address = if r.address.is_empty() { String::new() } else { format!(" {}", r.address) };

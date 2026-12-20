@@ -147,6 +147,14 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
             item("Wait here: the app reads public DNS every 20 seconds and marks this step done once the required records are there. Then choose Continue hydrating to connect your host name; after that, use the Verify button on the target in Perception"),
         ],
+        "juice-waf-dns" => vec![
+            GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents > Web App Pen Test Agent > Set up"), expect: Some("The agent's setup opens."), ..item("Sign in to the Defender portal as a Security Administrator and open") },
+            GuideItem { control: Some("Approved targets"), expect: Some("Perception shows a verification token for the host name."), ..item("Under the heading below, add the WAF host name as a target of its own, without https:// and without a path") },
+            item("Copy the token and paste it in the Perception token box below, so the app can check its TXT record"),
+            item("Where your domain's DNS is kept, add the records below, or replace the values of records you added earlier, with names and values exactly as shown. Most providers add the domain to the name themselves"),
+            GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
+            item("Wait here: the app reads public DNS every 20 seconds and marks this step done once the required records are there. Then choose Continue hydrating: Front Door checks the _dnsauth record and issues its certificate, from a few minutes up to an hour; after that, use the Verify button on the target in Perception"),
+        ],
         "purview-dspm" => vec![
             GuideItem { url: Some(super::governance::DSPM_TASKS_URL), control: Some("DSPM > Tasks and actions > Setup tasks"), ..item("Open the Purview portal at") },
             GuideItem { control: Some("Activate Microsoft Purview Audit"), expect: Some("The task shows a green check (Completed)."), ..item("If this task has no green check, open it and turn auditing on. Audit data takes up to a day to appear") },

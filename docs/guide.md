@@ -43,6 +43,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | MCP server behind Azure AI Gateway | Off | A weather MCP server published through Azure AI Gateway, used by the lab's agent and listed in Agent 365 (about US$6 a month; [details](lab-reference.md#mcp-server-behind-azure-ai-gateway-lab-option)) |
 | Share the sample agent with your organization | Off | Off: the agent is published to Teams and Microsoft 365 Copilot for you only. On: for everyone in the tenant, after you approve it in the Microsoft 365 admin center |
 | OWASP Juice Shop for Perception's pen test | Off | A deliberately vulnerable web app, optionally on your own host name, for Perception's Web App Pen Test Agent (about US$12 a month; [details](perception.md#owasp-juice-shop-for-perceptions-pen-test-lab-option)) |
+| Juice Shop behind Azure WAF | Off | A second Juice Shop behind Azure Front Door's web application firewall, at its own host name, so Perception's Protect web app can change WAF rules and you can compare it with the first (needs Juice Shop and your domain; about US$47 a month with Front Door Standard; [details](perception.md#juice-shop-behind-azure-waf-lab-option)) |
 | Perception scenarios | Off | Azure resources set up wrong on purpose, two Defender for Cloud plans and test alerts, so Perception's playbooks have something to work on (about US$39 a month plus the plans; [details](perception.md#perception-scenarios-lab-option)) |
 
 Choose **Save and review the plan**. Each option also has a command-line form ([command line](cli.md)).

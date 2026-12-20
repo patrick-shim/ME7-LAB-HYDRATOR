@@ -27,10 +27,12 @@ pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine
 #[tauri::command]
 pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
     let step = scenario_step(&action)?;
-    if !state.profiles.get(&lab_id)?.options.is_some_and(|o| o.perception_scenarios) {
-        return Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into());
-    }
-    let label = if action == "reset" { format!("Resetting the Perception scenario of lab {lab_id}") } else { format!("Sending Perception signals for lab {lab_id}") };
+    scenario_allowed(state.profiles.get(&lab_id)?.options.as_ref(), &action)?;
+    let label = match action.as_str() {
+        "reset" => format!("Resetting the Perception scenario of lab {lab_id}"),
+        "waf-reset" => format!("Putting the WAF policy of lab {lab_id} back as it started"),
+        _ => format!("Sending Perception signals for lab {lab_id}"),
+    };
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
     scenario_prepare(&state.journal, &lab_id, &action)?;
     activitylog::write(&lab_id, "decision", "", &format!("{label}."));
@@ -42,7 +44,22 @@ pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
     match action {
         "signals" => Ok(engine::scenarios::SIGNALS_STEP),
         "reset" => Ok(engine::scenarios::CLOUD_STEP),
-        _ => Err("The action must be signals or reset.".into()),
+        // Reset WAF: Juice Shop behind WAF's step puts the policy back.
+        "waf-reset" => Ok(engine::juice_waf::STEP),
+        _ => Err("The action must be signals, reset or waf-reset.".into()),
+    }
+}
+
+/// Whether the lab's options let the action run: the signals and the reset
+/// need Perception scenarios, Reset WAF needs Juice Shop behind WAF.
+pub(crate) fn scenario_allowed(options: Option<&engine::LabOptions>, action: &str) -> Result<(), String> {
+    match action {
+        "waf-reset" if !options.is_some_and(|o| o.juice_waf && o.juice_shop) => {
+            Err("Turn on Juice Shop behind Azure WAF in Lab options first, then choose Continue hydrating.".into())
+        }
+        "waf-reset" => Ok(()),
+        _ if !options.is_some_and(|o| o.perception_scenarios) => Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into()),
+        _ => Ok(()),
     }
 }
 
@@ -51,6 +68,7 @@ pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
 pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
     match action {
         "signals" => journal.set_output(lab_id, engine::scenarios::SEND_AGAIN, "1"),
+        "waf-reset" => journal.set_output(lab_id, engine::juice_waf::RESET_KEY, "1"),
         _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
     }
 }

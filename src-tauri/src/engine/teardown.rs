@@ -7,7 +7,7 @@ use super::journal::{self, Change, Journal, StepState};
 use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
 use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
-use super::{foundry, hunting, juice, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
+use super::{foundry, hunting, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +114,20 @@ pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal:
     let mut entries = journal.open_entries(lab_id)?;
     entries.reverse();
     Ok(entries)
+}
+
+/// A Juice Shop home removed while its DNS step never finished: the records
+/// you may have added still point at it, so say what to remove.
+fn dns_reminder(step_id: &str, lab: &LabContext, dns_on_record: bool, waf_dns_on_record: bool) -> Option<Residual> {
+    if step_id == juice::HOME_STEP && !dns_on_record {
+        let label = format!("DNS records for {}", juice::host_name(&lab.options)?);
+        return Some(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
+    }
+    if step_id == juice_waf::HOME_STEP && !waf_dns_on_record {
+        let label = format!("DNS records for {}", juice_waf::host_name(&lab.options)?);
+        return Some(Residual { reason: juice_waf::dns_hint(&label), label, portal_url: Some(juice_waf::FRONT_DOOR_DOC.into()) });
+    }
+    None
 }
 
 /// Why a removal pass stops before its next item: another computer took the
@@ -366,6 +380,7 @@ impl Teardown {
         // Records added before this lab (found by the DNS step, so not on its
         // record) still need removing once the Juice Shop home goes.
         let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
+        let waf_dns_on_record = order.iter().any(|e| e.step_id == juice_waf::DNS_STEP);
         let mut pending = vec![];
         for entry in order {
         if let Some(why) = halt_reason(&lab.lab_id, None) {
@@ -403,6 +418,8 @@ impl Teardown {
             // Left open, so it can still be undone later from Dehydrate.
             let reason = if entry.step_id == juice::HOME_STEP {
                 juice::HOME_KEPT.to_owned()
+            } else if entry.step_id == juice_waf::HOME_STEP {
+                juice_waf::HOME_KEPT.to_owned()
             } else {
                 format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(&entry.step_id).0)
             };
@@ -434,6 +451,12 @@ impl Teardown {
                     UndoOutcome::Manual(juice::dns_remove_hint(label), portal_url.clone())
                 })
             }
+            // The WAF host name's records keep working while Front Door stays;
+            // a new Front Door keeps the CNAME's value too.
+            (Change::Manual { label, portal_url, .. }, juice_waf::DNS_STEP) => {
+                let kept = keep.iter().any(|s| s == juice_waf::HOME_STEP) && journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == juice_waf::HOME_STEP);
+                Ok(if kept { UndoOutcome::Drifted(juice_waf::DNS_KEPT.into()) } else { UndoOutcome::Manual(juice_waf::dns_hint(label), portal_url.clone()) })
+            }
             // Perception bills until it is turned off in the portal: the entry
             // stays open (a reminder) while pay-as-you-go is still enabled.
             (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing_state(api).await {
@@ -460,12 +483,7 @@ impl Teardown {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
                 report.removed.push(if licenses::is_borrow(&entry.change) { format!("Gave back: {label}") } else { label });
-                if entry.step_id == juice::HOME_STEP && !dns_on_record {
-                    if let Some(host) = juice::host_name(&lab.options) {
-                        let label = format!("DNS records for {host}");
-                        report.residuals.push(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
-                    }
-                }
+                report.residuals.extend(dns_reminder(&entry.step_id, lab, dns_on_record, waf_dns_on_record));
             }
             Ok(UndoOutcome::Drifted(reason)) => {
                 journal.mark_undone(entry.id)?;
@@ -497,12 +515,7 @@ impl Teardown {
         }
         // Slow Azure deletes ran on meanwhile: wait for them together.
         for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, "Choose Dehydrate lab again in 15 minutes to confirm it is gone.").await? {
-            if item.step_id == juice::HOME_STEP && !dns_on_record {
-                if let Some(host) = juice::host_name(&lab.options) {
-                    let label = format!("DNS records for {host}");
-                    report.residuals.push(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
-                }
-            }
+            report.residuals.extend(dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
         }
         Ok(())
     }

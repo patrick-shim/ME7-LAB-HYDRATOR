@@ -826,3 +826,6 @@ button.tree-playbook:hover { text-decoration: underline; }
 @media (max-width: 720px) {
   .tree-chips { margin-left: 0; width: 100%; }
 }
+
+/* A second part of an options panel, such as Juice Shop behind Azure WAF. */
+.form-panel .subhead { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }

@@ -139,7 +139,7 @@ export function changeFollowUp(summary: ChangeSummary): string {
 }
 
 /** Lab options as short facts, for the summary's "from your Lab options" row. */
-export function optionFacts(options: LabOptions | null): { icon: "people" | "license" | "device" | "clock" | "agents" | "globe" | "billing"; text: string }[] {
+export function optionFacts(options: LabOptions | null): { icon: "people" | "license" | "device" | "clock" | "agents" | "globe" | "shield" | "billing"; text: string }[] {
   if (!options) return [];
   const facts: ReturnType<typeof optionFacts> = [];
   const personas = options.personas.length;
@@ -158,6 +158,10 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
     const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
     const host = (options.juiceHost ?? "").trim();
     facts.push({ icon: "globe", text: domain && host ? t("OWASP Juice Shop at {address}", { address: `${host}.${domain}`.toLowerCase() }) : t("OWASP Juice Shop at its Azure address") });
+    if (options.juiceWaf && domain) {
+      const label = (options.juiceWafHost ?? "").trim().toLowerCase() || (host ? `${host.toLowerCase()}-waf` : "juice-waf");
+      facts.push({ icon: "shield", text: t("A second Juice Shop behind Azure Front Door's WAF at {address} (Front Door {tier})", { address: `${label}.${domain}`.toLowerCase(), tier: options.juiceWafTier === "premium" ? "Premium" : "Standard" }) });
+    }
   }
   facts.push({ icon: "billing", text: t("Budget alert at US${amount} a month", { amount: options.budgetUsd }) });
   return facts;

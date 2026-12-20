@@ -18,6 +18,7 @@ mod governance_steps;
 mod identity;
 mod intune;
 mod juice_shop;
+mod juice_waf;
 mod lab_vm;
 mod leftovers;
 mod licensing;
@@ -56,6 +57,10 @@ fn lab() -> LabContext {
             juice_domain: String::new(),
             juice_host: String::new(),
             juice_token: String::new(),
+            juice_waf: false,
+            juice_waf_host: String::new(),
+            juice_waf_tier: String::new(),
+            juice_waf_token: String::new(),
             license_lenders: vec![],
             agent_org_share: false,
             perception_scenarios: false,

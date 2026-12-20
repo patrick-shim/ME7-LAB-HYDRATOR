@@ -3,7 +3,7 @@
 //! still uses it.
 
 use super::journal::{self, Change, Journal, StepState};
-use super::{juice, LabContext, Step};
+use super::{juice, juice_waf, LabContext, Step};
 use serde::{Deserialize, Serialize};
 
 /// The other lab in this tenant that still uses a tenant-wide object this lab
@@ -22,7 +22,12 @@ pub(super) fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal
     // is shared only by a lab that builds in that subscription.
     let subscription = subscription_of(entry);
     // Juice Shop's home serves the lab whose Juice Shop runs in it.
-    let step = if entry.step_id == juice::HOME_STEP { "juice-shop" } else { entry.step_id.as_str() };
+    let step = match entry.step_id.as_str() {
+        juice::HOME_STEP => "juice-shop",
+        // Front Door serves the lab whose Juice Shop behind WAF uses it.
+        juice_waf::HOME_STEP => juice_waf::STEP,
+        other => other,
+    };
     for other in &lab.other_labs {
         let same_place = match (&subscription, other.subscription_id.as_str()) {
             (Some(sub), theirs) if !theirs.is_empty() => sub.eq_ignore_ascii_case(theirs),
@@ -79,6 +84,9 @@ pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
         // Juice Shop's home outlives the lab, so its address stays the same:
         // offered as Remove or Keep for next time, kept unless you choose.
         Change::Created { .. } if entry.step_id == juice::HOME_STEP => true,
+        // Front Door and its WAF policy outlive the lab only if you choose:
+        // offered as Remove or Keep, removed unless you choose Keep.
+        Change::Created { .. } if entry.step_id == juice_waf::HOME_STEP => true,
         Change::Patched { .. } | Change::Manual { .. } => TENANT_WIDE_STEPS.contains(&entry.step_id.as_str()),
         Change::RoleAssigned { .. } => entry.step_id == "operator-roles",
         // The operator's subscription Owner serves every lab in that subscription.
@@ -118,6 +126,7 @@ pub(super) fn affects(step_id: &str) -> (&'static str, bool) {
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
         "purview-dspm" => ("Purview DSPM for AI policies, in audit mode: they watch every user's visits to AI sites and what they paste or upload there.", false),
         "juice-home" => ("The Container Apps environment Juice Shop runs in, outside the lab. Kept, Juice Shop comes back at the same address on your next Hydrate, so your DNS records keep working. It costs nothing while empty; Azure removes it by itself after 90 days empty. Remove it if you are done with Juice Shop: the next one gets a new address.", false),
+        "juice-waf-home" => ("Azure Front Door and the WAF policy in front of the second Juice Shop, outside the lab, with Perception's access to the policy. Front Door bills its base fee every month while it stays (about US$35 for Standard, US$330 for Premium). Kept, the WAF host name and its certificate keep working; removed, the next Hydrate makes Front Door again at the same address and asks for a new _dnsauth value.", true),
         "scenario-defender" => ("Defender CSPM and Defender for Key Vault on your Azure subscription: they cover and bill every server, storage account, database and key vault in it, not only the lab's.", true),
         "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
         _ => ("A tenant setting other work may rely on.", false),
@@ -135,6 +144,8 @@ pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Ste
         let (affects, billing) = affects(&entry.step_id);
         let title = if entry.step_id == juice::HOME_STEP {
             "Juice Shop home (keeps Juice Shop's address)".to_owned()
+        } else if entry.step_id == juice_waf::HOME_STEP {
+            "Front Door and WAF for Juice Shop (keeps the WAF host name working)".to_owned()
         } else {
             catalog.iter().map(|s| s.info()).find(|i| i.id == entry.step_id).map(|i| i.title.to_owned()).unwrap_or_else(|| entry.step_id.clone())
         };
@@ -171,7 +182,7 @@ pub fn kept_steps(items: &[TenantWideItem], undo: Option<&[String]>) -> Vec<Stri
 /// Whether `id` names a tenant-wide change any lab can have (including
 /// Juice Shop's home), whether or not this lab still has it.
 pub fn is_tenant_wide_step(id: &str) -> bool {
-    TENANT_WIDE_STEPS.contains(&id) || id == juice::HOME_STEP
+    TENANT_WIDE_STEPS.contains(&id) || id == juice::HOME_STEP || id == juice_waf::HOME_STEP
 }
 
 pub(super) const TENANT_WIDE_STEPS: &[&str] = &["tap-policy", "mdm-scope", "defender-intune", "defender-urbac", "perception", "perception-agents", "gsa-tenant", "gsa-profiles", "operator-roles", "agent365", "mcp-agent365", "purview-dspm", "scenario-defender"];

@@ -66,6 +66,7 @@ export function optionProblems(options: LabOptions): string[] {
   if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push(t("Budget must be between US$10 and US$5,000 a month."));
   if (!options.personas.length) problems.push(t("Pick at least one persona."));
   problems.push(...juiceProblems(options));
+  problems.push(...juiceWafProblems(options));
   return problems;
 }
 
@@ -84,6 +85,40 @@ export function juiceProblems(options: LabOptions): string[] {
   if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
   return problems;
 }
+
+/** The Juice Shop behind WAF fields, by the same rules as the engine (engine/juice_waf.rs check_options). */
+export function juiceWafProblems(options: LabOptions): string[] {
+  const host = (options.juiceWafHost ?? "").trim();
+  const token = (options.juiceWafToken ?? "").trim();
+  const tier = (options.juiceWafTier ?? "").trim().toLowerCase();
+  const problems: string[] = [];
+  if (host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label for Juice Shop behind WAF, such as juice-waf: lowercase letters, digits and hyphens, no dots."));
+  if (!["", "standard", "premium"].includes(tier)) problems.push(t("Front Door's tier must be standard or premium."));
+  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
+  if (options.juiceWaf) {
+    if (!options.juiceShop) problems.push(t("Juice Shop behind Azure WAF needs Juice Shop: turn on Juice Shop too."));
+    else if (!(options.juiceDomain ?? "").trim()) problems.push(t("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop."));
+    else if (juiceWafLabel(options) === (options.juiceHost ?? "").trim().toLowerCase()) problems.push(t("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf."));
+  }
+  return problems;
+}
+
+/** The WAF host name label: the one entered, or Juice Shop's own with -waf (engine/juice_waf.rs label). */
+export function juiceWafLabel(options: LabOptions | null | undefined): string {
+  const own = (options?.juiceWafHost ?? "").trim().toLowerCase();
+  if (own) return own;
+  const juice = (options?.juiceHost ?? "").trim().toLowerCase();
+  return juice ? `${juice}-waf` : "juice-waf";
+}
+
+/** The full WAF host name Perception tests, such as juice-waf.contoso.com, once the domain is set. */
+export function juiceWafHostName(options: LabOptions | null | undefined): string {
+  const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "");
+  return domain ? `${juiceWafLabel(options)}.${domain}`.toLowerCase() : "";
+}
+
+/** Front Door's base fee and the second Juice Shop, a month (engine/juice_waf.rs). */
+export const FRONT_DOOR_MONTHLY_USD = { standard: 35, premium: 330 } as const;
 
 /** The full host name Perception tests, such as juice.contoso.com, when both fields are set. */
 export function juiceHostName(options: LabOptions | null | undefined): string {

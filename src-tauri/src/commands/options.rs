@@ -243,6 +243,10 @@ pub(crate) fn initial_options() -> LabOptions {
         juice_domain: String::new(),
         juice_host: String::new(),
         juice_token: String::new(),
+        juice_waf: false,
+        juice_waf_host: String::new(),
+        juice_waf_tier: String::new(),
+        juice_waf_token: String::new(),
         license_lenders: vec![],
         agent_org_share: false,
         perception_scenarios: false,
@@ -281,7 +285,8 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
     if !(10..=5000).contains(&options.budget_usd) {
         return Err("Budget must be between 10 and 5000 US dollars.".into());
     }
-    engine::juice::check_options(options)
+    engine::juice::check_options(options)?;
+    engine::juice_waf::check_options(options)
 }
 
 #[tauri::command]

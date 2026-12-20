@@ -107,6 +107,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
         "scenario-signals" => value(scenario_run(lab()?, "signals".into(), app.clone(), state()).await),
         "scenario-reset" => value(scenario_run(lab()?, "reset".into(), app.clone(), state()).await),
+        "waf-reset" => value(scenario_run(lab()?, "waf-reset".into(), app.clone(), state()).await),
         "dehydrate-preview" => value(dehydrate_preview(lab()?, state())),
         "tenant-wide" => value(tenant_wide_preview(lab()?, state()).await),
         "dehydrate" => {

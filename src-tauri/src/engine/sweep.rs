@@ -205,7 +205,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                         // Outside a lab group: listed, removed in the portal (each type has its own API version),
                         // except this lab's Juice Shop in the Juice Shop home, which the app removes.
                         let juice = kind.eq_ignore_ascii_case("microsoft.app/containerapps")
-                            && s(row, "name").eq_ignore_ascii_case(super::juice::APP_NAME)
+                            && (s(row, "name").eq_ignore_ascii_case(super::juice::APP_NAME) || s(row, "name").eq_ignore_ascii_case(super::juice_waf::APP_NAME))
                             && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
                             && s(row, "lab").eq_ignore_ascii_case(id);
                         add(Leftover {

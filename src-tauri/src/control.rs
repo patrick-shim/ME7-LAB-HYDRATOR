@@ -48,6 +48,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("remove-billable", "Save cost (--keep-licenses keeps the licenses)"),
     ("scenario-signals", "Perception scenarios > Send the signals again"),
     ("scenario-reset", "Perception scenarios > Reset the scenario"),
+    ("waf-reset", "Perception scenarios > Reset WAF"),
     ("dehydrate-preview", "What Dehydrate would remove"),
     ("dehydrate", "Dehydrate"),
     ("diagnostics", "Save diagnostics"),

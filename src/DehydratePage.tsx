@@ -9,6 +9,9 @@ import { T, mark, sentences, t, tx } from "./i18n";
 import type { BillablePreview, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 
+/** Shared homes kept for the next lab: Remove or Keep, not Undo or Leave. */
+const HOMES = new Set(["juice-home", "juice-waf-home"]);
+
 /** How a cleanup report line reads: a billing verdict, something kept on purpose, or a note. */
 export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, reportKind, onRemoved, onError, onGo }: {
   lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: "dehydrate" | "remove-billable" | null;
@@ -164,10 +167,10 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
         {tenantWide.map(item => <fieldset key={item.stepId} className="tenant-wide-row">
           <legend><strong>{tx(item.title)}</strong>{item.billing && <span className="badge state-failed">{t("Costs money")}</span>}</legend>
           <p>{tx(item.affects)}</p>
-          {item.changes.length > 0 && <details className="undo-list"><summary>{item.stepId === "juice-home" ? t("What Remove removes ({count})", { count: item.changes.length }) : t("What Undo removes ({count})", { count: item.changes.length })}</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{tx(change)}</li>)}</ul></details>}
+          {item.changes.length > 0 && <details className="undo-list"><summary>{HOMES.has(item.stepId) ? t("What Remove removes ({count})", { count: item.changes.length }) : t("What Undo removes ({count})", { count: item.changes.length })}</summary><ul className="change-list">{item.changes.map((change, index) => <li key={index}>{tx(change)}</li>)}</ul></details>}
           <div className="segmented">
-            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />{item.stepId === "juice-home" ? t("Remove") : t("Undo")}</label>
-            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? t("Remind me to turn it off") : item.stepId === "juice-home" ? t("Keep for next time") : t("Leave as is")}</label>
+            <label className={undo[item.stepId] ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === true} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: true }))} />{HOMES.has(item.stepId) ? t("Remove") : t("Undo")}</label>
+            <label className={undo[item.stepId] === false ? "on" : ""}><input type="radio" name={`undo-${item.stepId}`} checked={undo[item.stepId] === false} onChange={() => setUndo(previous => ({ ...previous, [item.stepId]: false }))} />{item.stepId === "perception" ? t("Remind me to turn it off") : HOMES.has(item.stepId) ? t("Keep for next time") : t("Leave as is")}</label>
           </div>
         </fieldset>)}
       </div>}

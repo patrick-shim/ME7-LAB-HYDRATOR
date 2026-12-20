@@ -76,6 +76,14 @@ export interface LabOptions {
   juiceHost?: string;
   /** The token Perception shows for the host name under Approved targets. */
   juiceToken?: string;
+  /** Lab option: a second Juice Shop behind Azure Front Door's WAF, for Protect web app (1.0.33). */
+  juiceWaf?: boolean;
+  /** Its host name label; empty: Juice Shop's own with -waf, such as juice-waf. */
+  juiceWafHost?: string;
+  /** Front Door's tier: "standard" (empty) or "premium". */
+  juiceWafTier?: string;
+  /** The token Perception shows for the WAF host name under Approved targets. */
+  juiceWafToken?: string;
   /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
   licenseLenders?: string[];
   /** Lab option: publish the sample agent to everyone in the organization (after your approval), not only for you. */
@@ -152,6 +160,17 @@ export interface ScenarioView {
   /** What the cloud scenario set up, as the last run saw it. */
   findings: ScenarioFinding[];
   queries: HuntingQuery[];
+  /** Juice Shop behind Azure WAF, once its host name serves it. Missing before 1.0.33. */
+  waf?: WafView | null;
+}
+
+/** Juice Shop behind Azure Front Door's WAF (engine/scenarios.rs WafView). */
+export interface WafView {
+  host: string;
+  /** The WAF policy Perception's agent changes. */
+  policy: string;
+  resourceGroup: string;
+  tier: "Standard" | "Premium";
 }
 
 /** One tool call the lab's agent made while answering. */

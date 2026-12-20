@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DnsRecords, RECORD_STATUS } from "./DnsRecords";
-import { juiceHostName, juiceProblems, optionProblems } from "../lab-view";
+import { juiceHostName, juiceProblems, juiceWafHostName, juiceWafProblems, optionProblems } from "../lab-view";
 import type { DnsRecord, LabOptions } from "../types";
 
 const record = (over: Partial<DnsRecord>): DnsRecord => ({ kind: "CNAME", name: "juice", fqdn: "juice.contoso.com", value: "app.azurecontainerapps.io", required: true, status: "missing", seen: [], note: "Not found yet.", ...over });
@@ -51,5 +51,34 @@ describe("Juice Shop", () => {
     expect(html).toContain("for the CAA row, see its note");
     expect(html).toContain("let only letsencrypt.org");
     expect(html).not.toContain("The required records are there");
+  });
+});
+
+describe("Juice Shop behind Azure WAF", () => {
+  const juice = { ...options, juiceShop: true, juiceDomain: "contoso.com", juiceHost: "juice" };
+  it("checks its fields by the engine's rules", () => {
+    expect(juiceWafProblems({ ...options })).toEqual([]);
+    expect(juiceWafProblems({ ...juice, juiceWaf: true })).toEqual([]);
+    expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "shop-waf", juiceWafTier: "premium", juiceWafToken: "abc-123" })).toEqual([]);
+    expect(juiceWafProblems({ ...options, juiceWaf: true }).length, "needs Juice Shop").toBeGreaterThan(0);
+    expect(juiceWafProblems({ ...juice, juiceDomain: "", juiceWaf: true }).length, "needs the domain").toBeGreaterThan(0);
+    expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "juice" }).length, "not Juice Shop's own host name").toBeGreaterThan(0);
+    expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "a.b" }).length).toBeGreaterThan(0);
+    expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafTier: "classic" }).length).toBeGreaterThan(0);
+    expect(juiceWafHostName({ ...juice, juiceWaf: true })).toBe("juice-waf.contoso.com");
+    expect(juiceWafHostName({ ...juice, juiceWaf: true, juiceWafHost: "Shop-WAF" })).toBe("shop-waf.contoso.com");
+  });
+
+  it("says what Front Door needs: its values once ready, DNS only, and up to an hour for the certificate", () => {
+    const html = renderToStaticMarkup(<DnsRecords frontDoor host="juice-waf.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
+      record({ name: "juice-waf", fqdn: "juice-waf.contoso.com", value: "", status: "waiting", note: "Shown once Front Door is ready." }),
+      record({ kind: "TXT", name: "_dnsauth.juice-waf", fqdn: "_dnsauth.juice-waf.contoso.com", value: "tok-123", status: "wrong", seen: ["x"], note: "Wrong value: DNS has x now." }),
+    ]} />);
+    expect(html).toContain("Records for juice-waf.contoso.com");
+    expect(html).toContain("Known once Front Door is ready");
+    expect(html).toContain("Perception&#x27;s tests must reach Front Door&#x27;s WAF");
+    expect(html).toContain("up to an hour");
+    expect(html).not.toContain("ERR_CONNECTION_RESET");
+    expect(html).toContain(RECORD_STATUS.wrong);
   });
 });

@@ -14,7 +14,7 @@
   .opts { margin-top: 18px; border: 2px dashed #b7c3d4; border-radius: 14px; padding: 14px 16px 16px; background: var(--wash); }
   .opts h3 { font-size: 21px; color: #3e4d63; }
   .opts p { color: var(--muted); font-size: 15px; margin-top: 2px; }
-  .opts .grid { display: grid; grid-template-columns: 1.05fr 1fr 0.95fr 0.9fr; gap: 14px; margin-top: 12px; align-items: start; }
+  .opts .grid { display: grid; grid-template-columns: 1.05fr 1fr 1fr 0.95fr 0.9fr; gap: 14px; margin-top: 12px; align-items: start; }
   .opt h4 { font-size: 17px; font-weight: 700; color: var(--c); margin: 0 0 6px 2px; }
   .opt .steps { padding: 0; }
 </style></head>
@@ -110,7 +110,7 @@
     </div>
   </div>
   <section class="opts">
-    <h3>Lab options: 11 more steps, each group off until you turn it on in Lab options</h3>
+    <h3>Lab options: 14 more steps, each group off until you turn it on in Lab options</h3>
     <div class="grid">
       <div class="opt" style="--c: var(--ai-d)"><h4>MCP server behind Azure AI Gateway</h4><div class="steps">
         <div class="step">Weather MCP server<span class="pill auto">Automatic</span></div>
@@ -122,6 +122,11 @@
         <div class="step">Juice Shop app<span class="pill auto">Automatic</span></div>
         <div class="step">DNS records at your provider<span class="pill guided">Guided</span></div>
         <div class="step">Host name, free certificate<span class="pill auto">Automatic</span></div>
+      </div></div>
+      <div class="opt" style="--c: var(--perception-d)"><h4>Juice Shop behind Azure WAF</h4><div class="steps">
+        <div class="step">Front Door and WAF policy<span class="pill auto">Automatic</span></div>
+        <div class="step">DNS records at your provider<span class="pill guided">Guided</span></div>
+        <div class="step">Front Door's free certificate<span class="pill auto">Automatic</span></div>
       </div></div>
       <div class="opt" style="--c: var(--perception-d)"><h4>Perception scenarios</h4><div class="steps">
         <div class="step">Cloud scenario<span class="pill auto">Automatic</span></div>

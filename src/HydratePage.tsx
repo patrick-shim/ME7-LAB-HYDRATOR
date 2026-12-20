@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, fillValue, juiceHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, fillValue, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -145,9 +145,10 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }
 
   /** The Perception token box: saved with the lab's options, then the records are read again. */
-  async function saveToken(token: string) {
+  /** Saves Perception's token for Juice Shop's host name, or for the one behind WAF. */
+  async function saveToken(token: string, field: "juiceToken" | "juiceWafToken") {
     if (!lab.options) return;
-    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, juiceToken: token } }));
+    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, [field]: token } }));
     await loadPlan();
   }
 
@@ -497,7 +498,7 @@ export function Timeline(props: {
   onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
   /** Saves Perception's token for Juice Shop's host name in Lab options. */
-  onSaveToken: (token: string) => Promise<void>;
+  onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>;
   /** Saves the sample users you confirmed may lend a license (Licenses step). */
   onSaveLenders: (ids: string[]) => Promise<void>;
   /** Opens a playbook on the Perception scenarios page. */
@@ -556,7 +557,9 @@ export function Timeline(props: {
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} checkLocked={props.checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
-              {(step.records ?? []).length > 0 && shown !== "done" && <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
+              {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "juice-waf-dns"
+                ? <DnsRecords frontDoor records={step.records!} host={juiceWafHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceWafToken")} onError={props.onError} />
+                : <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceToken")} onError={props.onError} />)}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}

@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-const APP_API: &str = "api-version=2024-03-01";
+pub(super) const APP_API: &str = "api-version=2024-03-01";
 /// Juice Shop's published image, pinned to the digest of tag v20.5.0 so it
 /// cannot change under the lab.
 pub const IMAGE: &str = "docker.io/bkimminich/juice-shop@sha256:c9fee339f833aafdcd7da115c9b99409f2766de5e2882f0267838efafbfedd09";
@@ -92,7 +92,7 @@ pub fn host_name(options: &LabOptions) -> Option<String> {
     (!host.is_empty() && !domain.is_empty()).then(|| format!("{host}.{domain}").to_ascii_lowercase())
 }
 
-fn valid_label(label: &str) -> bool {
+pub(super) fn valid_label(label: &str) -> bool {
     !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-') && label.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
@@ -125,11 +125,11 @@ fn chosen(ctx: &StepCtx<'_>) -> bool {
     ctx.lab.options.juice_shop
 }
 
-fn home_rg_url(ctx: &StepCtx<'_>) -> String {
+pub(super) fn home_rg_url(ctx: &StepCtx<'_>) -> String {
     format!("{ARM}/subscriptions/{}/resourceGroups/{HOME_RG}", ctx.lab.subscription_id)
 }
 
-fn environment_url(ctx: &StepCtx<'_>) -> String {
+pub(super) fn environment_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.App/managedEnvironments/{HOME_ENV}?{APP_API}", home_rg_url(ctx))
 }
 
@@ -153,12 +153,18 @@ fn app_url(ctx: &StepCtx<'_>) -> String {
 /// its tag names, while that lab's resource group is there or this computer
 /// has its Juice Shop step done. A lab that is gone left it to be taken over.
 async fn live_owner(ctx: &StepCtx<'_>, app: &Value) -> Result<Option<String>, String> {
+    owner_of(ctx, app, "juice-shop").await
+}
+
+/// The other lab that still uses a shared app this lab's `step` runs (see
+/// `live_owner`).
+pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Result<Option<String>, String> {
     let owner = text(app, "/tags/e7lab");
     if owner.is_empty() || owner == ctx.lab.lab_id || !owner.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Ok(None);
     }
     for other in &ctx.lab.other_labs {
-        if other.lab_id == owner && ctx.journal.step_state(&owner, "juice-shop")? == super::journal::StepState::Done {
+        if other.lab_id == owner && ctx.journal.step_state(&owner, step)? == super::journal::StepState::Done {
             return Ok(Some(owner));
         }
     }
@@ -297,6 +303,7 @@ pub fn note(record: &DnsRecord) -> String {
         RecordStatus::Wrong => format!("Has {} now. At your DNS provider, change its value to the one shown.", record.seen.join(", ")),
         RecordStatus::Addresses => "The name answers with addresses instead of a CNAME. In Cloudflare, edit this record and set Proxy status to DNS only (grey cloud); elsewhere, delete the A record and add this CNAME.".into(),
         RecordStatus::Unchecked => "Couldn't ask public DNS from this network. Azure's own check still decides when the host name can be connected.".into(),
+        RecordStatus::Waiting if record.name.starts_with("_dnsauth.") => "Shown once Front Door is ready.".into(),
         RecordStatus::Waiting if record.kind == "CNAME" || record.name.starts_with("asuid.") => "Shown once Juice Shop runs.".into(),
         RecordStatus::Waiting => "Optional here: in Perception > Approved targets, add the host name and copy its token, then paste it in the box below.".into(),
     }
@@ -452,7 +459,7 @@ pub fn caa_row(domain: &str, sets: &[(String, Vec<String>)]) -> Option<DnsRecord
 /// Reads the CAA records for `host` from public DNS, stopping at the first
 /// name that has any. A network that can't ask public DNS shows no row:
 /// Azure's own check still decides.
-async fn caa_check(host: &str, domain: &str) -> Option<DnsRecord> {
+pub(super) async fn caa_check(host: &str, domain: &str) -> Option<DnsRecord> {
     let mut sets = Vec::new();
     for name in caa_names(host) {
         let answer = resolve(&name, "CAA").await?;
@@ -563,10 +570,15 @@ async fn kept_certificate(ctx: &StepCtx<'_>, host: &str) -> Result<bool, String>
 // ------------------------------------------------------------ helpers
 
 /// Asks Juice Shop for its version.
+pub(super) async fn version_at(origin: &str) -> Result<String, String> {
+    version_within(origin, 30).await
+}
+
+/// Asks Juice Shop for its version, waiting at most `seconds`.
 #[cfg(not(test))]
-async fn version_at(origin: &str) -> Result<String, String> {
+pub(super) async fn version_within(origin: &str, seconds: u64) -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(seconds))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
@@ -577,7 +589,7 @@ async fn version_at(origin: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-async fn version_at(_origin: &str) -> Result<String, String> {
+pub(super) async fn version_within(_origin: &str, _seconds: u64) -> Result<String, String> {
     Ok(VERSION.into())
 }
 

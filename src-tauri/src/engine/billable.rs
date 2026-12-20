@@ -7,7 +7,7 @@ use super::plan::built_steps;
 use super::teardown::{check_agent_identity_gone, dehydrate_preview, halt_reason, not_tried, DehydrateReport, Residual};
 use super::tenant_wide::still_used_by;
 use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
-use super::{ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
+use super::{juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
 
@@ -18,7 +18,7 @@ use serde::Serialize;
 /// Hydrate rebuilds them, instead of showing them as done.
 pub const BILLABLE_STEPS: &[&str] = &[
     "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
-    "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop",
+    "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop", "juice-waf-home", "juice-waf",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
     "scenario-cloud", "scenario-defender",
 ];
@@ -48,14 +48,21 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
     let scenario_size = journal.output(lab_id, scenarios::SIZE_KEY)?;
     let estimate = |info: StepInfo| match (&scenario_size, info.id) {
         (Some(size), scenarios::CLOUD_STEP) => scenarios::monthly_usd(size),
+        // Front Door is counted on its own line (the WAF home's).
+        (_, juice_waf::STEP) => juice::MONTHLY_USD,
         _ => info.est_monthly_usd,
     };
+    let front_door = juice_waf::front_door_usd(&journal.output(lab_id, juice_waf::TIER_KEY)?.unwrap_or_default());
     for entry in dehydrate_preview(journal, lab_id)? {
         if !BILLABLE_STEPS.contains(&entry.step_id.as_str()) {
             continue;
         }
         let first = !counted.contains(&entry.step_id);
-        let cost = if first { catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| estimate(s.info())) } else { 0 };
+        let cost = match first {
+            false => 0,
+            true if entry.step_id == juice_waf::HOME_STEP => front_door,
+            true => catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| estimate(s.info())),
+        };
         counted.push(entry.step_id.clone());
         items.push(BillableItem { label: entry.change.label().to_owned(), step_id: entry.step_id, monthly_usd: cost });
     }
