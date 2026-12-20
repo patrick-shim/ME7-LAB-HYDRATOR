@@ -2263,6 +2263,8 @@
   "Protect web app": "Protect web app",
   "Public DNS has the records for {0}. The next step checks Front Door's free certificate for {1} and that Juice Shop answers there.": "公開 DNS に {0} のレコードがあります。次の手順で、{1} に対する Front Door の無料証明書と、そこで Juice Shop が応答することを確認します。",
   "Public DNS has the records for {0}.{1}": "パブリック DNS に {0} のレコードがあります。{1}",
+  "Publish agent {0} again as '{1}' with the E7 icon instead of Microsoft's default one": "エージェント {0} を Microsoft の既定のアイコンではなく E7 アイコンで「{1}」として再公開",
+  "Publish agent {0} again as '{1}' with the E7 icon instead of Microsoft's default one: a new app version, which waits for your approval again": "エージェント {0} を Microsoft の既定のアイコンではなく E7 アイコンで「{1}」として再公開: 新しいアプリ バージョンのため、再度承認を待ちます",
   "Publish agent {0} to Teams and Microsoft 365 Copilot as '{1}', {2}": "エージェント {0} を「{1}」として Teams と Microsoft 365 Copilot に公開 ({2})",
   "Publish the sample agent to Teams and Microsoft 365 Copilot": "サンプル エージェントを Teams と Microsoft 365 Copilot に公開",
   "Publish the weather server through Azure AI Gateway": "Azure AI Gateway 経由で天気サーバーを公開",

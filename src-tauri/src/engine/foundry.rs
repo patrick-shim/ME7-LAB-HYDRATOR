@@ -8,6 +8,7 @@ use super::journal::Change;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, ARM, GRAPH};
 use async_trait::async_trait;
+use base64::engine::{general_purpose::STANDARD as BASE64, Engine as _};
 use serde_json::{json, Value};
 
 const API: &str = "api-version=2025-06-01";
@@ -735,6 +736,14 @@ pub const ALL_AGENTS_URL: &str = "https://admin.cloud.microsoft/?#/agents/all";
 const REPO_URL: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR";
 /// What was published: scope|agent identity|title id|app version.
 pub const PUBLISHED_KEY: &str = "agentPublished";
+/// Set once the published app carries the E7 icons (see [`publish_body`]):
+/// an agent published before without them is published again once.
+pub const ICON_KEY: &str = "agentPublishedIcon";
+pub const ICON_MARK: &str = "e7";
+/// The Teams app's icons: 192x192 in color, full square (Teams rounds it),
+/// and a 32x32 white outline on transparent. Sources in icons/agent/*.svg.
+const COLOR_ICON: &[u8] = include_bytes!("../../icons/agent/color.png");
+const OUTLINE_ICON: &[u8] = include_bytes!("../../icons/agent/outline.png");
 
 /// The agent's name in Teams and Microsoft 365 Copilot (Teams allows 30 characters).
 pub fn published_name(lab_id: &str) -> String {
@@ -770,6 +779,8 @@ pub fn publish_body(lab_id: &str, scope: &str, version: &str) -> Value {
         "developerWebsiteUrl": REPO_URL,
         "privacyUrl": format!("{REPO_URL}#safety-and-privacy"),
         "termsOfUseUrl": format!("{REPO_URL}/blob/main/LICENSE"),
+        "colorIconBase64": BASE64.encode(COLOR_ICON),
+        "outlineIconBase64": BASE64.encode(OUTLINE_ICON),
     })
 }
 
@@ -825,6 +836,16 @@ impl Step for AgentPublish {
         let identity = ctx.output("agentIdentityId")?.unwrap_or_default();
         if parts.get(1).copied().unwrap_or_default() != identity {
             return Ok(Inspection::Needed { changes: vec![format!("{publish} (the agent was made again since it was published)")] });
+        }
+        if ctx.output(ICON_KEY)?.as_deref() != Some(ICON_MARK) {
+            let name = ctx.agent_name()?;
+            return Ok(Inspection::Needed {
+                changes: vec![if scope == "Tenant" {
+                    format!("Publish agent {name} again as '{}' with the E7 icon instead of Microsoft's default one: a new app version, which waits for your approval again", published_name(lab))
+                } else {
+                    format!("Publish agent {name} again as '{}' with the E7 icon instead of Microsoft's default one", published_name(lab))
+                }],
+            });
         }
         let version = parts.get(3).copied().unwrap_or("?");
         let approved = ctx.output(&super::secops::attested_key(APPROVAL_STEP))?.is_some();
@@ -889,6 +910,7 @@ impl Step for AgentPublish {
             portal_url: if scope == "Tenant" { ALL_AGENTS_URL.into() } else { COPILOT_URL.into() },
         })?;
         ctx.set_output(PUBLISHED_KEY, &format!("{scope}|{identity}|{title}|{version}"))?;
+        ctx.set_output(ICON_KEY, ICON_MARK)?;
         if scope == "Tenant" {
             // Each app version waits for its own approval in the admin center:
             // the approval you confirmed was for the one before.
@@ -913,7 +935,8 @@ fn still_published(ctx: &StepCtx<'_>) -> Result<Option<(String, String)>, String
     let parts: Vec<&str> = published.splitn(4, '|').collect();
     let identity = ctx.output("agentIdentityId")?.unwrap_or_default();
     let version = parts.get(3).copied().unwrap_or_default();
-    Ok((parts.first() == Some(&publish_scope(&ctx.lab.options)) && parts.get(1).copied().unwrap_or_default() == identity && !version.is_empty()).then(|| (identity, version.to_owned())))
+    let icons = ctx.output(ICON_KEY)?.as_deref() == Some(ICON_MARK);
+    Ok((parts.first() == Some(&publish_scope(&ctx.lab.options)) && parts.get(1).copied().unwrap_or_default() == identity && !version.is_empty() && icons).then(|| (identity, version.to_owned())))
 }
 
 const APPROVAL_STEP: &str = "agent-approval";

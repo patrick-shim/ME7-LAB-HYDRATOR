@@ -17,9 +17,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 KEY = os.environ.get("MCP_KEY", "")
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LIMIT = 1_000_000  # bytes in one request
+# The E7 Lab Hydrator icon (64x64 PNG), so MCP clients that show icons
+# (MCP 2025-11-25 "icons") tell this server apart from others.
+ICON = {"src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADZ0lEQVR42u2bP1DTUBzHfy+tPXoqFhw4xAEOnMDSqyDFO2gd8M4t3R2cHfyzuIqrC+jiuTkwS1n8OzR1UDwRa2UTPAZBGCi5q1x73kl8LxZbIe+RNn02ycv3Lrk0TdO+z3vv+/sl6c8PhygUGY4A7MbxpkxegqZFwM5CKIvXKl5SAEfm1Oz8KvNwesOHEgDaHdzgBDhZCCl4dVfNLiimAYQi0SnQ4Ca4SQim1eziLSaAUCQRAiikbT/MLY2G40k1q6h7uyRhGk+kT+fCbPUuqbJZmHR146sghCLnpv+ZArrhabtpEElIukiMsTwCtCkQTjjCEQ56nNd+fQQRhQI9fpzkXAVh9VPGAAQwProwAA3i4rYfnfCDyMJhXwLB5QEQHUBdHnDt3nXLX/z+1Tt9afR5ieYePYG1lW/8APSGz1j+kSu5ZS7nJQoeDXpTwAPgAfAA8DNBmhYMnJ2m/Gb+wL6Htx+Y+uzAhTCMyQnD90o7RVjOfWkOANKoWr58v8x+9tKVy8zw2rQR8D/U3nGSGS5fzyruBjCeTDBzi/zmlrsB9I+eZQz/+eaaIG8R8yNTgGZ+S29z7gYwPDFCfW/pTQ6KP4rNBUDcmeXQ1eGu1mhBen5gNEw3v5QCTc8DmtX761/XTF/9ORbA0MR5RuhL2yMT5KU+HPcbbX6OAsDD/LgA2MapsFGOv1/FHfM/OHgsiIf/SMPNjwsAkoe/mHna4N6PMYHXa36OmQJjcpxb79seAMv86k19HQWAZX7k3oMV87M9AGJ+/YzMr9brfscBIGkvgUAzPys3XrgBaOtoxzcr+kyGzG3mtTvtllejzI8LADJnWfO2Wi9nnlFDZlfvaX3haX62ngLjjN5vlPnZGgDL/D5byPsdAYBMIZb5kdzf9QB4hz7LAIye7ELNzxC2DGM/+e8m7fw8AKDQYFQD8J4NegA8AMICQPBJ2NbjtvvLBUaiSpX+VFcJqxQGEBAYQCAl6XV1CDICzv8MaXs5CkiT4vW+Ty8L9JFVaWN9taXzVBvejInR++g+rhd6bFA3GFVcXz+gD/3FBCURapVd7Qd621plE6WzuK5O0264b9h/OFAO7DM6trTx/XlLZ1cGkNaDX3Y7vteRL7k3501Xj1dGQ6ybVFfB3/J5GLR7elspnw+kDiuf/w0EED2qPytVCQAAAABJRU5ErkJggg==", "mimeType": "image/png", "sizes": ["64x64"]}
 TOOL = {
     "name": "get_current_weather",
     "title": "Current weather",
+    "icons": [ICON],
     "description": "Current temperature, humidity, wind and conditions for a city, from Open-Meteo.",
     "inputSchema": {
         "type": "object",
@@ -166,7 +170,13 @@ def answer(message):
         result = {
             "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "e7lab-weather", "version": "1.0.0"},
+            "serverInfo": {
+                "name": "e7lab-weather",
+                "title": "E7 Lab weather",
+                "version": "1.0.0",
+                "icons": [ICON],
+                "websiteUrl": "https://github.com/patrick-shim/ME7-LAB-HYDRATOR",
+            },
         }
     elif method == "ping":
         result = {}

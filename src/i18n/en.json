@@ -1363,6 +1363,8 @@
   "Protect web app",
   "Public DNS has the records for {0}. The next step checks Front Door's free certificate for {1} and that Juice Shop answers there.",
   "Public DNS has the records for {0}.{1}",
+  "Publish agent {0} again as '{1}' with the E7 icon instead of Microsoft's default one",
+  "Publish agent {0} again as '{1}' with the E7 icon instead of Microsoft's default one: a new app version, which waits for your approval again",
   "Publish agent {0} to Teams and Microsoft 365 Copilot as '{1}', {2}",
   "Publish the sample agent to Teams and Microsoft 365 Copilot",
   "Publish the weather server through Azure AI Gateway",

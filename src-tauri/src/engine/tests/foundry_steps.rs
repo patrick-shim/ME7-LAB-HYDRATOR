@@ -176,6 +176,14 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     assert!(message.contains("Your agents") && message.contains("E7 Lab helpdesk abc123") && !message.contains("older"), "{message}");
     let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
     assert_eq!(sent[1].as_ref().unwrap()["publishScope"], "Shared");
+    // The E7 icons go with it: 192x192 in color and a 32x32 outline, as PNG.
+    use base64::Engine as _;
+    for (field, size) in [("colorIconBase64", 192), ("outlineIconBase64", 32)] {
+        let png = base64::engine::general_purpose::STANDARD.decode(sent[1].as_ref().unwrap()[field].as_str().unwrap()).unwrap();
+        assert_eq!(&png[1..4], b"PNG", "{field}");
+        let (w, h) = (u32::from_be_bytes(png[16..20].try_into().unwrap()), u32::from_be_bytes(png[20..24].try_into().unwrap()));
+        assert_eq!((w, h), (size, size), "{field}");
+    }
     assert_ne!(sent[0].as_ref().unwrap()["appVersion"], sent[1].as_ref().unwrap()["appVersion"], "a version Microsoft has seen is not sent again");
     assert!(journal.output("abc123", PUBLISHED_KEY).unwrap().unwrap().starts_with("Shared|agent-sp-1|T_1|1."));
     nothing_left_behind(&api);
@@ -454,6 +462,7 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
     ctx.set_output("agentIdentityId", "sp2").unwrap();
     ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    ctx.set_output(super::foundry::ICON_KEY, super::foundry::ICON_MARK).unwrap();
     // `old_blueprint`: Entra still lists the blueprint of the agent before.
     let listed = |api: &FakeApi, old_blueprint: bool| {
         let mut blueprints = vec![json!({"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"})];
@@ -540,6 +549,7 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
     let ctx = StepCtx { lab: &lab, api: &lacks, journal: &journal, step_id: "agent-publish" };
     ctx.set_output("agentIdentityId", "sp2").unwrap();
     ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    ctx.set_output(super::foundry::ICON_KEY, super::foundry::ICON_MARK).unwrap();
     ctx.set_output(TIDY_KEY, &format!("refused|app-old|{today}")).unwrap();
     listed(&api);
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("tried already") };
@@ -584,6 +594,7 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_not_listed_ag
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
     ctx.set_output("agentIdentityId", "sp2").unwrap();
     ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    ctx.set_output(super::foundry::ICON_KEY, super::foundry::ICON_MARK).unwrap();
     let listed = |api: &FakeApi| {
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "741d04fa", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.55141", "publishingState": "published", "bot": {"id": "sp1"}}]}
@@ -628,5 +639,30 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_not_listed_ag
     ctx.set_output(TIDY_KEY, "orphaned|app-old|2026-01-01").unwrap();
     listed(&api);
     assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn an_agent_published_before_the_e7_icons_is_published_again_once() {
+    use super::foundry::{AgentPublish, ICON_KEY, ICON_MARK, PUBLISHED_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.agent_org_share = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "agent-publish" };
+    ctx.set_output("agentIdentityId", "sp2").unwrap();
+    ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
+    let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published without the icons") };
+    assert!(changes[0].contains("again as 'E7 Lab helpdesk abc123' with the E7 icon") && changes[0].contains("waits for your approval again"), "{changes:?}");
+    api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "sp2"}}))
+        .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_2"}));
+    nothing_left_behind(&api);
+    AgentPublish.apply(&ctx).await.unwrap();
+    let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
+    assert_eq!(sent.len(), 1, "published again");
+    assert!(sent[0].as_ref().unwrap()["colorIconBase64"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(journal.output("abc123", ICON_KEY).unwrap().as_deref(), Some(ICON_MARK));
+    nothing_left_behind(&api);
+    assert!(matches!(AgentPublish.inspect(&ctx).await.unwrap(), Inspection::Done { .. }), "once only");
     assert_eq!(api.remaining(), 0);
 }
