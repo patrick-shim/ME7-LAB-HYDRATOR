@@ -874,8 +874,13 @@ impl Step for JuiceWafDomain {
             return Ok(Inspection::Needed { changes: vec![format!("Wait for Front Door to check {host} and issue its free certificate (from a few minutes up to an hour)")] });
         };
         let origin = format!("https://{host}");
-        if validation(&domain) == "Approved" && matches!(juice::version_within(&origin, 8).await, Ok(v) if v == juice::VERSION) {
-            return Ok(Inspection::Done { evidence: done_text(&host) });
+        if validation(&domain) == "Approved" {
+            if matches!(juice::version_within(&origin, 8).await, Ok(v) if v == juice::VERSION) {
+                return Ok(Inspection::Done { evidence: done_text(&host) });
+            }
+            if matches!(juice::version_by_public_dns(&host, 8).await, Ok(v) if v == juice::VERSION) {
+                return Ok(Inspection::Done { evidence: format!("Juice Shop answers at https://{host} through Azure Front Door's WAF on the internet. This computer's DNS still keeps an older answer for {host}, so it may not open here yet: restart your network's DNS server (such as Pi-hole: Restart DNS resolver) or wait for that answer to expire.") });
+            }
         }
         Ok(Inspection::Needed {
             changes: vec![match validation(&domain).as_str() {
@@ -901,10 +906,16 @@ impl Step for JuiceWafDomain {
                 match juice::version_at(&origin).await {
                     Ok(v) if v == juice::VERSION => {
                         ctx.set_output("juiceWafHostUrl", &origin)?;
-                        return Ok(format!("{origin} serves OWASP Juice Shop {} through Azure Front Door's WAF. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
+                        return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
                     }
                     Ok(v) => last = format!("it answered version {v:?}"),
                     Err(e) => last = e,
+                }
+                // The host name may work on the internet while this computer's
+                // DNS still keeps an old answer: Perception tests from the internet.
+                if matches!(juice::version_by_public_dns(&host, 15).await, Ok(v) if v == juice::VERSION) {
+                    ctx.set_output("juiceWafHostUrl", &origin)?;
+                    return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF, reached through the address public DNS gives. This computer's DNS still keeps an older answer for {host}, so it may not open here yet: restart your network's DNS server (such as Pi-hole: Restart DNS resolver) or wait for that answer to expire. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
                 }
             } else {
                 last = format!("Front Door's check is {}", if check.is_empty() { "not started" } else { &check });
@@ -912,19 +923,19 @@ impl Step for JuiceWafDomain {
             if attempt % 6 == 5 {
                 let minutes = (attempt + 1) / 6;
                 ctx.note(if check == "Approved" {
-                    format!("Front Door accepted {host} and is getting its certificate: {minutes} min so far, up to an hour in all. https://{host} opens once this step is done.")
+                    format!("Front Door accepted {host} and is getting its certificate: {minutes} min so far, up to an hour in all ({last}). https://{host} opens once this step is done.")
                 } else {
                     format!("Front Door has not seen the _dnsauth record of {host} yet ({last}): {minutes} min so far. Check the records on the step before.")
                 });
             }
             super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
         }
-        Err(format!("{origin} does not serve Juice Shop through Front Door after 70 minutes ({last}). Check the records on the step before, then choose Continue hydrating: the app picks up where it left off."))
+        Err(format!("Juice Shop does not answer at {origin} through Front Door after 70 minutes ({last}). Check the records on the step before, then choose Continue hydrating: the app picks up where it left off."))
     }
 }
 
 pub fn done_text(host: &str) -> String {
-    format!("https://{host} serves Juice Shop through Azure Front Door's WAF. In Perception > Approved targets, add {host} and verify it, then run Protect web app on it.")
+    format!("Juice Shop answers at https://{host} through Azure Front Door's WAF. In Perception > Approved targets, add {host} and verify it, then run Protect web app on it.")
 }
 
 #[cfg(test)]

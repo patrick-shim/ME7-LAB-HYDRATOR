@@ -593,6 +593,30 @@ pub(super) async fn version_within(_origin: &str, _seconds: u64) -> Result<Strin
     Ok(VERSION.into())
 }
 
+/// Asks Juice Shop at `host` for its version through the address public DNS
+/// gives, past this computer's own DNS, which may keep an old answer (such as
+/// "no such name" for a record added with a placeholder value).
+#[cfg(not(test))]
+pub(super) async fn version_by_public_dns(host: &str, seconds: u64) -> Result<String, String> {
+    let answer = resolve(host, "A").await.ok_or("public DNS could not be asked")?;
+    let address: std::net::IpAddr = answer.addresses.iter().find_map(|a| a.parse().ok()).ok_or("public DNS has no address for it")?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(seconds))
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(host, std::net::SocketAddr::new(address, 443))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let reply = client.get(format!("https://{host}{VERSION_PATH}")).send().await.map_err(|e| format!("could not reach it ({})", chain(&e)))?;
+    let status = reply.status();
+    let body: Value = reply.json().await.map_err(|_| format!("answered {status} without Juice Shop's version"))?;
+    Ok(text(&body, "/version"))
+}
+
+#[cfg(test)]
+pub(super) async fn version_by_public_dns(_host: &str, _seconds: u64) -> Result<String, String> {
+    Err(String::new())
+}
+
 /// An error with its causes: a refused certificate shows only in a cause.
 #[cfg(not(test))]
 fn chain(error: &dyn std::error::Error) -> String {
