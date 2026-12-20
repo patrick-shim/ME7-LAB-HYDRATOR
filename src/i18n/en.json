@@ -1993,7 +1993,6 @@
   "Waiting for Defender to hear from {0} before its detection test: a test run earlier is not recorded. A new VM reports within about 30 minutes.",
   "Waiting for Foundry to create the agent's Entra agent identity…",
   "Waiting for Foundry's agent service to see the new project {0}…",
-  "Waiting for Front Door to answer at {0}: a new Front Door takes 5 to 20 minutes to reach all its sites…",
   "Waiting for Intune to run the install on {0} (up to 10 minutes; Intune says: {1}).",
   "Waiting for Juice Shop to start…",
   "Waiting for another install...",

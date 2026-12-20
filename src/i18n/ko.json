@@ -2893,7 +2893,6 @@
   "Waiting for Defender to hear from {0} before its detection test: a test run earlier is not recorded. A new VM reports within about 30 minutes.": "검색 테스트 전에 Defender가 {0}의 보고를 받기를 기다리는 중입니다. 그 전에 실행한 테스트는 기록되지 않습니다. 새 VM은 약 30분 안에 보고합니다.",
   "Waiting for Foundry to create the agent's Entra agent identity…": "Foundry가 에이전트의 Entra 에이전트 ID를 만들기를 기다리는 중…",
   "Waiting for Foundry's agent service to see the new project {0}…": "Foundry의 에이전트 서비스가 새 프로젝트 {0}을(를) 인식할 때까지 기다리는 중입니다…",
-  "Waiting for Front Door to answer at {0}: a new Front Door takes 5 to 20 minutes to reach all its sites…": "{0}에서 Front Door 응답을 기다리는 중: 새 Front Door가 모든 지점에 반영되기까지 5~20분 걸립니다…",
   "Waiting for Intune to run the install on {0} (up to 10 minutes; Intune says: {1}).": "Intune이 {0}에서 설치를 실행하기를 기다리는 중입니다(최대 10분, Intune 상태: {1}).",
   "Waiting for Juice Shop to start…": "Juice Shop이 시작되기를 기다리는 중…",
   "Waiting for another install...": "다른 설치가 끝나기를 기다리는 중...",

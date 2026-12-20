@@ -2893,7 +2893,6 @@
   "Waiting for Defender to hear from {0} before its detection test: a test run earlier is not recorded. A new VM reports within about 30 minutes.": "検出テストの前に、Defender が {0} から報告を受け取るのを待っています。それより前に実行したテストは記録されません。新しい VM は約 30 分以内に報告します。",
   "Waiting for Foundry to create the agent's Entra agent identity…": "Foundry がエージェントの Entra エージェント ID を作成するのを待っています…",
   "Waiting for Foundry's agent service to see the new project {0}…": "Foundry のエージェント サービスが新しいプロジェクト {0} を認識するのを待っています…",
-  "Waiting for Front Door to answer at {0}: a new Front Door takes 5 to 20 minutes to reach all its sites…": "{0} で Front Door の応答を待っています。新しい Front Door がすべての拠点に反映されるまで 5 ～ 20 分かかります…",
   "Waiting for Intune to run the install on {0} (up to 10 minutes; Intune says: {1}).": "Intune が {0} でインストールを実行するのを待っています (最大 10 分。Intune の状態: {1})。",
   "Waiting for Juice Shop to start…": "Juice Shop の起動を待っています…",
   "Waiting for another install...": "別のインストールの完了を待っています...",

@@ -760,16 +760,17 @@ impl Step for JuiceWaf {
         ctx.set_output(TIER_KEY, &tier.to_ascii_lowercase())?;
         ctx.set_output(ENDPOINT_KEY, &format!("https://{address}"))?;
         let origin = format!("https://{address}");
+        // A short look only: a new Front Door takes up to 20 minutes to reach
+        // all its sites, and the host name's step checks the whole path.
         let mut answered = false;
-        for attempt in 0..60 {
+        for attempt in 0..4 {
             if matches!(juice::version_within(&origin, 15).await, Ok(v) if v == juice::VERSION) {
                 answered = true;
                 break;
             }
-            if attempt % 6 == 0 {
-                ctx.note(format!("Waiting for Front Door to answer at {origin}: a new Front Door takes 5 to 20 minutes to reach all its sites…"));
+            if attempt < 3 {
+                super::stop::pause(&id, super::POLL).await?;
             }
-            super::stop::pause(&id, super::POLL).await?;
         }
         let summary = policy_summary(&policy);
         Ok(if answered {
