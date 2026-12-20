@@ -884,7 +884,7 @@ impl Step for JuiceWafDomain {
                 return Ok(Inspection::Done { evidence: done_text(&host) });
             }
             if matches!(juice::version_by_public_dns(&host, 8).await, Ok(v) if v == juice::VERSION) {
-                return Ok(Inspection::Done { evidence: format!("Juice Shop answers at https://{host} through Azure Front Door's WAF on the internet. This computer's DNS still keeps an older answer for {host}, so it may not open here yet: restart your network's DNS server (such as Pi-hole: Restart DNS resolver) or wait for that answer to expire.") });
+                return Ok(Inspection::Done { evidence: format!("Juice Shop answers at https://{host} through Azure Front Door's WAF on the internet, but this computer's DNS does not find {host}, so it does not open here. A DNS server on your network (such as Pi-hole, or your company's) probably answers for your domain itself: have it ask public DNS for {host} (in Pi-hole, the dnsmasq line server=/{host}/1.1.1.1), or turn on secure DNS in your browser. Perception tests from the internet, so this does not stop it.") });
             }
         }
         Ok(Inspection::Needed {
@@ -917,10 +917,12 @@ impl Step for JuiceWafDomain {
                     Err(e) => last = e,
                 }
                 // The host name may work on the internet while this computer's
-                // DNS still keeps an old answer: Perception tests from the internet.
+                // DNS answers for the domain itself (a home or company DNS server
+                // with its own records for it) or keeps an old answer:
+                // Perception tests from the internet.
                 if matches!(juice::version_by_public_dns(&host, 15).await, Ok(v) if v == juice::VERSION) {
                     ctx.set_output("juiceWafHostUrl", &origin)?;
-                    return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF, reached through the address public DNS gives. This computer's DNS still keeps an older answer for {host}, so it may not open here yet: restart your network's DNS server (such as Pi-hole: Restart DNS resolver) or wait for that answer to expire. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
+                    return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF, reached through the address public DNS gives. This computer's DNS does not find {host}, so it does not open here: a DNS server on your network (such as Pi-hole, or your company's) probably answers for your domain itself. Have it ask public DNS for {host} (in Pi-hole, the dnsmasq line server=/{host}/1.1.1.1), or turn on secure DNS in your browser; Perception tests from the internet, so this does not stop it. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
                 }
             } else {
                 last = format!("Front Door's check is {}", if check.is_empty() { "not started" } else { &check });
