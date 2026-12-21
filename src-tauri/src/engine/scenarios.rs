@@ -1198,6 +1198,8 @@ pub struct Playbook {
     pub name: &'static str,
     /// The Perception agents it runs.
     pub agents: &'static [&'static str],
+    /// Each agent's Perception team (red, blue or green), in the same order.
+    pub teams: Vec<&'static str>,
     /// Which part of the lab gives it its input (`source`).
     pub source: &'static str,
     /// What the playbook asks for when you run it.
@@ -1377,7 +1379,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let mut list = Vec::new();
     let mut add = |name: &'static str, input: &'static str, (state, how): (&'static str, String), value: String| {
         let (agents, source) = PLAYBOOK_AGENTS.iter().find(|(n, _, _)| *n == name).map(|(_, a, s)| (*a, *s)).unwrap_or((&[], source::NONE));
-        list.push(Playbook { name, agents, source, input, state, value, how });
+        let teams = agents.iter().map(|agent| super::perception::agent_team(agent).unwrap_or("")).collect();
+        list.push(Playbook { name, agents, teams, source, input, state, value, how });
     };
     let any_signals = signals || ad_signals;
     add(TRIAGE, "An alert", either(any_signals.then_some(triage), None, need_signals), String::new());
@@ -1529,7 +1532,8 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
         let value = if p.value.is_empty() { String::new() } else { format!(" | {}", p.value) };
         lines.push(format!("PLAYBOOK {:<11} {} ({}){value} | {}", p.state.to_uppercase(), p.name, p.input, p.how));
         if !p.agents.is_empty() {
-            lines.push(format!("  AGENTS  {}", p.agents.join(", ")));
+            let agents: Vec<String> = p.agents.iter().zip(&p.teams).map(|(agent, team)| if team.is_empty() { agent.to_string() } else { format!("{agent} ({team} team)") }).collect();
+            lines.push(format!("  AGENTS  {}", agents.join(", ")));
         }
     }
     lines

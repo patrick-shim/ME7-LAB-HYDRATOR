@@ -6,7 +6,7 @@ import { IdentityPanel } from "./components/IdentityPanel";
 import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
 const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
-  ({ name, agents, source, input: "An alert", state, value, how: `How to run ${name}.` });
+  ({ name, agents, teams: agents.map(() => "" as const), source, input: "An alert", state, value, how: `How to run ${name}.` });
 
 const finding = (id: string, resource: string, short: string, state: ScenarioFinding["state"], playbooks: string[], note = ""): ScenarioFinding =>
   ({ id, resource, short, text: `The whole sentence for ${id}.`, state, note, playbooks });

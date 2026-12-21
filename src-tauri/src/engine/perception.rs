@@ -85,6 +85,20 @@ pub fn perception_agent(display_name: &str) -> Option<&'static str> {
     PERCEPTION_AGENTS.iter().copied().find(|agent| squash(agent) == name)
 }
 
+/// The Perception team an agent belongs to: "red" attacks the way an
+/// attacker would, "blue" detects, triages and investigates, "green" fixes.
+/// Microsoft Learn (Key concepts) and the Ignite 2026 Security blog give the
+/// teams; Web App Risk Reduction is named in neither and fixes WAF policies,
+/// so it is green like the other risk reduction agents.
+pub fn agent_team(agent: &str) -> Option<&'static str> {
+    match perception_agent(agent)? {
+        "Recon Agent" | "Web App Pen Test Agent" => Some("red"),
+        "Triage Agent" | "Attack Investigation Agent" | "Threat Intelligence Agent" | "Detection Authoring Agent" => Some("blue"),
+        "Posture Prioritization Agent" | "Identity Risk Reduction Agent" | "Risk Reduction Agent" | "Web App Risk Reduction Agent" => Some("green"),
+        _ => None,
+    }
+}
+
 /// Who in an agent holds a grant: its agent identity (a service principal)
 /// or its agent user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

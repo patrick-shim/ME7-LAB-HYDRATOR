@@ -883,6 +883,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
     }
     for p in &view.playbooks {
         assert!(!p.agents.is_empty() && p.agents.iter().all(|a| a.ends_with("Agent")), "{}: {:?}", p.name, p.agents);
+        assert_eq!(p.teams.len(), p.agents.len(), "{}", p.name);
         assert!(["scenario", "signals", "personas", "juice", "threat-intelligence", "identity", "none"].contains(&p.source), "{}", p.source);
     }
     let triage = view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap();
@@ -897,7 +898,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
     let blocked = lines.iter().position(|l| l.starts_with("FINDING  NOT SET UP")).unwrap();
     assert!(!lines[blocked + 1].starts_with("  USED BY"), "only a finding there to find names its playbooks");
     let triage = lines.iter().position(|l| l.starts_with("PLAYBOOK") && l.contains("Triage alert")).unwrap();
-    assert_eq!(lines[triage + 1], "  AGENTS  Triage Agent");
+    assert_eq!(lines[triage + 1], "  AGENTS  Triage Agent (blue team)");
 
     // Before the scenario is built, it names no resources.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Pending, "").unwrap();
@@ -975,4 +976,26 @@ async fn a_new_set_that_does_not_go_out_leaves_the_last_set_on_record() {
     // Dehydrate forgets the set and the request together.
     scenarios::forget_signal_set(&journal, "abc123").unwrap();
     assert!(journal.output("abc123", scenarios::SEND_AGAIN).unwrap().is_none());
+}
+
+/// Every Perception agent the app names has its team, so the window can draw
+/// it in the team's colour: red attacks, blue detects, green fixes.
+#[test]
+fn every_perception_agent_has_its_team() {
+    use crate::engine::perception::{agent_team, PERCEPTION_AGENTS};
+    for agent in PERCEPTION_AGENTS {
+        assert!(agent_team(agent).is_some(), "{agent} has no team");
+    }
+    for (playbook, agents, _) in scenarios::PLAYBOOK_AGENTS {
+        for agent in *agents {
+            assert!(agent_team(agent).is_some(), "{playbook}: {agent} has no team");
+        }
+    }
+    assert_eq!(agent_team("Recon Agent"), Some("red"));
+    assert_eq!(agent_team("WebAppPenTestAgent"), Some("red"), "the agent identity's name, without spaces");
+    assert_eq!(agent_team("Triage Agent"), Some("blue"));
+    assert_eq!(agent_team("Detection Authoring Agent"), Some("blue"));
+    assert_eq!(agent_team("Identity Risk Reduction Agent"), Some("green"));
+    assert_eq!(agent_team("Web App Risk Reduction Agent"), Some("green"));
+    assert_eq!(agent_team("Triage Agent (Security Copilot)"), None, "not Perception's agent");
 }

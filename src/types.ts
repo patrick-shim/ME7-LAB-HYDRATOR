@@ -100,6 +100,8 @@ export interface Playbook {
   name: string;
   /** The Perception agents it runs, by their names in the Defender portal. */
   agents: string[];
+  /** Each agent's Perception team, in the same order ("" if it has none). */
+  teams: ("red" | "blue" | "green" | "")[];
   /** Which part of the lab gives it its input. */
   source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "identity" | "none";
   /** What the playbook asks for when you run it. */
