@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (lab option, 1.0.34): a small
+//! Active Directory and Defender for Identity (lab option, 1.0.35): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
 //! Perception's playbooks get identity alerts, identity posture findings and
 //! identity attack paths to work on.
@@ -319,16 +319,22 @@ fn size_of(vm: &Value) -> Option<VmSize> {
 }
 
 /// The two servers' VM ids, when both are built.
+/// Which two servers the domain was made on: their VM ids, whatever Azure
+/// is doing with them now. A server reads "Updating" for a while after each
+/// Run Command and while Defender adds its extension: still the same server.
 async fn server_ids(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
     let (dc, ws) = (server(ctx, Role::Dc).await?, server(ctx, Role::Ws).await?);
-    Ok(match (dc, ws) {
-        (Some(dc), Some(ws)) if built(&dc) && built(&ws) => Some(format!("{}|{}", text(&dc, "/properties/vmId"), text(&ws, "/properties/vmId"))),
+    let id = |vm: Option<Value>| vm.map(|v| text(&v, "/properties/vmId")).filter(|id| !id.is_empty());
+    Ok(match (id(dc), id(ws)) {
+        (Some(dc), Some(ws)) => Some(format!("{dc}|{ws}")),
         _ => None,
     })
 }
 
+/// Built: Azure has the server, also while it updates it (a Run Command just
+/// ran, or Defender adds its extension). A failed or unfinished build is not.
 fn built(vm: &Value) -> bool {
-    text(vm, "/properties/provisioningState") == "Succeeded" && !text(vm, "/properties/vmId").is_empty()
+    matches!(text(vm, "/properties/provisioningState").as_str(), "Succeeded" | "Updating") && !text(vm, "/properties/vmId").is_empty()
 }
 
 /// Both servers running with their Azure agent ready.

@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (1.0.34): names, sizes and
+//! Active Directory and Defender for Identity (1.0.35): names, sizes and
 //! cost, building the servers, the domain, the sensor, the signals, the
 //! scenarios page, Save cost and Dehydrate.
 
@@ -272,6 +272,29 @@ async fn the_domain_is_made_the_member_joins_and_the_weak_spots_are_set_up() {
     crate::scenario_prepare(&journal, "abc123", "identity-reset").unwrap();
     match IdentityDomain.inspect(&ctx).await.unwrap() {
         Inspection::Needed { changes } => assert!(changes[0].contains("up wrong again"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A server Azure is updating (a Run Command just ran, or Defender adds its
+/// extension) is the same server: the domain made on it stays made. Before
+/// this, the step's own check right after its last script found the servers
+/// "Updating", never recorded the domain and asked to make it again.
+#[tokio::test]
+async fn a_server_azure_is_updating_keeps_its_domain() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::DOMAIN_FOR_KEY, "vm-dc-id|vm-ws-id").unwrap();
+    journal.set_output("abc123", identity::WEAKNESSES_KEY, "unused-admin").unwrap();
+    let mut updating = built_vm("vm-dc-id", "Standard_D2as_v6");
+    updating["properties"]["provisioningState"] = json!("Updating");
+    let mut ws = built_vm("vm-ws-id", "Standard_D2als_v6");
+    ws["properties"]["provisioningState"] = json!("Updating");
+    api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, updating).expect(Method::Get, "virtualMachines/vm-e7lab-abc123-ws?", 200, ws);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::DOMAIN_STEP };
+    match IdentityDomain.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("1 weak spots"), "{evidence}"),
         other => panic!("{other:?}"),
     }
 }

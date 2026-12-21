@@ -213,7 +213,7 @@ pub struct LabOptions {
     pub perception_scenarios: bool,
     /// Lab option: an Active Directory domain (a domain controller and a
     /// member server) watched by Defender for Identity, for Perception's
-    /// identity scenarios (1.0.34).
+    /// identity scenarios (1.0.35).
     #[serde(default)]
     pub identity: bool,
 }
