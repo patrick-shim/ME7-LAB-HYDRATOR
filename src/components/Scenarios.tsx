@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, desktop, errorText, openLink } from "../ui";
+import { AgentChips, TeamLegend } from "./AgentChip";
 import type { CommandResult } from "../lab-view";
 import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
 import { ScenarioTree } from "./ScenarioTree";
@@ -192,6 +193,7 @@ export function PlaybookList({ view, shown, onError }: { view: ScenarioView; sho
     <p className="panel-copy">{sentences(t("{ready} of {total} playbooks have what they need in this lab.", { ready, total: view.playbooks.length }),
       t("In the Defender portal, choose Perception > Playbooks, then the playbook, then New session. Give it what it asks for and choose Start session; the run shows under Sessions."))}
       {" "}<button className="link-button" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open the Defender portal")}<Icon name="external" size={13} /></button></p>
+    <p className="tree-legend">{t("Agents, by Perception team:")} <TeamLegend /></p>
     <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} shown={shown?.name === item.name ? shown.at : 0} />)}</ul>
   </section>;
 }
@@ -218,7 +220,7 @@ function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
       <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
     </div>
     <span className="playbook-input">{t("Asks for: {input}", { input: tx(item.input) })}</span>
-    {item.agents.length > 0 && <span className="tree-agents">{item.agents.map(agent => <span key={agent} lang="en" className="tree-agent"><Icon name="agent" size={12} />{agent}</span>)}</span>}
+    {item.agents.length > 0 && <AgentChips item={item} />}
     <p>{tx(item.how)}</p>
     {item.value && <div className="playbook-value">
       <code>{item.value}</code>

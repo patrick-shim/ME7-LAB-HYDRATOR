@@ -4,6 +4,7 @@ import { mark, sentences, t, tx } from "../i18n";
 import { Icon, desktop, type IconName } from "../ui";
 import type { Playbook, ScenarioFinding, ScenarioResource, ScenarioView } from "../types";
 import { ALERT_KINDS, FINDING_STATES, STATES, sortedFindings, sortedPlaybooks } from "./scenario-states";
+import { AgentChips, TeamLegend } from "./AgentChip";
 
 /** The scenario's resources, in English: translated with t() where they are shown. */
 const RESOURCES: Record<ScenarioResource["kind"], { label: string; icon: IconName }> = {
@@ -50,6 +51,7 @@ export function ScenarioTree({ view, heading = "h3", onPlaybook }: { view: Scena
       <span className="chip">{t("Waiting")}</span> {t("It needs time or a step first.")}
       {onPlaybook && <>{" "}{t("Choose a playbook to see how to run it.")}</>}
     </p>
+    {by === "playbook" && <p className="tree-legend">{t("Agents, by Perception team:")} <TeamLegend /></p>}
   </section>;
 }
 
@@ -193,7 +195,7 @@ export function ByPlaybook({ view, onPlaybook }: { view: ScenarioView; onPlayboo
           ? <button type="button" lang="en" className="tree-playbook" onClick={() => onPlaybook(item.name)}>{item.name}</button>
           : <strong lang="en" className="tree-playbook">{item.name}</strong>}
         <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
-        <span className="tree-agents">{item.agents.map(agent => <span key={agent} lang="en" className="tree-agent"><Icon name="agent" size={12} />{agent}</span>)}</span>
+        <AgentChips item={item} />
       </div>
       <ul>{input(item)}</ul>
     </li>;

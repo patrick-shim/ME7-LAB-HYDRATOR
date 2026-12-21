@@ -3,10 +3,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { PlaybookList, WafPanel, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
 import { IdentityPanel } from "./components/IdentityPanel";
+import { AGENT_GLYPHS, AgentChips } from "./components/AgentChip";
 import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
+/** The teams the engine gives each agent (engine/perception.rs agent_team). */
+const TEAM_OF: Record<string, Playbook["teams"][number]> = {
+  "Recon Agent": "red", "Web App Pen Test Agent": "red",
+  "Triage Agent": "blue", "Attack Investigation Agent": "blue", "Threat Intelligence Agent": "blue", "Detection Authoring Agent": "blue",
+  "Posture Prioritization Agent": "green", "Identity Risk Reduction Agent": "green", "Risk Reduction Agent": "green", "Web App Risk Reduction Agent": "green",
+};
+
 const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
-  ({ name, agents, teams: agents.map(() => "" as const), source, input: "An alert", state, value, how: `How to run ${name}.` });
+  ({ name, agents, teams: agents.map(agent => TEAM_OF[agent] ?? ""), source, input: "An alert", state, value, how: `How to run ${name}.` });
 
 const finding = (id: string, resource: string, short: string, state: ScenarioFinding["state"], playbooks: string[], note = ""): ScenarioFinding =>
   ({ id, resource, short, text: `The whole sentence for ${id}.`, state, note, playbooks });
@@ -62,6 +70,24 @@ describe("Perception scenarios page", () => {
     expect(html).toContain("How to run Identify attack paths.");
     expect(html.match(/>Copy</g)?.length).toBe(3);
     expect(html.indexOf("Assess identity risks")).toBeLessThan(html.indexOf("Close identity attack paths"));
+  });
+
+  it("draws each agent on its Perception team's tile with its own glyph, as the Defender portal does", () => {
+    const html = renderToStaticMarkup(<AgentChips item={{ agents: ["Recon Agent", "Triage Agent", "Web App Risk Reduction Agent", "Someone Else Agent"], teams: ["red", "blue", "green", ""] }} />);
+    expect(html).toContain('class="tree-agent team-red" title="Recon Agent: Red team"');
+    expect(html).toContain('class="tree-agent team-blue" title="Triage Agent: Blue team"');
+    expect(html).toContain('class="tree-agent team-green" title="Web App Risk Reduction Agent: Green team"');
+    expect(html).toContain('<span class="sr-only">, Red team</span>');
+    expect(html).toContain('class="tree-agent" title="Someone Else Agent"');
+    // Every agent the engine names has its own glyph.
+    expect(Object.keys(TEAM_OF).filter(agent => !AGENT_GLYPHS[agent])).toEqual([]);
+    // The two views and the playbook list name the teams' colours.
+    const list = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
+    expect(list).toContain("Agents, by Perception team:");
+    expect(list).toContain("Red team: attacks the way an attacker would");
+    expect(list).toContain('class="tree-agent team-green" title="Posture Prioritization Agent: Green team"');
+    const tree = renderToStaticMarkup(<ByPlaybook view={view} />);
+    expect(tree).toContain('class="tree-agent team-red" title="Web App Pen Test Agent: Red team"');
   });
 
   it("gives each playbook row an id a tree chip can bring into view", () => {
