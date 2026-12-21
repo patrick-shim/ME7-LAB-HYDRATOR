@@ -662,12 +662,20 @@ pub struct FakeApi {
     pub calls: Mutex<Vec<(Method, String, Option<Value>)>>,
     /// Answer every unscripted call with 404 instead of failing the test.
     lenient: bool,
+    /// The permissions the token carries, once a test names one.
+    granted: Mutex<Vec<&'static str>>,
 }
 
 #[cfg(test)]
 impl FakeApi {
     pub fn new() -> Self {
-        Self { script: Mutex::new(VecDeque::new()), calls: Mutex::new(Vec::new()), lenient: false }
+        Self { script: Mutex::new(VecDeque::new()), calls: Mutex::new(Vec::new()), lenient: false, granted: Mutex::new(Vec::new()) }
+    }
+
+    /// The token carries `scope` (and only the scopes named this way).
+    pub fn grant(&self, scope: &'static str) -> &Self {
+        self.granted.lock().unwrap().push(scope);
+        self
     }
 
     /// A fake for calls made in any order: everything is "not found".
@@ -717,6 +725,11 @@ impl Default for FakeApi {
 #[cfg(test)]
 #[async_trait]
 impl Api for FakeApi {
+    async fn has_scope(&self, scope: &'static str) -> Option<bool> {
+        let granted = self.granted.lock().unwrap();
+        (!granted.is_empty()).then(|| granted.contains(&scope))
+    }
+
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         self.calls.lock().unwrap().push((method, url.to_owned(), body));
         let mut script = self.script.lock().unwrap();

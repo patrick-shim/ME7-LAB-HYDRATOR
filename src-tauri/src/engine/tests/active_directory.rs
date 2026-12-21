@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (1.0.35): names, sizes and
+//! Active Directory and Defender for Identity (1.0.36): names, sizes and
 //! cost, building the servers, the domain, the sensor, the signals, the
 //! scenarios page, Save cost and Dehydrate.
 
@@ -389,6 +389,93 @@ async fn without_the_sensor_permission_the_step_says_how_to_add_it() {
     }
 }
 
+const REFUSED: u16 = 401;
+const SENSOR_SCOPE: &str = "SecurityIdentitiesSensors.ReadWrite.All";
+
+fn refused() -> Value {
+    json!({ "error": { "code": "UnknownError", "message": "" } })
+}
+
+/// The domain controller as Azure shows it, with the time it was made.
+fn expect_dc_made(api: &FakeApi) {
+    let mut vm = built_vm("vm-dc-id", "Standard_D2as_v6");
+    vm["properties"]["timeCreated"] = json!("2026-12-21T14:03:10.1234567+09:00");
+    api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, vm);
+}
+
+fn expect_activity(api: &FakeApi, count: i64) {
+    api.expect(Method::Post, "security/runHuntingQuery", 200, json!({ "results": [{ "Count": count, "Last": "2026-12-21T06:40:00Z" }] }));
+}
+
+/// Graph refuses Defender for Identity's sensor API in some tenants although
+/// the lab app has the permission (seen live: 401 to every endpoint). The
+/// step asks for Activate in the portal, and sees the sensor run from the
+/// activity Defender for Identity records on the domain controller.
+#[tokio::test]
+async fn when_graph_refuses_the_sensor_api_the_portal_activates_and_the_activity_tells() {
+    let api = FakeApi::lenient();
+    api.grant(SENSOR_SCOPE);
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    expect_dc_made(&api);
+    expect_activity(&api, 0);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(NEEDS_PORTAL) && error.contains("refuses") && error.contains("select e7dc-abc123 and choose Activate"), "{error}");
+    assert!(!error.contains("Set up this tenant again"), "the permission is there: {error}");
+    assert!(api.calls_matching(Method::Post, "activate").is_empty());
+    let query = api.calls_matching(Method::Post, "runHuntingQuery")[0].clone().unwrap()["Query"].as_str().unwrap().to_owned();
+    assert!(query.contains("Timestamp > datetime(2026-12-21T05:03:10Z)"), "only since this domain controller was made: {query}");
+    assert!(query.contains("startswith \"e7dc-abc123\""), "{query}");
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
+
+    // Activated in the portal: the activity shows it runs.
+    let api = FakeApi::lenient();
+    expect_endpoint_ready(&api);
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    expect_dc_made(&api);
+    expect_activity(&api, 12);
+    let message = IdentitySensor.apply(&StepCtx { api: &api, ..ctx }).await.unwrap();
+    assert!(message.contains("Defender for Identity records activity on e7dc-abc123, so its sensor runs"), "{message}");
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some(identity::SENSOR_SEEN_BY_ACTIVITY));
+}
+
+/// Check now: with the API refused, the activity says whether the sensor runs.
+#[tokio::test]
+async fn check_now_sees_the_sensor_from_its_activity_when_graph_refuses() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Done, "").unwrap();
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    expect_dc_made(&api);
+    expect_activity(&api, 0);
+    assert!(matches!(IdentitySensor.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    expect_dc_made(&api);
+    // Advanced hunting gives numbers as text too.
+    api.expect(Method::Post, "security/runHuntingQuery", 200, json!({ "results": [{ "Count": "3", "Last": "2026-12-21T06:40:00Z" }] }));
+    let ctx = StepCtx { api: &api, ..ctx };
+    match IdentitySensor.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("records activity on e7dc-abc123") && evidence.contains("Settings > Identities > Sensors"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    IdentitySensor.found_done(&ctx, "").await.unwrap();
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some(identity::SENSOR_SEEN_BY_ACTIVITY));
+
+    // Hunting refused too: it waits rather than fails.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    api.expect(Method::Post, "security/runHuntingQuery", 403, json!({ "error": { "code": "Forbidden", "message": "" } }));
+    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
+}
+
 // ---------------------------------------------------------------- the signals
 
 const SIGNALS_OUTPUT: &str = "DONE=account-enumeration 20\nDONE=samr\nDONE=ldap 4\nSKIPPED=password-spray: lockout threshold 3\nDONE=honeytoken-sign-in";
@@ -580,6 +667,33 @@ async fn a_sensor_record_graph_keeps_is_left_to_the_portal() {
     let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
     assert_eq!(left.kind(), teardown::ResidualKind::Portal);
     assert_eq!(left.portal_url.as_deref(), Some(identity::SENSORS_PORTAL));
+}
+
+/// A sensor Graph never showed: Dehydrate looks for it once more, and
+/// otherwise names its record as a portal to-do.
+#[tokio::test]
+async fn a_sensor_graph_never_showed_is_looked_up_or_left_to_the_portal() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, identity::SENSOR_SEEN_BY_ACTIVITY).unwrap();
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, SENSORS).is_empty());
+    let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
+    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert!(report.residuals.iter().any(|r| r.label.starts_with("Defender for Endpoint device records of e7dc-abc123")));
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
+
+    // Graph shows it by now: deleted as usual.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, identity::SENSOR_SEEN_BY_ACTIVITY).unwrap();
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-7", "e7dc-abc123", "e7lab-abc123.internal", "disconnected", "2026-12-21T00:00:00Z")] }));
+    let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/s-7").len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
 }
 
 /// While the servers stay (Dehydrate stopped before them), their sensor stays too.

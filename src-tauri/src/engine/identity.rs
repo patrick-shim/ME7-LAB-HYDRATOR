@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (lab option, 1.0.35): a small
+//! Active Directory and Defender for Identity (lab option, 1.0.36): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
 //! Perception's playbooks get identity alerts, identity posture findings and
 //! identity attack paths to work on.
@@ -67,6 +67,10 @@ pub const DOMAIN_FOR_KEY: &str = "identityDomainFor";
 pub const WEAKNESSES_KEY: &str = "identityWeaknesses";
 /// Defender for Identity's sensor on the domain controller.
 pub const SENSOR_ID_KEY: &str = "identitySensorId";
+/// Recorded in place of the sensor's id when Microsoft Graph would not show
+/// the sensor and the app saw it run from its activity: Dehydrate looks it
+/// up then, or leaves its record to the portal.
+pub const SENSOR_SEEN_BY_ACTIVITY: &str = "seen-by-activity";
 /// How Defender for Endpoint reaches the servers: "subscription:<plan>",
 /// "servers" (Plan 1 on each) or "onboarded" (the app onboards them).
 pub const MDE_KEY: &str = "identityMde";
@@ -864,6 +868,53 @@ fn sensor_guide(computer: &str) -> String {
     )
 }
 
+/// What the app asks you to do when Microsoft Graph refuses the sensor API
+/// although the lab app has its permission. Seen live in a demo tenant: 401
+/// to every Defender for Identity endpoint, a new token too, while the
+/// Defender portal listed the domain controller as ready for activation.
+fn api_refused_guide(computer: &str) -> String {
+    format!(
+        "{NEEDS_PORTAL} Microsoft Graph refuses Defender for Identity's sensor API in this tenant, although the lab app has the permission, so the app cannot activate the sensor itself. Activate it in the Defender portal: Settings > Identities > Sensors, the item \"Domain controller ready for activation\" (or the Activation tab), select {computer} and choose Activate. Then choose Check now or Continue hydrating: the app sees that the sensor runs from the activity Defender for Identity records on {computer} (usually within an hour of activating)."
+    )
+}
+
+/// When Defender for Identity last recorded activity on the lab's domain
+/// controller since the domain step made it: its sensor runs. Read with
+/// advanced hunting, for tenants whose Graph refuses the sensor API. None
+/// when there is none yet, or hunting is not allowed either.
+async fn dc_activity(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    let dc = computer_name(&ctx.lab.lab_id, Role::Dc);
+    // A domain controller built again keeps its name: only activity since
+    // this one was made (Azure's creation time of its VM) counts.
+    let made = server(ctx, Role::Dc).await?.map(|vm| text(&vm, "/properties/timeCreated")).unwrap_or_default();
+    let since = chrono::DateTime::parse_from_rfc3339(&made)
+        .map(|t| format!("datetime({})", t.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%SZ")))
+        .unwrap_or_else(|_| "ago(2d)".into());
+    let query = format!(
+        "union IdentityQueryEvents, IdentityLogonEvents, IdentityDirectoryEvents
+| where Timestamp > {since}
+| where DestinationDeviceName startswith \"{dc}\" or DeviceName startswith \"{dc}\"
+| summarize Count = count(), Last = max(Timestamp)"
+    );
+    match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query }))).await {
+        Ok(result) => {
+            let row = result.pointer("/results/0").cloned().unwrap_or_default();
+            let count = row.get("Count").and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+            Ok((count > 0).then(|| text(&row, "/Last")))
+        }
+        // Not allowed, or no Defender for Identity tables yet: no activity to go by.
+        Err(e) => {
+            crate::activitylog::note(&ctx.lab.lab_id, SENSOR_STEP, &format!("Advanced hunting could not look for Defender for Identity activity on {dc}: {e}"));
+            Ok(None)
+        }
+    }
+}
+
+/// The sensor as seen through its activity, when Graph will not show it.
+fn seen_by_activity() -> SensorState {
+    SensorState { id: String::new(), service: "running".into(), health: String::new(), open_issues: 0 }
+}
+
 pub struct IdentitySensor;
 
 /// How long the step waits for Defender for Endpoint on the servers before
@@ -930,6 +981,29 @@ impl IdentitySensor {
         ))
     }
 
+    /// Graph refuses the sensor API: the sensor runs when Defender for
+    /// Identity records activity on the domain controller. Until then, you
+    /// activate it in the portal, or first give the app the permission when
+    /// it may lack it.
+    async fn without_api(ctx: &StepCtx<'_>, computer: &str) -> Result<SensorState, String> {
+        if dc_activity(ctx).await?.is_some() {
+            Self::seen(ctx)?;
+            return Ok(seen_by_activity());
+        }
+        Err(match ctx.api.has_scope(SENSOR_SCOPE).await {
+            Some(true) => api_refused_guide(computer),
+            _ => sensor_guide(computer),
+        })
+    }
+
+    /// Notes that the sensor was seen from its activity, unless its id is known.
+    fn seen(ctx: &StepCtx<'_>) -> Result<(), String> {
+        if ctx.output(SENSOR_ID_KEY)?.is_none() {
+            ctx.set_output(SENSOR_ID_KEY, SENSOR_SEEN_BY_ACTIVITY)?;
+        }
+        Ok(())
+    }
+
     /// Activates the sensor, if it is not, and waits until it runs.
     async fn sensor(ctx: &StepCtx<'_>) -> Result<SensorState, String> {
         let computer = computer_name(&ctx.lab.lab_id, Role::Dc);
@@ -940,7 +1014,7 @@ impl IdentitySensor {
         for minute in 0..=SENSOR_WAIT {
             let sensors = match Self::sensors(ctx).await {
                 Ok(list) => list,
-                Err(ApiError::Permission(_)) => return Err(sensor_guide(&computer)),
+                Err(ApiError::Permission(_)) => return Self::without_api(ctx, &computer).await,
                 Err(e) => return Err(e.to_string()),
             };
             if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
@@ -964,7 +1038,7 @@ impl IdentitySensor {
                             asked = true;
                             ctx.note(format!("Activated Defender for Identity's sensor on {computer}. The first activation in a tenant can take up to an hour to show as running."));
                         }
-                        Err(ApiError::Permission(_)) => return Err(sensor_guide(&computer)),
+                        Err(ApiError::Permission(_)) => return Self::without_api(ctx, &computer).await,
                         Err(e) => return Err(e.to_string()),
                     }
                 }
@@ -982,6 +1056,9 @@ impl IdentitySensor {
 
 /// One sentence on the sensor's health.
 pub fn health_sentence(computer: &str, state: &SensorState) -> String {
+    if state.id.is_empty() {
+        return format!("Defender for Identity records activity on {computer}, so its sensor runs. Microsoft Graph does not show the sensor in this tenant: see its health in the Defender portal (Settings > Identities > Sensors).");
+    }
     match (state.health.as_str(), state.open_issues) {
         ("healthy", _) | (_, 0) => format!("Defender for Identity's sensor runs on {computer} and is healthy."),
         (_, n) => format!("Defender for Identity's sensor runs on {computer} with {n} open health issues: see Settings > Identities > Health issues in the Defender portal."),
@@ -1019,7 +1096,11 @@ impl Step for IdentitySensor {
                 Some(state) if state.service == "running" => Ok(Inspection::Done { evidence: health_sentence(&computer, &state) }),
                 _ => Ok(Inspection::Needed { changes: waiting }),
             },
-            Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: waiting }),
+            // No permission yet, or Graph refuses the API in this tenant: the activity tells.
+            Err(ApiError::Permission(_)) => match dc_activity(ctx).await? {
+                Some(_) => Ok(Inspection::Done { evidence: health_sentence(&computer, &seen_by_activity()) }),
+                None => Ok(Inspection::Needed { changes: waiting }),
+            },
             Err(e) => Err(e.to_string()),
         }
     }
@@ -1038,10 +1119,15 @@ impl Step for IdentitySensor {
     }
 
     async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
-        if let Ok(sensors) = Self::sensors(ctx).await {
-            if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
-                ctx.set_output(SENSOR_ID_KEY, &state.id)?;
+        match Self::sensors(ctx).await {
+            Ok(sensors) => {
+                if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
+                    ctx.set_output(SENSOR_ID_KEY, &state.id)?;
+                }
             }
+            // Found running from its activity: Dehydrate still names its record.
+            Err(ApiError::Permission(_)) => Self::seen(ctx)?,
+            Err(_) => {}
         }
         Ok(())
     }
@@ -1230,6 +1316,22 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
     }
     let dc = computer_name(lab_id, Role::Dc);
     let label = format!("Defender for Identity sensor record of {dc}");
+    let in_portal = format!("Delete it in the Defender portal: Settings > Identities > Sensors, select {dc} and choose Delete. It costs nothing; it shows as disconnected until then.");
+    // Graph did not show the sensor while it ran: perhaps it does now.
+    let sensor = if sensor == SENSOR_SEEN_BY_ACTIVITY {
+        match api.list(&format!("{GRAPH}{SENSORS_URL}")).await {
+            Ok(sensors) => find_sensor(&sensors, lab_id).map(|s| s.id),
+            Err(_) => None,
+        }
+    } else {
+        Some(sensor)
+    };
+    let Some(sensor) = sensor else {
+        journal.delete_output(lab_id, SENSOR_ID_KEY)?;
+        left.push((label, format!("Microsoft Graph does not show Defender for Identity's sensors in this tenant, so the app cannot delete it. {in_portal}"), Some(SENSORS_PORTAL.to_owned())));
+        left.push(device_records(lab_id));
+        return Ok((removed, left));
+    };
     match api.delete(&format!("{GRAPH}{SENSORS_URL}/{sensor}")).await {
         Ok(_) | Err(ApiError::NotFound(_)) => {
             journal.delete_output(lab_id, SENSOR_ID_KEY)?;
@@ -1238,15 +1340,20 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
         Err(e) => {
             crate::activitylog::write(lab_id, "error", SENSOR_STEP, &format!("Dehydrate: could not delete {label}: {e}"));
             journal.delete_output(lab_id, SENSOR_ID_KEY)?;
-            left.push((label, format!("Delete it in the Defender portal: Settings > Identities > Sensors, select {dc} and choose Delete. It costs nothing; it shows as disconnected until then."), Some(SENSORS_PORTAL.to_owned())));
+            left.push((label, in_portal, Some(SENSORS_PORTAL.to_owned())));
         }
     }
-    left.push((
-        format!("Defender for Endpoint device records of {dc} and {}", computer_name(lab_id, Role::Ws)),
+    left.push(device_records(lab_id));
+    Ok((removed, left))
+}
+
+/// The device records Defender for Endpoint keeps of the removed servers.
+fn device_records(lab_id: &str) -> (String, String, Option<String>) {
+    (
+        format!("Defender for Endpoint device records of {} and {}", computer_name(lab_id, Role::Dc), computer_name(lab_id, Role::Ws)),
         "Left as is: Defender for Endpoint keeps a removed server's record, shows it as inactive after 7 days, and offers no way to delete it. It costs nothing.".into(),
         None,
-    ));
-    Ok((removed, left))
+    )
 }
 
 // ---------------------------------------------------------------- the scenarios page

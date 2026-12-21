@@ -161,7 +161,8 @@ export function engineTemplates() {
     const tests = source.search(/#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))? )?mod (?!timing\b)/);
     if (tests >= 0) source = source.slice(0, tests);
     for (const { text } of rustStrings(source)) {
-      const t = template(text.trim());
+      // A step's portal or settling marker never reaches the window: the text after it does.
+      const t = template(text.trim().replace(/^\{(NEEDS_PORTAL|SETTLING)\}\s*/, ""));
       if (t && t.length > 2 && (isProse(t) || VALUES.has(t))) found.add(t);
     }
   }
