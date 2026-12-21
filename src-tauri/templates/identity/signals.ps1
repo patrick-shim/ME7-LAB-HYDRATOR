@@ -53,18 +53,22 @@ try {
     $children = (Directory "WinNT://$DcName,computer").Children
     [void]$children.SchemaFilter.Add('user')
     $users = @($children).Count
-    $admins = @((Directory "WinNT://$DcName/Domain Admins,group").Invoke('Members')).Count
+    # psbase: PowerShell's own view of a directory object would take Invoke as a directory method.
+    $admins = @((Directory "WinNT://$DcName/Domain Admins,group").psbase.Invoke('Members')).Count
 } catch {
     $why = Reason $_
 }
-& net.exe user /domain 2>&1 | Out-Null
-$netUser = $LASTEXITCODE
-& net.exe group "Domain Admins" /domain 2>&1 | Out-Null
-$netGroup = $LASTEXITCODE
-if ($users -gt 0 -or $netUser -eq 0) {
-    "DONE=samr ($users users and $admins Domain Admins read; net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
+# Windows' own net commands too; when one fails, its last line says why.
+function Net-Answer([string[]]$arguments) {
+    $lines = @(& net.exe @arguments 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+    if ($LASTEXITCODE -eq 0) { '0' } else { "$LASTEXITCODE ($(if ($lines) { $lines[-1] } else { 'no output' }))" }
+}
+$netUser = Net-Answer @('user', '/domain')
+$netGroup = Net-Answer @('group', 'Domain Admins', '/domain')
+if ($users -gt 0 -or $netUser -eq '0' -or $netGroup -eq '0') {
+    "DONE=samr ($users users and $admins Domain Admins listed over WinNT; net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
 } else {
-    "SKIPPED=samr: $why (net user /domain answered $netUser)"
+    "SKIPPED=samr: $why (net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
 }
 
 # 3. LDAP: every user, accounts with a service principal name, admins.

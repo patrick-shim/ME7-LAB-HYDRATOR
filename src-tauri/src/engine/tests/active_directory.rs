@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (1.0.37): names, sizes and
+//! Active Directory and Defender for Identity (1.0.38): names, sizes and
 //! cost, building the servers, the domain, the sensor, the signals, the
 //! scenarios page, Save cost and Dehydrate.
 

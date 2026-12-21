@@ -57,7 +57,7 @@
   "Activate unified RBAC for every workload listed (Endpoints, Office 365, Identity, Cloud Apps and each Microsoft Sentinel workspace); Perception needs at least one and works best with all",
   "Activated Defender for Identity's sensor on {0}. The first activation in a tenant can take up to an hour to show as running.",
   "Activation cannot be undone. Turn off the traffic forwarding profiles if you no longer want traffic routed.",
-  "Active Directory and Defender for Identity need it to activate and check the domain controller's sensor, and Dehydrate to delete its record (added in 1.0.37)",
+  "Active Directory and Defender for Identity need it to activate and check the domain controller's sensor, and Dehydrate to delete its record (added in 1.0.38)",
   "Active Directory resource group {0}",
   "Active for {0}. Check each Microsoft Sentinel workspace in Workload settings too.",
   "Active for {0}; not active for {1} (usually not in this tenant's licence; Perception's agents for it then have less to read). Do it for me in 'Activate Defender unified RBAC' tries again.",
