@@ -33,9 +33,9 @@ pub struct HuntingQuery {
     pub text: String,
 }
 
-/// Every VM this lab builds has a name that starts with this: e7lab- and
-/// the lab ID, then nothing, or -2 to -9 when a rebuild had to pick another
-/// name. Defender reports the computer name, sometimes with the domain after
+/// Every VM this lab builds has a name that starts with this: the first
+/// name (`default_vm_name`: e7-MMDD-HHMM, or e7lab- and an earlier lab's
+/// id), then nothing, or -2 to -9 when a rebuild had to pick another name. Defender reports the computer name, sometimes with the domain after
 /// it, so the queries match on this start rather than on one exact name.
 pub fn vm_prefix(lab_id: &str) -> String {
     safe(&super::default_vm_name(lab_id).chars().take(12).collect::<String>())

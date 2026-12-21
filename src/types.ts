@@ -90,7 +90,7 @@ export interface LabOptions {
   agentOrgShare?: boolean;
   /** Lab option: signals and Azure resources set up wrong on purpose, for Perception's playbooks (1.0.26). */
   perceptionScenarios?: boolean;
-  /** Lab option: an Active Directory domain watched by Defender for Identity (1.0.39). */
+  /** Lab option: an Active Directory domain watched by Defender for Identity (1.0.40). */
   identity?: boolean;
 }
 
@@ -164,7 +164,7 @@ export interface ScenarioView {
   queries: HuntingQuery[];
   /** Juice Shop behind Azure WAF, once its host name serves it. Missing before 1.0.33. */
   waf?: WafView | null;
-  /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.39. */
+  /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.40. */
   identity?: IdentityView | null;
 }
 

@@ -95,7 +95,10 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
 /// Runs a command through the open app, printing the lab's activity log
 /// while it works.
 pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
-    let lab = args.value("lab").map(str::to_owned);
+    // A lab that started over as a new lab is found by its old id too.
+    let saved = AppState::new().ok();
+    let resolve = |l: &str| saved.as_ref().map(|s| s.profiles.resolve(l)).unwrap_or_else(|| l.to_owned());
+    let mut lab = args.value("lab").map(resolve);
     let mut undo = Value::Null;
     if command == "dehydrate" {
         let items: Vec<crate::engine::TenantWideItem> = serde_json::from_value(crate::control::send(endpoint, "tenant-wide", json!({ "lab": lab })).await?).map_err(|e| e.to_string())?;
@@ -148,6 +151,12 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         tokio::select! {
             result = &mut call => break result,
             _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+                // Hydrate may start a new lab with a new id: follow its log.
+                if let Some(now) = lab.as_deref().map(resolve).filter(|now| Some(now.as_str()) != lab.as_deref()) {
+                    println!("NEW LAB {now}: the window builds lab {} as a new lab, {now}.", lab.as_deref().unwrap_or("?"));
+                    lab = Some(now);
+                    seen = 0;
+                }
                 if let Some(l) = lab.as_deref() {
                     let all = crate::activitylog::read(l, None);
                     if all.len() < seen { seen = 0; }
@@ -157,6 +166,11 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
             }
         }
     };
+    if let Some(now) = lab.as_deref().map(resolve).filter(|now| Some(now.as_str()) != lab.as_deref()) {
+        println!("NEW LAB {now}: the window built lab {} as a new lab, {now}.", lab.as_deref().unwrap_or("?"));
+        lab = Some(now);
+        seen = 0;
+    }
     if let Some(l) = lab.as_deref() {
         crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
     }

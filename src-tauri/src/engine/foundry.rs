@@ -27,8 +27,11 @@ fn state(value: &Value) -> String {
     value.get("properties").map(|p| s(p, "provisioningState")).unwrap_or_default()
 }
 
-pub fn account_name(lab_id: &str) -> String {
-    format!("aif-e7lab-{lab_id}")
+/// The Foundry resource: its name is also its address
+/// (`<name>.services.ai.azure.com`), unique in all of Azure, so a dated
+/// lab's name ends with the start of its tenant's id (`global_tail`).
+pub fn account_name(lab_id: &str, tenant_id: &str) -> String {
+    format!("aif-e7lab-{lab_id}{}", super::global_tail(lab_id, tenant_id))
 }
 
 pub fn project_name(lab_id: &str) -> String {
@@ -36,13 +39,13 @@ pub fn project_name(lab_id: &str) -> String {
 }
 
 fn account_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.CognitiveServices/accounts/{}", ctx.lab.rg_url(), account_name(&ctx.lab.lab_id))
+    format!("{}/providers/Microsoft.CognitiveServices/accounts/{}", ctx.lab.rg_url(), account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id))
 }
 
 pub fn deleted_account_url(ctx: &StepCtx<'_>) -> String {
     format!(
         "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/rg-e7lab-{}/deletedAccounts/{}?{API}",
-        ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.lab_id, account_name(&ctx.lab.lab_id)
+        ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.lab_id, account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)
     )
 }
 
@@ -55,7 +58,7 @@ fn deployment_url(ctx: &StepCtx<'_>) -> String {
 }
 
 /// Body for the Foundry resource (kind AIServices) with project management on.
-pub fn account_body(lab_id: &str, region: &str) -> Value {
+pub fn account_body(lab_id: &str, tenant_id: &str, region: &str) -> Value {
     json!({
         "location": region,
         "kind": "AIServices",
@@ -63,7 +66,7 @@ pub fn account_body(lab_id: &str, region: &str) -> Value {
         "identity": { "type": "SystemAssigned" },
         "tags": { "e7lab": lab_id },
         "properties": {
-            "customSubDomainName": account_name(lab_id),
+            "customSubDomainName": account_name(lab_id, tenant_id),
             "allowProjectManagement": true,
             "publicNetworkAccess": "Enabled",
             // The app and the agent sign in with Entra only; no API keys.
@@ -152,7 +155,7 @@ impl Step for FoundryAccount {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         inspect_resource(ctx, &account_url(ctx), "Foundry resource is provisioned.", format!(
-            "Create Foundry resource {} in {} (no charge until a model is used)", account_name(&ctx.lab.lab_id), ctx.lab.options.region
+            "Create Foundry resource {} in {} (no charge until a model is used)", account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id), ctx.lab.options.region
         ))
         .await
     }
@@ -165,7 +168,7 @@ impl Step for FoundryAccount {
         // and blocks the name (409 FlagMustBeSetForRestore): purge it first.
         let deleted = deleted_account_url(ctx);
         if ctx.api.get_opt(&url).await?.is_none() && ctx.api.get_opt(&deleted).await?.is_some() {
-            ctx.note(format!("Purging the earlier, soft-deleted {} first…", account_name(&ctx.lab.lab_id)));
+            ctx.note(format!("Purging the earlier, soft-deleted {} first…", account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)));
             ctx.api.delete(&deleted).await?;
             let mut purged = false;
             for _ in 0..60 {
@@ -178,14 +181,14 @@ impl Step for FoundryAccount {
             if !purged {
                 return Err(format!(
                     "Azure is still permanently deleting the earlier {} (a deleted Foundry resource is kept for 48 hours unless purged). Choose Continue hydrating in a few minutes.",
-                    account_name(&ctx.lab.lab_id)
+                    account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)
                 ));
             }
         }
         // Deleted Foundry resources stay soft-deleted for 48 hours; purge frees the name.
-        let label = format!("Foundry resource {}", account_name(&ctx.lab.lab_id));
-        create_and_wait(ctx, &url, account_body(&ctx.lab.lab_id, &ctx.lab.options.region), label, Some(deleted), "The Foundry resource").await?;
-        Ok(format!("Created Foundry resource {}.", account_name(&ctx.lab.lab_id)))
+        let label = format!("Foundry resource {}", account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id));
+        create_and_wait(ctx, &url, account_body(&ctx.lab.lab_id, &ctx.lab.tenant_id, &ctx.lab.options.region), label, Some(deleted), "The Foundry resource").await?;
+        Ok(format!("Created Foundry resource {}.", account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)))
     }
 }
 
@@ -365,7 +368,7 @@ pub fn new_agent_name(lab_id: &str, project_made: chrono::DateTime<chrono::Utc>)
 }
 
 fn host(ctx: &StepCtx<'_>) -> String {
-    format!("{}.services.ai.azure.com", account_name(&ctx.lab.lab_id))
+    format!("{}.services.ai.azure.com", account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id))
 }
 
 /// Polls for the lab Foundry resource's new address; each poll already
@@ -387,7 +390,7 @@ fn host_not_ready_message(ctx: &StepCtx<'_>) -> String {
 
 /// The lab's agent, under the lab's current name for it.
 fn agent_url(ctx: &StepCtx<'_>) -> Result<String, String> {
-    Ok(format!("{}/agents/{}?api-version=v1", super::agentchat::project_endpoint(&ctx.lab.lab_id), ctx.agent_name()?))
+    Ok(format!("{}/agents/{}?api-version=v1", super::agentchat::project_endpoint(&ctx.lab.lab_id, &ctx.lab.tenant_id), ctx.agent_name()?))
 }
 
 /// The lab's Foundry project, if Azure lists it.
@@ -784,8 +787,8 @@ pub fn publish_body(lab_id: &str, scope: &str, version: &str) -> Value {
     })
 }
 
-fn publish_url(lab_id: &str, agent: &str) -> String {
-    format!("{}/agents/{agent}/microsoft365/publish?api-version=v1", super::agentchat::project_endpoint(lab_id))
+fn publish_url(lab_id: &str, tenant_id: &str, agent: &str) -> String {
+    format!("{}/agents/{agent}/microsoft365/publish?api-version=v1", super::agentchat::project_endpoint(lab_id, tenant_id))
 }
 
 /// Where to publish by hand when Microsoft refuses the app.
@@ -856,7 +859,7 @@ impl Step for AgentPublish {
         } else {
             format!("'{}' is published for you (app version {version}): Microsoft 365 Copilot > Agents > Your agents, and Teams > Apps. A new agent can take up to an hour to show there.", published_name(lab))
         };
-        let left = super::published::leftovers(ctx.api, lab, &identity, version).await;
+        let left = super::published::leftovers(ctx.api, lab, &ctx.lab.tenant_id, &identity, version).await;
         let tried = super::published::tried(ctx, &left).await?;
         if left.deletable() && tried.is_none() {
             return Ok(Inspection::Needed { changes: left.changes(lab) });
@@ -870,7 +873,7 @@ impl Step for AgentPublish {
         let scope = publish_scope(&ctx.lab.options);
         if let Some((identity, version)) = still_published(ctx)? {
             // Published as it is: only what earlier agents left is to delete.
-            let left = super::published::leftovers(ctx.api, &lab, &identity, &version).await;
+            let left = super::published::leftovers(ctx.api, &lab, &ctx.lab.tenant_id, &identity, &version).await;
             let note = super::published::tidy(ctx, &left, &version).await?;
             return Ok(with_note(format!("'{}' is published (app version {version}).", published_name(&lab)), note));
         }
@@ -878,7 +881,7 @@ impl Step for AgentPublish {
             .api
             .get_opt(&agent_url(ctx)?)
             .await
-            .map_err(|e| super::agentchat::readable(&lab, &e))?
+            .map_err(|e| super::agentchat::readable(&lab, &ctx.lab.tenant_id, &e))?
             .ok_or_else(|| format!("Agent {name} is not there yet. Choose Continue hydrating: its step creates it first."))?;
         let identity = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let now = chrono::Utc::now();
@@ -892,7 +895,7 @@ impl Step for AgentPublish {
                     fields.remove("outlineIconBase64");
                 }
             }
-            match ctx.api.call(Method::Post, &publish_url(&lab, &name), Some(body)).await {
+            match ctx.api.call(Method::Post, &publish_url(&lab, &ctx.lab.tenant_id, &name), Some(body)).await {
                 Ok(a) => {
                     answer = Some((a, version));
                     break;
@@ -913,7 +916,7 @@ impl Step for AgentPublish {
                         by_hand(&lab, &name)
                     ))
                 }
-                Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &e), by_hand(&lab, &name))),
+                Err(e) => return Err(format!("{} {}", super::agentchat::readable(&lab, &ctx.lab.tenant_id, &e), by_hand(&lab, &name))),
             }
         }
         let (answer, version) = answer.ok_or_else(|| format!("Microsoft refused every new app version the step sent. Choose Continue hydrating. {}", by_hand(&lab, &name)))?;
@@ -939,7 +942,7 @@ impl Step for AgentPublish {
         let done = if icons { done } else { with_note(done, "Microsoft refused the E7 icon, so the app shows Microsoft's default icon.".into()) };
         // A new agent leaves a new set behind: try it.
         ctx.journal.delete_output(&lab, super::published::TIDY_KEY)?;
-        let left = super::published::leftovers(ctx.api, &lab, &identity, &version).await;
+        let left = super::published::leftovers(ctx.api, &lab, &ctx.lab.tenant_id, &identity, &version).await;
         Ok(with_note(done, super::published::tidy(ctx, &left, &version).await?))
     }
 }
@@ -1005,7 +1008,7 @@ mod tests {
 
     #[test]
     fn account_body_enables_projects_with_a_unique_subdomain() {
-        let body = account_body("abc123", "eastus2");
+        let body = account_body("abc123", "tenant-1", "eastus2");
         assert_eq!(body["kind"], "AIServices");
         assert_eq!(body["properties"]["allowProjectManagement"], true);
         assert_eq!(body["properties"]["customSubDomainName"], "aif-e7lab-abc123");

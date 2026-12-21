@@ -39,7 +39,7 @@ pub(super) fn summary_line(journal: &crate::engine::journal::Journal, lab_id: &s
 pub(super) async fn until_ready(mut args: Args) -> Result<(), String> {
     args.flags.retain(|f| f != "until-ready");
     args.flags.push(SUMMARY_LATER.into());
-    let lab = args.require("lab")?.to_owned();
+    let mut lab = args.require("lab")?.to_owned();
     let only: Vec<String> = args.value("only").or(args.value("step")).map(step_list).unwrap_or_default();
     let state = AppState::new()?;
     const PAUSES: [u64; 2] = [30, 90];
@@ -49,6 +49,9 @@ pub(super) async fn until_ready(mut args: Args) -> Result<(), String> {
         attempt += 1;
         println!("RUN attempt {attempt} of {}", PAUSES.len() + 1);
         let outcome = Box::pin(run(args.clone())).await;
+        // The first run may have started a new lab with a new id: go on with it.
+        lab = state.profiles.resolve(&lab);
+        args.values.insert("lab".into(), lab.clone());
         // Steps that wait for you (a portal step, a missing role or license) are
         // not a failed run: trying again changes nothing, and the summary lists them.
         last_error = outcome.as_ref().err().filter(|e| !e.starts_with("Waiting for you on:")).cloned();

@@ -12,7 +12,7 @@ The app is one path of eight pages: **Labs → Connect → Readiness → Lab opt
 
 On **Labs**, enter the lab tenant's ID or one of its verified domains (for example `contoso-lab.onmicrosoft.com`) and choose **Add lab**. Use the lab tenant, not your employee home tenant.
 
-The app gives the lab a six-character id, for example `l4bfe4`. Everything the lab creates carries it in its name, a tag or a marker ([names and markers](lab-reference.md#names-and-markers)). A tenant holds one lab: if another of your computers already runs one there, this computer continues it after you sign in ([details](#one-lab-from-several-computers)).
+The app gives the lab an id from the date and local time it is made, for example `20261221-1930` for a lab made on 21 December 2026 at about 19:30 (labs made before version 1.0.40 keep their six random characters, such as `l4bfe4`). Everything the lab creates carries it in its name, a tag or a marker, so you can tell which lab a resource belongs to ([names and markers](lab-reference.md#names-and-markers)). After a Dehydrate that removed the whole lab, the next Hydrate builds a new lab with a new id for the time it starts. A tenant holds one lab: if another of your computers already runs one there, this computer continues it after you sign in ([details](#one-lab-from-several-computers)).
 
 ## 2. Connect
 

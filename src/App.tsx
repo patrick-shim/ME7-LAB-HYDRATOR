@@ -242,6 +242,10 @@ export default function App() {
     const active = await invoke<ActiveSession | null>("get_session");
     if (active) setSession(active);
   }, [refreshLabs, setLabId]);
+  // Hydrate after a Dehydrate that removed the whole lab builds a new lab,
+  // named for the time it starts (here or from the command line): the window
+  // follows the lab to its new id.
+  useEvent<TenantLabNotice>("lab-renamed", useCallback(notice => { continueLab(notice).catch(fail); }, [continueLab, fail]));
   // The command line forgot a lab through this window (forget-lab, remove-setup):
   // the list follows, and a window on that lab goes back to Labs.
   useEvent<string>("lab-forgotten", useCallback(gone => {

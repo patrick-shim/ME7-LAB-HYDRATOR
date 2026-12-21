@@ -606,7 +606,7 @@ pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, j
         return;
     }
     let agent = foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id));
-    let done = super::published::delete_after_agent(api, &lab.lab_id, identity.as_deref(), &agent).await;
+    let done = super::published::delete_after_agent(api, &lab.lab_id, &lab.tenant_id, identity.as_deref(), &agent).await;
     report.removed.extend(done.removed);
     for (label, reason, portal) in done.failed {
         report.residuals.push(Residual { label, reason, portal_url: Some(portal.into()) });

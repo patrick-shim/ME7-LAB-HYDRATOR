@@ -136,7 +136,7 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents** > **Settings** > **Gateways**. Sign in as a Global Administrator; an AI Administrator cannot do this.
 2. Turn on **Microsoft Azure** and accept the permissions. This is a one-time consent for the tenant.
 
-**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**E7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-e7lab-\<lab id\>) as publisher. Refresh the page if it is not there yet.
+**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**E7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-e7lab-\<lab id\>-\<first 4 characters of your tenant id\>, or aigw-e7lab-\<lab id\> for a lab made before 1.0.40) as publisher. Refresh the page if it is not there yet.
 
 ## The sample agent: where to chat with it
 
@@ -155,10 +155,10 @@ A newly published agent can take up to an hour to show in Copilot. Teams can lis
 |---|---|---|
 | Foundry agent | `e7lab-<id>-helpdesk` | Foundry portal > project `lab-<id>` > **Agents** |
 | Teams and Microsoft 365 Copilot app | **E7 Lab helpdesk \<id\>** | Teams admin center > **Teams apps** > **Manage apps**; Microsoft 365 admin center > **Agents** > **All agents** |
-| Entra agent blueprint | `aif-e7lab-<id>-lab-<id>-e7lab-<id>-helpdesk-<5 characters>-AgentIdentityBlueprint` | Entra admin center > **Entra ID** > **Agents** > **Agent blueprints** |
+| Entra agent blueprint | `<Foundry resource>-lab-<id>-e7lab-<id>-helpdesk-<5 characters>-AgentIdentityBlueprint` (the Foundry resource is `aif-e7lab-<id>-<tenant>`, or `aif-e7lab-<id>` for a lab made before 1.0.40) | Entra admin center > **Entra ID** > **Agents** > **Agent blueprints** |
 | Entra agent identity | listed under its blueprint | Entra admin center > **Entra ID** > **Agents** > **Agent identities** |
 
-Foundry makes the blueprint and its agent identity and names them itself; no app can choose those names. The 5 characters are the start of the agent's id, and the Teams app's id starts with the same 5. The project has one more blueprint of its own, `aif-e7lab-<id>-lab-<id>-AgentIdentityBlueprint`. A lab keeps one agent: one agent blueprint and one Teams app. Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) gets a new blueprint and a new Teams app with the same name, and Microsoft keeps the earlier ones; a Teams chat with an earlier copy never answers. So:
+Foundry makes the blueprint and its agent identity and names them itself; no app can choose those names. The 5 characters are the start of the agent's id, and the Teams app's id starts with the same 5. The project has one more blueprint of its own, `<Foundry resource>-lab-<id>-AgentIdentityBlueprint`. A lab keeps one agent: one agent blueprint and one Teams app. Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) gets a new blueprint and a new Teams app with the same name, and Microsoft keeps the earlier ones; a Teams chat with an earlier copy never answers. So:
 
 - **Hydrate** deletes the Teams copies and agent blueprints of the agents the lab had before, right after it publishes the current one, and the publish step says what it deleted and names the current blueprint. It tells the current app apart by its version, by the agent that answers in it and by its id, and deletes nothing when it cannot tell for sure: then the step names the earlier copies and where to delete them by hand.
 - **Dehydrate** deletes every Teams copy and blueprint with the lab's name once it has deleted the agent. Deleting a blueprint deletes its agent identity too (Entra keeps both restorable for 30 days). The Entra admin center cannot delete an agent identity on its own: delete its blueprint.

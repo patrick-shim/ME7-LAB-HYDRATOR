@@ -20,6 +20,7 @@ mod identity;
 mod intune;
 mod juice_shop;
 mod juice_waf;
+mod lab_names;
 mod lab_vm;
 mod leftovers;
 mod licensing;

@@ -94,13 +94,13 @@ pub(crate) async fn agent_chat(lab_id: String, conversation: Option<String>, mes
 }
 
 pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation: Option<&str>, message: &str) -> Result<engine::agentchat::AgentReply, String> {
-    signed_in(state, lab_id).await?;
+    let info = signed_in(state, lab_id).await?;
     if state.journal.step_state(lab_id, "foundry-agent")? != engine::journal::StepState::Done {
         return Err("The lab's sample agent is not built yet: Hydrate makes it (step 'Create a sample agent with its own Entra Agent ID').".into());
     }
     let api = engine_api(state, lab_id, false);
     let name = engine::foundry::lab_agent_name(&state.journal, lab_id)?;
-    let agent = engine::agentchat::LabAgent { lab_id, name: &name };
+    let agent = engine::agentchat::LabAgent { lab_id, tenant_id: &info.tenant_id, name: &name };
     let reply = engine::agentchat::chat(&api, agent, conversation, message).await.map_err(String::from)?;
     let tools: Vec<String> = reply.tools.iter().map(|t| if t.error.is_empty() { t.tool.clone() } else { format!("{} (failed)", t.tool) }).collect();
     activitylog::write(

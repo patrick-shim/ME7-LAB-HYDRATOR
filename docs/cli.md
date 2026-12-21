@@ -59,7 +59,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Not enough free licenses: who could lend one | `licenses --lenders` prints the plan as JSON, then `LICENSES <name>: <n> free, <n> lab user(s) still need one, <n> short`, a `LEND` (the users the lab would borrow from) or `COULD_LEND` line per sample user, and `CONFIRMED` or `NEXT options --borrow auto`. A `BLOCKED licenses:` line says when nobody can lend enough. `plan` and `hydrate` print `NEXT licenses --lenders …` under a blocked Licenses step |
 | Time zones for the daily shutdown | `time-zones` (prints `ZONE <Windows ID> <label>`; needs no `--lab`) |
 | Hydrate: Re-check, and the summary **What hydrating changes** | `plan` (after the plan, `CHANGES` lines count what the run adds and changes in the Microsoft 365 tenant and in the Azure subscription, what needs you, what cannot start yet, and that nothing there before the lab is deleted) |
-| Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`) |
+| Hydrate lab / Continue hydrating | `hydrate --yes` (or `retry`). After a Dehydrate that removed the whole lab, it builds a new lab named for the date and time it starts and prints `NEW LAB <id>` first: use that `--lab` from then on (the old id still finds the lab) |
 | Hydrate until it is ready (retries failures, summary at the end) | `hydrate --yes --until-ready` |
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |

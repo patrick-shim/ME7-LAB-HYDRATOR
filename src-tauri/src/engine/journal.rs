@@ -183,6 +183,24 @@ impl Journal {
     }
 
 
+    /// Whether the lab has undone a change of its own (not a tenant-wide
+    /// one): it was built and then removed, at least in part.
+    pub fn undid_own(&self, lab_id: &str) -> Result<bool, String> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id, step_id, change, created_at FROM entries WHERE lab_id = ?1 AND undone = 1").map_err(db)?;
+        let rows = stmt
+            .query_map(params![lab_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?)))
+            .map_err(db)?;
+        for row in rows {
+            let (id, step_id, change, created_at) = row.map_err(db)?;
+            let Ok(change) = serde_json::from_str(&change) else { continue };
+            if !super::is_tenant_wide(&Entry { id, step_id, change, created_at }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Replaces a recorded change, for example a pending create once
     /// Microsoft has answered with the new object's id.
     pub fn replace(&self, entry_id: i64, change: &Change) -> Result<(), String> {

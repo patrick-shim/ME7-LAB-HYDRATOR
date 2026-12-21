@@ -234,7 +234,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             // purged: its exact name, in the lab's resource group, and not
             // tagged for anything else. A look-alike is listed for the portal.
             let path = s(account, "id");
-            let own = s(account, "name") == super::foundry::account_name(id)
+            let own = s(account, "name") == super::foundry::account_name(id, &lab.tenant_id)
                 && path.to_ascii_lowercase().contains(&format!("/resourcegroups/rg-e7lab-{}/deletedaccounts/", id.to_ascii_lowercase()))
                 && path.starts_with(&format!("/subscriptions/{}/", lab.subscription_id))
                 && account.pointer("/tags/e7lab").and_then(Value::as_str).is_none_or(|tag| tag == id);

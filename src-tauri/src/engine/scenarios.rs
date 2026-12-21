@@ -147,10 +147,14 @@ pub fn identity_name(lab_id: &str) -> String {
 
 /// Storage account and key vault names are global: new random ones for
 /// each build, so a deleted vault Azure still keeps for 7 days never blocks
-/// the next one.
-fn new_names(lab_id: &str) -> (String, String) {
+/// the next one. Both may have 24 characters at most, and a storage account
+/// name only lowercase letters and digits: a dated id gives
+/// `ste7202612211930` and `kv-e7-20261221-1930` before the random end.
+pub fn new_names(lab_id: &str) -> (String, String) {
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    (format!("ste7{lab_id}{}", &tag[..8]), format!("kv-e7lab-{lab_id}-{}", &tag[8..12]))
+    let storage = format!("ste7{}{}", lab_id.replace('-', "").to_ascii_lowercase(), &tag[..8]);
+    let vault = if super::dated(lab_id) { format!("kv-e7-{lab_id}-{}", &tag[8..12]) } else { format!("kv-e7lab-{lab_id}-{}", &tag[8..12]) };
+    (storage, vault)
 }
 
 /// A public SSH key nobody holds the private key of: the public half of a

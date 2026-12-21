@@ -86,6 +86,7 @@ pub(crate) async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State
 
 #[tauri::command]
 pub(crate) async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
+    let lab_id = new_lab_if_removed(&state, &app, lab_id).await?;
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
     // The operator's decision, kept with the lab's log.
     match cost_accepted_usd {
@@ -93,6 +94,28 @@ pub(crate) async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, 
         None => activitylog::write(&lab_id, "decision", "", "Hydrate started."),
     }
     run_steps(&lab_id, &[], &app, &state).await
+}
+
+/// A Hydrate after a Dehydrate that removed the whole lab builds a new lab
+/// with a new id (`nextlab`): the window follows it to that id, and the
+/// log says why. Returns the id to hydrate. Only a whole Hydrate does this,
+/// not a run of chosen steps (a retry, a scenario action).
+async fn new_lab_if_removed(state: &AppState, app: &tauri::AppHandle, lab_id: String) -> Result<String, String> {
+    // Something runs already: the Hydrate is refused as it is, by its own id.
+    if state.busy.lock().map(|slot| slot.is_some()).unwrap_or(true) {
+        return Ok(lab_id);
+    }
+    match crate::nextlab::before_hydrate(state, &lab_id).await? {
+        Some(renamed) => {
+            let _ = app.emit("lab-activity", serde_json::json!({ "stepId": "", "message": renamed.message }));
+            let _ = app.emit(
+                "lab-renamed",
+                crate::commands::session::TenantLabNotice { from_lab: renamed.from, tenant_lab: renamed.to.clone(), continued: true, message: renamed.message },
+            );
+            Ok(renamed.to)
+        }
+        None => Ok(lab_id),
+    }
 }
 
 /// Hydrate of just the chosen steps (hydrate --only, retry --step), in the window.

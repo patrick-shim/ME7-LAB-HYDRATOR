@@ -168,14 +168,14 @@ async fn blueprints(api: &dyn Api, prefix: &str) -> Result<Vec<Blueprint>, ApiEr
 }
 
 /// Every blueprint Foundry makes for the lab starts with this.
-fn lab_prefix(lab_id: &str) -> String {
-    format!("{}-{}-", account_name(lab_id), project_name(lab_id))
+fn lab_prefix(lab_id: &str, tenant_id: &str) -> String {
+    format!("{}-{}-", account_name(lab_id, tenant_id), project_name(lab_id))
 }
 
 /// Every blueprint of the lab's agents (not its project's) starts with this:
 /// the usual agent name starts every name the lab's agent can move to.
-fn agent_prefix(lab_id: &str) -> String {
-    format!("{}{}-", lab_prefix(lab_id), agent_name(lab_id))
+fn agent_prefix(lab_id: &str, tenant_id: &str) -> String {
+    format!("{}{}-", lab_prefix(lab_id, tenant_id), agent_name(lab_id))
 }
 
 /// The blueprint an agent identity belongs to.
@@ -235,12 +235,12 @@ impl Leftovers {
 
 /// What the agents before the published one (whose identity is `identity`
 /// and app version `version`) left behind. Empty when it cannot be read.
-pub async fn leftovers(api: &dyn Api, lab_id: &str, identity: &str, version: &str) -> Leftovers {
+pub async fn leftovers(api: &dyn Api, lab_id: &str, tenant_id: &str, identity: &str, version: &str) -> Leftovers {
     let copies = teams_copies(api, lab_id).await.unwrap_or_default();
     let mut left = Leftovers::default();
     if !identity.is_empty() {
         if let Some(current) = blueprint_of(api, identity).await {
-            let mine = blueprints(api, &agent_prefix(lab_id)).await.unwrap_or_default();
+            let mine = blueprints(api, &agent_prefix(lab_id, tenant_id)).await.unwrap_or_default();
             // Entra not listing the agent's own one yet: none is told apart.
             if let Some(own) = mine.iter().find(|b| b.is(&current)).cloned() {
                 left.blueprints = mine.into_iter().filter(|b| !b.is(&current)).collect();
@@ -543,7 +543,7 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
 /// Dehydrate, once the lab's agent is deleted (with its Foundry resource or
 /// resource group): deletes every Teams copy and blueprint the lab's name
 /// is on, then checks that the agent's identity went with its blueprint.
-pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
+pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
     let blueprint = match identity {
         Some(id) => api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| s(&a, "agentIdentityBlueprintId")),
         None => None,
@@ -560,12 +560,12 @@ pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, identity: Option<&s
             vec![]
         }
     };
-    let found = match blueprints(api, &lab_prefix(lab_id)).await {
+    let found = match blueprints(api, &lab_prefix(lab_id, tenant_id)).await {
         Ok(found) => found,
         Err(e) => {
             done.failed.push((
                 format!("Entra agent blueprints of lab {lab_id}"),
-                format!("Could not check whether Entra still lists the lab's agent blueprints ({}). Look in Entra ID > Agents > Agent blueprints; delete any whose name starts with {}.", super::errors::readable_message(&e.to_string()).trim_end_matches('.'), lab_prefix(lab_id)),
+                format!("Could not check whether Entra still lists the lab's agent blueprints ({}). Look in Entra ID > Agents > Agent blueprints; delete any whose name starts with {}.", super::errors::readable_message(&e.to_string()).trim_end_matches('.'), lab_prefix(lab_id, tenant_id)),
                 BLUEPRINTS_URL,
             ));
             vec![]

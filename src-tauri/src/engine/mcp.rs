@@ -110,8 +110,10 @@ pub fn app_name(lab_id: &str) -> String {
     format!("e7lab-{lab_id}-weather")
 }
 
-pub fn gateway_name(lab_id: &str) -> String {
-    format!("aigw-e7lab-{lab_id}")
+/// The AI gateway: its name is unique in all of Azure, so a dated lab's
+/// name ends with the start of its tenant's id (`global_tail`).
+pub fn gateway_name(lab_id: &str, tenant_id: &str) -> String {
+    format!("aigw-e7lab-{lab_id}{}", super::global_tail(lab_id, tenant_id))
 }
 
 pub fn connection_name(lab_id: &str) -> String {
@@ -150,7 +152,7 @@ fn app_url(ctx: &StepCtx<'_>) -> String {
 }
 
 fn gateway_base(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.ApiManagement/aigateways/{}", ctx.lab.rg_url(), gateway_name(&ctx.lab.lab_id))
+    format!("{}/providers/Microsoft.ApiManagement/aigateways/{}", ctx.lab.rg_url(), gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id))
 }
 
 fn gateway_url(ctx: &StepCtx<'_>) -> String {
@@ -170,7 +172,7 @@ fn connection_url(ctx: &StepCtx<'_>) -> String {
     format!(
         "{}/providers/Microsoft.CognitiveServices/accounts/{}/projects/{}/connections/{}?{CONNECTION_API}",
         ctx.lab.rg_url(),
-        account_name(&ctx.lab.lab_id),
+        account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id),
         project_name(&ctx.lab.lab_id),
         connection_name(&ctx.lab.lab_id)
     )
@@ -180,7 +182,7 @@ fn connection_url(ctx: &StepCtx<'_>) -> String {
 fn agent_base(ctx: &StepCtx<'_>) -> Result<String, String> {
     Ok(format!(
         "https://{}.services.ai.azure.com/api/projects/{}/agents/{}",
-        account_name(&ctx.lab.lab_id),
+        account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id),
         project_name(&ctx.lab.lab_id),
         ctx.agent_name()?
     ))
@@ -486,7 +488,7 @@ async fn gateway_endpoint(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
 /// requests across all of them, so the lab says when there are others.
 async fn other_gateways(ctx: &StepCtx<'_>) -> Vec<String> {
     let url = format!("{}/subscriptions/{}/providers/Microsoft.ApiManagement/aigateways?{GATEWAY_API}", crate::api::ARM, ctx.lab.subscription_id);
-    let own = gateway_name(&ctx.lab.lab_id);
+    let own = gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id);
     match ctx.api.get_opt(&url).await {
         Ok(Some(list)) => list
             .get("value")
@@ -695,10 +697,10 @@ impl Step for McpGateway {
         let region = gateway_region(&ctx.lab.options.region);
         let gateway = match ctx.get_opt_registered(&gateway_url(ctx)).await? {
             Some(g) if matches!(state(&g).as_str(), "Succeeded" | "Active") => g,
-            Some(g) => return Ok(Inspection::Needed { changes: vec![finish_or_again(&format!("gateway {}", gateway_name(&ctx.lab.lab_id)), &g)] }),
+            Some(g) => return Ok(Inspection::Needed { changes: vec![finish_or_again(&format!("gateway {}", gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)), &g)] }),
             None => {
                 let mut changes = vec![
-                    format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month per subscription)", gateway_name(&ctx.lab.lab_id)),
+                    format!("Create Azure AI Gateway {} in {region} (free up to 10,000 requests a month per subscription)", gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)),
                     format!("Register the weather server as tool server '{TOOL_SERVER}': only {GATEWAY_TOOL}, at most {CALL_LIMIT} calls every {} minutes", LIMIT_SECONDS / 60),
                     format!("AI Gateway Tools User on it for {} and you", ctx.lab.group_name()),
                 ];
@@ -739,7 +741,7 @@ impl Step for McpGateway {
             return Ok(Inspection::Needed { changes: needed });
         }
         let endpoint = mcp_endpoint(&gateway, &tool_server).unwrap_or_default();
-        Ok(Inspection::Done { evidence: format!("Azure AI Gateway {} publishes the weather tool at {endpoint}.", gateway_name(&ctx.lab.lab_id)) })
+        Ok(Inspection::Done { evidence: format!("Azure AI Gateway {} publishes the weather tool at {endpoint}.", gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)) })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -758,7 +760,7 @@ impl Step for McpGateway {
                         }
                     }
                     let entry = if existing.is_none() && !ctx.recorded(&url)? {
-                        Some(ctx.record_first(&Change::Created { label: format!("Azure AI Gateway {}", gateway_name(&id)), delete_url: url.clone(), purge_url: None })?)
+                        Some(ctx.record_first(&Change::Created { label: format!("Azure AI Gateway {}", gateway_name(&id, &ctx.lab.tenant_id)), delete_url: url.clone(), purge_url: None })?)
                     } else {
                         None
                     };
@@ -769,7 +771,7 @@ impl Step for McpGateway {
                         return Err(e.to_string());
                     }
                 }
-                ctx.note(format!("Creating Azure AI Gateway {} in {region}; this usually takes a few minutes.", gateway_name(&id)));
+                ctx.note(format!("Creating Azure AI Gateway {} in {region}; this usually takes a few minutes.", gateway_name(&id, &ctx.lab.tenant_id)));
                 wait_ready(ctx, &url, "The AI Gateway", 30).await?
             }
         };
@@ -847,7 +849,7 @@ impl Step for McpGateway {
             ctx.record(Change::Created { label: format!("AI Gateway Tools User for {label}"), delete_url: role, purge_url: None })?;
             granted += 1;
         }
-        Ok(format!("Azure AI Gateway {} publishes {GATEWAY_TOOL} at {endpoint} ({CALL_LIMIT} calls every {} minutes; {granted} new caller role(s)).", gateway_name(&id), LIMIT_SECONDS / 60))
+        Ok(format!("Azure AI Gateway {} publishes {GATEWAY_TOOL} at {endpoint} ({CALL_LIMIT} calls every {} minutes; {granted} new caller role(s)).", gateway_name(&id, &ctx.lab.tenant_id), LIMIT_SECONDS / 60))
     }
 }
 
@@ -926,7 +928,7 @@ impl Step for McpAgentTool {
         let id = ctx.lab.lab_id.clone();
         let endpoint = gateway_endpoint(ctx)
             .await?
-            .ok_or_else(|| format!("Azure AI Gateway {} is not ready yet. Choose Continue hydrating: its step runs first.", gateway_name(&id)))?;
+            .ok_or_else(|| format!("Azure AI Gateway {} is not ready yet. Choose Continue hydrating: its step runs first.", gateway_name(&id, &ctx.lab.tenant_id)))?;
         ctx.set_output("mcpEndpoint", &endpoint)?;
 
         let connection = connection_url(ctx);
@@ -1014,7 +1016,7 @@ fn check_mark(endpoint: &str, identity: &str) -> String {
 async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> {
     let lab = &ctx.lab.lab_id;
     let name = ctx.agent_name()?;
-    let agent = super::agentchat::LabAgent { lab_id: lab, name: &name };
+    let agent = super::agentchat::LabAgent { lab_id: lab, tenant_id: &ctx.lab.tenant_id, name: &name };
     let mut last = String::new();
     // Whether the last answer was one that waiting can fix (see still_settling).
     let mut settling = false;

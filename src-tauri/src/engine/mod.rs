@@ -91,7 +91,9 @@ use std::time::Duration;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LabContext {
-    /// Short random id, used in names so labs never collide.
+    /// The lab's id, used in names: the date and local time the lab was
+    /// made (`20261221-1930`), or six random characters for labs made
+    /// before 1.0.40. See `dated`, `short_id` and `global_tail`.
     pub lab_id: String,
     pub tenant_id: String,
     pub default_domain: String,
@@ -213,7 +215,7 @@ pub struct LabOptions {
     pub perception_scenarios: bool,
     /// Lab option: an Active Directory domain (a domain controller and a
     /// member server) watched by Defender for Identity, for Perception's
-    /// identity scenarios (1.0.39).
+    /// identity scenarios (1.0.40).
     #[serde(default)]
     pub identity: bool,
 }
@@ -462,9 +464,51 @@ pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
 /// its end, a few times, before it counts as failed.
 pub const SETTLING: &str = "SETTLING:";
 
+/// A lab id made from the date and the local time the lab was made, on the
+/// computer that made it: `YYYYMMDD-HHMM`, such as `20261221-1930` (1.0.40
+/// on). Labs made before keep their six random characters and the names
+/// they were built with.
+pub fn dated(lab_id: &str) -> bool {
+    let b = lab_id.as_bytes();
+    b.len() == 13 && b.iter().enumerate().all(|(i, c)| if i == 8 { *c == b'-' } else { c.is_ascii_digit() })
+}
+
+/// The lab id where Windows allows 15 characters at most (computer names,
+/// the domain's NetBIOS name): `MMDD-HHMM` for a dated id, the id itself
+/// for an earlier one.
+pub fn short_id(lab_id: &str) -> String {
+    if dated(lab_id) {
+        lab_id[4..].to_owned()
+    } else {
+        lab_id.to_owned()
+    }
+}
+
+/// The end of a name that must be unique in all of Azure, not only in the
+/// tenant (the Foundry resource's address, the AI gateway's): labs made in
+/// the same minute in other tenants share a dated id, so their names end
+/// with the start of the tenant's id. Earlier labs' random ids are unique
+/// enough on their own, and keep their names.
+pub fn global_tail(lab_id: &str, tenant_id: &str) -> String {
+    if !dated(lab_id) {
+        return String::new();
+    }
+    let tag: String = tenant_id.chars().filter(char::is_ascii_alphanumeric).take(4).collect::<String>().to_ascii_lowercase();
+    if tag.is_empty() {
+        String::new()
+    } else {
+        format!("-{tag}")
+    }
+}
+
 /// The lab VM's first name (and Windows host name). Windows computer names
-/// are limited to 15 characters.
+/// are limited to 15 characters, and a rebuild may add -2 to -9 (see
+/// `SessionHost::choose_vm_name`), so the name is at most 12: `e7-MMDD-HHMM`
+/// for a dated id, `e7lab-` and the id for an earlier one.
 pub fn default_vm_name(lab_id: &str) -> String {
+    if dated(lab_id) {
+        return format!("e7-{}", short_id(lab_id));
+    }
     format!("e7lab-{lab_id}").chars().take(15).collect()
 }
 

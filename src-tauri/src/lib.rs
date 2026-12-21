@@ -12,6 +12,7 @@ pub mod activitylog;
 pub mod control;
 mod diagnostics;
 mod lablock;
+mod nextlab;
 mod tenantlab;
 mod tenantsetup;
 mod prereqs;

@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (lab option, 1.0.39): a small
+//! Active Directory and Defender for Identity (lab option, 1.0.40): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
 //! Perception's playbooks get identity alerts, identity posture findings and
 //! identity attack paths to work on.
@@ -184,10 +184,14 @@ pub fn vm_name(lab_id: &str, role: Role) -> String {
     format!("vm-e7lab-{lab_id}-{}", role.word())
 }
 
-/// The Windows name of a server: e7dc-<id> or e7ws-<id>, at most 15
-/// characters. Not e7lab-<id>..., which names the lab's desktop: Defender's
-/// queries for the desktop match that start.
+/// The Windows name of a server: e7dc-<id> or e7ws-<id> (e7dc-MMDD-HHMM
+/// for a dated id), at most 15 characters. Not the start of the lab
+/// desktop's name (e7lab-<id> or e7-MMDD-HHMM): Defender's queries for the
+/// desktop match that start.
 pub fn computer_name(lab_id: &str, role: Role) -> String {
+    if super::dated(lab_id) {
+        return format!("e7{}-{}", role.word(), super::short_id(lab_id));
+    }
     let id: String = lab_id.chars().filter(char::is_ascii_alphanumeric).take(10).collect();
     format!("e7{}-{}", role.word(), id).to_ascii_lowercase()
 }
@@ -199,6 +203,9 @@ pub fn domain_name(lab_id: &str) -> String {
 
 /// The domain's NetBIOS name: E7LAB and the id, at most 15 characters.
 pub fn netbios_name(lab_id: &str) -> String {
+    if super::dated(lab_id) {
+        return format!(r"E7LAB{}", super::short_id(lab_id).replace('-', ""));
+    }
     format!(r"E7LAB{}", lab_id.to_ascii_uppercase()).chars().filter(char::is_ascii_alphanumeric).take(15).collect()
 }
 

@@ -97,7 +97,7 @@ async fn saving_cost_removes_the_weather_server_and_its_gateway_so_hydrate_rebui
     let rg = lab().rg_url();
     let created = |label: &str, url: String| Change::Created { label: label.into(), delete_url: url, purge_url: None };
     let server = format!("{rg}/providers/Microsoft.App/containerApps/{}?api-version=2024-03-01", mcp::app_name("abc123"));
-    let gateway = format!("{rg}/providers/Microsoft.ApiManagement/aigateways/{}?api-version=2026-11-01", mcp::gateway_name("abc123"));
+    let gateway = format!("{rg}/providers/Microsoft.ApiManagement/aigateways/{}?api-version=2026-11-01", mcp::gateway_name("abc123", "tenant-1"));
     journal.record("abc123", "mcp-server", &created("Weather MCP server", server)).unwrap();
     journal.record("abc123", "mcp-gateway", &created("Azure AI Gateway", gateway)).unwrap();
     journal.record("abc123", "mcp-agent365", &Change::Manual { label: "Agent 365 gateway connection".into(), undo_hint: "Turn it off".into(), portal_url: "https://admin.microsoft.com".into() }).unwrap();

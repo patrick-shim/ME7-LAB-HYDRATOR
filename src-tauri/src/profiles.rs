@@ -118,7 +118,7 @@ impl ProfileStore {
             return Ok(forgotten);
         }
         Ok(LabProfile {
-            lab_id: new_lab_id(),
+            lab_id: self.fresh_id()?,
             tenant,
             tenant_id: String::new(),
             tenant_name: String::new(),
@@ -180,6 +180,69 @@ impl ProfileStore {
         Ok(Some(lab))
     }
 
+    fn used_path(&self) -> PathBuf {
+        self.path.with_file_name("lab-ids.json")
+    }
+
+    fn renamed_path(&self) -> PathBuf {
+        self.path.with_file_name("renamed-labs.json")
+    }
+
+    /// An id for a new lab: the date and local time now (`new_lab_id_at`),
+    /// never one this computer handed out before, so a new lab never meets
+    /// the record of an earlier one.
+    pub fn fresh_id(&self) -> Result<String, String> {
+        let mut used: Vec<String> = std::fs::read_to_string(self.used_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let mut taken = used.clone();
+        taken.extend(self.load()?.into_iter().map(|l| l.lab_id));
+        taken.extend(self.forgotten().into_iter().map(|l| l.lab_id));
+        let id = new_lab_id_at(chrono::Local::now(), &taken);
+        used.push(id.clone());
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| "Could not create the app data folder.")?;
+        }
+        std::fs::write(self.used_path(), serde_json::to_string(&used).unwrap()).map_err(|_| "Could not save the new lab's id.")?;
+        Ok(id)
+    }
+
+    /// The saved lab gets a new id (a Hydrate that starts a new lab after a
+    /// Dehydrate removed the last one: `nextlab`). Tenant, app registration,
+    /// subscription, options and browser stay. The old id is remembered, so
+    /// a command naming it reaches the lab under its new id (`resolve`).
+    pub fn rename(&self, old: &str, new_id: &str) -> Result<LabProfile, String> {
+        let mut labs = self.load()?;
+        let lab = labs.iter_mut().find(|l| l.lab_id == old).ok_or("That lab is not saved on this machine.")?;
+        lab.lab_id = new_id.to_owned();
+        lab.created_at = chrono::Utc::now().to_rfc3339();
+        let lab = lab.clone();
+        self.save(&labs)?;
+        let mut renamed: std::collections::BTreeMap<String, String> =
+            std::fs::read_to_string(self.renamed_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        renamed.insert(old.to_owned(), new_id.to_owned());
+        std::fs::write(self.renamed_path(), serde_json::to_string_pretty(&renamed).unwrap()).map_err(|_| "Could not save the lab's new id.")?;
+        crate::browser::use_for_lab(&lab);
+        Ok(lab)
+    }
+
+    /// The id a lab has now: `lab_id` itself while a lab of that id is
+    /// saved, else the id it was renamed to, if any.
+    pub fn resolve(&self, lab_id: &str) -> String {
+        if self.load().is_ok_and(|labs| labs.iter().any(|l| l.lab_id == lab_id)) {
+            return lab_id.to_owned();
+        }
+        let renamed: std::collections::BTreeMap<String, String> =
+            std::fs::read_to_string(self.renamed_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        let mut id = lab_id.to_owned();
+        // A lab renamed more than once: follow each step, at most a few.
+        for _ in 0..8 {
+            match renamed.get(&id) {
+                Some(next) if next != &id => id = next.clone(),
+                _ => break,
+            }
+        }
+        id
+    }
+
     /// This computer continues the tenant's lab: the saved lab takes the
     /// tenant lab's id (and its options and subscription, when the tenant
     /// recorded them). Tenant, app registration and browser stay as they are.
@@ -202,14 +265,19 @@ impl ProfileStore {
     }
 }
 
-/// Six lowercase letters and digits: short enough for VM names, random enough not to collide.
-pub fn new_lab_id() -> String {
-    let raw = uuid::Uuid::new_v4().simple().to_string();
-    let mut id: String = raw.chars().filter(|c| c.is_ascii_alphanumeric()).take(6).collect();
-    if id.starts_with(|c: char| c.is_ascii_digit()) {
-        id.replace_range(0..1, "l");
+/// A new lab's id: the date and local time `now`, `YYYYMMDD-HHMM` (see
+/// `engine::dated`), or the next minute that is not `taken`. The names the
+/// lab builds carry it, so you can tell which lab a resource belongs to and
+/// when that lab was made.
+pub fn new_lab_id_at(now: chrono::DateTime<chrono::Local>, taken: &[String]) -> String {
+    let mut at = now;
+    loop {
+        let id = at.format("%Y%m%d-%H%M").to_string();
+        if !taken.iter().any(|t| t.eq_ignore_ascii_case(&id)) {
+            return id;
+        }
+        at += chrono::Duration::minutes(1);
     }
-    id
 }
 
 #[cfg(test)]
@@ -281,11 +349,42 @@ mod tests {
     }
 
     #[test]
-    fn lab_ids_are_short_and_start_with_a_letter() {
-        for _ in 0..50 {
-            let id = new_lab_id();
-            assert_eq!(id.len(), 6);
-            assert!(id.chars().next().unwrap().is_ascii_alphabetic());
-        }
+    fn lab_ids_are_the_date_and_local_time_and_never_handed_out_twice() {
+        use chrono::TimeZone;
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 21, 19, 30, 12).unwrap();
+        assert_eq!(new_lab_id_at(at, &[]), "20261221-1930");
+        assert!(crate::engine::dated("20261221-1930"));
+        // Taken: the next free minute, across the day's end too.
+        assert_eq!(new_lab_id_at(at, &["20261221-1930".into(), "20261221-1931".into()]), "20261221-1932");
+        let late = chrono::Local.with_ymd_and_hms(2026, 12, 31, 23, 59, 0).unwrap();
+        assert_eq!(new_lab_id_at(late, &["20261231-2359".into()]), "20270101-0000");
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        let ids: Vec<String> = (0..3).map(|_| store.fresh_id().unwrap()).collect();
+        assert!(ids.iter().all(|id| crate::engine::dated(id)), "{ids:?}");
+        assert!(ids[0] != ids[1] && ids[1] != ids[2] && ids[0] != ids[2], "{ids:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_renamed_lab_keeps_everything_and_its_old_id_still_finds_it() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        let mut lab = store.for_tenant("contoso.onmicrosoft.com").unwrap();
+        lab.lab_id = "ccb502".into();
+        lab.client_id = "app".into();
+        lab.subscription_id = "sub-1".into();
+        lab.options = Some(crate::initial_options());
+        store.upsert(lab.clone()).unwrap();
+        let renamed = store.rename("ccb502", "20261221-2210").unwrap();
+        assert_eq!((renamed.client_id.as_str(), renamed.subscription_id.as_str(), renamed.tenant.as_str()), ("app", "sub-1", "contoso.onmicrosoft.com"));
+        assert_eq!(renamed.options, lab.options);
+        assert!(store.get("ccb502").is_err());
+        assert_eq!(store.resolve("ccb502"), "20261221-2210");
+        assert_eq!(store.resolve("20261221-2210"), "20261221-2210");
+        store.rename("20261221-2210", "20261222-0900").unwrap();
+        assert_eq!(store.resolve("ccb502"), "20261222-0900");
+        assert_eq!(store.resolve("nothing"), "nothing");
+        std::fs::remove_dir_all(dir).ok();
     }
 }

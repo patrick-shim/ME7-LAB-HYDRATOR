@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 pub const MAX_MESSAGE: usize = 2000;
 
 /// The lab project's address.
-pub fn project_endpoint(lab_id: &str) -> String {
-    format!("https://{}.services.ai.azure.com/api/projects/{}", account_name(lab_id), project_name(lab_id))
+pub fn project_endpoint(lab_id: &str, tenant_id: &str) -> String {
+    format!("https://{}.services.ai.azure.com/api/projects/{}", account_name(lab_id, tenant_id), project_name(lab_id))
 }
 
 /// The lab's sample agent: its lab, and its name there (the usual one
@@ -25,31 +25,33 @@ pub fn project_endpoint(lab_id: &str) -> String {
 #[derive(Clone, Copy, Debug)]
 pub struct LabAgent<'a> {
     pub lab_id: &'a str,
+    /// The lab's tenant: a dated lab's Foundry address ends with its start.
+    pub tenant_id: &'a str,
     pub name: &'a str,
 }
 
 impl LabAgent<'_> {
     /// The agent itself, in the lab project.
     fn url(&self) -> String {
-        format!("{}/agents/{}?api-version=v1", project_endpoint(self.lab_id), self.name)
+        format!("{}/agents/{}?api-version=v1", project_endpoint(self.lab_id, self.tenant_id), self.name)
     }
 
     /// The agent's own OpenAI-compatible endpoint (conversations and responses).
     pub fn endpoint(&self) -> String {
-        format!("{}/agents/{}/endpoint/protocols/openai", project_endpoint(self.lab_id), self.name)
+        format!("{}/agents/{}/endpoint/protocols/openai", project_endpoint(self.lab_id, self.tenant_id), self.name)
     }
 
     fn conversations_url(&self, route: Route) -> String {
         match route {
             Route::Agent => format!("{}/conversations?api-version=v1", self.endpoint()),
-            Route::Project => format!("{}/openai/v1/conversations", project_endpoint(self.lab_id)),
+            Route::Project => format!("{}/openai/v1/conversations", project_endpoint(self.lab_id, self.tenant_id)),
         }
     }
 
     fn responses_url(&self, route: Route) -> String {
         match route {
             Route::Agent => format!("{}/responses?api-version=v1", self.endpoint()),
-            Route::Project => format!("{}/openai/v1/responses", project_endpoint(self.lab_id)),
+            Route::Project => format!("{}/openai/v1/responses", project_endpoint(self.lab_id, self.tenant_id)),
         }
     }
 }
@@ -196,7 +198,7 @@ pub fn read_reply(agent: &str, conversation: &str, response: &Value) -> AgentRep
 }
 
 /// What to tell the person when Foundry refuses or cannot be reached.
-pub fn readable(lab_id: &str, e: &ApiError) -> String {
+pub fn readable(lab_id: &str, tenant_id: &str, e: &ApiError) -> String {
     match e {
         ApiError::Permission(m) if crate::auth::renewal_refused(m) => m.clone(),
         e if super::foundry::is_unauthorized(e) => super::foundry::NEEDS_FOUNDRY_CONSENT.into(),
@@ -210,7 +212,7 @@ pub fn readable(lab_id: &str, e: &ApiError) -> String {
         ),
         e if super::foundry::host_not_ready(e) => format!(
             "The lab's Foundry resource {}.services.ai.azure.com does not answer: Hydrate has not built it yet, Dehydrate removed it, or its new address is still reaching your network. Check the Foundry steps on the Hydrate page.",
-            account_name(lab_id)
+            account_name(lab_id, tenant_id)
         ),
         e => e.to_string(),
     }
@@ -245,14 +247,14 @@ impl From<ChatError> for String {
     }
 }
 
-fn chat_error(lab_id: &str, e: &ApiError) -> ChatError {
-    ChatError { message: readable(lab_id, e), settling: role_propagating(e) || model_settling(e) || super::foundry::host_not_ready(e) }
+fn chat_error(agent: LabAgent<'_>, e: &ApiError) -> ChatError {
+    ChatError { message: readable(agent.lab_id, agent.tenant_id, e), settling: role_propagating(e) || model_settling(e) || super::foundry::host_not_ready(e) }
 }
 
 async fn no_agent_left(api: &dyn Api, agent: LabAgent<'_>) -> Result<bool, ChatError> {
     match api.get_opt(&agent.url()).await {
         Ok(found) => Ok(found.is_none()),
-        Err(e) => Err(chat_error(agent.lab_id, &e)),
+        Err(e) => Err(chat_error(agent, &e)),
     }
 }
 
@@ -270,7 +272,6 @@ fn no_agent(agent: LabAgent<'_>) -> ChatError {
 /// Starts a conversation with the agent, on the agent's endpoint when the
 /// project serves it, else on the project's.
 async fn new_conversation(api: &dyn Api, agent: LabAgent<'_>) -> Result<(String, Route), ChatError> {
-    let lab_id = agent.lab_id;
     let mut last = None;
     for route in [Route::Agent, Route::Project] {
         match api.call(Method::Post, &agent.conversations_url(route), Some(json!({}))).await {
@@ -287,17 +288,16 @@ async fn new_conversation(api: &dyn Api, agent: LabAgent<'_>) -> Result<(String,
                 }
                 last = Some(ApiError::NotFound(m));
             }
-            Err(e) => return Err(chat_error(lab_id, &e)),
+            Err(e) => return Err(chat_error(agent, &e)),
         }
     }
-    Err(chat_error(lab_id, &last.expect("the agent route was tried")))
+    Err(chat_error(agent, &last.expect("the agent route was tried")))
 }
 
 /// Sends one message to the lab's agent and reads its answer. Without a
 /// conversation, starts one; one that Foundry no longer has (they are kept
 /// 60 days) is replaced by a new one.
 pub async fn chat(api: &dyn Api, agent: LabAgent<'_>, conversation: Option<&str>, message: &str) -> Result<AgentReply, ChatError> {
-    let lab_id = agent.lab_id;
     let message = message.trim();
     if message.is_empty() {
         return Err(ChatError { message: "Type a message for the agent first.".into(), settling: false });
@@ -327,7 +327,7 @@ pub async fn chat(api: &dyn Api, agent: LabAgent<'_>, conversation: Option<&str>
                     return Ok(reply);
                 }
                 Err(ApiError::NotFound(m)) => last = Some(ApiError::NotFound(m)),
-                Err(e) => return Err(chat_error(lab_id, &e)),
+                Err(e) => return Err(chat_error(agent, &e)),
             }
         }
         // Not found on every route: the agent is gone, or the conversation is.
@@ -335,7 +335,7 @@ pub async fn chat(api: &dyn Api, agent: LabAgent<'_>, conversation: Option<&str>
             return Err(no_agent(agent));
         }
         if given.is_none() || restarted {
-            return Err(chat_error(lab_id, &last.expect("a route was tried")));
+            return Err(chat_error(agent, &last.expect("a route was tried")));
         }
         let (id, route) = new_conversation(api, agent).await?;
         conversation = id;
@@ -352,7 +352,7 @@ mod tests {
     use super::*;
     use crate::api::FakeApi;
 
-    const AGENT: LabAgent<'static> = LabAgent { lab_id: "abc123", name: "e7lab-abc123-helpdesk" };
+    const AGENT: LabAgent<'static> = LabAgent { lab_id: "abc123", tenant_id: "tenant-1", name: "e7lab-abc123-helpdesk" };
 
     #[test]
     fn the_agent_is_asked_on_its_own_endpoint() {
@@ -438,7 +438,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_under_a_new_name_is_asked_by_that_name() {
-        let moved = LabAgent { lab_id: "abc123", name: "e7lab-abc123-helpdesk-2612182340" };
+        let moved = LabAgent { lab_id: "abc123", tenant_id: "tenant-1", name: "e7lab-abc123-helpdesk-2612182340" };
         let api = FakeApi::new();
         api.expect(Method::Post, "/agents/e7lab-abc123-helpdesk-2612182340/endpoint/protocols/openai/conversations", 404, json!({}));
         api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk-2612182340?api-version=v1", 200, json!({}));
