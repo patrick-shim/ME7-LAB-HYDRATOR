@@ -80,7 +80,7 @@ On **Lab overview**:
 - **Access pass.** Issues a persona a Temporary Access Pass, valid for 8 hours (or as the tenant's pass policy allows). It is shown once, never stored, and cleared from the clipboard a minute after you copy it.
 - **Try the sample agent.** Chat with the lab's Foundry agent `e7lab-<id>-helpdesk`, an IT helpdesk agent. With the MCP server option, ask it about the weather: the app shows the tool call it made through Azure AI Gateway. The same agent is in Microsoft 365 Copilot (**Agents**) and Teams (**Apps**); the card opens both.
 - **Perception cost this month.** Reads Perception's charges from Cost Management in the resource group where it bills (8 to 24 hours behind).
-- **Perception scenarios** (its own page, with that option): what the scenario built and which playbooks work on it, each playbook with what to give it and **Copy**, **Send the signals again**, **Check the alerts**, **Reset the scenario**, and hunting queries that show the alerts arriving ([details](perception.md#perception-scenarios-lab-option)).
+- **Perception scenarios** (its own page, with that option): what the scenario built and which playbooks work on it, each playbook with the Perception agents it runs (each on its team's red, blue or green tile, as the Defender portal shows them), what to give it and **Copy**, **Send the signals again**, **Check the alerts**, **Reset the scenario**, and hunting queries that show the alerts arriving ([details](perception.md#perception-scenarios-lab-option)).
 - **Save diagnostics** writes one zip with every step's state, the activity log and the lab's settings, without passwords or tokens ([support](support.md)).
 
 ## 7. Save cost or Dehydrate

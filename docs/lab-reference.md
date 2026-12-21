@@ -49,10 +49,10 @@ How a step runs:
 
 | | What happens | Steps |
 | --- | --- | --- |
-| **Automatic** | The app does it end to end through Microsoft's APIs | 30, 3 more with the MCP server option, 2 more with the Juice Shop option, 3 more with the Perception scenarios option and 3 more with the Active Directory and Defender for Identity option |
+| **Automatic** | The app does it end to end through Microsoft's APIs | 30, 3 more with the MCP server option, 2 more with the Juice Shop option, 2 more with the Juice Shop behind Azure WAF option, 3 more with the Perception scenarios option and 3 more with the Active Directory and Defender for Identity option |
 | **Waits on Microsoft** | The app starts the work, then checks on Azure or Intune and says what it is waiting for and when it checks next | The VM build (checked every 30 seconds, for up to 50 minutes), Intune enrollment (checked every 60 seconds, for up to 30 minutes) and Defender for Identity's sensor (Active Directory option: checked every minute, for up to 40 minutes for Defender for Endpoint on the servers, then up to 75 minutes for the sensor) |
 | **Do it for me** | Microsoft offers the switch only in its portal. The app opens the Defender portal in its own window, checks that it is your lab tenant, makes the change and verifies it. You can also make the change yourself, following the clicks the step shows | Workspace in the Defender portal, unified RBAC |
-| **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), approving the sample agent for your organization (when you share it), Purview DSPM for AI, AI agents on the desktop, and Juice Shop's DNS records (Juice Shop option; you add them at your DNS provider, the app reads them back) |
+| **Guided** | You make the change in a Microsoft portal, following the clicks the step shows. The app reads the result where Microsoft allows it; otherwise you confirm with **I've done it** | Perception setup, Agent 365, the Agent 365 connection to Azure AI Gateway (MCP option), approving the sample agent for your organization (when you share it), Purview DSPM for AI, AI agents on the desktop, and Juice Shop's DNS records (Juice Shop option, and the WAF host name's with the Juice Shop behind Azure WAF option; you add them at your DNS provider, the app reads them back) |
 
 An automatic step can also stop with **Your turn** when Microsoft refuses the change to the app, for example when a Defender portal switch is off or your account lacks a role. The step then names the page and the click.
 
@@ -118,7 +118,7 @@ An automatic step can also stop with **Your turn** when Microsoft refuses the ch
 | Activate Defender unified RBAC | Do it for me | For each of Defender for Endpoint, Office 365, Identity and Cloud Apps that is not active yet, imports that workload's existing roles, then activates it. A workload the tenant cannot activate is reported, and the rest continue |
 | Check Perception's prerequisites | Automatic, read only | Reads what Perception's setup needs and lists each item as done, missing or your choice, with its cost. Changes nothing |
 | Set up Microsoft Perception | Guided | You run Perception's setup wizard in the Defender portal. The step is done when the app finds Perception's pay-as-you-go billing |
-| Give Perception's agents the access setup leaves out | Automatic | Grants the Recon, Attack Investigation and Web App Risk Reduction agents (and the Risk Reduction agent, an earlier name) the access they still lack |
+| Give Perception's agents the access setup leaves out | Automatic | Grants the Recon, Attack Investigation, Risk Reduction and Web App Risk Reduction agents the access they still lack |
 | Check that Perception is ready to use | Automatic, read only | The final Perception check. Changes nothing |
 
 The Perception steps are explained in [Microsoft Perception](perception.md).

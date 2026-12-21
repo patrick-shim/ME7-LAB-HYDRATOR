@@ -14,7 +14,13 @@
   .team { border-radius: 14px; border: 2px solid var(--c); background: color-mix(in srgb, var(--c) 5%, white); padding: 10px 12px 12px; }
   .team h3 { font-size: 20px; color: var(--c); }
   .team h3 small { font-size: 15px; color: var(--muted); font-weight: 500; }
-  .ag { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px 9px; margin-top: 8px; }
+  .ag { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px 9px; margin-top: 8px; display: grid; grid-template-columns: 34px 1fr; column-gap: 10px; align-items: start; }
+  .ag > div { min-width: 0; }
+  .ag .tile { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; color: #fff; background: linear-gradient(200deg, var(--tl), var(--td)); margin-top: 1px; }
+  .ag .tile svg { width: 24px; height: 24px; fill: currentColor; }
+  .team.blue { --c: #3a6edd; --tl: #4fa9d8; --td: #3a6edd; }
+  .team.red { --c: #902f32; --tl: #ca5e45; --td: #902f32; }
+  .team.green { --c: #33767a; --tl: #5da74a; --td: #33767a; }
   .ag b { font-size: 17px; display: block; line-height: 1.2; }
   .ag span { font-size: 14.5px; color: var(--muted); display: block; line-height: 1.3; margin-top: 2px; }
   .ag em { font-style: normal; display: inline-block; margin-top: 6px; font-size: 13.5px; font-weight: 600; border-radius: 999px; padding: 1px 9px 2px; background: var(--auto-bg); color: var(--auto); }
@@ -36,29 +42,29 @@
     <div class="f" style="--c: var(--perception-d)"><span class="n">4</span><h3>Access the agents need</h3><span class="pill auto">Automatic</span><p>Read-only grants, only what is missing, each recorded for Dehydrate</p></div>
     <div class="f" style="--c:#136b45"><span class="n">5</span><h3>Perception is ready</h3><span class="pill auto">Automatic, read only</span><p>Passes only when every line of the final check is true</p></div>
   </div>
-  <h2 class="sec">The agents, and the access the app adds</h2>
+  <h2 class="sec">The agents, on their team's colour as the Defender portal shows them, and the access the app adds</h2>
   <div class="teams">
-    <section class="team" style="--c:#1d5cc2"><h3>Blue team <small>defend</small></h3>
-      <div class="ag"><b>Triage Agent</b><span>Classifies and resolves alerts</span><em class="none">Setup covers it</em></div>
-      <div class="ag"><b>Attack Investigation Agent</b><span>The full attack story from one alert</span><em>Security Reader, Sentinel Reader on the lab workspace</em></div>
-      <div class="ag"><b>Threat Intelligence Agent</b><span>Indicators and patterns from threat reports</span><em class="none">Setup covers it</em></div>
-      <div class="ag"><b>Detection Authoring Agent</b><span>Drafts rules for coverage gaps, tested on your data</span><em class="none">Setup covers it</em></div>
+    <section class="team blue"><h3>Blue team <small>defend</small></h3>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M13.26 2.08a.5.5 0 1 0-.52.85C15 4.31 16.86 6.34 17 10.02a.5.5 0 0 0 1-.04c-.16-4.1-2.28-6.4-4.74-7.9M12.1 4.73a.5.5 0 0 1 .69-.14 6.2 6.2 0 0 1 2.91 4.91.5.5 0 0 1-1 0q0-.2-.02-.39a5.2 5.2 0 0 0-2.45-3.69.5.5 0 0 1-.13-.7m-7.01.7a5.16 5.16 0 0 0-2.61 6.82L3.69 15l.09 2.32c.02.53.57.87 1.05.65l9.73-4.33c.49-.21.6-.85.22-1.22L13.1 10.8 11.9 8.05a5.16 5.16 0 0 0-6.81-2.61m-1.7 6.41a4.16 4.16 0 0 1 7.6-3.38l1.3 2.92 1.54 1.5-9.06 4.03-.08-2.14zm7.3 6.04c-.68.3-1.46.05-1.85-.54l2.68-1.2c.19.7-.16 1.44-.83 1.74" fill="currentColor"></path></svg></span><div><b>Triage Agent</b><span>Classifies and resolves alerts</span><em class="none">Setup covers it</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M13.73 14.44a6.5 6.5 0 1 1 .7-.7l3.42 3.4a.5.5 0 0 1-.63.77l-.07-.06zm-.71-.71A5.5 5.5 0 0 0 15 9.5a5.5 5.5 0 1 0-1.98 4.23" fill="currentColor"></path></svg></span><div><b>Attack Investigation Agent</b><span>The full attack story from one alert</span><em>Security Reader, Sentinel Reader on the lab workspace</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M5.7 3.95a2.42 2.42 0 0 1 4.3-1 2.42 2.42 0 0 1 4.3 1l.12.63.41.08A2.7 2.7 0 0 1 17 7.3v.2a2.5 2.5 0 0 1-.8 1.84 3.25 3.25 0 0 1-.77 6.08l-.04.19A2.97 2.97 0 0 1 10 16.68a2.97 2.97 0 0 1-5.39-1.07l-.03-.19a3.25 3.25 0 0 1-.78-6.08A2.5 2.5 0 0 1 3 7.5v-.2c0-1.28.9-2.4 2.17-2.64l.4-.08zM14 10.9v.59c0 .83-.67 1.5-1.5 1.5h-2v2.03a1.97 1.97 0 0 0 3.9.38l.11-.5a.5.5 0 0 1 .4-.4l.28-.06a2.25 2.25 0 0 0-.28-4.44 1.5 1.5 0 0 1-.91.9m-1 0a1.5 1.5 0 1 1 1.9-1.96A1.5 1.5 0 0 0 16 7.5v-.2c0-.8-.57-1.5-1.37-1.66l-.73-.15a.5.5 0 0 1-.39-.4l-.2-.95a1.42 1.42 0 0 0-2.81.28V12h2a.5.5 0 0 0 .5-.5zM9.5 6V4.42a1.42 1.42 0 0 0-2.82-.28l-.19.96a.5.5 0 0 1-.4.39l-.72.15A1.7 1.7 0 0 0 4 7.3v.2C4 8.33 4.67 9 5.5 9h1c.83 0 1.5.67 1.5 1.5v.59a1.5 1.5 0 1 1-1 0v-.59a.5.5 0 0 0-.5-.5H5.25a2.25 2.25 0 0 0-.44 4.45l.29.06c.2.04.35.2.39.4l.1.5a1.97 1.97 0 0 0 3.91-.38V7h-.59a1.5 1.5 0 1 1 0-1zM8 6.5a.5.5 0 1 0-1 0 .5.5 0 0 0 1 0M7.5 13a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1m6-3a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1" fill="currentColor"></path></svg></span><div><b>Threat Intelligence Agent</b><span>Indicators and patterns from threat reports</span><em class="none">Setup covers it</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="m14.5 3.38-.72.72a7 7 0 1 0 1.17 10.85.5.5 0 0 1 .7.7A8 8 0 1 1 14.5 3.39m-2.94 2.94.75-.75a5 5 0 1 0 1.23 7.97.5.5 0 1 0-.71-.71 4 4 0 1 1-1.27-6.51m4.3-2.17c.19.2.19.5 0 .7l-4.9 4.9a1 1 0 1 1-.7-.72l4.89-4.88c.2-.2.5-.2.7 0M17 13.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0M16.5 7a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1m1.5 4.25a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0m-.5-2a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1m-2.5 2a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0m-.5-2a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1" fill="currentColor"></path></svg></span><div><b>Detection Authoring Agent</b><span>Drafts rules for coverage gaps, tested on your data</span><em class="none">Setup covers it</em></div></div>
     </section>
     <div class="mid">
-    <section class="team" style="--c:#b42318"><h3>Red team <small>attack, to find weaknesses first</small></h3>
-      <div class="ag"><b>Recon Agent</b><span>Attack paths, choke points, excess permissions</span><em>8 Graph read permissions, 4 Azure reader roles</em></div>
-      <div class="ag"><b>Web App Pen Test Agent</b><span>Tests a web app whose domain you own; the Juice Shop option gives it one</span><em class="none">Targets approved in Perception</em></div>
+    <section class="team red"><h3>Red team <small>attack, to find weaknesses first</small></h3>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M3 4.5C3 3.67 3.67 3 4.5 3h3a.5.5 0 0 0 0-1h-3A2.5 2.5 0 0 0 2 4.5v3a.5.5 0 0 0 1 0zm0 11c0 .83.67 1.5 1.5 1.5h3a.5.5 0 0 1 0 1h-3A2.5 2.5 0 0 1 2 15.5v-3a.5.5 0 0 1 1 0zM15.5 3c.83 0 1.5.67 1.5 1.5v3a.5.5 0 0 0 1 0v-3A2.5 2.5 0 0 0 15.5 2h-3a.5.5 0 0 0 0 1zM17 15.5c0 .83-.67 1.5-1.5 1.5h-3a.5.5 0 0 0 0 1h3a2.5 2.5 0 0 0 2.5-2.5v-3a.5.5 0 0 0-1 0zm-10-4a3 3 0 1 1 6 0 3 3 0 0 1-6 0m3-2a2 2 0 1 0 0 4 2 2 0 0 0 0-4m-5.05.22a.5.5 0 0 1-.9-.44l.45.22-.45-.22v-.01l.01-.01.08-.14.25-.38A6.85 6.85 0 0 1 10 6a6.9 6.9 0 0 1 5.62 2.74l.33.52v.01l-.44.23.45-.22a.5.5 0 0 1-.9.45V9.7a3 3 0 0 0-.25-.39A5.86 5.86 0 0 0 10 7a5.9 5.9 0 0 0-4.8 2.32l-.24.39z" fill="currentColor"></path></svg></span><div><b>Recon Agent</b><span>Attack paths, choke points, excess permissions</span><em>8 Graph read permissions, 4 Azure reader roles</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M9.72 2.08a.5.5 0 0 1 .56 0q2.9 1.94 6.3 2.43A.5.5 0 0 1 17 5v4.5c0 3.9-2.3 6.73-6.82 8.47a.5.5 0 0 1-.36 0C5.31 16.23 3 13.39 3 9.5V5a.5.5 0 0 1 .43-.5 15 15 0 0 0 6.3-2.42" fill="currentColor"></path></svg></span><div><b>Web App Pen Test Agent</b><span>Tests a web app whose domain you own; the Juice Shop option gives it one</span><em class="none">Targets approved in Perception</em></div></div>
     </section>
     <div class="box"><h3>Cost, and how to stop it</h3><ul>
       <li>Billed per agent outcome through pay-as-you-go; set up only the agents you demo</li>
       <li><b>Perception cost this month</b> on Lab overview reads what it has cost</li>
       <li>Dehydrate lists pay-as-you-go and keeps reminding you while it bills</li></ul></div>
     </div>
-    <section class="team" style="--c:#136b45"><h3>Green team <small>harden</small></h3>
-      <div class="ag"><b>Posture Prioritization Agent</b><span>Ranks posture issues by real risk</span><em class="none">Setup covers it</em></div>
-      <div class="ag"><b>Identity Risk Reduction Agent</b><span>Conditional Access changes for you to approve</span><em class="none">Setup covers it</em></div>
-      <div class="ag"><b>Web App Risk Reduction Agent</b><span>Protections such as a WAF after a pen test</span><em>Azure Reader on the lab subscription; Network Contributor on the WAF policy (WAF option)</em></div>
-      <div class="ag"><b>Risk Reduction Agent</b><span>Earlier name, still recognised in a tenant that has it</span><em>Security Reader</em></div>
+    <section class="team green"><h3>Green team <small>harden</small></h3>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M9.72 2.08a.5.5 0 0 1 .56 0q2.9 1.94 6.3 2.43A.5.5 0 0 1 17 5v4.5c0 3.9-2.3 6.73-6.82 8.47a.5.5 0 0 1-.36 0C5.31 16.23 3 13.39 3 9.5V5a.5.5 0 0 1 .43-.5 15 15 0 0 0 6.3-2.42M9.6 3.35A16 16 0 0 1 4 5.43V9.5c0 3.4 1.97 5.86 6 7.46 4.03-1.6 6-4.07 6-7.46V5.43a16 16 0 0 1-5.6-2.08L10 3.1z" fill="currentColor"></path></svg></span><div><b>Posture Prioritization Agent</b><span>Ranks posture issues by real risk</span><em class="none">Setup covers it</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10.28 2.08a.5.5 0 0 0-.56 0 15 15 0 0 1-6.3 2.43A.5.5 0 0 0 3 5v4.5q.02 5.86 6.82 8.47a.5.5 0 0 0 .36 0C14.69 16.23 17 13.39 17 9.5V5a.5.5 0 0 0-.43-.5 15 15 0 0 1-6.3-2.42M10 9.5a2 2 0 1 1 0-4 2 2 0 0 1 0 4m0 5c-2.5 0-3.5-1.25-3.5-2.5 0-.83.67-1.5 1.5-1.5h4c.83 0 1.5.67 1.5 1.5 0 1.24-1 2.5-3.5 2.5" fill="currentColor"></path></svg></span><div><b>Identity Risk Reduction Agent</b><span>Conditional Access changes for you to approve</span><em class="none">Setup covers it</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M10.28 2.08a.5.5 0 0 0-.56 0 15 15 0 0 1-6.3 2.43A.5.5 0 0 0 3 5v4.5q.02 5.86 6.82 8.47a.5.5 0 0 0 .36 0C14.69 16.23 17 13.39 17 9.5V5a.5.5 0 0 0-.43-.5 15 15 0 0 1-6.3-2.42m3.57 5.77-4 4a.5.5 0 0 1-.7 0l-2-2a.5.5 0 1 1 .7-.7l1.65 1.64 3.65-3.64a.5.5 0 0 1 .7.7" fill="currentColor"></path></svg></span><div><b>Risk Reduction Agent</b><span>Remediation and protection for the exposures Perception finds</span><em>Security Reader</em></div></div>
+      <div class="ag"><span class="tile"><svg viewBox="0 0 20 20" xmlns="http://www.w3.org/2000/svg"><path d="M9.72 2.08a.5.5 0 0 1 .56 0q2.9 1.94 6.3 2.43A.5.5 0 0 1 17 5v4.5c0 3.9-2.3 6.73-6.82 8.47a.5.5 0 0 1-.36 0C5.31 16.23 3 13.39 3 9.5V5a.5.5 0 0 1 .43-.5 15 15 0 0 0 6.3-2.42" fill="currentColor"></path></svg></span><div><b>Web App Risk Reduction Agent</b><span>Protections such as a WAF after a pen test</span><em>Azure Reader on the lab subscription; Network Contributor on the WAF policy (WAF option)</em></div></div>
     </section>
   </div>
   <div class="bottom">

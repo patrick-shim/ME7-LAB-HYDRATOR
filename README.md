@@ -91,7 +91,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Install guide](docs/install-for-colleagues.md) | Installing on Windows and macOS, first-run warnings, updates, uninstalling |
 | [Run a lab](docs/guide.md) | Every page, from adding a tenant to Dehydrate, and one lab from several computers |
 | [Lab reference](docs/lab-reference.md) | Every step, names and markers, costs, what Dehydrate removes |
-| [Microsoft Perception](docs/perception.md) | Perception's setup and agents, Juice Shop and the Perception scenarios |
+| [Microsoft Perception](docs/perception.md) | Perception's setup and agents by team, Juice Shop (also behind Azure WAF), the Perception scenarios, and Active Directory with Defender for Identity |
 | [Portal steps](docs/follow-up-guide.md) | The changes Microsoft allows only in a portal, with the exact clicks |
 | [Tenant setup and permissions](docs/setup.md) | What tenant setup creates, and each permission with its reason |
 | [Command line](docs/cli.md) | Every command, its options and output |

@@ -54,11 +54,10 @@ pub const RECON_GRAPH_PERMISSIONS: &[&str] = &[
     "AuditLog.Read.All",
 ];
 
-/// Perception's agents, as their Entra agent identities are named. Microsoft
-/// Learn (December 2026) lists Recon, Triage, Threat Intelligence, Attack
-/// Investigation, Detection Authoring, Posture Prioritization and Identity
-/// Risk Reduction, plus the Web App Pen Test and Web App Risk Reduction
-/// agents; "Risk Reduction Agent" is an earlier name, still recognised.
+/// Perception's agents, as their Entra agent identities are named: the ten
+/// the Defender portal's Perception > Agents page lists (December 2026).
+/// Microsoft Learn names nine of them; Microsoft's Ignite announcement adds
+/// the Risk Reduction Agent (green team, Reduce exposures risk playbook).
 pub const PERCEPTION_AGENTS: &[&str] = &[
     "Triage Agent",
     "Attack Investigation Agent",

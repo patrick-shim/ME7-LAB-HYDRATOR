@@ -70,7 +70,7 @@ In the app: the step **Give Perception's agents the access setup leaves out**, r
 | Recon Agent (its agent identity) | Microsoft Graph application permissions User.Read.All, Organization.Read.All, GroupMember.Read.All, Application.Read.All, DelegatedPermissionGrant.Read.All, Policy.Read.All, RoleManagement.Read.Directory and AuditLog.Read.All; Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription | It maps attack paths across the directory and the subscription. Without these Perception shows it as **Configuration needed** |
 | Attack Investigation Agent (its agent user) | Entra Security Reader, and Microsoft Sentinel Reader on the lab's Log Analytics workspace `law-e7lab-<id>` | Security Reader for app governance alerts in its investigations; Sentinel Reader for Sentinel data in a workspace that Defender unified RBAC does not cover, such as the lab's |
 | Web App Risk Reduction Agent (its agent identity) | Azure Reader on the lab subscription | It reads the web apps it protects (the lab's Juice Shop) in the subscriptions that host them |
-| Risk Reduction Agent (its agent identity; an earlier name, still recognised) | Entra Security Reader | Microsoft required it on the agent identity itself |
+| Risk Reduction Agent (its agent identity) | Entra Security Reader | Microsoft required it on the agent identity itself |
 
 The app needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, and the lab app's AgentIdentity.Read.All and AppRoleAssignment.ReadWrite.All permissions (a tenant set up without them: **Set up this tenant again** on **Connect**). If a grant is refused, the step says which role is missing.
 
@@ -95,6 +95,16 @@ In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only
 5. If the step lists a **CAA** row, your domain allows only some certificate authorities and DigiCert, which issues Azure's free certificate, is not one of them. Add one more CAA record as the row says (name as shown, flags `0`, tag `issue`, which Cloudflare calls **Only allow specific hostnames**, value `digicert.com`) and keep the ones you have.
 
 **Done when:** each required record shows **Found**. Then choose **Continue hydrating**: the next step connects the host name with Azure's free certificate, usually 5 to 15 minutes, at most about 20. Until that step is done, the host name does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected. Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
+
+## Defender for Identity: activate the lab's sensor (only if Microsoft Graph refuses it)
+
+In the app: the step **Watch the domain with Defender for Identity**, only with the Active Directory and Defender for Identity option. The app activates the sensor on the lab's domain controller itself through Microsoft Graph. Some demo tenants refuse that API although the lab app has the permission; there the step shows **Your turn** with these clicks.
+
+1. Defender portal (security.microsoft.com), as a Security Administrator: **Settings** > **Identities** > **Sensors**, the item **Domain controller ready for activation** (or the **Activation** tab).
+2. Select the lab's domain controller, `e7dc-MMDD-HHMM` (such as `e7dc-1221-2100`; the step names it), and choose **Activate**.
+3. Activate only that one. A domain controller of an earlier lab can still be listed there after its Dehydrate, because Defender keeps a removed server's record until it is inactive after 7 days. That server is gone: leave it.
+
+**Done when:** after **Check now** or **Continue hydrating**, the step sees the sensor run from the activity Defender for Identity records on the domain controller, read through advanced hunting (in the tenant the app was tested in, about 30 to 40 minutes after **Activate**). The next step then sends the identity signals by itself. For alerts soon after, turn on **Settings** > **Identities** > **Adjust alert thresholds** > **Recommended test mode**, and tag `e7lab-honeytoken` as a honeytoken under **Settings** > **Identities** > **Entity tags**; the **Perception scenarios** page has a button for each.
 
 ## Global Secure Access
 
