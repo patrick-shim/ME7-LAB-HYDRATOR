@@ -15,6 +15,8 @@
  "If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear",
  "If the portal offers pay-as-you-go billing for non-Microsoft AI apps, leave it off. It is a separate cost decision",
  "Leave pay-as-you-go billing off: the app does not turn it on",
+ "Left as is: Defender for Endpoint keeps a removed server's record, shows it as inactive after 7 days, and offers no way to delete it. It costs nothing.",
+ "Microsoft Graph refuses Defender for Identity's sensor API in this tenant, although the lab app has the permission, so the app cannot activate the sensor itself. Activate it in the Defender portal: Settings > Identities > Sensors, the item \"Domain controller ready for activation\" (or the Activation tab), select {0} and choose Activate. Then choose Check now or Continue hydrating: the app sees that the sensor runs from the activity Defender for Identity records on {1} (usually within an hour of activating).",
  "Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{0}' stops answering. To take it out of your organization's list: Microsoft 365 admin center > Agents > All agents > '{1}' > Remove (or Block).",
  "Once Microsoft Azure is connected as a gateway in Agent 365, the weather server appears under Agents > Tools with publisher AI Gateway, and an admin can block the server or its tool there; the gateway enforces it on every call. Connecting is a one-time consent for the tenant that only a Global Administrator can give, in the Microsoft 365 admin center, and Microsoft offers no API for it. Microsoft marks this connection as preview.",
  "Purview DSPM for AI policies: capture of every user's AI interactions.",

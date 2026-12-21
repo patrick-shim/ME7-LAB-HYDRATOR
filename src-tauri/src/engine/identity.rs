@@ -903,7 +903,7 @@ fn sensor_guide(computer: &str) -> String {
 /// Defender portal listed the domain controller as ready for activation.
 fn api_refused_guide(computer: &str) -> String {
     format!(
-        "{NEEDS_PORTAL} Microsoft Graph refuses Defender for Identity's sensor API in this tenant, although the lab app has the permission, so the app cannot activate the sensor itself. Activate it in the Defender portal: Settings > Identities > Sensors, the item \"Domain controller ready for activation\" (or the Activation tab), select {computer} and choose Activate. Then choose Check now or Continue hydrating: the app sees that the sensor runs from the activity Defender for Identity records on {computer} (usually within an hour of activating)."
+        "{NEEDS_PORTAL} Microsoft Graph refuses Defender for Identity's sensor API in this tenant, although the lab app has the permission, so the app cannot activate the sensor itself. Activate it in the Defender portal: Settings > Identities > Sensors, the item \"Domain controller ready for activation\" (or the Activation tab), select {computer} and choose Activate (only {computer}: a domain controller of an earlier lab can still be listed there after its Dehydrate, and is gone). Then choose Check now or Continue hydrating: the app sees that the sensor runs from the activity Defender for Identity records on {computer} (usually within an hour of activating)."
     )
 }
 
@@ -1433,7 +1433,7 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
 fn device_records(lab_id: &str) -> (String, String, Option<String>) {
     (
         format!("Defender for Endpoint device records of {} and {}", computer_name(lab_id, Role::Dc), computer_name(lab_id, Role::Ws)),
-        "Left as is: Defender for Endpoint keeps a removed server's record, shows it as inactive after 7 days, and offers no way to delete it. It costs nothing.".into(),
+        format!("Left as is: Defender for Endpoint keeps a removed server's record, shows it as inactive after 7 days, and offers no way to delete it. It costs nothing. Until then the Defender portal can list {} under Settings > Identities > Sensors as ready for activation: do not activate it, the server is gone.", computer_name(lab_id, Role::Dc)),
         None,
     )
 }
