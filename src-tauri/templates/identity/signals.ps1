@@ -5,8 +5,11 @@
 # transfer attempt, one wrong password per lab user, and a sign-in attempt
 # with the decoy (honeytoken) account. Nothing is changed and nothing leaves
 # the lab. Each activity says DONE= or SKIPPED= with why.
-# Without the run-as account (SYSTEM), the app passes the employee's
-# password so the LDAP queries still use that account.
+# Azure can start the run-as process without the employee's profile or the
+# network sign-in of an interactive session (seen live: LDAP answered "The
+# user name or password is incorrect", Add-Type found no temp folder). So
+# every call that reaches the domain controller names the employee's
+# account itself, with the password the app made for this one run.
 param([string]$DomainName, [string]$DcName, [string]$DcIp, [string]$Honeytoken, [string]$Spray, [string]$Employee, [string]$EmployeePassword)
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
@@ -15,6 +18,25 @@ Add-Type -AssemblyName System.DirectoryServices.AccountManagement
 $context = New-Object System.DirectoryServices.AccountManagement.PrincipalContext('Domain', $DomainName)
 $negotiate = [System.DirectoryServices.AccountManagement.ContextOptions]::Negotiate
 function Wrong-Password { 'Wrong-' + [guid]::NewGuid().ToString('N').Substring(0, 12) + '!' }
+# One line, whatever the message holds.
+function Reason($failure) { ($failure.Exception.Message -replace '\s+', ' ').Trim() }
+$named = [bool]($Employee -and $EmployeePassword)
+# A directory object read as the employee.
+function Directory([string]$path) {
+    if ($named) { New-Object DirectoryServices.DirectoryEntry($path, $Employee, $EmployeePassword) } else { New-Object DirectoryServices.DirectoryEntry($path) }
+}
+# An SMB connection to the domain controller as the employee: the SAMR and
+# session queries below go over it.
+$connected = $false
+if ($named) {
+    try {
+        $credential = New-Object System.Management.Automation.PSCredential($Employee, (ConvertTo-SecureString $EmployeePassword -AsPlainText -Force))
+        [void](New-PSDrive -Name E7LabDc -PSProvider FileSystem -Root "\\$DcName\NETLOGON" -Credential $credential -ErrorAction Stop)
+        $connected = $true
+    } catch {
+        "NOTE=smb-connection: $(Reason $_)"
+    }
+}
 
 # 1. Account enumeration: Kerberos sign-ins with names that do not exist.
 $names = 'administrator2','admin1','backup','sqladmin','svc_backup','helpdesk1','jsmith','mjohnson','dbrown','swilson',
@@ -26,13 +48,28 @@ foreach ($name in $names) {
 "DONE=account-enumeration ($tried names that do not exist)"
 
 # 2. SAMR: all users and the Domain Admins group.
+$users = 0; $admins = 0; $why = ''
+try {
+    $children = (Directory "WinNT://$DcName,computer").Children
+    [void]$children.SchemaFilter.Add('user')
+    $users = @($children).Count
+    $admins = @((Directory "WinNT://$DcName/Domain Admins,group").Invoke('Members')).Count
+} catch {
+    $why = Reason $_
+}
 & net.exe user /domain 2>&1 | Out-Null
+$netUser = $LASTEXITCODE
 & net.exe group "Domain Admins" /domain 2>&1 | Out-Null
-"DONE=samr (net user /domain, net group ""Domain Admins"" /domain)"
+$netGroup = $LASTEXITCODE
+if ($users -gt 0 -or $netUser -eq 0) {
+    "DONE=samr ($users users and $admins Domain Admins read; net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
+} else {
+    "SKIPPED=samr: $why (net user /domain answered $netUser)"
+}
 
 # 3. LDAP: every user, accounts with a service principal name, admins.
 try {
-    $root = if ($EmployeePassword) { New-Object DirectoryServices.DirectoryEntry("LDAP://$DcName", $Employee, $EmployeePassword) } else { New-Object DirectoryServices.DirectoryEntry("LDAP://$DcName") }
+    $root = Directory "LDAP://$DcName"
     $found = 0
     foreach ($filter in '(&(objectCategory=person)(objectClass=user))', '(&(objectClass=user)(servicePrincipalName=*))', '(adminCount=1)', '(&(objectClass=group)(cn=Domain Admins))', '(userAccountControl:1.2.840.113556.1.4.803:=524288)') {
         $searcher = New-Object DirectoryServices.DirectorySearcher($root, $filter)
@@ -41,28 +78,21 @@ try {
     }
     "DONE=ldap ($found objects read)"
 } catch {
-    "SKIPPED=ldap: $($_.Exception.Message)"
+    "SKIPPED=ldap: $(Reason $_)"
 }
 
-# 4. SMB session enumeration (NetSessionEnum) on the domain controller.
-try {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class E7LabNet {
-    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
-    public static extern int NetSessionEnum(string server, string client, string user, int level, out IntPtr buffer, int max, out int read, out int total, ref int resume);
-    [DllImport("netapi32.dll")]
-    public static extern int NetApiBufferFree(IntPtr buffer);
-}
-'@
-    $buffer = [IntPtr]::Zero; $read = 0; $total = 0; $resume = 0
-    $status = [E7LabNet]::NetSessionEnum("\\$DcName", $null, $null, 10, [ref]$buffer, -1, [ref]$read, [ref]$total, [ref]$resume)
-    if ($buffer -ne [IntPtr]::Zero) { [void][E7LabNet]::NetApiBufferFree($buffer) }
-    # 5 (access denied) still reaches the domain controller: Windows lets only admins list sessions.
-    "DONE=smb-session-enumeration (answer $status)"
-} catch {
-    "SKIPPED=smb-session-enumeration: $($_.Exception.Message)"
+# 4. SMB session enumeration (NetSessionEnum) on the domain controller, with
+# Windows' own net session: no compiler, no temp folder. Windows lets only
+# admins list sessions, so "access denied" (error 5) is the usual answer, and
+# the query still reached the domain controller.
+$answer = (& net.exe session "\\$DcName" 2>&1 | Out-String)
+$code = $LASTEXITCODE
+if ($code -eq 0) {
+    "DONE=smb-session-enumeration (listed)"
+} elseif ($answer -match 'error 5 |Access is denied') {
+    "DONE=smb-session-enumeration (access denied, as for anyone but an admin)"
+} else {
+    "SKIPPED=smb-session-enumeration: net session answered ${code}: $(($answer -replace '\s+', ' ').Trim())"
 }
 
 # 5. DNS: a zone transfer of the domain (refused, and seen).
@@ -71,7 +101,7 @@ $transfer = "ls -d $DomainName`nexit`n" | & nslookup.exe - $DcIp 2>&1 | Out-Stri
 
 # 6. One wrong password per lab user, never enough to lock one out.
 try {
-    $threshold = [int]([ADSI]"LDAP://$DcName").lockoutThreshold.Value
+    $threshold = [int](Directory "LDAP://$DcName").lockoutThreshold.Value
 } catch {
     $threshold = -1
 }
@@ -88,3 +118,5 @@ if ($threshold -eq 1 -or $threshold -eq -1) {
 # 7. The decoy account: anyone signing in with it is suspicious.
 try { [void]$context.ValidateCredentials($Honeytoken, (Wrong-Password), $negotiate) } catch { }
 "DONE=honeytoken-sign-in"
+
+if ($connected) { Remove-PSDrive -Name E7LabDc -Force -ErrorAction SilentlyContinue }

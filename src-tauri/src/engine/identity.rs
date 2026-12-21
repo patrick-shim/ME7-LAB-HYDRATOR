@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (lab option, 1.0.36): a small
+//! Active Directory and Defender for Identity (lab option, 1.0.37): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
 //! Perception's playbooks get identity alerts, identity posture findings and
 //! identity attack paths to work on.
@@ -1156,6 +1156,7 @@ pub fn activity_sentence(activity: &str) -> Option<&'static str> {
 /// What a skipped activity means, as whole sentences.
 pub fn skipped_sentence(activity: &str) -> &'static str {
     match activity {
+        "samr" => "The SAMR queries did not reach the domain controller: the activity log says why.",
         "ldap" => "The LDAP queries did not run: the activity log says why.",
         "smb-session-enumeration" => "The SMB session query did not run: the activity log says why.",
         "password-spray" => "The password spray was skipped: the domain's account lockout threshold could not be read as safe.",
@@ -1188,19 +1189,20 @@ impl IdentitySignals {
         let dc_fqdn = format!("{dc}.{domain}");
         let spray = spray_users();
         let account = format!("{}\\{EMPLOYEE}", netbios_name(id));
-        let parameters = [("DomainName", domain.as_str()), ("DcName", dc_fqdn.as_str()), ("DcIp", DC_IP), ("Honeytoken", HONEYTOKEN), ("Spray", spray.as_str())];
+        // The script names the employee's account in every call that reaches
+        // the domain controller: Azure's run-as process may have no network
+        // sign-in of its own (seen live: LDAP refused it).
+        let parameters = [("DomainName", domain.as_str()), ("DcName", dc_fqdn.as_str()), ("DcIp", DC_IP), ("Honeytoken", HONEYTOKEN), ("Spray", spray.as_str()), ("Employee", account.as_str())];
+        let secrets = [("EmployeePassword", password)];
         // As the employee, the way an attacker on that account would.
-        let as_employee = RunInput { parameters: &parameters, run_as: Some((&account, password)), ..Default::default() };
+        let as_employee = RunInput { parameters: &parameters, secrets: &secrets, run_as: Some((&account, password)) };
         match run(ctx, Role::Ws, "Sending the identity signals", scripts::SIGNALS, &as_employee, 10).await {
             Ok(output) => Ok(output),
             Err(e) if super::stop::is_stopped(&e) => Err(e),
             Err(e) => {
-                // Azure could not run it as the employee: as SYSTEM, with the
-                // employee's password for the LDAP queries.
-                crate::activitylog::write(id, "info", SIGNALS_STEP, &format!("Running the identity signals as the employee failed ({e}); running them as SYSTEM with the employee's account for LDAP."));
-                let mut with_account = parameters.to_vec();
-                with_account.push(("Employee", &account));
-                let input = RunInput { parameters: &with_account, secrets: &[("EmployeePassword", password)], ..Default::default() };
+                // Azure could not run it as the employee: as SYSTEM, still with the employee's account.
+                crate::activitylog::write(id, "info", SIGNALS_STEP, &format!("Running the identity signals as the employee failed ({e}); running them as SYSTEM with the employee's account."));
+                let input = RunInput { parameters: &parameters, secrets: &secrets, ..Default::default() };
                 run(ctx, Role::Ws, "Sending the identity signals", scripts::SIGNALS, &input, 10).await
             }
         }
@@ -1409,8 +1411,17 @@ pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
         thresholds_url: THRESHOLDS_PORTAL,
         tags_url: TAGS_PORTAL,
         honeytoken: HONEYTOKEN,
-        queries: super::hunting::identity_queries(&computer_name(lab_id, Role::Dc), &computer_name(lab_id, Role::Ws), &netbios_name(lab_id)),
+        queries: step_queries(SIGNALS_STEP, lab_id),
     })
+}
+
+/// The advanced hunting queries that show the identity signals arrive: on
+/// the signals step's card, the scenarios page and the command line's `queries`.
+pub fn step_queries(step_id: &str, lab_id: &str) -> Vec<super::hunting::HuntingQuery> {
+    if step_id != SIGNALS_STEP {
+        return Vec::new();
+    }
+    super::hunting::identity_queries(&computer_name(lab_id, Role::Dc), &computer_name(lab_id, Role::Ws), &netbios_name(lab_id))
 }
 
 /// The view's lines for the command line.

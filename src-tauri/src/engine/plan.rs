@@ -216,7 +216,10 @@ where
             state = StepState::Pending;
         }
         let guide = guides::for_step(info.id);
-        let queries = hunting::for_step(info.id, vms.as_ref());
+        let mut queries = hunting::for_step(info.id, vms.as_ref());
+        if lab.options.identity {
+            queries.extend(super::identity::step_queries(info.id, &lab.lab_id));
+        }
         // Built once, but the tenant no longer matches: show it as to do
         // again, with what changed, instead of a stale "done".
         let changed = state == StepState::Done && matches!(inspection, Inspection::Needed { .. });

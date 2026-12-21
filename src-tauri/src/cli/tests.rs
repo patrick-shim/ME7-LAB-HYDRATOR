@@ -233,8 +233,14 @@ fn juice_shop_has_its_options_and_a_dns_command() {
 fn queries_need_no_sign_in_and_know_the_steps() {
     assert!(!needs_session("queries"));
     assert!(parse_args(&v(&["queries", "--lab", "abc123", "--step", "local-agents"])).is_ok());
-    assert!(print_queries(Some("no-such-step"), None).unwrap_err().contains("Unknown step"));
-    assert!(print_queries(Some("local-agents"), Some(&engine::hunting::LabVms::new("abc123", None))).is_ok());
+    assert!(print_queries(Some("no-such-step"), None, None).unwrap_err().contains("Unknown step"));
+    assert!(print_queries(Some("local-agents"), Some(&engine::hunting::LabVms::new("abc123", None)), None).is_ok());
+    assert!(print_queries(Some("identity-signals"), None, Some("abc123")).is_ok());
+    // The signals step's queries, wherever the window and the command line show them.
+    let queries = engine::identity::step_queries("identity-signals", "abc123");
+    assert_eq!(queries.len(), 2);
+    assert!(queries.iter().all(|q| q.text.contains("e7dc-abc123")), "{queries:?}");
+    assert!(engine::identity::step_queries("identity-sensor", "abc123").is_empty());
     assert!(include_str!("../../../docs/cli.md").contains("`queries"));
 }
 

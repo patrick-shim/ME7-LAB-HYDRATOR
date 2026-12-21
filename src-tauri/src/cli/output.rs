@@ -253,14 +253,17 @@ pub(super) fn juice_lines(records: &[engine::juice::DnsRecord]) -> Vec<String> {
 
 /// Prints each step's advanced hunting queries: a QUERY line with the step
 /// and title, what it is for, then the query and a blank line.
-pub(super) fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>) -> Result<(), String> {
+/// `identity`: the lab's id when its Active Directory option is on.
+pub(super) fn print_queries(step: Option<&str>, vms: Option<&engine::hunting::LabVms>, identity: Option<&str>) -> Result<(), String> {
     let steps: Vec<&'static str> = match step {
         Some(step) => vec![crate::step_catalog().into_iter().find(|s| s.id == step).ok_or_else(|| format!("Unknown step {step}. See `steps`."))?.id],
         None => crate::step_catalog().into_iter().map(|s| s.id).collect(),
     };
     let mut any = false;
     for id in steps {
-        for query in engine::hunting::for_step(id, vms) {
+        let mut queries = engine::hunting::for_step(id, vms);
+        queries.extend(identity.map(|lab| engine::identity::step_queries(id, lab)).unwrap_or_default());
+        for query in queries {
             any = true;
             println!("QUERY {id}: {}\n// {}\n{}\n", query.title, query.purpose, query.text);
         }

@@ -752,9 +752,11 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             // The advanced hunting queries the window shows with a Copy
             // button, as plain text to paste into Defender.
             let id = lab_id()?;
-            let include_vm = state.profiles.get(&id)?.options.map(|o| o.include_vm).unwrap_or(true);
+            let options = state.profiles.get(&id)?.options;
+            let include_vm = options.as_ref().map(|o| o.include_vm).unwrap_or(true);
             let vms = if include_vm { Some(engine::hunting::LabVms::of(&state.journal, &id)?) } else { None };
-            print_queries(args.value("step"), vms.as_ref())?;
+            let identity = options.as_ref().is_some_and(|o| o.identity).then_some(id.as_str());
+            print_queries(args.value("step"), vms.as_ref(), identity)?;
         }
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
         // The Windows IDs --time-zone takes, as the window's Time zone list shows them.

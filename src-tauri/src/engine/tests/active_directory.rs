@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (1.0.36): names, sizes and
+//! Active Directory and Defender for Identity (1.0.37): names, sizes and
 //! cost, building the servers, the domain, the sensor, the signals, the
 //! scenarios page, Save cost and Dehydrate.
 
@@ -482,6 +482,7 @@ const SIGNALS_OUTPUT: &str = "DONE=account-enumeration 20\nDONE=samr\nDONE=ldap 
 
 #[test]
 fn the_signals_scripts_lines_become_whole_sentences() {
+    assert_eq!(identity::signal_sentences("SKIPPED=samr: Access is denied. (net user /domain answered 2)").1, vec!["The SAMR queries did not reach the domain controller: the activity log says why."]);
     let (went, skipped) = identity::signal_sentences(SIGNALS_OUTPUT);
     assert_eq!(went.len(), 4);
     assert!(went.iter().all(|s| s.ends_with('.')));
@@ -513,6 +514,9 @@ async fn the_signals_run_as_the_employee_with_a_password_used_once() {
     assert_eq!(named(&sending["parameters"], "DcName"), Some("e7dc-abc123.e7lab-abc123.internal"));
     assert_eq!(named(&sending["parameters"], "Spray").map(|s| s.split(',').count()), Some(10));
     assert!(!sending["parameters"].to_string().contains(&passwords[0]));
+    // Every call to the domain controller names the employee: Azure's run-as process may have no network sign-in.
+    assert_eq!(named(&sending["parameters"], "Employee"), Some(r"E7LABABC123\e7lab-employee"));
+    assert_eq!(named(&sending["protectedParameters"], "EmployeePassword"), Some(passwords[0].as_str()));
 
     let output = |key: &str| journal.output("abc123", key).unwrap();
     assert!(output(identity::SIGNALS_SENT).is_some_and(|s| s.contains("decoy account e7lab-honeytoken")));
