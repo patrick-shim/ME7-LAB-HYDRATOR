@@ -298,6 +298,9 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .deck-text h2 { font-size: 24px; }
 .deck-text p { color: var(--muted); margin-top: 4px; }
 .deck-area { display: inline-block; font-size: 12px; font-weight: 600; color: var(--c); margin-bottom: 2px; }
+.deck-left { display: flex; gap: 7px; align-items: flex-start; }
+.deck-text p.deck-left { color: var(--turn); margin-top: 8px; font-size: 13px; }
+.deck-left > .glyph { flex-shrink: 0; margin-top: 3px; }
 .deck-action { flex-shrink: 0; }
 .deck-track { list-style: none; margin: 18px 0 10px; padding: 0; display: flex; gap: 3px; }
 .deck-track li { flex: 1; }
@@ -305,6 +308,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .seg:hover { transform: scaleY(1.5); }
 .seg.done { background: var(--ok); }
 .seg.waiting { background: var(--turn); }
+.seg.done.left { background: repeating-linear-gradient(135deg, var(--ok) 0 4px, var(--turn) 4px 8px); }
 .seg.failed, .seg.blocked { background: var(--bad); }
 .seg.running, .seg.active { background: linear-gradient(90deg, var(--line), var(--c), var(--line)) 0 0 / 200% 100%; animation: flow 1.2s linear infinite; }
 .deck-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -361,6 +365,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .area-covers { color: var(--muted); font-size: 13px; margin-bottom: 8px; max-width: 80ch; }
 .tl-step { position: relative; border-left: 2px solid var(--line); margin-left: 8px; padding-left: 0; scroll-margin-top: 90px; }
 .tl-step.done { border-left-color: color-mix(in srgb, var(--ok) 55%, var(--line)); }
+.tl-step.done.left { border-left-color: color-mix(in srgb, var(--turn) 60%, var(--line)); }
 .tl-step.running { border-left-color: var(--c); }
 .tl-step.waiting { border-left-color: var(--turn); }
 .tl-step.failed, .tl-step.blocked { border-left-color: var(--bad); }
@@ -371,6 +376,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .tl-dot.running { background: var(--c); border-color: var(--c); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 25%, transparent); }
 .tl-dot.waiting { background: var(--turn); border-color: var(--turn); color: #2e1f00; animation: beacon 1.6s ease-out infinite; }
 .tl-dot.failed, .tl-dot.blocked { background: var(--bad); border-color: var(--bad); }
+.tl-dot.left { background: var(--turn); border-color: var(--turn); color: #2e1f00; }
 .tl-brand { display: grid; place-items: center; color: var(--c); }
 .tl-title { font-weight: 600; font-size: 13.5px; min-width: 0; }
 .tl-title small { display: block; font-weight: 400; font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -380,6 +386,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .tl-state.running { color: var(--c); }
 .tl-state.waiting { color: var(--turn); }
 .tl-state.failed, .tl-state.blocked { color: var(--bad); }
+.tl-state.left, .area-count.left { color: var(--turn); font-weight: 600; }
 .tl-step.ms .tl-dot { background: var(--ms); border-color: var(--ms); animation: breathe 2.6s ease-in-out infinite; }
 .tl-body { padding: 4px 12px 14px 48px; display: flex; flex-direction: column; gap: 10px; animation: rise 0.2s ease-out; }
 .tl-why { color: var(--muted); font-size: 13px; max-width: 80ch; }
@@ -389,6 +396,8 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .callout p { margin: 4px 0 10px; color: var(--text); }
 .callout.bad { background: var(--bad-soft); border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); }
 .callout.bad > .glyph { color: var(--bad); margin-top: 2px; }
+.callout.turn { background: var(--turn-soft); border: 1px solid color-mix(in srgb, var(--turn) 40%, var(--line)); }
+.callout.turn > .glyph { color: var(--turn); margin-top: 2px; }
 .isoc-card { --c: var(--j-isoc); display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 16px; border-radius: 14px; border: 1px dashed var(--line); background: var(--panel); }
 .isoc-card.lit { border-style: solid; border-color: color-mix(in srgb, var(--j-isoc) 60%, var(--line)); background: radial-gradient(420px 140px at 0% 50%, rgba(245, 179, 46, 0.14), transparent 70%), var(--panel); box-shadow: 0 0 0 1px rgba(245, 179, 46, 0.25), 0 18px 40px -22px rgba(245, 179, 46, 0.55); }
 .isoc-card h3 { font-family: var(--font-display); font-size: 18px; }

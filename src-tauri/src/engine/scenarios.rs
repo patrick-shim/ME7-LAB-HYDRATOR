@@ -125,7 +125,17 @@ pub fn rg_name(lab_id: &str) -> String {
 }
 
 fn rg_url(ctx: &StepCtx<'_>) -> String {
-    format!("{ARM}/subscriptions/{}/resourceGroups/{}?{DEPLOY_API}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
+    group_url(&ctx.lab.subscription_id, &ctx.lab.lab_id)
+}
+
+/// The scenario's resource group's address, as its journal entry records it.
+pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}?{DEPLOY_API}", rg_name(lab_id))
+}
+
+/// The scenario's resource group's name on the lab's record.
+pub fn group_label(lab_id: &str) -> String {
+    format!("Perception scenario resource group {}", rg_name(lab_id))
 }
 
 /// A path under the scenario's resource group, without the api-version.
@@ -537,7 +547,7 @@ impl Step for ScenarioCloud {
             super::secops::register_provider(ctx, namespace).await?;
         }
         let rg = rg_url(ctx);
-        let label = format!("Perception scenario resource group {}", rg_name(&id));
+        let label = group_label(&id);
         let existing = ctx.api.get_opt(&rg).await?;
         // Decided by what Azure has, not by the record: a group the record
         // still lists may be gone (a run cut off before Azure made it, a
@@ -1279,7 +1289,9 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let host = super::juice::host_name(options).unwrap_or_default();
     let web = done("juice-domain")? && !host.is_empty();
     let waf_host = super::juice_waf::host_name(options).filter(|_| options.juice_waf && options.juice_shop).unwrap_or_default();
-    let waf_built = !waf_host.is_empty() && done(super::juice_waf::DOMAIN_STEP)?;
+    // Front Door and the second Juice Shop are there and the host name is connected:
+    // after Save cost removed them, the panel and its Reset WAF go too.
+    let waf_built = !waf_host.is_empty() && done(super::juice_waf::DOMAIN_STEP)? && super::plan::has_built(journal, lab_id, super::juice_waf::STEP)?;
     let identity = identity_name(lab_id);
     let rg = rg_name(lab_id);
     let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));

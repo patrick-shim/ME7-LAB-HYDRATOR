@@ -132,7 +132,7 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
     }
     if options.juice_waf {
         if !options.juice_shop {
-            return Err("Juice Shop behind Azure WAF needs Juice Shop: turn on Juice Shop too.".into());
+            return Err("Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off.".into());
         }
         if options.juice_domain.trim().is_empty() {
             return Err("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop.".into());
@@ -474,6 +474,28 @@ fn record_home(ctx: &StepCtx<'_>, label: &str, url: &str) -> Result<Option<i64>,
         return Ok(None);
     }
     ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: label.to_owned(), delete_url: url.to_owned(), purge_url: None }).map(Some)
+}
+
+/// Front Door's resource group in subscription `subscription_id`, as the
+/// lab's record names it.
+pub fn home_group_url(subscription_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{RG}?{RG_API}")
+}
+
+/// The second Juice Shop in subscription `subscription_id`: its tag names
+/// the lab Front Door serves.
+pub fn home_app_url(subscription_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}/providers/Microsoft.App/containerApps/{APP_NAME}?{}", juice::HOME_RG, juice::APP_API)
+}
+
+/// Front Door's profile in subscription `subscription_id`: what bills.
+pub fn home_profile_url(subscription_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{RG}/providers/Microsoft.Cdn/profiles/{PROFILE}?{CDN_API}")
+}
+
+/// Whether a resource group read from Azure is Front Door's, made by the app.
+pub fn is_home_group(group: &Value) -> bool {
+    text(group, "/tags/e7lab-home") == "juice-waf"
 }
 
 pub fn home_label() -> String {
@@ -971,7 +993,7 @@ mod tests {
         assert!(check_options(&options(true, "", "basic")).is_err());
         let mut alone = options(true, "", "");
         alone.juice_shop = false;
-        assert!(check_options(&alone).unwrap_err().contains("turn on Juice Shop"));
+        assert!(check_options(&alone).unwrap_err().contains("turn Juice Shop on too, or turn Juice Shop behind Azure WAF off"));
         let mut no_domain = options(true, "", "");
         no_domain.juice_domain.clear();
         assert!(check_options(&no_domain).unwrap_err().contains("needs your domain"));

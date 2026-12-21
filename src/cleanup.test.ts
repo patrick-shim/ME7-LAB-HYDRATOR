@@ -23,6 +23,14 @@ describe("the cleanup result", () => {
     expect(residualKind(held)).toBe("failed");
   });
 
+  it("is almost clean while your roles only wait for Azure to finish deleting", () => {
+    const deleting = { label: "Resource group rg-e7lab-abc123", reason: "Still being deleted: Azure is still deleting it; this can take half an hour, and costs stop as it goes." };
+    const held = { label: "Your admin roles and subscription Owner", reason: "Left as is for now: Azure is still deleting the 1 item(s) above, and a retry may need these roles." };
+    expect(residualKind(held)).toBe("note");
+    const v = cleanupVerdict(report([deleting, held]), "dehydrate");
+    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting 1 item/);
+  });
+
   it("is clean apart from portal-only reminders", () => {
     const v = cleanupVerdict(report([{ label: "Agent 365 connected to Azure AI Gateway", reason: "Tenant-wide; usually left on.", portalUrl: "https://admin.cloud.microsoft/" }]), "dehydrate");
     expect(v.tone).toBe("ok");

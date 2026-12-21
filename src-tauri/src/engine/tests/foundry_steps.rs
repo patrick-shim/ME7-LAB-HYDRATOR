@@ -18,6 +18,30 @@ async fn a_foundry_agent_from_an_earlier_try_is_reused_not_posted_again() {
     assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().as_deref(), Some("sp1"));
 }
 
+/// Foundry can finish the agent's identity after the step's own wait, and
+/// another computer can have made the agent: the identity is kept when the
+/// agent is next seen done. Without it the publish step took the agent for
+/// another one and published it again on every run.
+#[tokio::test]
+async fn an_agent_seen_done_keeps_its_identity_for_the_publish_step() {
+    use super::foundry::FoundryAgent;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let agent = json!({"name": "e7lab-abc123-helpdesk", "instance_identity": {"principal_id": "sp1"}});
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, agent.clone());
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
+    FoundryAgent.found_done(&ctx, "").await.unwrap();
+    assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().as_deref(), Some("sp1"));
+    // No identity yet, or the agent cannot be read: nothing kept, nothing failed.
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "agents/e7lab-abc123-helpdesk", 200, json!({"name": "e7lab-abc123-helpdesk"}))
+        .expect(Method::Get, "agents/e7lab-abc123-helpdesk", 500, json!({"error": {"code": "InternalServerError"}}));
+    let ctx = StepCtx { journal: &journal, ..ctx };
+    FoundryAgent.found_done(&ctx, "").await.unwrap();
+    FoundryAgent.found_done(&ctx, "").await.unwrap();
+    assert!(journal.output("abc123", "agentIdentityId").unwrap().is_none());
+}
+
 #[tokio::test]
 async fn creating_the_foundry_agent_waits_while_the_role_can_read_but_not_yet_write() {
     use super::foundry::FoundryAgent;

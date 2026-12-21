@@ -246,6 +246,36 @@ async fn dehydrate_removes_front_door_unless_kept() {
     assert!(report.residuals.iter().any(|r| r.reason == HOME_KEPT) && report.residuals.iter().any(|r| r.reason == DNS_KEPT), "{:?}", report.residuals);
 }
 
+/// Save cost removes Front Door, so its host name is validated and connected
+/// anew: those steps are to do again, the scenarios page drops the WAF panel
+/// and Reset WAF does not build Front Door behind the cost dialog's back.
+#[tokio::test]
+async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
+    for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
+    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_some());
+
+    crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1, "Front Door's group goes");
+    for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
+        assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Pending, "{step}");
+    }
+    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none(), "no WAF panel for a Front Door that is gone");
+    let refused = crate::scenario_ready(&journal, "abc123", "waf-reset").unwrap_err();
+    assert!(refused.contains("is not built") && refused.contains("shows the monthly cost first"), "{refused}");
+    // The other resets wait for what they reset, too; sending signals builds nothing.
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_err());
+    assert!(crate::scenario_ready(&journal, "abc123", "identity-reset").is_err());
+    assert!(crate::scenario_ready(&journal, "abc123", "signals").is_ok());
+}
+
 /// The option needs Juice Shop and a domain; off, it builds nothing.
 #[tokio::test]
 async fn juice_waf_off_builds_nothing() {

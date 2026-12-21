@@ -31,6 +31,9 @@ pub struct PlannedStep {
     pub effect: Effect,
     /// DNS records to add at your own DNS provider, with their state now.
     pub records: Vec<juice::DnsRecord>,
+    /// Off in Lab options, while what an earlier run built for it is still
+    /// in the lab: the evidence says what stays and how to remove it.
+    pub left_behind: bool,
 }
 
 /// What hydrating does to one step's part of the tenant or subscription.
@@ -71,10 +74,24 @@ pub fn skipped_by_options(evidence: &str) -> bool {
     evidence.contains("skipped by choice") || evidence.starts_with("Not chosen")
 }
 
+/// Evidence of a step that Lab options turned off while what an earlier run
+/// built for it is still in the lab (and may still cost money).
+pub fn left_behind(evidence: &str) -> bool {
+    skipped_by_options(evidence) && evidence.contains("earlier run")
+}
+
 /// The steps done by building something: done, and not because the lab's
 /// options left them out.
 pub(super) fn built_steps(journal: &Journal, lab_id: &str) -> Result<Vec<String>, String> {
     Ok(journal.steps(lab_id)?.into_iter().filter(|r| r.state == StepState::Done && !skipped_by_options(&r.message)).map(|r| r.step_id).collect())
+}
+
+/// Whether lab `lab_id` has what `step` builds: the step is done by
+/// building it, or the option is off now and what an earlier run built is
+/// still there. A step done only because Lab options left it out built
+/// nothing, so that lab does not use what the step shares with other labs.
+pub fn has_built(journal: &Journal, lab_id: &str, step: &str) -> Result<bool, String> {
+    Ok(journal.steps(lab_id)?.into_iter().any(|r| r.step_id == step && r.state == StepState::Done && (!skipped_by_options(&r.message) || left_behind(&r.message))))
 }
 
 /// What a run does to this step, from what the plan read found.
@@ -111,6 +128,10 @@ pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
         if skipped > 0 {
             parts.push(format!("{skipped} off in Lab options"));
         }
+        let left = plan.iter().filter(|p| p.scope == scope && p.left_behind).count();
+        if left > 0 {
+            parts.push(format!("{left} of them still in the lab"));
+        }
         if scope == "azure" {
             let usd: u32 = remaining_cost(plan, &[]).iter().map(|(_, usd)| usd).sum();
             if usd > 0 {
@@ -123,6 +144,11 @@ pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
     if blocked > 0 {
         let waits = plan.iter().filter(|p| p.effect == Effect::Waits).count();
         lines.push(format!("CHANGES blocked: {blocked} step(s) cannot start yet{}", if waits > 0 { format!(", {waits} more wait for them") } else { String::new() }));
+    }
+    // Turning an option off removes nothing: say what stays, by name.
+    let left: Vec<&str> = plan.iter().filter(|p| p.left_behind).map(|p| p.info.title).collect();
+    if !left.is_empty() {
+        lines.push(format!("CHANGES off in Lab options but still in the lab: {}. A run leaves them as they are; each step's line says how to remove it.", left.join(", ")));
     }
     lines.push("CHANGES deleted: nothing that was there before the lab".into());
     lines
@@ -252,7 +278,8 @@ where
         } else if info.id == identity::SERVERS_STEP {
             info.est_monthly_usd = identity::recorded_usd(journal, &lab.lab_id)?;
         }
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });
+        let left_behind = matches!(&inspection, Inspection::Done { evidence } if left_behind(evidence));
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records, left_behind });
     }
     Ok(planned)
 }

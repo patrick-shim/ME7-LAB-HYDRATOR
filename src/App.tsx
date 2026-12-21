@@ -212,6 +212,24 @@ export default function App() {
     return list;
   }, []);
 
+  // The saved labs can change behind the window: Remove Active Directory
+  // turns its option off, and the command line saves options and sign-ins
+  // to the same file. Read them again when an operation ends and when the
+  // window comes back to the front, so a later save here never writes an
+  // old copy of the options over the new one.
+  const hadOperation = useRef(false);
+  useEffect(() => {
+    if (!desktop) return;
+    if (hadOperation.current && !operation) refreshLabs().catch(() => {});
+    hadOperation.current = !!operation;
+  }, [operation, refreshLabs]);
+  useEffect(() => {
+    if (!desktop) return;
+    const read = () => { refreshLabs().catch(() => {}); };
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, [refreshLabs]);
+
   const idle = !operation;
   useEffect(() => {
     if (!desktop || !signedIn || !lab) { setGapsFor({ labId: "", gaps: [] }); return; }
@@ -237,6 +255,9 @@ export default function App() {
   const continueLab = useCallback(async (notice: TenantLabNotice) => {
     setLabNotice(notice);
     if (!notice.continued) return;
+    // A run this window started goes on under the lab's new id: still its
+    // own, with its result and its notification, not one "started elsewhere".
+    if (command.current?.labId === notice.fromLab) command.current.labId = notice.tenantLab;
     await refreshLabs();
     setLabId(notice.tenantLab);
     const active = await invoke<ActiveSession | null>("get_session");
@@ -385,7 +406,7 @@ export default function App() {
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
-          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
+          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
         {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
         {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
@@ -552,6 +573,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="device-security-windows" icon="agent" /><h2>{t("AI agents on the VM")}</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.vmAgents && options.includeVm} disabled={!options.includeVm} onChange={event => set("vmAgents", event.target.checked)} />{t("Install Claude Desktop and OpenClaw on the VM, so Defender has AI agents to discover")}</label>
+      <StaysNote was={lab.options?.vmAgents && lab.options.includeVm} now={options.vmAgents && options.includeVm} text={t("Turning this off uninstalls nothing. If Hydrate already installed them, both stay on the VM, and Intune installs them again on a VM that is built again, until Dehydrate lab removes the lab's Intune script.")} />
       <p className="panel-copy">{t("Intune installs both for every user of the VM, the way you would roll them out to real devices, and both start when someone signs in. If Intune has not done it within 10 minutes, the app installs them on the VM itself with Azure Run Command, then checks that they are there and that OpenClaw starts. Defender lists them under Assets > AI agents after someone has signed in to the VM; that can take a few hours.")}</p>
       <span className="field-hint"><T text="Cost: nothing extra. Claude Desktop asks each person to sign in with their own Claude account. OpenClaw runs without an AI model until someone connects one ({command} on the VM). Dehydrate removes the Intune script, and both apps go with the VM." command={<code>openclaw onboard</code>} /></span>
     </section>
@@ -559,6 +581,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agent" /><h2>{t("MCP server behind Azure AI Gateway")}</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.mcpGateway} onChange={event => set("mcpGateway", event.target.checked)} />{t("Run a weather MCP server, publish it through Azure AI Gateway, and give the lab agent its tool")}</label>
+      <StaysNote was={lab.options?.mcpGateway} now={options.mcpGateway} text={t("Turning this off removes nothing. If Hydrate already built the weather MCP server and its gateway, they stay in the lab and keep costing about US$6 a month until Save cost or Dehydrate lab removes them.")} />
       <p className="panel-copy">{t("Optional. MCP (Model Context Protocol) is a standard way to give an AI agent a tool it can call, here a weather lookup. Azure AI Gateway is the checkpoint that decides which agent may call which tool. Leave this off unless you will show agent tool governance.")}</p>
       <p className="panel-copy"><strong>{t("Cost: about US$6 a month for the weather server, which always runs so the agent answers at once. From 1 January 2027, a gateway that passes 10,000 requests in a month also costs US$500 for that month. Remove both with Dehydrate or Save cost when you stop.")}</strong></p>
       <p className="panel-copy">{t("The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App with one copy always on (about US$6 a month), so the agent answers at once in Copilot and Teams. Azure AI Gateway allows only that tool and at most {limit} calls every 5 minutes, about ten questions. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents > Settings > Gateways; the app shows you where.", { limit: MCP_CALL_LIMIT })}</p>
@@ -574,7 +597,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
 
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="security" icon="shield" /><h2>{t("Pen test web app (OWASP Juice Shop)")}</h2></div>
-      <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => set("juiceShop", event.target.checked)} />{t("Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => setOptions(event.target.checked ? { ...options, juiceShop: true } : { ...options, juiceShop: false, juiceWaf: false })} />{t("Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent")}</label>
+      <StaysNote was={lab.options?.juiceShop} now={options.juiceShop} text={t("Turning this off removes nothing. If Hydrate already built Juice Shop, it stays open to the internet and keeps costing about US${amount} a month until Save cost or Dehydrate lab removes it.", { amount: JUICE_MONTHLY_USD })} />
       <p className="panel-copy">{t("Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment, the Juice Shop home (resource group rg-e7lab-shared, outside the lab), always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home, free while empty, so the next Hydrate brings it back at the same address and your DNS records keep working. Leave this off unless you will run Perception's pen test.")}</p>
       <p className="panel-copy"><strong>{t("Cost: about US${quiet} a month while quiet, up to about US${busy} if it is busy all month. Remove it with Dehydrate or Save cost when you stop; the empty home costs nothing.", { quiet: JUICE_MONTHLY_USD, busy: JUICE_BUSY_MONTHLY_USD })}</strong></p>
       {options.juiceShop && <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Juice Shop is open to the internet and vulnerable on purpose. Test only this lab's copy, and only with tools you are allowed to use; proving that you own the domain does not replace that permission.")}</div></div>}
@@ -589,7 +613,8 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <span className="field-hint">{t("In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. You add the records once: Dehydrate removes Juice Shop and keeps its home and certificate, so they keep working next time. If you choose Remove for the home in Dehydrate, it lists the records for you to remove.")}</span>
 
       <h3 className="subhead">{t("Juice Shop behind Azure WAF")}</h3>
-      <label className="check-line"><input type="checkbox" checked={!!options.juiceWaf} onChange={event => set("juiceWaf", event.target.checked)} disabled={!options.juiceShop} />{t("Also run a second Juice Shop behind Azure Front Door's web application firewall, for the WAF part of Perception's Protect web app")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.juiceWaf} onChange={event => set("juiceWaf", event.target.checked)} disabled={!options.juiceShop && !options.juiceWaf} />{t("Also run a second Juice Shop behind Azure Front Door's web application firewall, for the WAF part of Perception's Protect web app")}</label>
+      <StaysNote was={lab.options?.juiceWaf} now={options.juiceWaf} text={t("Turning this off removes nothing. If Hydrate already built the second Juice Shop and its Azure Front Door, they stay and keep costing about US${amount} a month until Save cost or Dehydrate lab removes them.", { amount: (lab.options?.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard) + JUICE_MONTHLY_USD })} />
       <p className="panel-copy">{t("Optional, to compare. Perception's Web App Risk Reduction Agent changes only Azure Front Door WAF policies. The second Juice Shop answers at its own host name through Front Door, whose WAF policy starts in Detection mode with no custom rules; the agent may change that policy alone, after you approve. Reset WAF on Perception scenarios puts it back as it started. The first Juice Shop stays without a WAF, so you can compare the two. Front Door and its policy live in resource group rg-e7lab-juice-waf, outside the lab.")}</p>
       <p className="panel-copy"><strong>{t("Cost: about US${total} a month: Front Door {tier} US${frontDoor} and the second Juice Shop US${juice}. Dehydrate removes Front Door unless you choose to keep it; Save cost removes it too.", {
         total: (options.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard) + JUICE_MONTHLY_USD,
@@ -612,6 +637,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="security" icon="pulse" /><h2>{t("Perception scenarios")}</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.perceptionScenarios} onChange={event => set("perceptionScenarios", event.target.checked)} />{t("Give Perception's playbooks something to find: test alerts, and a few Azure resources set up wrong on purpose")}</label>
+      <StaysNote was={lab.options?.perceptionScenarios} now={options.perceptionScenarios} text={t("Turning this off removes nothing. If Hydrate already built the scenario, its resources and the Defender plans it turned on for the subscription stay and keep costing money until Save cost or Dehydrate lab removes them.")} />
       <p className="panel-copy">{t("Optional, for studying and demonstrating Perception. Hydrate builds a small Linux web server, a storage account and a key vault in their own resource group, {group}, set up wrong the way real ones often are: SSH open to the internet, a library with a known critical vulnerability on the server (a file only: nothing runs it), and a managed identity with more rights than it needs that reaches the key vault's secret and a made-up customer export. Only what the subscription's Azure Policy allows is set up; the Perception scenarios page says what was not. It turns on Defender CSPM and Defender for Key Vault on the subscription, then sends test alerts: Defender for Endpoint's detection test on the lab VM and Defender for Cloud's sample alerts. The Perception scenarios page lists Perception's playbooks with what to give each one.", { group: `rg-e7lab-${lab.labId}-scenario` })}</p>
       <p className="panel-copy"><strong>{t("Cost: about US${scenario} a month for the scenario's resources. Defender CSPM adds about US${cspm} a month for each server, storage account and database in the whole subscription, and Defender for Key Vault about US$0.25 a month for each key vault; the plan shows the total for your subscription. Dehydrate and Save cost remove the resources and put both plans back the way they were.", { scenario: SCENARIO_MONTHLY_USD, cspm: CSPM_USD })}</strong></p>
       <span className="field-hint">{t("If Azure has no small server size open to your subscription in the lab's region, the app builds the next size that fits, which can raise the scenario's resources to about US${most} a month. The plan shows the price before anything is built.", { most: SCENARIO_MOST_USD })}</span>
@@ -621,6 +647,7 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="entra-id" icon="people" /><h2>{t("Active Directory and Defender for Identity")}</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.identity} onChange={event => set("identity", event.target.checked)} />{t("Build a small Active Directory domain watched by Defender for Identity, for Perception's identity playbooks")}</label>
+      <StaysNote was={lab.options?.identity} now={options.identity} text={t("Turning this off removes nothing. If Hydrate already built the domain, its two servers stay and keep costing about US${amount} a month until you choose Remove Active Directory, Save cost or Dehydrate lab on the Dehydrate page.", { amount: IDENTITY_MONTHLY_USD })} />
       <p className="panel-copy">{t("Optional. Defender for Identity watches Active Directory domain controllers, which a cloud-only tenant does not have. Hydrate builds a domain of the lab's own, {domain}, in resource group {group}: a domain controller and a member server, both Windows Server 2025, on a private network that nothing on the internet reaches. Defender for Endpoint covers both through Defender for Servers, and Defender for Identity's sensor runs on the domain controller. The domain has a few weak spots set up on purpose (an admin whose password never expires, an unused admin, an admin service account open to Kerberoasting, a server trusted for unconstrained delegation), and Hydrate sends Active Directory signals from the member server: reconnaissance, a small password spray and a honeytoken sign-in. The Perception scenarios page shows it all.", { domain: `e7lab-${lab.labId}.internal`, group: `rg-e7lab-${lab.labId}-identity` })}</p>
       <p className="panel-copy"><strong>{t("Cost: about US${amount} a month for the two servers, their disks and Defender for Servers Plan 1 on each; both run around the clock. Dehydrate and Save cost remove them.", { amount: IDENTITY_MONTHLY_USD })}</strong></p>
       <span className="field-hint">{t("If Azure has none of the smaller server sizes open to your subscription in the lab's region, or the subscription already has Defender for Servers Plan 2, it can come to about US${most} a month. The plan shows the price before anything is built.", { most: IDENTITY_MOST_USD })}</span>
@@ -636,6 +663,14 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
     {problems.length > 0 && <div className="notice"><Icon name="info" size={17} /><div>{problems.map(problem => <div key={problem}>{problem}</div>)}</div></div>}
     <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Save and review the plan")}</button></div>
   </form>;
+}
+
+/**
+ * Under an option that was on when the lab was last saved and is unticked
+ * now: turning it off removes nothing an earlier Hydrate built.
+ */
+function StaysNote({ was, now, text }: { was: boolean | undefined; now: boolean | undefined; text: string }) {
+  return was && !now ? <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{text}</div></div> : null;
 }
 
 // ------------------------------------------------------------------ operation

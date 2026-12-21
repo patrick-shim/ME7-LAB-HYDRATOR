@@ -450,10 +450,20 @@ impl Step for VmAgents {
         if !ctx.lab.options.include_vm {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
-        if !ctx.lab.options.vm_agents {
-            return Ok(Inspection::Done { evidence: "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.".into() });
-        }
         let name = script_name(&ctx.lab.lab_id);
+        if !ctx.lab.options.vm_agents {
+            // Turning the option off removes nothing: say what an earlier run left assigned.
+            return Ok(Inspection::Done {
+                evidence: if ctx.recorded_as(&format!("Intune script {name}"))? {
+                    format!(
+                        "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off. The Intune script '{name}' from an earlier run is still assigned to {}, so Intune installs both again on a lab VM that is built again. To stop that, delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too. What is installed on the VM stays until the VM is built again.",
+                        ctx.lab.group_name()
+                    )
+                } else {
+                    "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.".into()
+                },
+            });
+        }
         let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {
             Ok(list) => list,
             Err(ApiError::Permission(_)) => {

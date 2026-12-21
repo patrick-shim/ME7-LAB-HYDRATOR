@@ -286,3 +286,34 @@ async fn a_platform_package_without_microsofts_signature_is_not_run_and_said() {
     assert!(message.contains("did not carry a valid Microsoft signature (HashMismatch), so the app did not run it."), "{message}");
     assert!(api.calls_matching(Method::Post, "/restart").is_empty(), "a package that did not run is no reason to restart");
 }
+
+/// Turning an option off removes nothing. When an earlier run left its
+/// Intune script assigned, the step says so and where to delete it, instead
+/// of a plain "not chosen" while Intune goes on installing.
+#[tokio::test]
+async fn an_option_turned_off_says_when_its_intune_script_is_still_assigned() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut off = lab();
+    off.options.include_vm = true;
+    off.options.vm_agents = false;
+    off.options.single_session = false;
+    let evidence = |inspection: Inspection| match inspection {
+        Inspection::Done { evidence } => evidence,
+        other => panic!("{other:?}"),
+    };
+    let agents = StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" };
+    let client = StepCtx { step_id: "gsa-client", ..agents };
+    // Never built: only that it is not chosen.
+    assert_eq!(evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap()), "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.");
+    assert_eq!(evidence(super::gsa::GsaClient.inspect(&client).await.unwrap()), super::gsa::MULTI_SESSION_REASON);
+    // Built by an earlier run: still assigned, and said.
+    for name in [super::vm_agents::script_name("abc123"), super::gsa::script_name("abc123")] {
+        agents.record(Change::Created { label: format!("Intune script {name}"), delete_url: format!("https://graph.microsoft.com/beta/deviceManagement/deviceManagementScripts/{}", name.len()), purge_url: None }).unwrap();
+    }
+    let said = evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap());
+    assert!(said.starts_with("Not chosen") && said.contains("from an earlier run is still assigned to LAB-E7-abc123") && said.contains("Platform scripts"), "{said}");
+    let said = evidence(super::gsa::GsaClient.inspect(&client).await.unwrap());
+    assert!(said.starts_with("Not chosen") && said.contains("Global Secure Access client' from an earlier run is still assigned") && said.contains("Dehydrate removes it too"), "{said}");
+    assert!(api.calls.lock().unwrap().is_empty(), "read from the lab's record, no call");
+}

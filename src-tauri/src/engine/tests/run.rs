@@ -289,6 +289,165 @@ async fn a_done_dependent_of_a_waiting_step_stays_done() {
     assert_eq!(journal.step_state("abc123", "fresh").unwrap(), StepState::Pending);
 }
 
+/// A step left to you: the tenant shows it done once `done` is set (you did it in the portal).
+struct YourTurn {
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    checks: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+#[async_trait::async_trait]
+impl Step for YourTurn {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "yours", mode: StepMode::Guided, depends_on: &[], ..secops::DefenderPortalConnect.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok(String::new())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        self.checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(self.done.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+/// A step that takes `takes` to build; with `finishes`, you finish your portal step while it works.
+struct Works {
+    id: &'static str,
+    mode: StepMode,
+    takes: Duration,
+    finishes: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    stops: bool,
+}
+
+#[async_trait::async_trait]
+impl Step for Works {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, mode: self.mode, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        if let Some(done) = &self.finishes {
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if self.stops {
+            super::stop::request(&ctx.lab.lab_id)?;
+        }
+        super::stop::pause(&ctx.lab.lab_id, self.takes).await?;
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+fn your_turn() -> (YourTurn, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let checks = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    (YourTurn { done: done.clone(), checks: checks.clone() }, done, checks)
+}
+
+#[tokio::test]
+async fn a_step_you_finish_while_another_waits_on_microsoft_is_seen_and_what_waited_for_it_is_built() {
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, done, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
+        // An hour-long wait in a real lab: you finish your step right after it starts.
+        Box::new(Works { id: "waits", mode: StepMode::Wait, takes: Duration::from_millis(400), finishes: Some(done), stops: false }),
+    ];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.step_id, u.state))).await.unwrap();
+    for step in ["yours", "after-yours", "waits"] {
+        assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Done, "{step}");
+    }
+    let at = |step: &str| seen.iter().position(|(id, state)| id == step && *state == StepState::Done).unwrap();
+    assert!(at("yours") < at("after-yours"), "the pages are told your step is done first: {seen:?}");
+    assert!(at("after-yours") < at("waits"), "built while the wait went on, not after it: {seen:?}");
+}
+
+#[tokio::test]
+async fn a_run_looks_back_between_its_steps_too() {
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, done, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Works { id: "builds", mode: StepMode::Auto, takes: Duration::from_millis(30), finishes: Some(done), stops: false }),
+        Box::new(Works { id: "last", mode: StepMode::Auto, takes: Duration::from_millis(1), finishes: None, stops: false }),
+    ];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.step_id, u.state))).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "after-yours").unwrap(), StepState::Done, "built in the same run: {seen:?}");
+    let at = |step: &str| seen.iter().position(|(id, state)| id == step && *state == StepState::Done).unwrap();
+    assert!(at("after-yours") < at("last"), "before the next step, not at the end: {seen:?}");
+}
+
+#[tokio::test]
+async fn a_step_you_finish_during_the_last_step_is_still_picked_up_before_the_run_ends() {
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, done, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Works { id: "last", mode: StepMode::Auto, takes: Duration::from_millis(30), finishes: Some(done), stops: false }),
+    ];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "yours").unwrap(), StepState::Done);
+    assert_eq!(journal.step_state("abc123", "after-yours").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
+async fn a_short_run_does_not_ask_about_your_step_again() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, _, checks) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "other", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 0, "asked once a minute, not at every step");
+    assert_eq!(journal.step_state("abc123", "yours").unwrap(), StepState::WaitingForUser);
+    let waiting = journal.steps("abc123").unwrap().into_iter().find(|s| s.step_id == "after-yours").unwrap();
+    assert_eq!(waiting.state, StepState::Pending);
+    assert!(waiting.message.starts_with("Runs after '"), "{}", waiting.message);
+    assert_eq!(journal.step_state("abc123", "other").unwrap(), StepState::Done);
+}
+
+#[tokio::test]
+async fn a_stop_while_a_step_waits_builds_nothing_more() {
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = format!("stoplook{}", std::process::id());
+    let (yours, done, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
+        // You finish your step and press Stop while this one waits.
+        Box::new(Works { id: "waits", mode: StepMode::Wait, takes: Duration::from_secs(30), finishes: Some(done), stops: true }),
+    ];
+    let started = std::time::Instant::now();
+    let err = hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(super::stop::is_stopped(&err), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(10), "the wait ends at the stop");
+    assert_eq!(journal.step_state(&lab.lab_id, "after-yours").unwrap(), StepState::Pending, "nothing new is started after a stop");
+    assert_eq!(journal.step_state(&lab.lab_id, "waits").unwrap(), StepState::Pending, "the step under way is to build again, not failed");
+}
+
 #[tokio::test]
 async fn a_verify_error_marks_the_step_failed_not_left_running() {
     let api = FakeApi::new();
@@ -516,7 +675,6 @@ fn every_azure_and_tenant_wide_step_is_a_real_step_and_azure_stages_are_azure() 
 fn the_command_line_summary_counts_each_place_and_never_deletes() {
     let step = |id: &'static str, scope: &'static str, effect: Effect, usd: u32, inspection: Inspection| PlannedStep {
         info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
-        inspection,
         state: StepState::Pending,
         self_attested: false,
         guide: vec![],
@@ -526,6 +684,8 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         tenant_wide: effect == Effect::TenantWide,
         effect,
         records: vec![],
+        left_behind: matches!(&inspection, Inspection::Done { evidence } if crate::engine::left_behind(evidence)),
+        inspection,
     };
     let needed = || Inspection::Needed { changes: vec!["x".into()] };
     let plan = vec![
@@ -543,6 +703,20 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
     assert_eq!(lines[1], "CHANGES Azure subscription: 2 new for the lab, 0 already there, used as is, about US$70 a month until you dehydrate");
     assert_eq!(lines[2], "CHANGES blocked: 1 step(s) cannot start yet, 1 more wait for them");
     assert!(lines.last().unwrap().contains("nothing that was there before the lab"));
+    assert!(!lines.iter().any(|line| line.contains("still in the lab")), "{lines:?}");
+
+    // An option turned off removes nothing: the summary names what an earlier run left in the lab.
+    let off = "Not chosen in Lab options.";
+    let left = "Not chosen in Lab options. The lab's Active Directory from an earlier run is still in the lab and costs money: Remove Active Directory on the Dehydrate page removes it, or choose the option again to use it.";
+    let plan = vec![
+        step("identity-servers", "azure", Effect::Skipped, 0, Inspection::Done { evidence: left.into() }),
+        step("identity-domain", "azure", Effect::Skipped, 0, Inspection::Done { evidence: off.into() }),
+    ];
+    assert!(plan[0].left_behind && !plan[1].left_behind);
+    let lines = change_summary(&plan);
+    assert_eq!(lines[1], "CHANGES Azure subscription: 0 new for the lab, 0 already there, used as is, 2 off in Lab options, 1 of them still in the lab");
+    let title = plan[0].info.title;
+    assert_eq!(lines[2], format!("CHANGES off in Lab options but still in the lab: {title}. A run leaves them as they are; each step's line says how to remove it."));
 }
 
 /// A step Microsoft did not answer for while planning.

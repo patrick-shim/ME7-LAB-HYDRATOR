@@ -358,6 +358,35 @@ async fn server_ids(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
     })
 }
 
+/// The mark the domain step leaves on the domain controller once the domain
+/// is made: the member server that joined (its VM id) and the weak spots
+/// set up. It lives and dies with the server, so another computer that
+/// continues the lab sees the domain as made, and does not make the weak
+/// spots again that Perception or you have fixed since.
+const DOMAIN_TAG: &str = "e7lab-domain";
+
+fn domain_mark(ws_id: &str, weak: &[String]) -> String {
+    format!("{ws_id}|{}", weak.join(","))
+}
+
+/// The weak spots set up in the domain made on this domain controller with
+/// this member server, when the domain controller carries the mark.
+pub fn marked_domain(dc: &Value, ws_id: &str) -> Option<Vec<String>> {
+    let mark = text(dc, &format!("/tags/{DOMAIN_TAG}"));
+    let (member, weak) = mark.split_once('|')?;
+    (!ws_id.is_empty() && member == ws_id).then(|| weak.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect())
+}
+
+/// Leaves the mark. Nothing depends on it on this computer, so a tag Azure
+/// refuses is only said.
+async fn mark_domain(ctx: &StepCtx<'_>, ws_id: &str, weak: &[String]) {
+    let tags = json!({ "operation": "Merge", "properties": { "tags": { DOMAIN_TAG: domain_mark(ws_id, weak) } } });
+    let url = format!("{}/providers/Microsoft.Resources/tags/default?api-version=2021-04-01", vm_url(ctx, Role::Dc));
+    if let Err(e) = ctx.api.call(Method::Patch, &url, Some(tags)).await {
+        ctx.note(format!("Could not note on {} that its domain is made ({e}). Only another computer that continues this lab would use the note.", vm_name(&ctx.lab.lab_id, Role::Dc)));
+    }
+}
+
 /// Built: Azure has the server, also while it updates it (a Run Command just
 /// ran, or Defender adds its extension). A failed or unfinished build is not.
 fn built(vm: &Value) -> bool {
@@ -400,6 +429,17 @@ mod timing {
     pub const WATCH: Duration = Duration::from_secs(60);
     #[cfg(test)]
     pub const WATCH: Duration = Duration::from_millis(1);
+    /// A minute of the waits below, counted on the clock: a look at a
+    /// server takes a Run Command of its own, so passes are not minutes.
+    #[cfg(not(test))]
+    pub const MINUTE: Duration = Duration::from_secs(60);
+    #[cfg(test)]
+    pub const MINUTE: Duration = Duration::from_millis(40);
+
+    /// Whole minutes since `started`.
+    pub fn minutes(started: tokio::time::Instant) -> u32 {
+        u32::try_from(started.elapsed().as_millis() / MINUTE.as_millis()).unwrap_or(u32::MAX)
+    }
 }
 
 // ---------------------------------------------------------------- servers
@@ -665,6 +705,12 @@ impl Step for IdentityServers {
                 }
             }
         }
+        // The subscription's own Defender for Servers plan decides the price:
+        // on record before the servers are, so the cost shown while they are
+        // built is the one shown afterwards.
+        if let Ok(Some(plan)) = subscription_plan(ctx).await {
+            ctx.set_output(MDE_KEY, &format!("subscription:{plan}"))?;
+        }
         // The network's DNS servers as they are now, so a server built again
         // does not take the domain controller's address away from it.
         let dns: Vec<String> = match ctx.api.get_opt(&vnet_url(ctx)).await? {
@@ -756,6 +802,28 @@ impl IdentityDomain {
         Ok(())
     }
 
+    /// The domain as made on the two servers Azure has now: on this
+    /// computer's record, or by the mark another computer left on the
+    /// domain controller. None when it is still to make (or to make again:
+    /// a server built again is another server).
+    async fn made(ctx: &StepCtx<'_>) -> Result<Option<Made>, String> {
+        let (dc, ws) = (server(ctx, Role::Dc).await?, server(ctx, Role::Ws).await?);
+        let id = |vm: &Option<Value>| vm.as_ref().map(|v| text(v, "/properties/vmId")).filter(|id| !id.is_empty());
+        let (Some(dc_id), Some(ws_id)) = (id(&dc), id(&ws)) else { return Ok(None) };
+        let ids = format!("{dc_id}|{ws_id}");
+        let marked = dc.as_ref().and_then(|dc| marked_domain(dc, &ws_id));
+        let on_record = ctx.output(DOMAIN_FOR_KEY)?.as_deref() == Some(ids.as_str());
+        let weak = if on_record {
+            ctx.output(WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
+        } else {
+            match &marked {
+                Some(weak) => weak.clone(),
+                None => return Ok(None),
+            }
+        };
+        Ok(Some(Made { ids, ws_id, weak, on_record, marked: marked.is_some() }))
+    }
+
     /// Sets up the weak spots (again), and keeps which ones the run set up.
     async fn weaknesses(ctx: &StepCtx<'_>) -> Result<Vec<String>, String> {
         let id = &ctx.lab.lab_id;
@@ -766,6 +834,19 @@ impl IdentityDomain {
         ctx.set_output(WEAKNESSES_KEY, &found.join(","))?;
         Ok(found)
     }
+}
+
+/// The lab's domain as it stands on the two servers.
+struct Made {
+    /// The two servers' VM ids, as the record keeps them.
+    ids: String,
+    ws_id: String,
+    /// The weak spots set up.
+    weak: Vec<String>,
+    /// On this computer's record.
+    on_record: bool,
+    /// The domain controller carries the mark.
+    marked: bool,
 }
 
 #[async_trait]
@@ -787,12 +868,11 @@ impl Step for IdentityDomain {
         }
         let id = &ctx.lab.lab_id;
         let (domain, dc, ws) = (domain_name(id), computer_name(id, Role::Dc), computer_name(id, Role::Ws));
-        let ids = server_ids(ctx).await?;
-        if ids.is_some() && ids == ctx.output(DOMAIN_FOR_KEY)? {
+        if let Some(weak) = Self::made(ctx).await?.map(|made| made.weak) {
             if ctx.output(RESET)?.is_some() {
                 return Ok(Inspection::Needed { changes: vec![format!("Set the weak spots of {domain} up wrong again, as they were at first (Reset the scenario)")] });
             }
-            let weak = ctx.output(WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).count()).unwrap_or(0);
+            let weak = weak.len();
             return Ok(Inspection::Done { evidence: format!("Domain {domain} runs on {dc}, and {ws} is a member. {weak} weak spots are set up for Defender for Identity to find.") });
         }
         Ok(Inspection::Needed {
@@ -820,6 +900,7 @@ impl Step for IdentityDomain {
         let weak = Self::weaknesses(ctx).await?;
         if let Some(ids) = server_ids(ctx).await? {
             ctx.set_output(DOMAIN_FOR_KEY, &ids)?;
+            mark_domain(ctx, ids.split_once('|').map_or("", |(_, ws)| ws), &weak).await;
         }
         let reset = ctx.output(RESET)?.is_some();
         ctx.journal.delete_output(&id, RESET)?;
@@ -833,6 +914,26 @@ impl Step for IdentityDomain {
                 weak.len()
             )
         })
+    }
+
+    /// Made on another computer, or before this record was cleared: keep
+    /// which servers the domain is on and its weak spots, so later runs and
+    /// the scenarios page go by them. Made here before the mark existed:
+    /// leave the mark for the next computer.
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        if !chosen(&ctx.lab.options) {
+            return Ok(());
+        }
+        let Some(made) = Self::made(ctx).await? else { return Ok(()) };
+        if made.on_record {
+            if !made.marked {
+                mark_domain(ctx, &made.ws_id, &made.weak).await;
+            }
+        } else {
+            ctx.set_output(DOMAIN_FOR_KEY, &made.ids)?;
+            ctx.set_output(WEAKNESSES_KEY, &made.weak.join(","))?;
+        }
+        Ok(())
     }
 
     fn inspect_timeout(&self) -> Duration {
@@ -947,9 +1048,11 @@ fn seen_by_activity() -> SensorState {
 pub struct IdentitySensor;
 
 /// How long the step waits for Defender for Endpoint on the servers before
-/// it onboards them itself, and in all.
-const MDE_OWN_AFTER: u32 = 20;
-const MDE_WAIT: u32 = 40;
+/// it onboards them itself, and in all, in minutes on the clock. Defender
+/// for Servers took about 40 minutes on a new domain controller in the
+/// tenant the app was tested in.
+const MDE_OWN_AFTER: u32 = 30;
+const MDE_WAIT: u32 = 90;
 /// How long it waits for the sensor to run: the first activation in a
 /// tenant can take up to an hour.
 const SENSOR_WAIT: u32 = 75;
@@ -965,23 +1068,43 @@ impl IdentitySensor {
         Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
     }
 
-    /// Onboards a server with the package Defender for Cloud keeps for the subscription.
-    async fn onboard(ctx: &StepCtx<'_>, role: Role) -> Result<bool, String> {
+    /// The onboarding package Defender for Cloud keeps for the subscription,
+    /// or why there is none to use.
+    async fn package(ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{ARM}/subscriptions/{}/providers/Microsoft.Security/mdeOnboardings/default?api-version=2021-10-01-preview", ctx.lab.subscription_id);
-        let package = ctx.api.get(&url).await.map(|v| text(&v, "/properties/onboardingPackageWindows")).unwrap_or_default();
-        if package.is_empty() {
-            return Ok(false);
+        match ctx.api.get(&url).await {
+            Ok(found) => match text(&found, "/properties/onboardingPackageWindows") {
+                package if package.is_empty() => Err("Defender for Cloud keeps no Defender for Endpoint onboarding package for this subscription".into()),
+                package => Ok(package),
+            },
+            Err(e) => Err(format!("Defender for Cloud did not give the subscription's Defender for Endpoint onboarding package ({e})")),
         }
+    }
+
+    /// Onboards a server with the subscription's onboarding package.
+    async fn onboard(ctx: &StepCtx<'_>, role: Role, package: &str) -> Result<bool, String> {
         let vm = vm_name(&ctx.lab.lab_id, role);
         ctx.note(format!("Defender for Servers has not onboarded {vm} yet: onboarding it to Defender for Endpoint with the subscription's onboarding package."));
-        let output = run(ctx, role, "Onboarding to Defender for Endpoint", scripts::MDE_ONBOARD, &RunInput { parameters: &[("Package", &package)], ..Default::default() }, 10).await?;
+        let output = run(ctx, role, "Onboarding to Defender for Endpoint", scripts::MDE_ONBOARD, &RunInput { parameters: &[("Package", package)], ..Default::default() }, 10).await?;
         Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
+    }
+
+    /// What the app asks you to do when nothing onboards the servers: no
+    /// Defender for Servers plan covers them and the app has no package.
+    fn onboarding_guide(ctx: &StepCtx<'_>, why: &str) -> String {
+        format!(
+            "{NEEDS_PORTAL} Nothing onboards the lab's servers to Defender for Endpoint, and Defender for Identity's sensor runs inside it: Defender for Servers could not be turned on for {dc} and {ws}, and {why}. Turn on Defender for Servers for the subscription: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: On, Plan 1 (about US${plan:.0} a server a month, for every server in the subscription). Then choose Continue hydrating: the app waits until both servers are onboarded and goes on with the sensor.",
+            dc = vm_name(&ctx.lab.lab_id, Role::Dc),
+            ws = vm_name(&ctx.lab.lab_id, Role::Ws),
+            plan = PLAN_1_USD,
+        )
     }
 
     /// Waits until both servers are onboarded to Defender for Endpoint.
     async fn endpoint(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let started = tokio::time::Instant::now();
         let mut own_tried = false;
-        for minute in 0..=MDE_WAIT {
+        loop {
             let mut left = Vec::new();
             for role in [Role::Dc, Role::Ws] {
                 if !Self::onboarded(ctx, role).await? {
@@ -991,21 +1114,39 @@ impl IdentitySensor {
             if left.is_empty() {
                 return Ok(());
             }
+            let minute = timing::minutes(started);
+            if minute >= MDE_WAIT {
+                break;
+            }
+            let names: Vec<String> = left.iter().map(|r| vm_name(&ctx.lab.lab_id, *r)).collect();
+            // Servers no Defender for Servers plan covers are the app's to onboard.
             let ours = ctx.output(MDE_KEY)?.as_deref() == Some("onboarded");
             if !own_tried && (ours || minute >= MDE_OWN_AFTER) {
                 own_tried = true;
-                for role in &left {
-                    Self::onboard(ctx, *role).await?;
+                match Self::package(ctx).await {
+                    Ok(package) => {
+                        for role in &left {
+                            Self::onboard(ctx, *role, &package).await?;
+                        }
+                        continue;
+                    }
+                    // Nothing else will onboard them: waiting longer changes nothing.
+                    Err(why) if ours => {
+                        crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
+                        return Err(Self::onboarding_guide(ctx, &why));
+                    }
+                    Err(why) => {
+                        crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
+                        ctx.note(format!("{why}, so the app cannot onboard {} itself: it keeps waiting for Defender for Servers to do it.", names.join(" and ")));
+                    }
                 }
-                continue;
             }
-            let names: Vec<String> = left.iter().map(|r| vm_name(&ctx.lab.lab_id, *r)).collect();
-            ctx.note(format!("Waiting for Defender for Endpoint on {} ({minute} min so far)…", names.join(" and ")));
+            ctx.note(format!("Waiting for Defender for Endpoint on {} ({minute} min so far, up to {MDE_WAIT})…", names.join(" and ")));
             // Each look takes a Run Command (about half a minute): look every two minutes.
             super::stop::pause(&ctx.lab.lab_id, timing::WATCH * 2).await?;
         }
         Err(format!(
-            "The lab's servers are not onboarded to Defender for Endpoint after {MDE_WAIT} minutes, so Defender for Identity cannot use its sensor on {} yet. Choose Continue hydrating later: the app picks up where it left off.",
+            "The lab's servers are not onboarded to Defender for Endpoint after {MDE_WAIT} minutes, so Defender for Identity cannot use its sensor on {} yet. Defender for Servers can take longer in a busy tenant: choose Continue hydrating later, and the app picks up where it left off. If it stays like this, look at Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers in the Azure portal.",
             computer_name(&ctx.lab.lab_id, Role::Dc)
         ))
     }
@@ -1040,7 +1181,9 @@ impl IdentitySensor {
             return Err(sensor_guide(&computer));
         }
         let mut asked = false;
-        for minute in 0..=SENSOR_WAIT {
+        let started = tokio::time::Instant::now();
+        let mut said_at = 0;
+        loop {
             let sensors = match Self::sensors(ctx).await {
                 Ok(list) => list,
                 Err(ApiError::Permission(_)) => return Self::without_api(ctx, &computer).await,
@@ -1072,8 +1215,13 @@ impl IdentitySensor {
                     }
                 }
             }
-            if minute > 0 && minute % 5 == 0 {
-                ctx.note(format!("Waiting for Defender for Identity's sensor on {computer} to run ({minute} min so far)…"));
+            let minute = timing::minutes(started);
+            if minute >= SENSOR_WAIT {
+                break;
+            }
+            if minute >= said_at + 5 {
+                said_at = minute;
+                ctx.note(format!("Waiting for Defender for Identity's sensor on {computer} to run ({minute} min so far, up to {SENSOR_WAIT})…"));
             }
             super::stop::pause(&ctx.lab.lab_id, timing::WATCH).await?;
         }

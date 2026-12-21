@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, fillValue, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -33,6 +33,8 @@ interface Props {
   cached: CachedPlan | null;
   onPlan: (plan: CachedPlan) => void;
   onDone: () => void;
+  /** Opens the Dehydrate page, where what an option left in the lab is removed. */
+  onDehydrate: () => void;
   onError: (value: unknown) => void;
   /** Runs a long operation so the app can tell its outcome from the command result. */
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
@@ -43,7 +45,7 @@ interface Props {
 }
 
 /** Hydrate: the journey, one mission deck that always says what is happening, a live log, and the steps by area. */
-export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onError, runOperation, onLabSaved, onPlaybook }: Props) {
+export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onDehydrate, onError, runOperation, onLabSaved, onPlaybook }: Props) {
   const [rawPlan, setPlan] = useState<PlannedStep[] | null>(cached?.plan ?? null);
   const [readAt, setReadAt] = useState<number>(cached?.at ?? 0);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
@@ -90,7 +92,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }, []));
   useEvent<PlanProgress>("plan-progress", useCallback(update => setProgress(update), []));
 
+  // The page is made again when the lab changes (a Hydrate after a full
+  // Dehydrate builds the lab under a new id): what the old page still
+  // awaits must not read the plan of a lab that is no more.
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const loadPlan = useCallback(async () => {
+    if (!mounted.current) return;
     setReading(true); setProgress(null); setPlanError(null);
     const started = Date.now();
     try {
@@ -240,7 +248,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -277,6 +285,8 @@ const ORB: Record<RunStatus["kind"], IconName> = {
 
 /** A step's status in a word: translate with t() where it is shown. */
 const STATUS_TEXT: Record<StepStatus, string> = { done: mark("Done"), running: mark("Working"), waiting: mark("Your turn"), failed: mark("Failed"), blocked: mark("Blocked"), todo: mark("To do") };
+/** A step Lab options turned off whose earlier build is still in the lab (lab-view isLeftBehind). */
+const LEFT_TEXT = mark("Off, still in the lab");
 
 export function RunDeck(props: {
   run: RunStatus; plan: PlannedStep[] | null; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>;
@@ -386,6 +396,8 @@ export function RunDeck(props: {
 
   const ordered = plan ? journeyOrder(plan) : [];
   const counts = plan ? countByStatus(plan, states) : null;
+  // Off in Lab options, but an earlier run's build is still in the lab: done for a run, not for the user.
+  const left = ordered.filter(item => isLeftBehind(item) && stepStatus(item, states) === "done");
   const area = step ? areaOf(step.info.id) : null;
   const tone = { "--c": area ? `var(--j-${area})` : "var(--accent)" } as CSSProperties;
   const ago = props.readAt ? Math.max(0, Math.round((now - props.readAt) / 60000)) : 0;
@@ -397,6 +409,7 @@ export function RunDeck(props: {
           {area && run.kind !== "done" && run.kind !== "ready" && kind !== "other" && <span className="deck-area">{t(journeyArea(area).name)}</span>}
           <h2>{headline}</h2>
           <p>{detail}</p>
+          {left.length > 0 && !operation && kind !== "other" && run.kind !== "reading" && <p className="deck-left"><Icon name="warning" size={14} /><span>{t("Off in Lab options, but still in the lab: {names}. Turning an option off removes nothing; each of these steps says how to remove it.", { names: left.map(item => tx(item.info.title)).join(", ") })}</span></p>}
         </div>
         {countdown && <p aria-hidden="true">{countdown}</p>}
       </div>
@@ -407,8 +420,9 @@ export function RunDeck(props: {
         const status = stepStatus(item, states);
         const isActive = (run.kind === "running" || run.kind === "microsoft") && item.info.id === step?.info.id;
         const shown = isActive ? "active" : status;
+        const stays = !isActive && left.includes(item);
         return <li key={item.info.id} style={{ "--c": `var(--j-${areaOf(item.info.id)})` } as CSSProperties}>
-          <button className={`seg ${shown}`} title={tx(item.info.title)} aria-label={t("{step}: {status}", { step: tx(item.info.title), status: isActive ? t("Working") : t(STATUS_TEXT[status]) })} onClick={() => props.onJump(item.info.id)} />
+          <button className={`seg ${shown}${stays ? " left" : ""}`} title={tx(item.info.title)} aria-label={t("{step}: {status}", { step: tx(item.info.title), status: isActive ? t("Working") : stays ? t(LEFT_TEXT) : t(STATUS_TEXT[status]) })} onClick={() => props.onJump(item.info.id)} />
         </li>;
       })}
     </ol>}
@@ -419,6 +433,7 @@ export function RunDeck(props: {
         {counts.waiting > 0 && <button className="chip turn" onClick={() => counts.first.waiting && props.onJump(counts.first.waiting)}><Icon name="hand" size={13} />{t("{count} your turn", { count: counts.waiting })}</button>}
         {counts.failed > 0 && <button className="chip bad" onClick={() => counts.first.failed && props.onJump(counts.first.failed)}><Icon name="warning" size={13} />{t("{count} failed", { count: counts.failed })}</button>}
         {counts.blocked > 0 && <button className="chip turn" onClick={() => counts.first.blocked && props.onJump(counts.first.blocked)}>{t("{count} blocked", { count: counts.blocked })}</button>}
+        {left.length > 0 && <button className="chip turn" onClick={() => props.onJump(left[0].info.id)}><Icon name="warning" size={13} />{t("{count} off, still in the lab", { count: left.length })}</button>}
       </>}
       {operation && operation.kind === "hydrate" && <StopButton labId={operation.labId} />}
       <span className="deck-clock" aria-hidden="true">
@@ -497,6 +512,8 @@ export function Timeline(props: {
   /** Starts a hydrate through the same cost gate as the deck. */
   onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
+  /** Opens the Dehydrate page. */
+  onDehydrate: () => void;
   /** Saves Perception's token for Juice Shop's host name in Lab options. */
   onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>;
   /** Saves the sample users you confirmed may lend a license (Licenses step). */
@@ -517,14 +534,16 @@ export function Timeline(props: {
     const done = statuses.filter(status => status === "done").length;
     const complete = done === group.steps.length;
     const busyArea = statuses.some(status => status !== "done" && status !== "todo") || group.steps.some(step => step.info.id === activeId);
-    const open = openAreas[group.area.id] ?? (!complete || busyArea);
+    // An area that is all done still opens when an option left something in the lab.
+    const stays = leftBehind(group.steps, states).length;
+    const open = openAreas[group.area.id] ?? (!complete || busyArea || stays > 0);
     const brand = AREA_BRAND[group.area.id];
     return <section key={group.area.id} ref={element => { props.areas.current[group.area.id] = element; }} className={`area ${complete ? "complete" : ""}`} style={{ "--c": `var(--j-${group.area.id})` } as CSSProperties}>
       <button className="area-head" onClick={() => setOpenAreas({ ...openAreas, [group.area.id]: !open })} aria-expanded={open}>
         <span className="area-icon">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name="sparkle" size={20} />}</span>
         <span className="area-title"><strong>{t(group.area.name)}</strong><em>{t(group.area.phrase)}</em></span>
         <span className="area-meter" aria-hidden="true"><i style={{ width: `${(done / group.steps.length) * 100}%` }} /></span>
-        <span className="area-count">{complete ? t("All done") : t("{done} of {total} done", { done, total: group.steps.length })}</span>
+        <span className={`area-count${stays > 0 ? " left" : ""}`}>{stays > 0 ? t("{count} off, still in the lab", { count: stays }) : complete ? t("All done") : t("{done} of {total} done", { done, total: group.steps.length })}</span>
         <Icon name="chevron" size={14} />
       </button>
       {open && <div className="area-steps">
@@ -534,19 +553,21 @@ export function Timeline(props: {
           const isActive = step.info.id === activeId && (run.kind === "running" || run.kind === "microsoft");
           const shown: StepStatus = isActive ? "running" : status;
           const tree = step.info.id === SCENARIO_STEP && shown === "done" && step.inspection.status === "done";
+          // Off in Lab options, but still in the lab: a run does nothing here, the user may want to.
+          const left = shown === "done" && isLeftBehind(step);
           // The built scenario opens on its tree: what Perception gets from the lab.
-          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree);
+          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree || left);
           const inspection = step.inspection;
           const message = tx(shownMessage(live[step.info.id]?.message || step.message
             || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
           const seconds = stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
-          return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
+          return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${left ? " left" : ""}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>
-              <span className={`tl-dot ${shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
+              <span className={`tl-dot ${left ? "left" : shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : left ? <Icon name="warning" size={13} /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
               <StepIcon stepId={step.info.id} />
-              <span className="tl-title">{tx(step.info.title)}{shown !== "done" && !(expanded && (shown === "failed" || shown === "waiting")) && message && <small>{message}</small>}</span>
+              <span className="tl-title">{tx(step.info.title)}{(shown !== "done" || left) && !(expanded && (shown === "failed" || shown === "waiting" || left)) && message && <small>{message}</small>}</span>
               {step.info.estMonthlyUsd > 0 && <span className="tl-cost">{t("US${amount} a month", { amount: step.info.estMonthlyUsd })}</span>}
-              <span className={`tl-state ${shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : t(STATUS_TEXT[shown])}</span>
+              <span className={`tl-state ${left ? "left" : shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : left ? t(LEFT_TEXT) : t(STATUS_TEXT[shown])}</span>
             </button>
             {expanded && <div className="tl-body">
               {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("Why it stopped")}</strong><p>{message}</p>
@@ -555,6 +576,9 @@ export function Timeline(props: {
                 <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />{t("Save diagnostics")}</button></div></div>}
               {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>{t("Why it is blocked")}</strong><p>{message}</p>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
+              {left && <div className="callout turn"><Icon name="warning" size={16} /><div><strong>{t("Off in Lab options, but still in the lab")}</strong><p>{message}</p>
+                <p>{t("Turning an option off removes nothing that is already built, so a run leaves this as it is.")}</p>
+                <button className="button small" onClick={props.onDehydrate} disabled={locked}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} checkLocked={props.checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "juice-waf-dns"
@@ -564,7 +588,7 @@ export function Timeline(props: {
               <p className="tl-why">{tx(step.info.why)}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
               {tree && <ScenarioTreeLoader labId={lab.labId} stamp={stamp} onPlaybook={props.onPlaybook} />}
-              {shown === "done" && inspection.status === "done" && (tree
+              {shown === "done" && !left && inspection.status === "done" && (tree
                 ? <details className="tl-evidence-more"><summary>{t("What the last check saw")}</summary><p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p></details>
                 : <p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p>)}
               <div className="link-row">

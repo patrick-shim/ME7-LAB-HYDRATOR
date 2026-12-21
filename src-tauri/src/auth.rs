@@ -208,7 +208,7 @@ impl AuthSession {
                     Some(wait) => tokio::time::sleep(*wait).await,
                     None => return Err(unreachable_message()),
                 },
-                Err(error) => return Err(format!("The stored sign-in could not be resumed; run sign-in again.{}", token_error_reason(&error))),
+                Err(error) => return Err(format!("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line.{}", token_error_reason(&error))),
             }
         };
         Ok(AuthSession {

@@ -97,6 +97,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 "Turn on Perception scenarios first: options --scenarios on, then hydrate.".into()
             });
         }
+        crate::scenario_ready(&state.journal, &id, action)?;
         crate::scenario_prepare(&state.journal, &id, action)?;
     }
     if needs_session(&args.command) {
@@ -177,7 +178,11 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 crate::browser::open(url)
             })
             .await?;
-            let mut summary = connect(&state, &id, auth, args.flag("remember")).await?;
+            // A sign-in kept earlier is replaced by this one: left as it was,
+            // an expired one would fail every later command again.
+            let kept = !args.flag("remember") && matches!(super::sign_in::load_refresh(&id), Ok(Some(_)));
+            let remember = args.flag("remember") || kept;
+            let mut summary = connect(&state, &id, auth, remember).await?;
             // Azure (or write access) may ask for a verification the first
             // sign-in did not: do it now, while you are at the browser, not as
             // a failed step later.
@@ -194,8 +199,13 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                     println!("NOTE {error}");
                 }
             }
-            if args.flag("remember") {
+            if remember {
                 save_rotated(&state, &id).await?;
+            }
+            if kept {
+                println!("NOTE The sign-in kept on this computer for lab {id} was replaced with this one (cli forget-sign-in removes it).");
+            } else if !remember {
+                println!("NOTE This sign-in was not kept: it ends with this command. For other commands with the app closed, run cli sign-in --lab {id} --remember (the app window keeps its own sign-in).");
             }
             // As in the window: say so when the account is not an active Global Administrator.
             let warning = {

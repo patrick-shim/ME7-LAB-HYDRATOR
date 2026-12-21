@@ -170,6 +170,56 @@ async fn roles_this_lab_gave_on_the_subscription_are_found_by_their_names() {
     assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.unwrap(), 0);
 }
 
+/// On a computer that only continued the lab, the lab's own groups outside
+/// its resource group and Front Door are not on record: before Save cost or
+/// Dehydrate they are, so they are removed (and priced) as on the computer
+/// that built them, not reported as removed while they run on.
+#[tokio::test]
+async fn what_this_lab_built_outside_its_group_on_another_computer_is_recorded_before_cleanup() {
+    use crate::engine::{identity, juice_waf, scenarios};
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let scripted = |app: Option<&str>| {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": []}))
+            .expect(Method::Get, "resourceGroups/rg-e7lab-abc123-identity?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+            // Someone else's group under the lab's name is not the lab's.
+            .expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "other1"}, "properties": {"provisioningState": "Succeeded"}}))
+            .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}));
+        if let Some(owner) = app {
+            api.expect(Method::Get, "containerApps/e7lab-juice-waf?", 200, json!({"tags": {"e7lab": owner}}));
+        }
+        api
+    };
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &scripted(Some("abc123")), &journal).await.unwrap(), 2);
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(entries.iter().any(|e| e.step_id == identity::SERVERS_STEP && matches!(&e.change, Change::Created { delete_url, label, .. } if *delete_url == identity::group_url(sub, "abc123") && *label == identity::group_label("abc123"))), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == juice_waf::HOME_STEP && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == juice_waf::home_group_url(sub))), "{entries:?}");
+    assert!(!entries.iter().any(|e| e.step_id == scenarios::CLOUD_STEP), "{entries:?}");
+    assert!(identity::on_record(&journal, "abc123").unwrap(), "Save cost removes the servers, and their sensor's record goes only with them");
+    assert!(crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap().iter().any(|i| i.step_id == juice_waf::HOME_STEP), "Dehydrate offers Front Door: Remove or Keep");
+    // Read again: nothing is recorded twice.
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &scripted(Some("abc123")), &journal).await.unwrap(), 0);
+
+    // Front Door behind another lab's Juice Shop is that lab's.
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &scripted(Some("xyz789")), &journal).await.unwrap(), 1);
+    assert!(!journal.open_entries("abc123").unwrap().iter().any(|e| e.step_id == juice_waf::HOME_STEP));
+    // With nothing behind it, it is the lab's whose options use it, unless another lab here built it.
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &scripted(None), &journal).await.unwrap(), 1, "the option is off: left alone");
+    let mut waf = lab();
+    waf.options.juice_shop = true;
+    waf.options.juice_waf = true;
+    assert_eq!(crate::engine::adopt_lab_grants(&waf, &scripted(None), &journal).await.unwrap(), 1, "the identity group is on record already; Front Door is new");
+    assert!(journal.open_entries("abc123").unwrap().iter().any(|e| e.step_id == juice_waf::HOME_STEP));
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("xyz789", juice_waf::STEP, StepState::Done, "").unwrap();
+    waf.other_labs = vec!["xyz789".into()];
+    assert_eq!(crate::engine::adopt_lab_grants(&waf, &scripted(None), &journal).await.unwrap(), 1);
+    assert!(!journal.open_entries("abc123").unwrap().iter().any(|e| e.step_id == juice_waf::HOME_STEP), "another lab on this computer built it");
+}
+
 #[tokio::test]
 async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     let graph = crate::api::GRAPH;

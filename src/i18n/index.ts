@@ -129,6 +129,8 @@ interface Template {
   /** The longest piece of text between placeholders: a quick test before the pattern. */
   anchor: string;
   literal: number;
+  /** The text opens with a value ("{0} is running on {1} since {2}."). */
+  led: boolean;
 }
 
 /**
@@ -159,6 +161,7 @@ export function compileTemplate(key: string, translation: string): Template {
     translation,
     anchor: literal.reduce((a, b) => (b.length > a.length ? b : a), ""),
     literal: literal.join("").length,
+    led: pieces[0] === "",
   };
 }
 
@@ -193,6 +196,8 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
     const match = template.pattern.exec(text);
     if (!match) continue;
     if (tight && match.slice(1).some(value => value !== undefined && SENTENCE.test(value))) continue;
+    // "A: already held; B: assigned for 30 days" is a list of results, not one result about "A: already held; B".
+    if (tight && template.led && match[1]?.includes("; ")) continue;
     return template.translation
       .replace(/\{(\d+)\}/g, (whole, index: string) => {
         const value = match[Number(index) + 1];
@@ -214,6 +219,22 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
   return null;
 }
 
+/**
+ * A list the engine joined into one value ("A: already held; B: assigned for
+ * 30 days", "A (already held), B (already held)"): each item on its own. With
+ * `every`, only when each item has a template; else the items no template
+ * matches stay as they are.
+ */
+function translateList(text: string, lang: Lang, depth: number, every: boolean): string | null {
+  for (const separator of ["; ", ", "]) {
+    const items = text.split(separator);
+    if (items.length < 2) continue;
+    const out = items.map(item => (/[A-Za-z]/.test(item) ? matchOne(item.trim(), lang, depth + 1, true) : null));
+    if (every ? out.every(item => item !== null) : out.some(item => item !== null)) return out.map((item, index) => item ?? items[index]).join(separator);
+  }
+  return null;
+}
+
 function translateEngine(text: string, lang: Lang, depth: number): string {
   if (lang === "en" || !text || depth > 6) return text;
   const lead = text.match(/^\s*/)![0];
@@ -228,7 +249,8 @@ function translateEngine(text: string, lang: Lang, depth: number): string {
   // (a reason Microsoft gave, say).
   const units = core.split(SENTENCE);
   if (units.length < 2) {
-    const loose = matchOne(core, lang, depth);
+    // A list whose items all have templates is that list, before one template takes it for a single value.
+    const loose = translateList(core, lang, depth, true) ?? matchOne(core, lang, depth) ?? translateList(core, lang, depth, false);
     return loose === null ? text : lead + loose + tail;
   }
   const out: string[] = [];
@@ -243,8 +265,10 @@ function translateEngine(text: string, lang: Lang, depth: number): string {
       }
       if (translated !== null) break;
     }
-    if (translated === null) out.push(units[i++]);
-    else out.push(translated);
+    if (translated === null) {
+      out.push(translateList(units[i], lang, depth, false) ?? units[i]);
+      i++;
+    } else out.push(translated);
   }
   // Japanese sentences need no space after their full stop.
   return lead + out.reduce((all, piece) => (all ? all + (lang === "ja" && /[。」）]$/.test(all) ? "" : " ") + piece : piece), "") + tail;

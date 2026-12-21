@@ -57,6 +57,37 @@ async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licens
     assert!(left.unchecked.is_empty(), "{:?}", left.unchecked);
 }
 
+/// Front Door kept for next time bills its base fee: the billing check says
+/// so while the lab's record holds it, and only notes one that is not the lab's.
+#[tokio::test]
+async fn front_door_on_the_labs_record_is_still_billing_while_it_stays() {
+    use crate::engine::juice_waf;
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let front_door = |api: &FakeApi, state: &str| {
+        api.expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": state}}))
+            .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
+    };
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    front_door(&api, "Succeeded");
+    let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
+    assert!(left.leftovers.iter().any(|l| l.kind == "Azure Front Door" && l.name == juice_waf::home_label() && l.billable && l.delete_url.is_none()), "{:?}", left.leftovers);
+    // Azure is deleting it: costs stop as it goes.
+    let api = FakeApi::lenient();
+    front_door(&api, "Deleting");
+    assert!(super::sweep::still_billing(&lab(), &api, &journal).await.unwrap().leftovers.is_empty());
+    // Gone: nothing to say.
+    let left = super::sweep::still_billing(&lab(), &FakeApi::lenient(), &journal).await.unwrap();
+    assert!(left.leftovers.is_empty() && left.notes.is_empty(), "{left:?}");
+    // Not on this lab's record: named, not counted as the lab's bill.
+    let api = FakeApi::lenient();
+    front_door(&api, "Succeeded");
+    let left = super::sweep::still_billing(&lab(), &api, &Journal::in_memory().unwrap()).await.unwrap();
+    assert!(left.leftovers.is_empty(), "{:?}", left.leftovers);
+    assert!(left.notes.iter().any(|(label, reason)| *label == juice_waf::home_label() && reason.starts_with("Left as is") && reason.contains("rg-e7lab-juice-waf")), "{:?}", left.notes);
+}
+
 #[tokio::test]
 async fn the_sweep_deletes_a_resource_group_only_when_both_its_name_and_tag_are_the_labs() {
     let api = FakeApi::lenient();

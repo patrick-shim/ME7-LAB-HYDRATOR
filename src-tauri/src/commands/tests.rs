@@ -136,14 +136,22 @@ async fn other_labs_are_found_by_group_persona_and_resource_group_but_this_lab_i
             {"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")},
             {"id": "g3", "displayName": "LAB-E7-fake11", "description": "someone else's group"}
         ]}))
-        .expect(Method::Get, "deletedItems/microsoft.graph.user", 200, json!({"value": [{"id": "u7", "userPrincipalName": "x@contoso.onmicrosoft.com", "employeeType": "E7 Lab mac777"}]}))
+        .expect(Method::Get, "deletedItems/microsoft.graph.user", 200, json!({"value": [
+            {"id": "u7", "userPrincipalName": "x@contoso.onmicrosoft.com", "employeeType": "E7 Lab mac777"},
+            {"id": "u8", "userPrincipalName": "y@contoso.onmicrosoft.com", "employeeType": "E7 Lab 20261218-0900"},
+            {"id": "u9", "userPrincipalName": "z@contoso.onmicrosoft.com", "employeeType": "E7 Lab ../other"}
+        ]}))
         .expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": [
             {"name": "rg-e7lab-old999", "subscriptionId": "sub-2", "lab": "old999"},
-            {"name": "rg-e7lab-abc123", "subscriptionId": "sub-1", "lab": "abc123"}
+            {"name": "rg-e7lab-abc123", "subscriptionId": "sub-1", "lab": "abc123"},
+            {"name": "rg-e7lab-20261221-1930-identity", "subscriptionId": "sub-3", "lab": "20261221-1930"},
+            {"name": "rg-odd", "subscriptionId": "sub-3", "lab": "not a lab id"}
         ]}));
     let found = tenantlab::others(&api, "abc123", "contoso.onmicrosoft.com").await;
     let ids: Vec<&str> = found.labs.iter().map(|l| l.lab_id.as_str()).collect();
-    assert_eq!(ids, vec!["old999", "mac777"], "{found:?}");
+    // A lab named for its date and time is a lab like any other; a value that cannot be a lab id is not.
+    assert_eq!(ids, vec!["old999", "mac777", "20261218-0900", "20261221-1930"], "{found:?}");
+    assert_eq!(found.labs[3].subscription_id, "sub-3");
     let old = &found.labs[0];
     assert_eq!(old.subscription_id, "sub-2");
     assert!(old.seen.iter().any(|s| s.starts_with("lab group LAB-E7-old999")) && old.seen.iter().any(|s| s == "Azure resource group rg-e7lab-old999"), "{old:?}");
@@ -169,11 +177,20 @@ async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_
     assert!(refused.contains("not in this tenant") && refused.contains("Nothing was removed"), "{refused}");
     assert!(remove_other(&lab, dyn_api(), &journal, &saved, None, "gone77", |_| {}).await.is_err(), "tenant unknown");
     assert_eq!(journal.open_entries("gone77").unwrap().len(), 1);
-    let forgotten = FakeApi::lenient();
+    // Its tenant-wide changes: Front Door bills while it stays, Global Secure Access costs nothing.
+    let front_door = "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01";
+    journal.record("gone77", engine::juice_waf::HOME_STEP, &engine::journal::Change::Created { label: "Front Door and WAF for Juice Shop".into(), delete_url: front_door.into(), purge_url: None }).unwrap();
+    journal.record("gone77", "gsa-tenant", &engine::journal::Change::Manual { label: "Global Secure Access".into(), undo_hint: "Turn it off".into(), portal_url: "https://entra.microsoft.com".into() }).unwrap();
+    let forgotten = Arc::new(FakeApi::lenient());
     forgotten.expect(Method::Delete, "/groups/gx", 204, json!(null));
-    let report = remove_other(&lab, Arc::new(forgotten), &journal, &saved, Some(&lab.tenant_id.to_ascii_uppercase()), "gone77", |_| {}).await.unwrap();
-    assert_eq!(report.removed, vec!["Group LAB-E7-gone77".to_string()], "{report:?}");
-    assert!(journal.open_entries("gone77").unwrap().is_empty());
+    let report = remove_other(&lab, forgotten.clone(), &journal, &saved, Some(&lab.tenant_id.to_ascii_uppercase()), "gone77", |_| {}).await.unwrap();
+    assert!(report.removed.contains(&"Group LAB-E7-gone77".to_string()), "{report:?}");
+    // What costs money is undone, as a Dehydrate where nobody chooses does; a free setting stays, and is said.
+    assert_eq!(forgotten.calls_matching(Method::Delete, "rg-e7lab-juice-waf").len(), 1, "Front Door would bill on");
+    assert!(report.removed.contains(&"Front Door and WAF for Juice Shop".to_string()), "{report:?}");
+    let kept: Vec<_> = report.residuals.iter().filter(|r| r.kind() == engine::ResidualKind::Kept).collect();
+    assert!(kept.len() == 1 && kept[0].label == "Global Secure Access" && kept[0].reason.contains("tenant-wide settings stay when a lab is removed from Other labs"), "{report:?}");
+    assert_eq!(journal.open_entries("gone77").unwrap().len(), 1, "only the kept setting stays on its record");
     assert!(api.calls_matching(Method::Delete, "").is_empty(), "nothing deleted");
 
     let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});

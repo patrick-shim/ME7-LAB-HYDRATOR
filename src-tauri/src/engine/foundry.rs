@@ -638,6 +638,21 @@ impl Step for FoundryAgent {
         }
     }
 
+    /// Seen with its Entra agent identity: keep the identity. Foundry can
+    /// finish it after this step's own wait, and another computer can have
+    /// made the agent; without it the publish step takes the agent for
+    /// another one and publishes it again on every run, and Dehydrate
+    /// cannot check that the identity went with the agent.
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        let Ok(Some(agent)) = ctx.api.get_opt(&agent_url(ctx)?).await else { return Ok(()) };
+        if let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+            if ctx.output("agentIdentityId")?.as_deref() != Some(id) {
+                ctx.set_output("agentIdentityId", id)?;
+            }
+        }
+        Ok(())
+    }
+
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut existing = Self::read(ctx, true).await?;
         if let Some(agent) = &existing {

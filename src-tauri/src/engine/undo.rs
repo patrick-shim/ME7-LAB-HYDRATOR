@@ -192,17 +192,41 @@ pub(super) struct PendingDelete {
     pub(super) url: String,
 }
 
+/// What a cleanup tells you to do about a delete Azure has not finished:
+/// each a whole sentence that names the cleanup's own button.
+pub(super) struct Again<'a> {
+    /// Azure is still deleting it.
+    pub(super) later: &'a str,
+    /// Azure stopped deleting it.
+    pub(super) stopped: &'a str,
+}
+
 /// Up to 25 minutes, for all the deletes still running together.
 const PENDING_POLLS: u32 = 150;
+/// Read back this many times in a row without Azure deleting it: the delete
+/// stopped (Azure puts a resource whose delete failed back as it was).
+const STOPPED_AFTER: u32 = 3;
 
 /// Waits for the Azure deletes still running, all together. Each one gone is
 /// removed; each one still there stays on the record, reported as still being
-/// deleted (not a failure: costs stop as Azure goes). Returns the ones gone.
-pub(super) async fn settle_deletes<F>(lab_id: &str, api: &dyn Api, journal: &Journal, mut pending: Vec<PendingDelete>, report: &mut DehydrateReport, notify: &mut F, again_later: &str) -> Result<Vec<PendingDelete>, String>
+/// deleted (not a failure: costs stop as Azure goes). One Azure stopped
+/// deleting is a failure: it still exists and still bills. `say` holds what
+/// to do in either case. Returns the ones gone.
+pub(super) async fn settle_deletes<F>(
+    lab_id: &str,
+    api: &dyn Api,
+    journal: &Journal,
+    mut pending: Vec<PendingDelete>,
+    report: &mut DehydrateReport,
+    notify: &mut F,
+    say: Again<'_>,
+) -> Result<Vec<PendingDelete>, String>
 where
     F: FnMut(String) + Send,
 {
     let mut gone = vec![];
+    let mut stopped = vec![];
+    let mut idle: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
     for poll in 0..PENDING_POLLS {
         if pending.is_empty() || halt_reason(lab_id, None).is_some() {
             break;
@@ -215,8 +239,18 @@ where
                     report.removed.push(item.label.clone());
                     gone.push(item);
                 }
-                // Still there, or a read that failed: asked again next time.
-                Ok(Some(_)) | Err(_) => still.push(item),
+                Ok(Some(body)) if is_deleting(&body) => {
+                    idle.remove(&item.entry_id);
+                    still.push(item);
+                }
+                // There, and Azure is not deleting it (any more).
+                Ok(Some(_)) => {
+                    let seen = idle.entry(item.entry_id).or_default();
+                    *seen += 1;
+                    if *seen >= STOPPED_AFTER { stopped.push(item) } else { still.push(item) }
+                }
+                // A read that failed: asked again next time.
+                Err(_) => still.push(item),
             }
         }
         pending = still;
@@ -229,11 +263,20 @@ where
         }
         tokio::time::sleep(POLL).await;
     }
+    for item in stopped {
+        crate::activitylog::write(lab_id, "error", &item.step_id, &format!("Azure stopped deleting {}: it still exists.", item.label));
+        note_undo(journal, lab_id, item.entry_id, true)?;
+        report.residuals.push(Residual {
+            label: item.label,
+            reason: format!("{} {}", "Azure stopped deleting it, so it still exists and still costs what it cost before.", say.stopped),
+            portal_url: None,
+        });
+    }
     for item in pending {
         crate::activitylog::write(lab_id, "warn", &item.step_id, &format!("{} is still being deleted by Azure.", item.label));
         report.residuals.push(Residual {
             label: item.label,
-            reason: format!("{STILL_DELETING} {} {again_later}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes."),
+            reason: format!("{STILL_DELETING} {} {}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes.", say.later),
             portal_url: None,
         });
     }

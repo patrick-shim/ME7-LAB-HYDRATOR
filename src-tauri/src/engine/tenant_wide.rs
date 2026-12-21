@@ -2,7 +2,7 @@
 //! Dehydrate asks whether to undo them, and hands one to another lab that
 //! still uses it.
 
-use super::journal::{self, Change, Journal, StepState};
+use super::journal::{self, Change, Journal};
 use super::{juice, juice_waf, LabContext, Step};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +33,7 @@ pub(super) fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal
             (Some(sub), theirs) if !theirs.is_empty() => sub.eq_ignore_ascii_case(theirs),
             _ => true,
         };
-        if same_place && journal.step_state(&other.lab_id, step)? == StepState::Done {
+        if same_place && super::plan::has_built(journal, &other.lab_id, step)? {
             return Ok(Some(other.lab_id.clone()));
         }
     }
@@ -164,6 +164,14 @@ pub fn tenant_wide_entries(journal: &Journal, lab_id: &str) -> Result<Vec<(i64, 
 /// What was recorded since `offered` was read, by label.
 pub fn unasked(journal: &Journal, lab_id: &str, offered: &[(i64, String)]) -> Result<Vec<String>, String> {
     Ok(tenant_wide_entries(journal, lab_id)?.into_iter().filter(|(id, _)| !offered.iter().any(|(o, _)| o == id)).map(|(_, label)| label).collect())
+}
+
+/// The tenant-wide changes on the record that the person was never shown:
+/// `shown` holds the steps the page listed when they chose. A run that ended
+/// while the page was open can have recorded more, and a change nobody was
+/// asked about is neither undone nor kept by choice.
+pub fn not_shown(items: &[TenantWideItem], shown: &[String]) -> Vec<String> {
+    items.iter().filter(|i| !shown.iter().any(|s| s == &i.step_id)).map(|i| i.title.clone()).collect()
 }
 
 /// Which tenant-wide changes to leave in place. `None` takes each item's default.

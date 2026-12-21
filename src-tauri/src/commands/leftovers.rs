@@ -151,10 +151,13 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
     if recorded {
         // Forgotten on this computer, its record kept: what the record lists
-        // goes as in Dehydrate (with what the record misses). Its tenant-wide
-        // settings stay, and the labs saved here keep what they share.
-        notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide settings stay as they are."));
-        let keep: Vec<String> = engine::tenant_wide_items(journal, other, &engine::steps::catalog())?.into_iter().map(|i| i.step_id).collect();
+        // goes as in Dehydrate (with what the record misses), and as a
+        // Dehydrate where nobody chooses: its tenant-wide changes that cost
+        // money (Defender plans on the subscription, Front Door) are undone,
+        // its tenant-wide settings that cost nothing stay. The labs saved
+        // here keep what they share.
+        notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide changes that cost money are undone too; its tenant-wide settings that cost nothing stay as they are."));
+        let keep = engine::kept_steps(&engine::tenant_wide_items(journal, other, &engine::steps::catalog())?, None);
         let others: Vec<engine::OtherLab> = std::iter::once(engine::OtherLab { lab_id: lab.lab_id.clone(), subscription_id: lab.subscription_id.clone() }).chain(lab.other_labs.iter().cloned()).collect();
         let ctx = LabContext { other_labs: others, ..ctx };
         let report = dehydrate_everything(&ctx, api.as_ref(), journal, &keep, notify).await;

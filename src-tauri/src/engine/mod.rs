@@ -65,7 +65,7 @@ mod undo;
 pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
 pub(crate) use errors::access_lost;
 pub use errors::{cleanup_reason, readable_message, summarize_error};
-pub use plan::{change_summary, effect_of, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
+pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
 pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
 use teardown::halt_reason;
 #[cfg(test)]
@@ -74,7 +74,7 @@ pub use teardown::{
     adopt_lab_grants, dehydrate_preview, not_clean, not_removed, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
     ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
-pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
+pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, not_shown, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
 use undo::{remove_object, UndoOutcome, POLL};
 pub use undo::{DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 
@@ -353,6 +353,12 @@ impl StepCtx<'_> {
         }))
     }
 
+    /// Whether this lab's record on this computer holds an object it made
+    /// under `label`, still to remove.
+    pub fn recorded_as(&self, label: &str) -> Result<bool, String> {
+        Ok(self.journal.open_entries(&self.lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Created { label: l, .. } if l == label)))
+    }
+
     /// Continues with an object this lab made on another computer (it
     /// carries this lab's marker): recorded here as the lab's, once, so
     /// Dehydrate on this computer removes it too.
@@ -471,6 +477,13 @@ pub const SETTLING: &str = "SETTLING:";
 pub fn dated(lab_id: &str) -> bool {
     let b = lab_id.as_bytes();
     b.len() == 13 && b.iter().enumerate().all(|(i, c)| if i == 8 { *c == b'-' } else { c.is_ascii_digit() })
+}
+
+/// Whether `id` has the form of a lab id: the letters and digits of an
+/// earlier lab, or a dated `YYYYMMDD-HHMM`. For ids read from the tenant
+/// (a tag, a persona's marker), before they go into a name or an address.
+pub fn is_lab_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && !id.starts_with('-') && !id.ends_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// The lab id where Windows allows 15 characters at most (computer names,

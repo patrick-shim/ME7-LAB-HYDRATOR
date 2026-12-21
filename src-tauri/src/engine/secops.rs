@@ -575,7 +575,8 @@ impl Step for PerceptionReadiness {
         let missing: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && !p.optional()).map(Prerequisite::line).collect();
         let choices: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && p.optional()).map(Prerequisite::line).collect();
         let choices = if choices.is_empty() { String::new() } else { format!(" Costs you decide on (not needed to go on): {}.", choices.join(" | ")) };
-        Err(format!("{} Perception is not ready yet. {} Then choose Continue hydrating.{choices}", super::NEEDS_PORTAL, missing.join(" | ")))
+        // The marker by its name, so the text after it is listed for translation.
+        Err(format!("{NEEDS_PORTAL} Perception is not ready yet. {} Then choose Continue hydrating.{choices}", missing.join(" | "), NEEDS_PORTAL = super::NEEDS_PORTAL))
     }
 }
 

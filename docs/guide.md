@@ -49,6 +49,8 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 
 Choose **Save and review the plan**. Each option also has a command-line form ([command line](cli.md)).
 
+Turning an option off later removes nothing that is already built. Lab options says so when you untick one, and the Hydrate page marks such a step **Off, still in the lab**, with what it still costs and how to remove it (Save cost, Remove Active Directory or Dehydrate).
+
 ### Not enough free licenses
 
 A CDX or Diamond demo tenant gives most of its licenses to its sample users (Adele Vance, Megan Bowen and the others), so a new lab often finds too few free. The app can then borrow them:
@@ -67,7 +69,7 @@ Command line: `licenses --lenders` shows the same; `options --borrow auto` confi
 2. **What hydrating changes**, under the status bar, shows before anything is created: what the run adds (**+**), the tenant settings it changes (**~**), the portal tasks it leaves to you (**◆**), the tenant and the subscription before and after, the monthly cost and how long it takes. It deletes nothing that was there before.
 3. Choose **Hydrate lab**. A dialog lists the monthly Azure cost of each step: **Start** agrees to it.
 4. Watch the status bar: **Working**, **Waiting on Microsoft** (what Azure or Intune is doing, and when the app checks next), **Your turn**, **Stopped at** a step, or **Your lab is ready**. The progress bar has a segment per step, and the live log shows every action, wait and Microsoft error.
-5. **Your turn**: open the step. It shows the portal page and the exact clicks; the app checks the result itself where Microsoft allows a read, else choose **I've done it**. On the two Defender portal steps, **Do it for me** makes the change in the app's own Defender window after you sign in there once.
+5. **Your turn**: open the step. It shows the portal page and the exact clicks; the app checks the result itself where Microsoft allows a read, else choose **I've done it**. On the two Defender portal steps, **Do it for me** makes the change in the app's own Defender window after you sign in there once. A run that is still going builds the steps that waited for yours as soon as it is done, also while it waits on Microsoft; after the run has ended, choose **Continue hydrating**.
 6. **Failed**: the step says why. Fix the cause and choose **Continue hydrating**. **Blocked** (a missing role or license) is not a failure: the run builds everything that does not need it; fix it, choose **Re-check**, then **Continue hydrating**.
 
 The app sends a desktop notification when it needs you, stops or finishes. **Stop** ends a run after the change under way, never in the middle of one. Running Hydrate again is always safe: every step reads the tenant first and makes only what is missing.

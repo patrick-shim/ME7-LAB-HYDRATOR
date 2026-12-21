@@ -65,6 +65,35 @@ async fn dehydrate_hands_tenant_wide_settings_to_another_lab_but_deletes_its_own
     assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1, "the other lab now restores it");
 }
 
+/// Another lab whose options left the step out built nothing: it does not
+/// use this lab's tenant-wide change, which is undone here as chosen.
+#[tokio::test]
+async fn a_lab_that_left_the_option_out_does_not_keep_this_labs_tenant_wide_change() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "tap-policy", &Change::Patched {
+        label: "Temporary Access Pass policy".into(), url: "https://graph.microsoft.com/v1.0/policies/tap".into(), restore_method: "PATCH".into(),
+        prior: json!({"state": "disabled"}), applied: json!({"state": "enabled"}), compare_keys: vec!["state".into()],
+    }).unwrap();
+    journal.set_step("xyz789", "tap-policy", StepState::Done, "Not chosen in Lab options.").unwrap();
+    api.expect(Method::Get, "policies/tap", 200, json!({"state": "enabled"}))
+        .expect(Method::Patch, "policies/tap", 204, json!(null));
+    let mut ctx = lab();
+    ctx.other_labs = vec!["xyz789".into()];
+    let report = dehydrate(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Patch, "policies/tap").len(), 1, "undone: nobody else uses it");
+    assert!(!report.residuals.iter().any(|r| r.reason.contains("still used by lab")), "{:?}", report.residuals);
+    assert!(journal.open_entries("xyz789").unwrap().is_empty(), "nothing is handed to a lab that never built it");
+    // What an earlier run of that lab built and still has counts as its own use.
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("xyz789", "juice-waf", StepState::Done, "Not chosen in Lab options. Front Door from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.").unwrap();
+    assert!(super::plan::has_built(&journal, "xyz789", "juice-waf").unwrap());
+    journal.set_step("xyz789", "juice-waf", StepState::Done, "Not chosen in Lab options.").unwrap();
+    assert!(!super::plan::has_built(&journal, "xyz789", "juice-waf").unwrap());
+    journal.set_step("xyz789", "juice-waf", StepState::Pending, "").unwrap();
+    assert!(!super::plan::has_built(&journal, "xyz789", "juice-waf").unwrap());
+}
+
 #[tokio::test]
 async fn dehydrate_deletes_the_edr_policy_named_for_the_lab_even_when_made_in_the_portal() {
     let api = FakeApi::new();
@@ -350,6 +379,54 @@ async fn a_resource_group_azure_is_still_deleting_is_not_a_failure() {
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the next Dehydrate confirms it");
 }
 
+/// A delete Azure accepted and then gave up on puts the group back as it
+/// was: it still bills. That is said as a failure with what to do, not as
+/// "still being deleted, costs stop as it goes" for 25 minutes and for ever.
+#[tokio::test]
+async fn a_delete_azure_stopped_is_a_failure_not_still_deleting() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    lab_group_rg_entry(&journal);
+    api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null));
+    for _ in 0..(6 + 4) {
+        api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Deleting"}}));
+    }
+    for _ in 0..3 {
+        api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    }
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.remaining(), 0, "no waiting on after Azure stopped");
+    let line = report.residuals.iter().find(|r| r.label.contains("rg-e7lab-abc123")).expect("a line for the group");
+    assert_eq!(line.kind(), super::ResidualKind::Failed, "{line:?}");
+    assert!(line.reason.starts_with("Azure stopped deleting it") && line.reason.contains("still costs") && line.reason.ends_with("then choose Dehydrate lab again."), "{line:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "still on the record for the next Dehydrate");
+}
+
+/// Azure only still deleting the group: your roles wait with it, as a note.
+/// The run reads "almost clean" with one item, not "1 item could not be
+/// removed", and the next Dehydrate removes the roles.
+#[tokio::test]
+async fn your_admin_roles_waiting_for_azure_are_not_a_failure() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "r1".into() }).unwrap();
+    lab_group_rg_entry(&journal);
+    api.expect(Method::Delete, "rg-e7lab-abc123", 202, json!(null));
+    for _ in 0..(6 + 150) {
+        api.expect(Method::Get, "rg-e7lab-abc123", 200, json!({"properties": {"provisioningState": "Deleting"}}));
+    }
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").is_empty(), "the roles stay while a retry may need them");
+    let held = report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
+    assert_eq!(held.kind(), super::ResidualKind::Note, "{held:?}");
+    assert!(held.reason.contains("Azure is still deleting the 1 item(s) above") && held.reason.contains("Dehydrate lab again in 15 minutes"), "{held:?}");
+    assert_eq!(super::not_removed(&report), 1, "only the group Azure is deleting");
+    super::record_not_removed(&journal, "abc123", &report).unwrap();
+    let why = super::not_clean(&journal, "abc123").unwrap().unwrap();
+    assert!(why.starts_with("Azure is still deleting 1 item(s)"), "{why}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 2, "the next Dehydrate removes the roles");
+}
+
 #[test]
 fn the_tenant_setup_waits_for_perceptions_reminder_with_its_own_reason() {
     let journal = Journal::in_memory().unwrap();
@@ -540,5 +617,27 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     // Nothing deleted the agent in this run: nothing to look for.
     let mut report = DehydrateReport { removed: vec!["Entra group LAB-E7-abc123".into()], residuals: vec![] };
     super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
+    assert!(report.residuals.is_empty() && report.removed.len() == 1);
+
+    // A lab built on another computer: this one has no record of its agent,
+    // and its group went as found by the lab's marker. It still looks for
+    // the Teams copies and blueprints by the lab's name, and removes them.
+    let elsewhere = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+        {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]}
+    ]}))
+        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
+        ]}))
+        .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))
+        .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a1", 204, json!(null));
+    let mut report = DehydrateReport { removed: vec!["Azure resource group (and everything in it) rg-e7lab-abc123".into()], residuals: vec![] };
+    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report).await;
+    assert_eq!(api.remaining(), 0);
+    assert!(report.removed.iter().any(|r| r.starts_with("Teams app 'E7 Lab helpdesk abc123'")) && report.removed.iter().any(|r| r.starts_with("Entra agent blueprint")), "{:?}", report.removed);
+    assert!(report.residuals.is_empty(), "{:?}", report.residuals);
+    // On this computer's record with no agent ever made: still nothing to look for.
+    let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
+    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report).await;
     assert!(report.residuals.is_empty() && report.removed.len() == 1);
 }

@@ -43,6 +43,42 @@ describe("what the lab made, by name", () => {
     expect(txIn("ko", old)).not.toMatch(/To revert/);
   });
 
+  it("translates a message that opens with what it names", () => {
+    // The pre-flight's stop for a Global Administrator role that is eligible, not active.
+    const pim = "admin@contoso.onmicrosoft.com is not an active Global Administrator right now. Privileged Identity Management lists the role for you: activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles > Global Administrator > Activate, for at least 4 hours), then choose Sign in again on Connect and Re-check here.";
+    expect(txIn("ko", pim)).toMatch(/^admin@contoso\.onmicrosoft\.com은\(는\) 지금 활성 전역 관리자가 아닙니다\./);
+    expect(txIn("ja", pim)).toMatch(/^admin@contoso\.onmicrosoft\.com は現在、アクティブなグローバル管理者ではありません。/);
+    // The lab runs on another computer.
+    const busy = "Hydrate is running on the computer PC-2 since 10:24. Wait for it to finish there; this computer can continue the lab afterwards. A computer that stopped without finishing frees the lab after 30 minutes.";
+    expect(txIn("ko", busy)).toMatch(/10:24부터 .*PC-2.*30분 후에 랩을 놓아 줍니다\.$/);
+    expect(txIn("ja", busy)).toMatch(/10:24 から .*PC-2.*30 分後にラボを解放します。$/);
+    // A step while the run changes it, then checks it.
+    expect(txIn("ko", "Applying…")).toBe("적용 중…");
+    expect(txIn("ja", "Created the lab group. Verifying…")).toMatch(/ 確認しています…$/);
+    // A resource with someone else's name on it.
+    expect(txIn("ko", "rg-e7lab-ab12 exists but is not tagged for this lab.")).toBe("rg-e7lab-ab12이(가) 있지만 이 랩의 태그가 없습니다.");
+  });
+
+  it("translates each item of a list the engine joined into one result", () => {
+    const report = "Security Administrator: already held; Billing Administrator: assigned for 30 days; AI Administrator: not offered in this tenant; Owner on the subscription: already held";
+    const ko = txIn("ko", report).split("; ");
+    expect(ko).toHaveLength(4);
+    expect(ko[0]).toMatch(/: 이미 보유 중$/);
+    expect(ko[1]).toMatch(/: 30일 동안 할당됨$/);
+    expect(ko[2]).toMatch(/: 이 테넌트에서 제공되지 않음$/);
+    expect(ko[3]).toBe("구독의 소유자 역할: 이미 보유 중");
+    const held = txIn("ja", "You hold every role the lab needs: Security Administrator (already held), AI Administrator (not offered in this tenant, skipped); Owner on the subscription.");
+    expect(held).toMatch(/\(すでに保持\)/);
+    expect(held).toMatch(/\(このテナントでは提供されていないためスキップ\)/);
+    expect(held).not.toMatch(/already held|skipped/);
+  });
+
+  it("leaves English that only looks like such a message alone", () => {
+    for (const text of ["The request is running", "Forbidden: not allowed; ask an admin", "One, two and three"]) {
+      expect(txIn("ko", text)).toBe(text);
+    }
+  });
+
   it("leaves ordinary English with 'for', 'in' or 'User' alone where no lab name follows", () => {
     for (const text of ["Insufficient privileges for user X", "Wait for the next step", "User cancelled"]) {
       expect(txIn("ko", text)).toBe(text);

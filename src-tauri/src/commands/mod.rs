@@ -117,7 +117,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
             // The caller must have chosen for every tenant-wide change: never undone or kept silently.
             let undo: Vec<String> = serde_json::from_value(args.get("undo").cloned().ok_or("Choose what to do with the tenant-wide changes (undo).")?)
                 .map_err(|_| "undo must be a list of step ids.".to_string())?;
-            value(dehydrate_lab(lab()?, Some(undo), app.clone(), state()).await)
+            value(dehydrate_lab(lab()?, Some(undo), None, app.clone(), state()).await)
         }
         "diagnostics" => value(save_diagnostics(text("lab").unwrap_or_default(), state())),
         "sweep" => {

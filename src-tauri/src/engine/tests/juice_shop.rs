@@ -38,6 +38,35 @@ async fn juice_shop_is_not_taken_from_a_lab_that_still_uses_it() {
     }
 }
 
+/// A lab named for its date and time owns the shared app like any other.
+#[tokio::test]
+async fn juice_shop_is_not_taken_from_a_dated_lab_that_still_uses_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = juice_lab();
+    lab.lab_id = "20261221-1930".into();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
+    let theirs = json!({"tags": {"e7lab": "20261218-0900"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::IMAGE}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
+    let env = json!({"id": "/env", "location": "eastus2", "properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Get, HOME_ENV_URL, 200, env)
+        .expect(Method::Get, HOME_APP_URL, 200, theirs)
+        .expect(Method::Get, "resourcegroups/rg-e7lab-20261218-0900?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    match super::juice::JuiceShop.inspect(&ctx).await.unwrap() {
+        Inspection::Blocked { reason } => assert!(reason.contains("still used by lab 20261218-0900"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_lab_id_read_from_the_tenant_is_letters_digits_or_a_dated_id() {
+    for id in ["abc123", "ccb502", "20261221-1930"] {
+        assert!(super::is_lab_id(id), "{id}");
+    }
+    for id in ["", "-abc", "abc-", "a b", "../x", "a/b", "a'b", "20261221_1930", &"x".repeat(33)] {
+        assert!(!super::is_lab_id(id), "{id}");
+    }
+}
+
 /// Juice Shop's home stays while another lab's Juice Shop runs in it, even
 /// when Dehydrate here was asked to remove it.
 #[tokio::test]

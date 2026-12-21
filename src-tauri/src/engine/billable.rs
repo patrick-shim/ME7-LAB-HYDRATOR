@@ -6,7 +6,7 @@ use super::journal::{Change, Journal, StepState};
 use super::plan::built_steps;
 use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone, halt_reason, not_tried, DehydrateReport, Residual};
 use super::tenant_wide::still_used_by;
-use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
+use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
 use super::{identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
@@ -146,7 +146,7 @@ where
             }
         }
     }
-    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, "Choose Save cost again in 15 minutes to confirm it is gone.").await?;
+    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Save cost again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Save cost again." }).await?;
     if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
         crate::activitylog::write(&lab.lab_id, "error", "", &e);
     }
@@ -259,6 +259,18 @@ where
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
         }
     }
+    // Front Door is gone: its host name is validated and connected anew by
+    // the next one (a new _dnsauth value), so those steps are to do again.
+    if built.iter().any(|b| b == juice_waf::HOME_STEP || b == juice_waf::STEP) && !still_open.iter().any(|s| s == juice_waf::HOME_STEP) {
+        for (step, message) in [
+            (juice_waf::DNS_STEP, "Front Door was removed to save cost. Continue hydrating builds a new one and shows the _dnsauth record to replace at your DNS provider."),
+            (juice_waf::DOMAIN_STEP, "Removed to save cost. Continue hydrating builds it again."),
+        ] {
+            if built.iter().any(|b| b == step) {
+                journal.set_step(&lab.lab_id, step, StepState::Pending, message)?;
+            }
+        }
+    }
     scenarios::forget_signals(journal, &lab.lab_id)?;
     identity::forget(journal, &lab.lab_id)?;
     // Perception may have billed the lab subscription: read it again on the
@@ -344,7 +356,7 @@ where
             }
         }
     }
-    settle_deletes(id, api, journal, pending, &mut report, &mut notify, "Choose Remove Active Directory again in 15 minutes to confirm it is gone.").await?;
+    settle_deletes(id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Remove Active Directory again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Remove Active Directory again." }).await?;
     if let Some(why) = &halted {
         crate::activitylog::note(id, "", &format!("Remove Active Directory stopped: {why}."));
         report.residuals.push(not_tried(why, "Choose Remove Active Directory again"));

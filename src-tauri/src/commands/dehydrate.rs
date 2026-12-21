@@ -106,7 +106,7 @@ pub(crate) fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) 
 }
 
 #[tauri::command]
-pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, shown: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
     let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::Dehydrate).await?;
@@ -123,6 +123,14 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, app
     let unasked = engine::unasked(&state.journal, &lab_id, &offered)?;
     if !unasked.is_empty() {
         return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. Choose Undo or Leave as is for them, then Dehydrate again.", unasked.join("; ")));
+    }
+    // Recorded since the page listed them (a run ended while it was open):
+    // not offered either, so not kept by a choice nobody made.
+    if let Some(shown) = &shown {
+        let missed = engine::not_shown(&items, shown);
+        if !missed.is_empty() {
+            return Err(format!("This lab recorded tenant-wide changes after this page listed them: {}. Nothing was removed. They are listed now: choose Undo or Leave as is for them, then Dehydrate again.", missed.join("; ")));
+        }
     }
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));

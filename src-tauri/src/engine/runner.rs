@@ -3,7 +3,7 @@
 
 use super::errors::{access_lost, readable_message};
 use super::journal::{Journal, StepState};
-use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepMode, NEEDS_PORTAL, SETTLING};
+use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL, SETTLING};
 use crate::api::Api;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -91,49 +91,146 @@ fn record<F: FnMut(StepUpdate)>(journal: &Journal, lab_id: &str, notify: &mut F,
     Ok(())
 }
 
+/// How often a run looks back at the steps it left to you: between its
+/// steps, and while a step waits on Microsoft.
+const LOOK_BACK: Duration = Duration::from_secs(60);
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own interval, so it does not wait a minute.
+    pub(crate) static LOOK_BACK_IN_TEST: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn look_back_every() -> Duration {
+    #[cfg(test)]
+    if let Some(every) = LOOK_BACK_IN_TEST.with(std::cell::Cell::get) {
+        return every;
+    }
+    LOOK_BACK
+}
+
+/// One run, from step to step.
+struct Run<'a, F> {
+    lab: &'a LabContext,
+    api: &'a dyn Api,
+    journal: &'a Journal,
+    catalog: &'a [Box<dyn Step>],
+    selected: &'a [String],
+    notify: &'a mut F,
+    /// A failed step stops only the steps that depend on it; the rest go on.
+    failures: Vec<String>,
+    /// Steps whose change Microsoft is still settling: asked again at the end.
+    later: Vec<&'a dyn Step>,
+    /// Steps passed by because a step they need was not done yet: this run
+    /// builds them as soon as it is.
+    passed: Vec<&'a dyn Step>,
+    /// Steps left to you that the app can check itself.
+    asked: Vec<&'a dyn Step>,
+    /// How often those are checked, and when they last were.
+    every: Duration,
+    looked: tokio::time::Instant,
+}
+
 async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
 where
     F: FnMut(StepUpdate) + Send,
 {
-    // A failed step stops only the steps that depend on it; the rest go on.
-    let mut failures: Vec<String> = Vec::new();
-    // Steps whose change Microsoft is still settling: asked again at the end.
-    let mut later: Vec<&dyn Step> = Vec::new();
+    let mut run = Run {
+        lab,
+        api,
+        journal,
+        catalog,
+        selected,
+        notify,
+        failures: Vec::new(),
+        later: Vec::new(),
+        passed: Vec::new(),
+        asked: Vec::new(),
+        every: look_back_every(),
+        looked: tokio::time::Instant::now(),
+    };
     for step in catalog {
-        let info = step.info();
-        if !selected.is_empty() && !selected.iter().any(|s| s == info.id) {
+        if !run.chosen(step.info().id) {
             continue;
         }
+        // What you finished while the run worked: the steps that waited for
+        // it are built now, not at the next Continue hydrating.
+        run.look_back(false).await?;
+        run.step(step.as_ref(), true).await?;
+    }
+    // Before the run ends: the steps that can be built by now, and what
+    // Microsoft was still settling.
+    loop {
+        let built = run.look_back(false).await?;
+        let settling = std::mem::take(&mut run.later);
+        if !built && settling.is_empty() {
+            break;
+        }
+        for step in settling {
+            if let Some(failure) = settle(step, lab, api, journal, &mut *run.notify).await? {
+                run.failures.push(failure);
+            }
+        }
+    }
+    match run.failures.len() {
+        0 => Ok(()),
+        1 => Err(run.failures.remove(0)),
+        n => Err(format!("{n} steps failed (the others went on): {}", run.failures.join(" | "))),
+    }
+}
+
+impl<'a, F> Run<'a, F>
+where
+    F: FnMut(StepUpdate) + Send,
+{
+    fn update(&mut self, step_id: &str, state: StepState, message: String) -> Result<(), String> {
+        record(self.journal, &self.lab.lab_id, self.notify, step_id, state, message)
+    }
+
+    /// Whether this run builds the step (all of them, unless some were named).
+    fn chosen(&self, step_id: &str) -> bool {
+        self.selected.is_empty() || self.selected.iter().any(|s| s == step_id)
+    }
+
+    /// The first step this one needs that is not done.
+    fn waits_for(&self, info: &StepInfo) -> Result<Option<&'static str>, String> {
+        for dep in info.depends_on {
+            if self.chosen(dep) && self.journal.step_state(&self.lab.lab_id, dep)? != StepState::Done {
+                return Ok(Some(*dep));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One step: checked, built where needed, verified. A failure stays with
+    /// the step and the run goes on; Err ends the run (a stop, lost access,
+    /// a blocked pre-flight).
+    async fn step(&mut self, step: &'a dyn Step, look_back: bool) -> Result<(), String> {
+        let (lab, api, journal) = (self.lab, self.api, self.journal);
+        let info = step.info();
         stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
         let ctx = StepCtx { lab, api, journal, step_id: info.id };
-        let mut update = |state: StepState, message: String| record(journal, &lab.lab_id, notify, info.id, state, message);
-        let mut waiting_on = None;
-        for dep in info.depends_on {
-            if (selected.is_empty() || selected.iter().any(|s| s == dep)) && journal.step_state(&lab.lab_id, dep)? != StepState::Done {
-                waiting_on = Some(*dep);
-                break;
-            }
-        }
-        if let Some(dep) = waiting_on {
-            // Its prerequisite needs the user (or is not built yet): skip it, go on with the rest.
+        if let Some(dep) = self.waits_for(&info)? {
+            // Its prerequisite needs the user (or is not built yet): pass it by, go on with the rest.
             // A step already built stays Done: it is not undone because something before it now waits.
             if journal.step_state(&lab.lab_id, info.id)? != StepState::Done {
-                let title = catalog.iter().map(|s| s.info()).find(|i| i.id == dep).map_or(dep, |i| i.title);
-                update(StepState::Pending, format!("Runs after '{title}'. Once that step is done, choose Continue hydrating to build it."))?;
+                let title = self.catalog.iter().map(|s| s.info()).find(|i| i.id == dep).map_or(dep, |i| i.title);
+                self.update(info.id, StepState::Pending, format!("Runs after '{title}'. A run that is still going builds it once that step is done; once it has ended, choose Continue hydrating."))?;
+                self.passed.push(step);
             }
-            continue;
+            return Ok(());
         }
         let was = journal.step_state(&lab.lab_id, info.id)?;
-        update(StepState::Running, "Checking current state…".into())?;
+        self.update(info.id, StepState::Running, "Checking current state…".into())?;
         let inspection = match step.inspect(&ctx).await {
             Ok(i) => i,
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             Err(e) => {
                 // A step built before stays built: only this check failed.
                 if was == StepState::Done && !stop::is_stopped(&e) {
-                    update(StepState::Done, format!("Built; could not check it again just now: {}", readable_message(&e)))?;
+                    self.update(info.id, StepState::Done, format!("Built; could not check it again just now: {}", readable_message(&e)))?;
                 } else {
-                    update(StepState::Failed, e.clone())?;
+                    self.update(info.id, StepState::Failed, e.clone())?;
                 }
                 if stop::is_stopped(&e) {
                     return Err(e);
@@ -142,9 +239,9 @@ where
                     return Err(lost);
                 }
                 if was != StepState::Done {
-                    failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                    self.failures.push(format!("{}: {}", info.title, readable_message(&e)));
                 }
-                continue;
+                return Ok(());
             }
         };
         match inspection {
@@ -152,19 +249,18 @@ where
                 if let Err(e) = step.found_done(&ctx, &evidence).await {
                     ctx.note(format!("Could not note this step as seen done ({e}); it is checked again next time."));
                 }
-                update(StepState::Done, evidence)?;
-                continue;
+                return self.update(info.id, StepState::Done, evidence);
             }
             Inspection::Blocked { reason } => {
                 // Your turn, not a failure: the step stays to do with its reason,
                 // and only the steps that need it wait.
-                update(StepState::Pending, format!("{BLOCKED}{reason}"))?;
+                self.update(info.id, StepState::Pending, format!("{BLOCKED}{reason}"))?;
                 // The pre-flight comes first: nothing has changed yet, and
                 // nothing should while it is blocked.
                 if info.id == preflight::STEP_ID {
                     return Err(reason);
                 }
-                continue;
+                return Ok(());
             }
             Inspection::Needed { .. } => {}
         }
@@ -175,12 +271,12 @@ where
             let said = match step.apply(&ctx).await {
                 Ok(said) => said,
                 Err(e) => {
-                    update(StepState::Failed, e.clone())?;
+                    self.update(info.id, StepState::Failed, e.clone())?;
                     if stop::is_stopped(&e) {
                         return Err(e);
                     }
-                    failures.push(format!("{}: {}", info.title, readable_message(&e)));
-                    continue;
+                    self.failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                    return Ok(());
                 }
             };
             let ask = if step.apply_asks() && !said.is_empty() {
@@ -190,69 +286,140 @@ where
             } else if step.self_attested() {
                 "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it.".to_owned()
             } else {
-                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once.".to_owned()
+                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself. A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating. Check now checks at once.".to_owned()
             };
             // Confirmed (I've done it, Check now) while this run looked at it: keep that.
             if let Some(confirmed) = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id && r.state == StepState::Done) {
-                notify(StepUpdate { step_id: info.id.into(), state: StepState::Done, message: confirmed.message });
-                continue;
+                (self.notify)(StepUpdate { step_id: info.id.into(), state: StepState::Done, message: confirmed.message });
+                return Ok(());
             }
-            update(StepState::WaitingForUser, ask)?;
-            continue;
+            self.update(info.id, StepState::WaitingForUser, ask)?;
+            if !step.self_attested() {
+                self.asked.push(step);
+            }
+            return Ok(());
         }
-        update(StepState::Running, "Applying…".into())?;
-        let applied = match step.apply(&ctx).await {
+        self.update(info.id, StepState::Running, "Applying…".into())?;
+        let applied = match self.apply(step, &ctx, look_back).await {
             Ok(message) => message,
             Err(e) if e.starts_with(NEEDS_PORTAL) => {
-                update(StepState::WaitingForUser, e[NEEDS_PORTAL.len()..].trim().to_owned())?;
-                continue;
+                self.update(info.id, StepState::WaitingForUser, e[NEEDS_PORTAL.len()..].trim().to_owned())?;
+                self.asked.push(step);
+                return Ok(());
             }
             Err(e) if e.starts_with(SETTLING) => {
-                update(StepState::Pending, format!("{} {ASK_AT_END}", e[SETTLING.len()..].trim()))?;
-                later.push(step.as_ref());
-                continue;
+                self.update(info.id, StepState::Pending, format!("{} {ASK_AT_END}", e[SETTLING.len()..].trim()))?;
+                self.later.push(step);
+                return Ok(());
             }
             Err(e) => {
-                update(StepState::Failed, e.clone())?;
+                self.update(info.id, StepState::Failed, e.clone())?;
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
                 if let Some(lost) = run_wide(&e, info.title) {
                     return Err(lost);
                 }
-                failures.push(format!("{}: {}", info.title, readable_message(&e)));
-                continue;
+                self.failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                return Ok(());
             }
         };
-        update(StepState::Running, format!("{applied} Verifying…"))?;
-        let verified = match verify_with_retry(step.as_ref(), &ctx).await {
+        self.update(info.id, StepState::Running, format!("{applied} Verifying…"))?;
+        let verified = match verify_with_retry(step, &ctx).await {
             Ok(v) => v,
             Err(e) => {
-                update(StepState::Failed, e.clone())?;
+                self.update(info.id, StepState::Failed, e.clone())?;
                 if stop::is_stopped(&e) {
                     return Err(e);
                 }
-                failures.push(format!("{}: {}", info.title, readable_message(&e)));
-                continue;
+                self.failures.push(format!("{}: {}", info.title, readable_message(&e)));
+                return Ok(());
             }
         };
         if verified {
-            update(StepState::Done, applied)?;
+            self.update(info.id, StepState::Done, applied)
         } else {
             let message = format!("{applied} {NOT_SHOWN_YET}");
-            update(StepState::Failed, message.clone())?;
-            failures.push(format!("{}: {message}", info.title));
+            self.update(info.id, StepState::Failed, message.clone())?;
+            self.failures.push(format!("{}: {message}", info.title));
+            Ok(())
         }
     }
-    for step in later {
-        if let Some(failure) = settle(step, lab, api, journal, notify).await? {
-            failures.push(failure);
+
+    /// Makes the step's change. A step that waits on Microsoft can take an
+    /// hour: meanwhile the run looks back every minute, so a step you finish
+    /// in a portal, and the steps that waited for it, do not wait for this one.
+    async fn apply(&mut self, step: &'a dyn Step, ctx: &StepCtx<'_>, look_back: bool) -> Result<String, String> {
+        if !look_back || step.info().mode != StepMode::Wait {
+            return step.apply(ctx).await;
+        }
+        let apply = step.apply(ctx);
+        tokio::pin!(apply);
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + self.every, self.every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut looking = true;
+        loop {
+            tokio::select! {
+                result = &mut apply => return result,
+                _ = tick.tick(), if looking => {
+                    if let Err(e) = self.look_back(true).await {
+                        // A stop or lost access: the step in hand meets it itself and
+                        // ends the run. Anything else stays with the run's failures.
+                        looking = false;
+                        if !stop::is_stopped(&e) {
+                            self.failures.push(e);
+                        }
+                    }
+                }
+            }
         }
     }
-    match failures.len() {
-        0 => Ok(()),
-        1 => Err(failures.remove(0)),
-        n => Err(format!("{n} steps failed (the others went on): {}", failures.join(" | "))),
+
+    /// Looks back at the steps this run went past. A step left to you that
+    /// the tenant now shows done is marked done: asked once per interval, or
+    /// `now`. Steps that waited only for steps that are done now are built.
+    /// Ok(true) when it built any.
+    async fn look_back(&mut self, now: bool) -> Result<bool, String> {
+        let (lab, api, journal) = (self.lab, self.api, self.journal);
+        if now || self.looked.elapsed() >= self.every {
+            for step in std::mem::take(&mut self.asked) {
+                let info = step.info();
+                // Done meanwhile (your word or a check in the window), or changed: nothing to ask.
+                if journal.step_state(&lab.lab_id, info.id)? != StepState::WaitingForUser {
+                    continue;
+                }
+                if stop::requested(&lab.lab_id) {
+                    self.asked.push(step);
+                    continue;
+                }
+                match confirm_guided(lab, api, journal, step, false).await {
+                    Ok(true) => {
+                        let message = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id).map(|r| r.message).unwrap_or_default();
+                        activity::note(&lab.lab_id, info.id, &format!("'{}' is done now: the run goes on with the steps that waited for it.", info.title));
+                        (self.notify)(StepUpdate { step_id: info.id.into(), state: StepState::Done, message });
+                    }
+                    _ => self.asked.push(step),
+                }
+            }
+            self.looked = tokio::time::Instant::now();
+        }
+        let mut built = false;
+        loop {
+            let mut ready = None;
+            for (at, step) in self.passed.iter().enumerate() {
+                let info = step.info();
+                if journal.step_state(&lab.lab_id, info.id)? == StepState::Pending && self.waits_for(&info)?.is_none() {
+                    ready = Some(at);
+                    break;
+                }
+            }
+            let Some(at) = ready else { break };
+            let step = self.passed.remove(at);
+            // Boxed: a step looks back while it waits, and looking back runs steps.
+            Box::pin(self.step(step, false)).await?;
+            built = true;
+        }
+        Ok(built)
     }
 }
 

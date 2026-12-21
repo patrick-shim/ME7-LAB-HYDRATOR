@@ -60,6 +60,8 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   useEffect(() => { if (!running) read(); }, [read, running, lab.options]);
 
   const chosen = !!lab.options?.perceptionScenarios;
+  // Reset puts back what is there: what is not built (or Save cost removed) is Hydrate's to build, with its cost shown first.
+  const built = !!view && view.resources.length > 0;
   const locked = running || !signedIn;
   const why = running ? t("Wait for the running operation to end.") : !signedIn ? t("Sign in on Connect first.") : undefined;
 
@@ -104,7 +106,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
       <p className="panel-copy">{t("Each set raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish to report in Outlook (Report > Report phishing). Alerts reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
       {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
         {asking === "reset"
-          ? t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra.")
+          ? t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra: the scenario's resources stay the ones you already pay for.")
           : t("This runs the detection test on the lab VM again (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
         <div className="form-actions">
           <button className="button primary small" onClick={() => run(asking)} disabled={locked}><Icon name={asking === "reset" ? "undo" : "play"} size={13} />{asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}</button>
@@ -113,7 +115,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
       </div></div>}
       <div className="form-actions">
         <button className="button primary" onClick={() => setAsking("signals")} disabled={locked || !!asking} title={why}><Icon name="play" size={15} />{t("Send the signals again")}</button>
-        <button className="button" onClick={() => setAsking("reset")} disabled={locked || !!asking} title={why ?? t("Sets the scenario's resources wrong again after someone fixed them")}><Icon name="undo" size={15} />{t("Reset the scenario")}</button>
+        <button className="button" onClick={() => setAsking("reset")} disabled={locked || !!asking || !built} title={why ?? (built ? t("Sets the scenario's resources wrong again after someone fixed them") : t("The scenario is not built: choose Continue hydrating on Hydrate, which shows its monthly cost first."))}><Icon name="undo" size={15} />{t("Reset the scenario")}</button>
         <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
         {view && <button className="button ghost" onClick={() => openLink(groupUrl(lab, view.resourceGroup)).catch(onError)}>{t("Open the scenario's resources")}<Icon name="external" size={13} /></button>}
       </div>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, INTERRUPTED_MESSAGE } from "./lab-view";
+import { groupByStage, optionProblems, reachablePages, summarizePlan, fillGuide, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, INTERRUPTED_MESSAGE } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, PlannedStep } from "./types";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -27,6 +27,22 @@ describe("lab view", () => {
     expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("options")).toBe(true);
     expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("hydrate")).toBe(false);
     expect(reachablePages({ ...lab, subscriptionId: "s", options }, true).has("dehydrate")).toBe(true);
+  });
+
+  it("finds steps an option left in the lab when it was turned off", () => {
+    const stays = "Not chosen in Lab options. The lab's Active Directory from an earlier run is still in the lab and costs money: Remove Active Directory on the Dehydrate page removes it, or choose the option again to use it.";
+    const off: PlannedStep = { ...step("identity-domain", "Perception", "done"), inspection: { status: "done", evidence: "Not chosen in Lab options." } };
+    const left: PlannedStep = { ...step("identity-servers", "Perception", "done"), inspection: { status: "done", evidence: stays } };
+    // Plans from before 1.0.43 carry no flag: the engine's wording decides.
+    expect([off, left, step("a", "s", "done"), step("b", "s", "needed")].map(isLeftBehind)).toEqual([false, true, false, false]);
+    // The engine's flag wins when the plan has it.
+    expect(isLeftBehind({ ...left, leftBehind: false })).toBe(false);
+    expect(isLeftBehind({ ...off, leftBehind: true })).toBe(true);
+    // A run working on the step right now is not "left behind".
+    expect(leftBehind([off, left]).map(item => item.info.id)).toEqual(["identity-servers"]);
+    expect(leftBehind([off, left], { "identity-servers": "running" })).toEqual([]);
+    // The lab still counts as done: a run has nothing to do there.
+    expect(runStatus([left], {}, null).kind).toBe("done");
   });
 
   it("explains invalid options", () => {
@@ -163,6 +179,16 @@ describe("run status", () => {
 
   it("writes the monthly cost with the dollar sign", () => {
     expect(monthlyUsdText(83)).toBe("about US$83 a month");
+  });
+
+  it("asks about the cost of a built step whose change builds something billable again", () => {
+    const changed = [step("lab-vm", "s", "needed", 150), step("juice-waf", "s", "needed", 342)];
+    // A new shutdown time: the VM bills already, the change adds nothing.
+    changed[0].message = "Changed since it was built: Set the daily shutdown to 19:00. Continue hydrating puts it right.";
+    // Front Door made again in another tier: the plan states its price.
+    changed[1].message = "Changed since it was built: Make Front Door again as Premium; Cost: about US$342 a month (Front Door Premium US$330 and the second Juice Shop US$12) while it runs. Continue hydrating puts it right.";
+    changed[1].inspection = { status: "needed", changes: ["Make Front Door again as Premium", "Cost: about US$342 a month (Front Door Premium US$330 and the second Juice Shop US$12) while it runs"] };
+    expect(remainingCost(changed)).toMatchObject({ total: 342, steps: [{ title: "juice-waf", usd: 342 }] });
   });
 
   it("lists the recurring cost still to be started", () => {

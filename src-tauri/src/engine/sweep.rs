@@ -450,6 +450,43 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
             Err(e) => unchecked.push(format!("{label}: {e}")),
         }
     }
+    // Front Door lives in a resource group of its own, marked as the app's
+    // but not as one lab's, so the search above does not see it. It bills
+    // its base fee while it stays: the lab's while the lab's record holds it
+    // (kept by your choice, or a delete that did not finish).
+    if !lab.subscription_id.is_empty() {
+        let label = super::juice_waf::home_label();
+        let on_record = journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == super::juice_waf::HOME_STEP);
+        let group = api.get_opt(&super::juice_waf::home_group_url(&lab.subscription_id)).await;
+        let front_door = match group {
+            Ok(Some(group)) if super::juice_waf::is_home_group(&group) && group.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting") => {
+                api.get_opt(&super::juice_waf::home_profile_url(&lab.subscription_id)).await.map(|profile| profile.is_some())
+            }
+            Ok(_) => Ok(false),
+            Err(e) => Err(e),
+        };
+        match front_door {
+            Ok(true) if on_record => leftovers.push(Leftover {
+                kind: "Azure Front Door".into(),
+                name: label,
+                delete_url: None,
+                purge_url: None,
+                billable: true,
+                held: false,
+            }),
+            Ok(true) => notes.push((
+                label,
+                format!(
+                    "Left as is: it is not on this lab's record (another lab's Juice Shop is behind it, or this lab's options leave Juice Shop behind Azure WAF out). Front Door bills its base fee while it stays; if no lab uses it, delete resource group {} in the Azure portal.",
+                    super::juice_waf::RG
+                ),
+            )),
+            Ok(false) => {}
+            // Only a lab that has Front Door on record leaves the bill unanswered.
+            Err(e) if on_record => unchecked.push(format!("Azure resources ({label}): {e}")),
+            Err(_) => {}
+        }
+    }
     Ok(Findings { leftovers, unchecked, notes })
 }
 

@@ -370,6 +370,8 @@ export interface PlannedStep {
   effect?: StepEffect;
   /** DNS records to add at your own DNS provider, with what public DNS shows now. Missing in plans from before 1.0.20. */
   records?: DnsRecord[];
+  /** Off in Lab options while what an earlier run built for it is still in the lab. Missing in plans from before 1.0.43. */
+  leftBehind?: boolean;
 }
 
 /** One DNS record for Juice Shop (engine/juice.rs DnsRecord). */

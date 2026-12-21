@@ -540,7 +540,7 @@ pub struct OtherLabs {
 }
 
 fn lab_of_marker(marker: &str) -> Option<String> {
-    marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).map(str::to_owned)
+    marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| crate::engine::is_lab_id(id)).map(str::to_owned)
 }
 
 /// Labs of this app in the tenant other than `current`, found by their lab
@@ -619,7 +619,7 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
         Ok(result) => {
             for row in result.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
                 let id = s(&row, "lab");
-                if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+                if crate::engine::is_lab_id(&id) {
                     add(&mut found.labs, &id, format!("Azure resource group {}", s(&row, "name")), &s(&row, "subscriptionId"));
                 }
             }

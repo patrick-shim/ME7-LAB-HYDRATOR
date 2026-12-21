@@ -212,11 +212,21 @@ impl Step for GsaClient {
         if !ctx.lab.options.include_vm {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
+        let name = script_name(&ctx.lab.lab_id);
         if !ctx.lab.options.single_session {
             // Not fatal: the run carries on to the AI agent and Foundry steps.
-            return Ok(Inspection::Done { evidence: MULTI_SESSION_REASON.into() });
+            // The desktop changed to multi-session: say what an earlier run left assigned.
+            return Ok(Inspection::Done {
+                evidence: if ctx.recorded_as(&format!("Intune script {name}"))? {
+                    format!(
+                        "Not chosen: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. The Intune script '{name}' from an earlier run is still assigned to {}, and its install fails on a multi-session desktop. Delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too.",
+                        ctx.lab.group_name()
+                    )
+                } else {
+                    MULTI_SESSION_REASON.into()
+                },
+            });
         }
-        let name = script_name(&ctx.lab.lab_id);
         let scripts = match ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await {
             Ok(list) => list,
             Err(ApiError::Permission(_)) => {

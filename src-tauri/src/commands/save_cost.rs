@@ -92,16 +92,18 @@ pub(crate) fn identity_removal(lab_id: String, state: State<'_, AppState>) -> Re
 
 /// Turns Active Directory and Defender for Identity off in the lab's
 /// options, so no later Hydrate builds it again unasked.
-pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<(), String> {
+/// Returns the lab as saved now when it changed, for the window to take.
+pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<Option<crate::profiles::LabProfile>, String> {
     if state.profiles.get(lab_id)?.options.is_some_and(|o| o.identity) {
-        state.profiles.update(lab_id, |profile| {
+        let profile = state.profiles.update(lab_id, |profile| {
             if let Some(options) = profile.options.as_mut() {
                 options.identity = false;
             }
         })?;
         activitylog::write(lab_id, "decision", "", "Remove Active Directory turned off Active Directory and Defender for Identity in Lab options.");
+        return Ok(Some(profile));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Dehydrate > Remove Active Directory: deletes the lab's domain controller
@@ -112,7 +114,11 @@ pub(crate) async fn remove_identity(lab_id: String, app: tauri::AppHandle, state
     let _busy = take_busy(&state, &app, &lab_id, "identity-remove", format!("Removing the Active Directory of lab {lab_id}"))?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::RemoveIdentity).await?;
-    turn_identity_off(&state, &lab_id)?;
+    // The window takes the option as saved now: its own copy would turn
+    // Active Directory back on with the next thing it saves.
+    if let Some(profile) = turn_identity_off(&state, &lab_id)? {
+        let _ = app.emit("lab-saved", &profile);
+    }
     let api = engine_api(&state, &lab_id, true);
     let mark = mark_run(&state, &lab_id, "Remove Active Directory").await?;
     let report = engine::remove_identity(&lab, &api, &state.journal, |message| {

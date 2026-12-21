@@ -34,7 +34,11 @@ const VALUES = new Set(["for you", "another computer", "the computer {0}", "incl
   "you", "you (operator)", "your organization", "{0} for you (operator)", "{0} for {1} (the admin who ran the lab)", "AI Gateway Tools User for {0}", "AI Gateway Tools User for agent {0}",
   "Removing {0}…", "{0} (deleted with the resource group)", "{0} for Perception's {1}", "User {0}", "Group {0}", "{0} for {1}", "{0} in {1}",
   // A run that holds the window back, as the window's buttons are refused.
-  "{0} is still running. Wait for it to finish, then try again.", "{0} is still running ({1} min so far). It continues on its own; this page shows its progress."]);
+  "{0} is still running. Wait for it to finish, then try again.", "{0} is still running ({1} min so far). It continues on its own; this page shows its progress.",
+  // What a running step says while the run changes and then checks it.
+  "Applying…", "{0} Verifying…",
+  // One role in the list of roles the operator holds.
+  "{0}: already held", "{0} (already held)"]);
 /**
  * Text earlier versions wrote that a lab still shows: a change's undo hint and
  * a step's result are kept as they were written, so their old wording stays
@@ -140,7 +144,13 @@ export function isProse(text) {
   const words = plain.match(/[A-Za-z][A-Za-z'’-]*/g) ?? [];
   if (words.length < 2) return false;
   if (/^(https?:|\/|\$|[a-z][a-z0-9]*[.:/_-][a-z0-9])/.test(text)) return false;
-  if (/\b(eq|ne|and|or) '|\$filter|\$select|=>|::|;\s*$|\|\s*(where|project|summarize|extend)\b|^\s*[\[{<]/.test(text)) return false;
+  // A sentence may open with what it names ("{0} is running on {1} since {2}. Wait for ..."):
+  // the code test looks at what follows, which must read as a sentence of its own
+  // (three words or more, two of them lower-case in a row), not as a value around a name.
+  const named = /^(\{\d+\}[:,]? ?)+/.exec(text);
+  const body = named ? text.slice(named[0].length) : text;
+  if (named && !(words.length >= 3 && /^[A-Za-z(]/.test(body) && /(^|\s)[a-z]+\s[a-z]+/.test(body.replace(/\{\d+\}/g, "")))) return false;
+  if (/\b(eq|ne|and|or) '|\$filter|\$select|=>|::|;\s*$|\|\s*(where|project|summarize|extend)\b/.test(text) || /^\s*[\[{<]/.test(body)) return false;
   if (/^[a-z0-9_.-]+( [a-z0-9_.-]+)*$/.test(plain.trim()) && !/\s[a-z]+\s[a-z]+\s/.test(plain)) return false;
   if (/^[A-Z][A-Z0-9_]+( |$)/.test(text) && !/^[A-Z][a-z]/.test(text) && !/^[A-Z]{2,5} [a-z]+ (and|[a-z]+) [A-Za-z]+ [a-z]+ [a-z]+/.test(text)) return false;
   // Time zones, permission scopes, resource types, VM sizes, markers: names, not text.

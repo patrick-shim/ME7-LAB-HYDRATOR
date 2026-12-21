@@ -35,6 +35,7 @@ pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::App
         "identity-reset" => format!("Setting up the weak spots of the Active Directory of lab {lab_id} again"),
         _ => format!("Sending Perception signals for lab {lab_id}"),
     };
+    scenario_ready(&state.journal, &lab_id, &action)?;
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
     scenario_prepare(&state.journal, &lab_id, &action)?;
     activitylog::write(&lab_id, "decision", "", &format!("{label}."));
@@ -72,6 +73,21 @@ pub(crate) fn scenario_allowed(options: Option<&engine::LabOptions>, action: &st
         _ if !options.is_some_and(|o| o.perception_scenarios) => Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into()),
         _ => Ok(()),
     }
+}
+
+/// A reset puts back what is there. It never builds what Hydrate has not
+/// built yet or Save cost removed: only Hydrate shows the monthly cost first.
+pub(crate) fn scenario_ready(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
+    let (step, what) = match action {
+        "reset" => (engine::scenarios::CLOUD_STEP, "The Perception scenario"),
+        "waf-reset" => (engine::juice_waf::STEP, "Juice Shop behind Azure WAF"),
+        "identity-reset" => (engine::identity::DOMAIN_STEP, "The lab's Active Directory domain"),
+        _ => return Ok(()),
+    };
+    if engine::has_built(journal, lab_id, step)? {
+        return Ok(());
+    }
+    Err(format!("{what} is not built: Hydrate has not built it yet, or Save cost removed it, so there is nothing to reset. Choose Continue hydrating on Hydrate (command line: hydrate): it shows the monthly cost first, then builds it."))
 }
 
 /// Makes the step run again: new signals, or the resources set up wrong

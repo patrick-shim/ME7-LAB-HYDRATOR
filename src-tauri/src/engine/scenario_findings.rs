@@ -410,8 +410,11 @@ pub fn server_script(storage: &str, vault: &str, client_id: &str) -> Result<Stri
 }
 
 /// Sets the web server up (see [`SERVER_SCRIPT`]) and records what it did.
-/// Never fails the step: what could not be set up is said, and the rest of
-/// the scenario stands.
+/// Does not fail the step for what could not be set up: that is said, and
+/// the rest of the scenario stands. Only a run that reported back counts as
+/// this server's set-up; one that did not run through (Run Command failed,
+/// or said nothing readable) is tried again by the next Continue hydrating.
+/// A stop is not a result at all: it ends the step, with nothing recorded.
 pub async fn set_up_server(ctx: &StepCtx<'_>, names: &Names<'_>, vm_id: &str) -> Result<ServerRun, String> {
     let vm = vm_name(names.lab_id);
     let vm_url = in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{vm}"));
@@ -420,24 +423,26 @@ pub async fn set_up_server(ctx: &StepCtx<'_>, names: &Names<'_>, vm_id: &str) ->
     ctx.note(format!("Putting the vulnerable library and the made-up customer export on web server {vm} (a few minutes)…"));
     let said = async {
         VmAgents::ensure_running_at(ctx, &vm_url, &vm, format!("Starting web server {vm}…")).await?;
-        let again = "Choose Reset the scenario on Perception scenarios to try again.";
+        let again = "Choose Continue hydrating to try again.";
         VmAgents::run_at(ctx, &vm_url, &vm, "preparing the scenario's web server", &script, Duration::from_secs(25 * 60), again).await
     }
     .await;
     let mut run = match said {
-        Ok(output) => output
-            .lines()
-            .rev()
-            .find_map(|line| serde_json::from_str::<ServerRun>(line.trim()).ok())
-            .unwrap_or_else(|| ServerRun { library: format!("the set-up run said nothing the app could read ({})", output.trim()), ..Default::default() }),
-        Err(e) => ServerRun { library: e.clone(), data: e.clone(), vault: e, ..Default::default() },
+        Ok(output) => match output.lines().rev().find_map(|line| serde_json::from_str::<ServerRun>(line.trim()).ok()) {
+            Some(reported) => ServerRun { vm_id: Some(vm_id.to_owned()), ..reported },
+            None => ServerRun { library: format!("the set-up run said nothing the app could read ({}). Choose Continue hydrating to try again", output.trim()), ..Default::default() },
+        },
+        Err(e) if super::stop::is_stopped(&e) => return Err(e),
+        Err(e) => {
+            crate::activitylog::write(names.lab_id, "error", ctx.step_id, &format!("Setting up web server {vm}: {e}"));
+            ServerRun { library: e.clone(), data: e.clone(), vault: e, ..Default::default() }
+        }
     };
     for part in [&mut run.data, &mut run.vault] {
         if part.is_empty() {
             *part = run.library.clone();
         }
     }
-    run.vm_id = Some(vm_id.to_owned());
     ctx.set_output(SERVER_KEY, &serde_json::to_string(&run).map_err(|e| e.to_string())?)?;
     Ok(run)
 }

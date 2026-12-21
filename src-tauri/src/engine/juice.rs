@@ -160,11 +160,11 @@ async fn live_owner(ctx: &StepCtx<'_>, app: &Value) -> Result<Option<String>, St
 /// `live_owner`).
 pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Result<Option<String>, String> {
     let owner = text(app, "/tags/e7lab");
-    if owner.is_empty() || owner == ctx.lab.lab_id || !owner.chars().all(|c| c.is_ascii_alphanumeric()) {
+    if owner == ctx.lab.lab_id || !super::is_lab_id(&owner) {
         return Ok(None);
     }
     for other in &ctx.lab.other_labs {
-        if other.lab_id == owner && ctx.journal.step_state(&owner, step)? == super::journal::StepState::Done {
+        if other.lab_id == owner && super::plan::has_built(ctx.journal, &owner, step)? {
             return Ok(Some(owner));
         }
     }

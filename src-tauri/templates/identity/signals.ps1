@@ -47,28 +47,45 @@ foreach ($name in $names) {
 }
 "DONE=account-enumeration ($tried names that do not exist)"
 
-# 2. SAMR: all users and the Domain Admins group.
-$users = 0; $admins = 0; $why = ''
+# 2. SAMR: all users and the Domain Admins group, over the WinNT provider
+# and with Windows' own net commands. The WinNT read of a domain group's
+# members can come back empty on a domain controller (seen live: 0 Domain
+# Admins), so the counts take the larger of the two answers.
+$winUsers = 0; $winAdmins = 0; $why = ''
 try {
     $children = (Directory "WinNT://$DcName,computer").Children
     [void]$children.SchemaFilter.Add('user')
-    $users = @($children).Count
+    $winUsers = @($children).Count
     # psbase: PowerShell's own view of a directory object would take Invoke as a directory method.
-    $admins = @((Directory "WinNT://$DcName/Domain Admins,group").psbase.Invoke('Members')).Count
+    $winAdmins = @((Directory "WinNT://$DcName/Domain Admins,group").psbase.Invoke('Members')).Count
 } catch {
     $why = Reason $_
 }
-# Windows' own net commands too; when one fails, its last line says why.
-function Net-Answer([string[]]$arguments) {
+# net prints the names in columns between a line of dashes and "The command
+# completed ..."; "completed with one or more errors" (exit code 1) can
+# still follow a full list, so the names count, whatever the exit code.
+function Net-List([string[]]$arguments) {
     $lines = @(& net.exe @arguments 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
-    if ($LASTEXITCODE -eq 0) { '0' } else { "$LASTEXITCODE ($(if ($lines) { $lines[-1] } else { 'no output' }))" }
+    $code = $LASTEXITCODE
+    $count = 0; $listing = $false
+    foreach ($line in $lines) {
+        if ($line -match '^-{10,}$') { $listing = $true; continue }
+        if (-not $listing) { continue }
+        if ($line -match '^The command completed' -or $line -match '\.$') { break }
+        $count += @($line -split '\s+' | Where-Object { $_ }).Count
+    }
+    $answer = if ($code -eq 0) { '' } else { ", answered $code ($(if ($lines) { $lines[-1] } else { 'no output' }))" }
+    [pscustomobject]@{ Code = $code; Names = $count; Answer = $answer }
 }
-$netUser = Net-Answer @('user', '/domain')
-$netGroup = Net-Answer @('group', 'Domain Admins', '/domain')
-if ($users -gt 0 -or $netUser -eq '0' -or $netGroup -eq '0') {
-    "DONE=samr ($users users and $admins Domain Admins listed over WinNT; net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
+$netUser = Net-List @('user', '/domain')
+$netGroup = Net-List @('group', 'Domain Admins', '/domain')
+$users = [Math]::Max($winUsers, $netUser.Names)
+$admins = [Math]::Max($winAdmins, $netGroup.Names)
+$detail = "WinNT $winUsers users and $winAdmins Domain Admins; net user /domain $($netUser.Names) users$($netUser.Answer); net group ""Domain Admins"" /domain $($netGroup.Names) members$($netGroup.Answer)"
+if ($users -gt 0 -or $netUser.Code -eq 0 -or $netGroup.Code -eq 0) {
+    "DONE=samr ($users users and $admins Domain Admins listed: $detail)"
 } else {
-    "SKIPPED=samr: $why (net user /domain answered $netUser, net group ""Domain Admins"" /domain $netGroup)"
+    "SKIPPED=samr: $why ($detail)"
 }
 
 # 3. LDAP: every user, accounts with a service principal name, admins.

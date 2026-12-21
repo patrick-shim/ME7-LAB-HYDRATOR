@@ -247,6 +247,7 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
         tenant_wide: false,
         effect: Effect::Create,
         records: vec![],
+        left_behind: false,
     };
     assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 91)]);
     api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
@@ -416,6 +417,53 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
     assert_eq!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().as_deref(), Some("2026-12-18 18:00"));
     let signals = StepCtx { step_id: scenarios::SIGNALS_STEP, ..ctx };
     assert!(matches!(scenarios::ScenarioSignals.inspect(&signals).await.unwrap(), Inspection::Needed { .. }));
+}
+
+/// A set-up that did not run through is not this server's set-up: the
+/// record keeps why, without the server's id, so the next Continue
+/// hydrating plans it again. A stop records nothing at all.
+#[tokio::test]
+async fn a_set_up_that_did_not_run_through_is_tried_again() {
+    use crate::engine::scenario_findings::{self as findings, Names};
+    let id = format!("s{}", std::process::id() % 100_000);
+    let mut lab = scenario_lab();
+    lab.lab_id = id.clone();
+    let names = Names { lab_id: &id, storage: "ste7abc123aaaa", vault: "kv-e7lab-abc123-bbbb" };
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output(&id, findings::CLIENT_KEY, "0f1e2d3c-1111-2222-3333-444455556666").unwrap();
+    let running = json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}});
+
+    // Run Command ends as failed: said, and not counted as set up.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/instanceView", 200, running.clone())
+        .expect(Method::Put, "runCommands/e7lab-preparing", 201, json!({}))
+        .expect(Method::Get, "runCommands/e7lab-preparing", 200, json!({"properties": {"instanceView": {"executionState": "Failed", "exitCode": 1, "error": "pip: no network"}}}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let run = findings::set_up_server(&ctx, &names, "vm-1").await.unwrap();
+    assert!(run.vm_id.is_none() && run.library.contains("Choose Continue hydrating to try again"), "{run:?}");
+    assert_eq!(findings::server_run(&ctx).unwrap().unwrap().vm_id, None, "the next run sets it up again");
+
+    // A run that reported counts, with what it could not do.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/instanceView", 200, running.clone());
+    expect_run(&api, "preparing", r#"{"library": "ok", "data": "the storage account refused the upload", "vault": "ok"}"#);
+    let ctx = StepCtx { api: &api, ..ctx };
+    let run = findings::set_up_server(&ctx, &names, "vm-1").await.unwrap();
+    assert_eq!((run.vm_id.as_deref(), run.library.as_str(), run.data.as_str()), (Some("vm-1"), "ok", "the storage account refused the upload"));
+    assert_eq!(findings::server_run(&ctx).unwrap().unwrap().vm_id.as_deref(), Some("vm-1"));
+
+    // Stopped while it ran: the step ends there, and the record is as it was.
+    journal.delete_output(&id, findings::SERVER_KEY).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/instanceView", 200, running)
+        .expect(Method::Put, "runCommands/e7lab-preparing", 201, json!({}))
+        .expect(Method::Get, "runCommands/e7lab-preparing", 200, json!({"properties": {"instanceView": {"executionState": "Running"}}}));
+    crate::engine::stop::request(&id).unwrap();
+    let ctx = StepCtx { api: &api, ..ctx };
+    let error = findings::set_up_server(&ctx, &names, "vm-1").await.unwrap_err();
+    crate::engine::stop::clear(&id);
+    assert!(crate::engine::stop::is_stopped(&error), "{error}");
+    assert!(findings::server_run(&ctx).unwrap().is_none(), "nothing recorded for a stop");
 }
 
 #[tokio::test]

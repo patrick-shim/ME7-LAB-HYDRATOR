@@ -1,5 +1,5 @@
 import { t, tx } from "./i18n";
-import { isDependencyBlock, stepStatus } from "./lab-view";
+import { isDependencyBlock, isLeftBehind, stepStatus } from "./lab-view";
 import type { LabOptions, PlannedStep, StepEffect, StepState } from "./types";
 
 /** One line of the change set: a step, what the run does there, and the detail that says how (in the window's language). */
@@ -73,7 +73,8 @@ const youDetail = () => t("You do this in a Microsoft portal; the app shows each
 function detailOf(step: PlannedStep, effect: StepEffect): string {
   const inspection = step.inspection;
   switch (effect) {
-    case "skipped": return t("Off in Lab options.");
+    // Off, but an earlier run's build is still in the lab: the engine says what stays and how to remove it.
+    case "skipped": return inspection.status === "done" && isLeftBehind(step) ? tx(inspection.evidence) : t("Off in Lab options.");
     case "reused": case "built": return inspection.status === "done" ? tx(inspection.evidence) : "";
     case "blocked": case "waits": return tx(inspection.status === "blocked" ? inspection.reason : step.message);
     default: {

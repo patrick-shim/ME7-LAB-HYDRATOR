@@ -96,7 +96,7 @@ export function juiceWafProblems(options: LabOptions): string[] {
   if (!["", "standard", "premium"].includes(tier)) problems.push(t("Front Door's tier must be standard or premium."));
   if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
   if (options.juiceWaf) {
-    if (!options.juiceShop) problems.push(t("Juice Shop behind Azure WAF needs Juice Shop: turn on Juice Shop too."));
+    if (!options.juiceShop) problems.push(t("Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off."));
     else if (!(options.juiceDomain ?? "").trim()) problems.push(t("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop."));
     else if (juiceWafLabel(options) === (options.juiceHost ?? "").trim().toLowerCase()) problems.push(t("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf."));
   }
@@ -168,6 +168,21 @@ const TYPICAL_MINUTES: Record<string, [number, number]> = {
   "log-analytics": [1, 2],
   "resource-group": [0, 2],
 };
+
+/**
+ * A step Lab options turned off while what an earlier run built for it is
+ * still in the lab: it counts as done (a run does nothing there), but its
+ * evidence says what stays, what it costs and how to remove it.
+ */
+export function isLeftBehind(step: PlannedStep): boolean {
+  if (step.inspection.status !== "done") return false;
+  return step.leftBehind ?? (step.inspection.evidence.startsWith("Not chosen") && step.inspection.evidence.includes("earlier run"));
+}
+
+/** The plan's steps that are off in Lab options and still in the lab, unless a run is working on them now. */
+export function leftBehind(plan: PlannedStep[], live: Record<string, StepState> = {}): PlannedStep[] {
+  return plan.filter(step => isLeftBehind(step) && stepStatus(step, live) === "done");
+}
 
 export function typicalMinutes(stepId: string): [number, number] {
   return TYPICAL_MINUTES[stepId] ?? [0, 1];
@@ -305,12 +320,18 @@ export function runHeadline(run: RunStatus, operationLabel: string | null = null
 /** The plan's message for a step that was built and no longer matches Lab options or the tenant. */
 export const CHANGED_PREFIX = "Changed since it was built";
 
+/** Whether the step's plan has a "Cost: about US$… a month" line, which the engine adds only where a run builds something that bills. */
+function statesCost(step: PlannedStep): boolean {
+  return step.inspection.status === "needed" && step.inspection.changes.some(change => change.startsWith("Cost:"));
+}
+
 export function remainingCost(plan: PlannedStep[], live: Record<string, StepState> = {}): { steps: { title: string; usd: number }[]; total: number } {
   const steps = plan
     // A step blocked for its own reason (say, a read error) may still be built; one that
     // waits for another step is not started until that one is.
     // A step built before and only changed since (a new shutdown time, say) already bills: it adds nothing.
-    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step) && !(step.message ?? "").startsWith(CHANGED_PREFIX))
+    // Unless its plan states a price: the change builds something billable (Front Door made again as Premium, say).
+    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step) && (!(step.message ?? "").startsWith(CHANGED_PREFIX) || statesCost(step)))
     .map(step => ({ title: step.info.title, usd: step.info.estMonthlyUsd }));
   return { steps, total: steps.reduce((sum, step) => sum + step.usd, 0) };
 }

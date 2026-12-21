@@ -159,8 +159,8 @@ fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
     assert!(!is_refusal("Sign in first."));
     assert!(is_refusal("Sign in to this lab's tenant first."));
     assert!(is_refusal(&format!("{} abc123. Sign in there on Connect.", WINDOW_NOT_SIGNED_IN)));
-    assert!(is_refusal("The stored sign-in could not be resumed; run sign-in again. AADSTS700082: expired."));
-    assert!(!is_refusal("The stored sign-in could not be resumed; run sign-in again. Could not reach login.microsoftonline.com (network, proxy or timeout)."));
+    assert!(is_refusal("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. AADSTS700082: expired."));
+    assert!(!is_refusal("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. Could not reach login.microsoftonline.com (network, proxy or timeout)."));
     assert!(!is_refusal("The app did not answer."));
 }
 

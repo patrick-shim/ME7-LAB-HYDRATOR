@@ -202,6 +202,23 @@ async fn a_policy_refusing_something_else_stops_with_what_it_said() {
     assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-identity-dc?").len(), 1);
 }
 
+/// The subscription's own Defender for Servers plan is on record before
+/// the servers are built, so the cost shown during the build (and after a
+/// build that stopped) is the one shown once they run: 308, not 288.
+#[tokio::test]
+async fn the_subscriptions_plan_prices_the_servers_before_they_are_built() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_build_world(&api);
+    api.expect(Method::Get, "pricings/VirtualMachines?", 200, json!({ "properties": { "pricingTier": "Standard", "subPlan": "P2" } }));
+    api.expect(Method::Put, "deployments/e7lab-identity-dc?", 400, json!({ "error": { "code": "RequestDisallowedByPolicy", "message": "Resource 'nsg-e7lab-abc123-identity' was disallowed by policy 'Deny NSG rules'." } }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+    IdentityServers.apply(&ctx).await.unwrap_err();
+    assert_eq!(journal.output("abc123", identity::MDE_KEY).unwrap().as_deref(), Some("subscription:Plan 2"));
+    assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MONTHLY_USD + 20, "Plan 2 on both servers, not Plan 1");
+}
+
 #[tokio::test]
 async fn the_servers_change_nothing_when_the_option_is_off() {
     let api = FakeApi::lenient();
@@ -263,6 +280,10 @@ async fn the_domain_is_made_the_member_joins_and_the_weak_spots_are_set_up() {
     assert_eq!(api.calls_matching(Method::Post, "/restart?").len(), 2);
     assert_eq!(journal.output("abc123", identity::WEAKNESSES_KEY).unwrap().as_deref(), Some("admin-password-never-expires,unused-admin,admin-service-account-spn,unconstrained-delegation"));
     assert_eq!(journal.output("abc123", identity::DOMAIN_FOR_KEY).unwrap().as_deref(), Some("vm-dc-id|vm-ws-id"));
+    // The domain controller carries the mark for another computer.
+    let marks = api.calls_matching(Method::Patch, "vm-e7lab-abc123-dc/providers/Microsoft.Resources/tags/default");
+    assert_eq!(marks[0].as_ref().unwrap()["properties"]["tags"]["e7lab-domain"], "vm-ws-id|admin-password-never-expires,unused-admin,admin-service-account-spn,unconstrained-delegation");
+    assert_eq!(marks[0].as_ref().unwrap()["operation"], "Merge", "the servers' other tags stay");
 
     // Found made on the same servers; Reset the scenario sets the weak spots up again.
     match IdentityDomain.inspect(&ctx).await.unwrap() {
@@ -274,6 +295,72 @@ async fn the_domain_is_made_the_member_joins_and_the_weak_spots_are_set_up() {
         Inspection::Needed { changes } => assert!(changes[0].contains("up wrong again"), "{changes:?}"),
         other => panic!("{other:?}"),
     }
+}
+
+fn marked_dc(mark: &str) -> Value {
+    let mut vm = built_vm("vm-dc-id", "Standard_D2as_v6");
+    vm["tags"] = json!({ "e7lab": "abc123", "e7lab-domain": mark });
+    vm
+}
+
+/// Another computer continues the lab: it has no record of the domain, and
+/// goes by the mark on the domain controller. It never plans "a new forest"
+/// for a domain that runs, nor sets the weak spots up again that have been
+/// fixed since. A member server built again is another server: to join.
+#[tokio::test]
+async fn a_domain_made_from_another_computer_is_seen_as_made() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::DOMAIN_STEP };
+    let ws = || built_vm("vm-ws-id", "Standard_D2als_v6");
+    let see = |dc: Value, ws: Value| {
+        api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, dc).expect(Method::Get, "virtualMachines/vm-e7lab-abc123-ws?", 200, ws);
+    };
+    see(marked_dc("vm-ws-id|admin-password-never-expires,unused-admin"), ws());
+    let evidence = match IdentityDomain.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => evidence,
+        other => panic!("{other:?}"),
+    };
+    assert!(evidence.contains("Domain e7lab-abc123.internal runs on e7dc-abc123") && evidence.contains("2 weak spots"), "{evidence}");
+    // Seen done: this computer keeps the record, and changes nothing in Azure.
+    see(marked_dc("vm-ws-id|admin-password-never-expires,unused-admin"), ws());
+    IdentityDomain.found_done(&ctx, &evidence).await.unwrap();
+    assert_eq!(journal.output("abc123", identity::DOMAIN_FOR_KEY).unwrap().as_deref(), Some("vm-dc-id|vm-ws-id"));
+    assert_eq!(journal.output("abc123", identity::WEAKNESSES_KEY).unwrap().as_deref(), Some("admin-password-never-expires,unused-admin"));
+    assert!(api.calls.lock().unwrap().iter().all(|(m, ..)| *m == Method::Get), "only looks");
+
+    // The member server was built again since: the domain step has work to do.
+    let other = Journal::in_memory().unwrap();
+    let ctx = StepCtx { journal: &other, ..ctx };
+    see(marked_dc("vm-ws-id|unused-admin"), built_vm("vm-ws-new", "Standard_D2als_v6"));
+    assert!(matches!(IdentityDomain.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    // No mark, no record: to make.
+    see(built_vm("vm-dc-id", "Standard_D2as_v6"), ws());
+    assert!(matches!(IdentityDomain.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert!(identity::marked_domain(&marked_dc("|unused-admin"), "").is_none(), "never by an empty id");
+}
+
+/// A domain made before the mark existed gets it the next time its own
+/// computer sees it done, so the next computer can go by it.
+#[tokio::test]
+async fn a_domain_on_record_without_the_mark_gets_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::DOMAIN_FOR_KEY, "vm-dc-id|vm-ws-id").unwrap();
+    journal.set_output("abc123", identity::WEAKNESSES_KEY, "unused-admin,unconstrained-delegation").unwrap();
+    expect_built(&api, 1);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::DOMAIN_STEP };
+    IdentityDomain.found_done(&ctx, "").await.unwrap();
+    let marks = api.calls_matching(Method::Patch, "vm-e7lab-abc123-dc/providers/Microsoft.Resources/tags/default");
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].as_ref().unwrap()["properties"]["tags"]["e7lab-domain"], "vm-ws-id|unused-admin,unconstrained-delegation");
+    // With the mark there, nothing more is written.
+    api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, marked_dc("vm-ws-id|unused-admin,unconstrained-delegation"))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-ws?", 200, built_vm("vm-ws-id", "Standard_D2als_v6"));
+    IdentityDomain.found_done(&ctx, "").await.unwrap();
+    assert_eq!(api.calls_matching(Method::Patch, "tags/default").len(), 1);
 }
 
 /// A server Azure is updating (a Run Command just ran, or Defender adds its
@@ -360,6 +447,54 @@ async fn the_sensor_is_activated_on_the_domain_controller_and_waited_for() {
     let deleted: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, ..)| *m == Method::Delete).map(|(_, u, _)| u.clone()).filter(|u| u.contains(SENSORS)).collect();
     assert!(deleted.len() == 1 && deleted[0].ends_with("/sensors/s-old"), "{deleted:?}");
     assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("s-new"));
+}
+
+/// Servers no Defender for Servers plan covers are the app's to onboard.
+/// When Defender for Cloud keeps no onboarding package either, nothing will
+/// onboard them: the step says so at once and asks for Defender for Servers,
+/// instead of waiting an hour and a half for what cannot come.
+#[tokio::test]
+async fn servers_nothing_onboards_ask_for_defender_for_servers_at_once() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "checking", "ONBOARDED=0");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    api.expect(Method::Get, "mdeOnboardings/default", 404, json!({ "error": { "code": "NotFound", "message": "No onboarding package" } }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(NEEDS_PORTAL), "{error}");
+    assert!(error.contains("vm-e7lab-abc123-dc and vm-e7lab-abc123-ws") && error.contains("Defender for Cloud did not give"), "{error}");
+    assert!(error.contains("Servers: On, Plan 1 (about US$5 a server a month") && error.contains("Then choose Continue hydrating"), "{error}");
+    assert!(run_bodies(&api, "onboarding").is_empty(), "nothing to onboard with");
+    assert_eq!(run_bodies(&api, "checking").len(), 2, "one look at each server, no waiting");
+}
+
+/// With the subscription's package, the app onboards the servers that are
+/// its own to onboard on the first look, and goes on once both are covered.
+#[tokio::test]
+async fn servers_the_app_onboards_itself_get_the_subscriptions_package() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    api.expect(Method::Get, "mdeOnboardings/default", 200, json!({ "properties": { "onboardingPackageWindows": "UEsDBA==" } }));
+    expect_run(&api, "onboarding", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let message = IdentitySensor.apply(&ctx).await.unwrap();
+    assert!(message.contains("Defender for Endpoint covers e7dc-abc123 and e7ws-abc123"), "{message}");
+    let onboarded = run_bodies(&api, "onboarding");
+    assert_eq!(onboarded.len(), 1, "only the server that was not covered");
+    let sent = serde_json::to_string(&onboarded[0]).unwrap();
+    assert!(sent.contains("UEsDBA=="), "{sent}");
 }
 
 /// Without the sensor permission, the step asks for Set up this tenant again
@@ -658,6 +793,27 @@ async fn dehydrate_removes_the_domain_and_the_sensor_record() {
     assert_eq!(devices.kind(), teardown::ResidualKind::Note, "costs nothing, not a failure");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
     assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
+}
+
+/// Servers this computer's record does not hold (the lab was continued
+/// here) are not gone because the record is empty: while Azure still has
+/// their group, Save cost leaves the running domain controller's sensor.
+#[tokio::test]
+async fn the_sensor_record_stays_while_the_servers_are_still_in_azure() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for step in identity::STEPS {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, "sensor-1").unwrap();
+    // The group could not be recorded beforehand (not read), and it is still there.
+    api.expect(Method::Get, RG, 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}));
+    crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "the domain controller still runs");
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("sensor-1"));
+    // Once Azure no longer has the group, the record goes.
+    crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
 }
 
 /// A sensor record Graph would not delete is a portal to-do, not a failure.

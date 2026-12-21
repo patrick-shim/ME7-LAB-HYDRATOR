@@ -1,5 +1,5 @@
 import { cleanupVerdict, residualKind, UNCHECKED } from "./cleanup";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
 import type { CommandResult } from "./lab-view";
@@ -86,10 +86,21 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     invoke<string | null>("setup_removal_blocker", { labId: lab.labId }).then(setRemovalBlocker),
   ]).catch(onError), [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
+  // When an operation ends (a run started elsewhere, or by the command line),
+  // show the lab's record as it is now: what Dehydrate would remove, the
+  // tenant-wide changes to choose about, and what still bills.
+  const operationKind = operation?.kind ?? null;
+  const previousOperation = useRef<string | null>(operationKind);
+  useEffect(() => {
+    // This page's own actions reload when they end.
+    if (previousOperation.current && !operationKind && !busy) load();
+    previousOperation.current = operationKind;
+  }, [operationKind, busy, load]);
 
   async function dehydrate() {
     setBusy("dehydrate"); setLogFrom(Date.now());
-    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId) }));
+    // With what the page listed, so a change recorded since is asked about, not kept unasked.
+    await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId), shown: tenantWide.map(item => item.stepId) }));
     setBusy(null); setConfirm("");
     await load();
   }
@@ -220,7 +231,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
 
     <section className="panel form-panel">
       <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Other labs in this tenant")}</h2></div>
-      <p className="panel-copy">{t("Labs this app made earlier, or that another computer started, found by their lab group, their personas and their tagged Azure resource groups. Removing one deletes what carries its marker, the way Leftovers does for this lab. Tenant settings that lab changed are not undone here; a lab saved on this computer is removed with its own Dehydrate instead.")}</p>
+      <p className="panel-copy">{t("Labs this app made earlier, or that another computer started, found by their lab group, their personas and their tagged Azure resource groups. Removing one deletes what carries its marker, the way Leftovers does for this lab. Tenant settings that lab changed are not undone here, apart from those that cost money and that this computer still has on its record of the lab (Defender plans on the subscription, Front Door for Juice Shop): those are put back, as Dehydrate does. A lab saved on this computer is removed with its own Dehydrate instead.")}</p>
       {others && others.labs.length === 0 && others.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("No other labs: this is the only one in the tenant.")}</strong></div></div>}
       {others && others.labs.map(other => <div key={other.labId} className="panel-copy">
         <div className="mini-head"><T text="Lab {lab}" lab={<strong>{other.labId}</strong>} /></div>

@@ -6,7 +6,7 @@ use super::errors::{access_lost, cleanup_reason, readable_message};
 use super::journal::{self, Change, Journal, StepState};
 use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
-use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
+use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 use super::{foundry, hunting, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
@@ -264,7 +264,69 @@ pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal
         }
         Err(e) => unchecked.push(e),
     }
+    match adopt_own_groups(lab, api, journal).await {
+        Ok(n) => count += n,
+        Err(e) => unchecked.push(e),
+    }
     if unchecked.is_empty() { Ok(count) } else { Err(format!("Could not check {}", unchecked.join("; "))) }
+}
+
+/// What this lab built outside its own resource group on another computer
+/// (or in a run this computer has no record of), recorded here too, so
+/// Save cost, Remove Active Directory and Dehydrate remove it and price it
+/// like on the computer that built it: the Active Directory group and the
+/// Perception scenario's group, the lab's by name and tag, and Front Door
+/// while the second Juice Shop behind it carries this lab's tag.
+async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
+    if lab.subscription_id.is_empty() {
+        return Ok(0);
+    }
+    let (id, sub) = (&lab.lab_id, &lab.subscription_id);
+    let open = journal.open_entries(id)?;
+    let recorded = |url: &str| open.iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } | Change::Pending { delete_url, .. } if delete_url.eq_ignore_ascii_case(url)));
+    let there = |group: &Value| group.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting");
+    let mut adopted = 0;
+    let mut unchecked = vec![];
+    let mut adopt = |step: &str, label: String, url: String| -> Result<(), String> {
+        crate::activitylog::note(id, step, &format!("{label} is this lab's (built from another computer or by a run this computer has no record of): on this computer's record now."));
+        journal.record(id, step, &Change::Created { label, delete_url: url, purge_url: None })?;
+        adopted += 1;
+        Ok(())
+    };
+    for (step, url, label) in [
+        (super::identity::SERVERS_STEP, super::identity::group_url(sub, id), super::identity::group_label(id)),
+        (super::scenarios::CLOUD_STEP, super::scenarios::group_url(sub, id), super::scenarios::group_label(id)),
+    ] {
+        if recorded(&url) {
+            continue;
+        }
+        match api.get_opt(&url).await {
+            Ok(Some(group)) if there(&group) && group.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
+            Ok(_) => {}
+            Err(e) => unchecked.push(format!("{label}: {e}")),
+        }
+    }
+    // Front Door is shared by name, not marked as one lab's: it is this
+    // lab's while the second Juice Shop behind it carries this lab's tag, or
+    // while nothing is behind it and this is the lab whose options use it.
+    let home = juice_waf::home_group_url(sub);
+    if !recorded(&home) {
+        let mut others_use_it = false;
+        for other in &lab.other_labs {
+            others_use_it |= super::plan::has_built(journal, &other.lab_id, juice_waf::STEP)?;
+        }
+        match api.get_opt(&home).await {
+            Ok(Some(group)) if there(&group) && juice_waf::is_home_group(&group) => match api.get_opt(&juice_waf::home_app_url(sub)).await {
+                Ok(Some(app)) if app.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
+                Ok(None) if lab.options.juice_waf && !others_use_it => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
+                Ok(_) => {}
+                Err(e) => unchecked.push(format!("{}: {e}", juice_waf::home_label())),
+            },
+            Ok(_) => {}
+            Err(e) => unchecked.push(format!("{}: {e}", juice_waf::home_label())),
+        }
+    }
+    if unchecked.is_empty() { Ok(adopted) } else { Err(unchecked.join("; ")) }
 }
 
 /// Before the label of an item Dehydrate could not check: the result is
@@ -379,9 +441,21 @@ impl Teardown {
             let before = order.len();
             order.retain(|e| keep.iter().any(|s| s == &e.step_id) || licenses::is_borrow(&e.change));
             if order.len() < before {
+                // Only waiting for Azure to finish: the roles wait with it, and
+                // that is no failure of its own. Anything that failed, or a
+                // place not searched, keeps the run not clean, roles included.
+                let waiting = report.residuals.iter().all(|r| match r.kind() {
+                    ResidualKind::Failed => false,
+                    ResidualKind::Unknown => !(r.label.starts_with(UNCHECKED) && r.portal_url.is_none()),
+                    _ => true,
+                });
                 report.residuals.push(Residual {
                     label: "Your admin roles and subscription Owner".into(),
-                    reason: format!("Kept for now: removing the {left} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again."),
+                    reason: if waiting {
+                        format!("Left as is for now: Azure is still deleting the {left} item(s) above, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those are gone and removes these roles last.")
+                    } else {
+                        format!("Kept for now: removing the {left} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
+                    },
                     portal_url: None,
                 });
             }
@@ -523,7 +597,7 @@ impl Teardown {
         }
         }
         // Slow Azure deletes ran on meanwhile: wait for them together.
-        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, "Choose Dehydrate lab again in 15 minutes to confirm it is gone.").await? {
+        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, Again { later: "Choose Dehydrate lab again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again." }).await? {
             remind_once(report, dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
         }
         Ok(())
@@ -594,6 +668,24 @@ async fn home_group_gone(lab: &LabContext, api: &dyn Api, report: &mut Dehydrate
 /// Identity's record of the domain controller's sensor is deleted too, and
 /// the records Defender for Endpoint keeps are named.
 pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) -> Result<(), String> {
+    // The record says the servers are gone; Azure has the last word. A group
+    // this record does not hold (built from another computer and not read
+    // just now) may still run: its sensor stays with its domain controller.
+    let id = &lab.lab_id;
+    if journal.output(id, super::identity::SENSOR_ID_KEY)?.is_some() && !super::identity::on_record(journal, id)? && !lab.subscription_id.is_empty() {
+        match api.get_opt(&super::identity::group_url(&lab.subscription_id, id)).await {
+            Ok(None) => {}
+            Ok(Some(group)) if group.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Deleting") => {}
+            Ok(Some(_)) => {
+                crate::activitylog::note(id, super::identity::SENSOR_STEP, "The lab's Active Directory servers are still in Azure, so Defender for Identity's record of the sensor stays.");
+                return Ok(());
+            }
+            Err(e) => {
+                crate::activitylog::write(id, "error", super::identity::SENSOR_STEP, &format!("Could not read the lab's Active Directory resource group ({e}): Defender for Identity's record of the sensor stays until it can be read."));
+                return Ok(());
+            }
+        }
+    }
     let (removed, left) = super::identity::after_dehydrate(api, journal, &lab.lab_id).await?;
     report.removed.extend(removed);
     report.residuals.extend(left.into_iter().map(|(label, reason, portal_url)| Residual { label, reason, portal_url }));
@@ -605,13 +697,18 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
 /// blueprints: Dehydrate deletes every one the lab's name is on (see
 /// published.rs), and names any it could not with where to delete it.
 pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
-    // The agent goes with itself, its Foundry account or the resource group.
-    if !report.removed.iter().any(|r| r.starts_with("Foundry") || r.starts_with("Resource group")) {
+    // The agent goes with itself, its Foundry account or the resource group:
+    // on this computer's record, or found by the lab's marker when the lab
+    // was built on another computer (the leftover search's own labels).
+    let recorded = report.removed.iter().any(|r| r.starts_with("Foundry") || r.starts_with("Resource group"));
+    let found_elsewhere = report.removed.iter().any(|r| r.starts_with("Azure resource group") || r.starts_with("Deleted Foundry account"));
+    if !recorded && !found_elsewhere {
         return;
     }
     let identity = journal.output(&lab.lab_id, "agentIdentityId").ok().flatten().filter(|i| !i.is_empty());
-    // A lab that never made its agent has nothing of it to look for.
-    if identity.is_none() && journal.output(&lab.lab_id, foundry::PUBLISHED_KEY).ok().flatten().is_none() {
+    // A lab that never made its agent has nothing of it to look for. Built
+    // elsewhere, this computer cannot know: it looks, by the lab's name.
+    if !found_elsewhere && identity.is_none() && journal.output(&lab.lab_id, foundry::PUBLISHED_KEY).ok().flatten().is_none() {
         return;
     }
     let agent = foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id));
