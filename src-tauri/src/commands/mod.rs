@@ -35,6 +35,11 @@ fn value<T: Serialize>(result: Result<T, String>) -> Result<Value, String> {
     result.and_then(|x| serde_json::to_value(x).map_err(|e| e.to_string()))
 }
 
+/// The steps a command line run was limited to (hydrate --only, retry --step); none means the whole lab.
+fn only_steps(args: &Value) -> Vec<String> {
+    args.get("only").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+}
+
 /// Runs one command-line request in the open app, through the same code as
 /// its buttons, so the window shows it as if clicked.
 pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args: Value) -> Result<Value, String> {
@@ -66,19 +71,20 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         }
         "cost" => {
             let plan = plan_lab(lab()?, app.clone(), state()).await?;
-            Ok(json!(engine::remaining_cost(&plan, &[]).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
+            Ok(json!(engine::remaining_cost(&plan, &only_steps(&args)).into_iter().map(|(title, usd)| json!({ "title": title, "usd": usd })).collect::<Vec<_>>()))
         }
         "hydrate" => {
             // The cost gate lives here too, not only in the window and the command line.
             if args.get("yes").and_then(Value::as_bool) != Some(true) {
                 let plan = plan_lab(lab()?, app.clone(), state()).await?;
-                let costed = engine::remaining_cost(&plan, &[]);
+                // Only what this run builds: chosen steps start their own cost, not the whole lab's.
+                let costed = engine::remaining_cost(&plan, &only_steps(&args));
                 if !costed.is_empty() {
                     let total: u32 = costed.iter().map(|(_, usd)| usd).sum();
                     return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
                 }
             }
-            let only: Vec<String> = args.get("only").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+            let only = only_steps(&args);
             if only.is_empty() {
                 value(hydrate_lab(lab()?, None, app.clone(), state()).await)
             } else {
@@ -135,6 +141,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
             value(scan_readiness(text("subscription").or(lab_subscription), state()).await)
         }
         // The window's lab list follows (see "lab-forgotten" in App.tsx).
+        "remove-setup" if args.get("yes").and_then(Value::as_bool) != Some(true) => Err(crate::cli::REMOVE_SETUP_NEEDS_YES.into()),
         "forget-lab" | "remove-setup" => {
             let id = lab()?;
             let done = if command == "forget-lab" { forget_lab(id.clone(), state()).await } else { remove_tenant_setup(id.clone(), app.clone(), state()).await };

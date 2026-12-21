@@ -72,14 +72,28 @@ pub(super) async fn update(args: &Args) -> Result<(), String> {
     }
 }
 
+/// What `prereqs` says instead of installing while something runs on this
+/// computer. `--check-only` installs nothing, so it never waits.
+pub(super) fn waits_for_a_run(check_only: bool, running: Option<&str>) -> Option<String> {
+    let label = running.filter(|_| !check_only)?;
+    Some(format!("{} is running on this computer, and installing modules under a running step could break it. Run cli prereqs again when it has ended, or add --check-only to look without installing.", label))
+}
+
 /// The window's computer check: PowerShell 7, the modules and the network,
 /// fixed (with retries) unless --check-only. --skip-powershell runs only the
 /// module script, as the silent Windows installer does.
 pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
+    // As in the window: installing modules under a running step could break
+    // that step. This comes before every way the command installs.
+    let running = crate::lablock::held_elsewhere().into_iter().next().map(|(_, held)| held.label);
+    if let Some(refusal) = waits_for_a_run(args.flag("check-only"), running.as_deref()) {
+        return Err(refusal);
+    }
     if args.flag("skip-powershell") {
-        let result = crate::prereqs::run(args.flag("check-only"), true, |line| eprintln!("PREREQS: {line}")).await?;
+        let result = crate::prereqs::run(args.flag("check-only"), true, |line| eprintln!("PREREQS: {line}")).await.map_err(|e| said_here(&e))?;
         print(&result);
         let (ready, line) = crate::prereqs::summary(&result, cfg!(windows));
+        let line = said_here(&line);
         println!("{} {line}", if ready { "READY" } else { "NOT READY" });
         return if ready { Ok(()) } else { Err(format!("Not ready: {line}")) };
     }
@@ -91,17 +105,25 @@ pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
             if item.detail.trim().is_empty() {
                 eprintln!("ITEM {:?} {}", item.state, item.label)
             } else {
-                eprintln!("ITEM {:?} {}: {}", item.state, item.label, item.detail)
+                eprintln!("ITEM {:?} {}: {}", item.state, item.label, said_here(&item.detail))
             }
         }
         crate::computer::Event::Line(line) => {
             crate::activitylog::write("computer", "line", "", &line);
-            eprintln!("PREREQS: {line}")
+            eprintln!("PREREQS: {}", said_here(&line))
         }
     };
-    let report = crate::computer::check(&client, !args.flag("check-only"), args.value("only"), &mut emit).await?;
+    let mut report = crate::computer::check(&client, !args.flag("check-only"), args.value("only"), &mut emit).await.map_err(|e| said_here(&e))?;
+    for item in &mut report.items {
+        item.detail = said_here(&item.detail);
+    }
     print(&serde_json::to_value(&report).map_err(|e| e.to_string())?);
-    let line = crate::computer::summary(&report);
+    let line = said_here(&crate::computer::summary(&report));
     println!("{} {line}", if report.ready { "READY" } else { "NOT READY" });
     if report.ready { Ok(()) } else { Err(format!("Not ready: {line}")) }
+}
+
+/// A computer check's words name the window's buttons; here they name the command.
+fn said_here(text: &str) -> String {
+    super::output::for_command_line(text, None)
 }

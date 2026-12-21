@@ -12,6 +12,7 @@ import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
 import { Icon, copyText, errorText, openLink, type IconName } from "./ui";
 import { dateLocale, mark, sentences, t, tx } from "./i18n";
+import { useConfirmFocus } from "./confirm-focus";
 import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
 const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urbac"];
@@ -19,6 +20,8 @@ const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urb
 const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
 /** A plan read this recently is shown again without asking the tenant. */
 const PLAN_FRESH_MS = 5 * 60_000;
+/** This many automatic portal-step checks in a row that could not look: the countdown stops and says why. */
+const AUTO_CHECK_FAILURES = 3;
 
 export interface CachedPlan { plan: PlannedStep[]; at: number }
 
@@ -31,7 +34,8 @@ interface Props {
   log: LogLine[];
   stepStarted: Record<string, number>;
   cached: CachedPlan | null;
-  onPlan: (plan: CachedPlan) => void;
+  /** Keeps the plan just read for this lab. The same function on every render: the automatic checks start over when it changes. */
+  onPlan: (labId: string, plan: CachedPlan) => void;
   onDone: () => void;
   /** Opens the Dehydrate page, where what an option left in the lab is removed. */
   onDehydrate: () => void;
@@ -103,7 +107,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     const started = Date.now();
     try {
       const plan = await invoke<PlannedStep[]>("plan_lab", { labId: lab.labId });
-      setPlan(plan); setReadAt(Date.now()); onPlan({ plan, at: Date.now() });
+      setPlan(plan); setReadAt(Date.now()); onPlan(lab.labId, { plan, at: Date.now() });
       // Keep what a running operation reported while the plan was being read.
       setLive(previous => keepNewer(previous, liveAt.current, started));
     }
@@ -200,21 +204,40 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   // Portal steps the app can observe are checked every 20 seconds while nothing else runs.
   const watched = (plan ?? []).filter(step => !step.selfAttested && stepStatus(step, states) === "waiting").map(step => step.info.id).join(",");
   const [nextCheck, setNextCheck] = useState(0);
+  // Why the last automatic check could not look (a sign-in Microsoft asks for
+  // again, no network, the lab busy elsewhere): "not done yet" is not the same.
+  const [checkError, setCheckError] = useState<string | null>(null);
   useEffect(() => {
     if (!watched || locked) return;
     setNextCheck(Date.now() + 20000);
+    setCheckError(null);
+    let failures = 0;
+    // A check still in flight when this effect is replaced (the plan read
+    // again, another step done) answers to nobody: the new effect has its
+    // own countdown and count, and a late answer must not blank them.
+    let current = true;
     const timer = window.setInterval(() => {
+      if (checking.current) { setNextCheck(Date.now() + 20000); return; }
+      // Failing the same way every 20 seconds helps nobody: stop counting
+      // down and say so. Check now, or any change on the page, starts it again.
+      if (failures >= AUTO_CHECK_FAILURES) { setNextCheck(0); window.clearInterval(timer); return; }
       setNextCheck(Date.now() + 20000);
-      if (checking.current) return;
       const tick = (async () => {
+        let failed: string | null = null;
         for (const stepId of watched.split(",")) {
-          const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done: false, automatic: true }).catch(() => false);
-          if (ok) { await loadPlan(); return; }
+          try {
+            if (await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done: false, automatic: true })) { if (current) setCheckError(null); await loadPlan(); return; }
+          } catch (value) { failed = String(value); }
         }
+        if (!current) return;
+        failures = failed ? failures + 1 : 0;
+        setCheckError(failed);
+        // The countdown ends when the last failure is known, not 20 seconds later.
+        if (failures >= AUTO_CHECK_FAILURES) { setNextCheck(0); window.clearInterval(timer); }
       })();
       checking.current = tick.finally(() => { checking.current = null; });
     }, 20000);
-    return () => window.clearInterval(timer);
+    return () => { current = false; window.clearInterval(timer); };
   }, [watched, locked, lab.labId, loadPlan]);
 
   // Keep the step that matters in view as the run moves on.
@@ -241,7 +264,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   return <>
     <JourneyRail areas={journey} onSelect={item => item.area.id === "isoc" ? jumpArea("isoc") : item.focus ? jump(item.focus) : jumpArea(item.area.id)} />
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
-      stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} readAt={readAt}
+      stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
       onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
     {plan && !running && !busy && !reading && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
@@ -292,6 +315,8 @@ export function RunDeck(props: {
   run: RunStatus; plan: PlannedStep[] | null; states: Record<string, StepState>; live: Record<string, { state: StepState; message: string }>;
   operation: Operation | null; otherLab: Operation | null; progress: PlanProgress | null; reading: boolean; log: LogLine[]; stepStarted: Record<string, number>; now: number;
   busy: string | null; locked: boolean; nextCheck: number; planError: string | null; readAt: number; onRecheck: () => void;
+  /** Why the last automatic check of a portal step could not look, if it could not. */
+  checkError?: string | null;
   deckRef: MutableRefObject<HTMLElement | null>; cost: { steps: { title: string; usd: number }[]; total: number };
   /** Starts a hydrate through the cost gate. */
   onHydrate: () => void; onPortal: (stepId: string) => void; onJump: (stepId: string) => void; onDone: () => void;
@@ -310,6 +335,7 @@ export function RunDeck(props: {
   let headline = runHeadline(run, operation?.label ?? null, stepMessage);
   let detail = "";
   let countdown = "";
+  let checkFailed = "";
   let action: ReactNode = null;
   let kind: string = run.kind;
   switch (run.kind) {
@@ -356,6 +382,11 @@ export function RunDeck(props: {
         : why || t("One change in the Microsoft portal; the steps are below.");
       // Ticks every second, so it stays out of the spoken status.
       if (!inApp && nextCheck && !step?.selfAttested) countdown = t("The app checks again in {seconds} s.", { seconds: Math.max(0, Math.ceil((nextCheck - now) / 1000)) });
+      // A check that could not look is said: the step is not simply "not done yet".
+      if (!inApp && props.checkError && !step?.selfAttested) {
+        checkFailed = nextCheck ? t("The last automatic check could not look: {error}", { error: tx(props.checkError) })
+          : t("The automatic checks stopped after {count} in a row could not look: {error} Choose Check now on the step below once that is fixed.", { count: AUTO_CHECK_FAILURES, error: tx(props.checkError) });
+      }
       // A step the app builds that handed you a task: once it is done, Continue hydrating carries on.
       const appBuilt = !!step && step.info.mode !== "guided";
       // Other steps can be built while this one waits for you.
@@ -389,8 +420,14 @@ export function RunDeck(props: {
   // Another lab on this PC is busy: this lab's buttons wait for it, and the deck says so.
   if (otherLab && run.kind !== "running") {
     kind = "other";
-    headline = t("Another lab is busy");
-    detail = t("{operation}. This lab's buttons unlock when it ends; you can watch it on that lab's Hydrate page.", { operation: tx(otherLab.label) });
+    if (otherLab.kind === "update") {
+      // An app update belongs to no lab: there is no other Hydrate page to watch.
+      headline = t("The app is updating");
+      detail = t("{operation}. The app closes and opens again by itself in a moment; this lab's buttons unlock when it is back.", { operation: tx(otherLab.label) });
+    } else {
+      headline = t("Another lab is busy");
+      detail = t("{operation}. This lab's buttons unlock when it ends; you can watch it on that lab's Hydrate page.", { operation: tx(otherLab.label) });
+    }
     action = null;
   }
 
@@ -411,6 +448,7 @@ export function RunDeck(props: {
           <p>{detail}</p>
           {left.length > 0 && !operation && kind !== "other" && run.kind !== "reading" && <p className="deck-left"><Icon name="warning" size={14} /><span>{t("Off in Lab options, but still in the lab: {names}. Turning an option off removes nothing; each of these steps says how to remove it.", { names: left.map(item => tx(item.info.title)).join(", ") })}</span></p>}
         </div>
+        {checkFailed && <p className="check-failed" role="status">{checkFailed}</p>}
         {countdown && <p aria-hidden="true">{countdown}</p>}
       </div>
       {action && <div className="deck-action">{action}</div>}
@@ -687,18 +725,21 @@ export function HuntingQueries({ queries, open, onError }: { queries: HuntingQue
 function StopButton({ labId }: { labId: string }) {
   const [state, setState] = useState<"idle" | "asking" | "stopping">("idle");
   const [error, setError] = useState("");
+  // The Stop button is replaced by the question: after Keep running, focus goes back to the new one.
+  const stopButton = useRef<HTMLButtonElement | null>(null);
+  const question = useConfirmFocus<HTMLSpanElement>(state === "asking", stopButton);
   const stop = useCallback(() => {
     setState("stopping");
     invoke<string>("stop_operation", { labId }).catch(e => { setError(errorText(e)); setState("idle"); });
   }, [labId]);
   if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />{t("Stopping after the change under way…")}</span>;
-  if (state === "asking") return <span className="chip turn">
+  if (state === "asking") return <span ref={question} tabIndex={-1} className="chip turn" role="alertdialog" aria-label={t("Stop")}>
     {t("Stop after the change under way? Continue hydrating picks up later.")}
     <button className="link-button" onClick={stop}>{t("Stop")}</button>
     <button className="link-button" onClick={() => setState("idle")}>{t("Keep running")}</button>
   </span>;
   return <>
-    <button className="chip" onClick={() => setState("asking")} title={t("Stops safely: the change under way is finished first")}>{t("Stop")}</button>
+    <button ref={stopButton} className="chip" onClick={() => setState("asking")} title={t("Stops safely: the change under way is finished first")}>{t("Stop")}</button>
     {error && <span className="chip bad">{error}</span>}
   </>;
 }

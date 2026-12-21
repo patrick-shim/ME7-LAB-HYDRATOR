@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { mark, sentences, t, tx } from "../i18n";
+import { useConfirmFocus } from "../confirm-focus";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, openLink } from "../ui";
 import type { CommandResult } from "../lab-view";
@@ -31,24 +32,27 @@ export function IdentityPanel({ lab, identity, locked, why, groupUrl, runOperati
   onDone: () => void; onError: (value: unknown) => void;
 }) {
   const [asking, setAsking] = useState<Asking>(null);
+  const question = useConfirmFocus<HTMLDivElement>(!!asking);
   async function run(action: Exclude<Asking, null>) {
     setAsking(null);
     await runOperation(lab.labId, "hydrate", () => invoke("scenario_run", { labId: lab.labId, action }));
     onDone();
   }
   const names = { domain: identity.domain, netbios: identity.netbios, dc: identity.domainController, member: identity.memberServer };
+  // A set-up of the weak spots that did not finish leaves the domain's step not done; the domain is there.
+  const domainThere = identity.domainThere ?? (identity.domainReady || !!identity.resetUnfinished);
   const state = identity.watched
     ? t("Defender for Identity's sensor runs on {dc}.", names)
     : !identity.built
       ? t("Not built yet. Hydrate builds the servers, the domain and the sensor; it takes about an hour and a half the first time.")
-      : !identity.domainReady
+      : !domainThere
         ? t("The servers run; Hydrate makes the domain next.")
         : t("The domain is ready; waiting for Defender for Identity's sensor on {dc}.", names);
   return <section className="panel form-panel scenario-identity">
     <div className="panel-title"><span className="brand-chip"><Icon name="people" size={20} /></span><h2>{t("Active Directory and Defender for Identity")}</h2></div>
     <p className="panel-copy">{sentences(t("Domain {domain} ({netbios}): domain controller {dc} and member server {member}, on a private network in their own resource group.", names), state)}</p>
     {!identity.watched && identity.sensor && <p className="panel-copy tree-dim">{tx(identity.sensor)}</p>}
-    {identity.domainReady && identity.weaknesses.length > 0 && <>
+    {domainThere && identity.weaknesses.length > 0 && <>
       <h3 className="subhead">{t("Weak spots set up on purpose")}</h3>
       <ul className="alerts-list">{identity.weaknesses.map(id => <li key={id}><Icon name="warning" size={13} /> {WEAK_SPOTS[id] ? t(WEAK_SPOTS[id]) : id}</li>)}</ul>
       <p className="panel-copy">{t("Defender for Identity finds them, and Perception's Close identity attack paths used in your environment playbook works on them. Set up the weak spots again puts back any that you or Perception fixed.")}</p>
@@ -69,7 +73,8 @@ export function IdentityPanel({ lab, identity, locked, why, groupUrl, runOperati
         <button className="button ghost small" onClick={() => openLink(identity.tagsUrl).catch(onError)}>{t("Open entity tags")}<Icon name="external" size={13} /></button>
       </div>
     </div></div>
-    {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "identity-reset" ? t("Set up the weak spots again") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
+    {identity.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last set-up of the weak spots did not finish, so some may still be as someone fixed them. Choose Set up the weak spots again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
+    {asking && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={asking === "identity-reset" ? t("Set up the weak spots again") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
       {asking === "identity-reset"
         ? t("This sets the domain's weak spots up again, undoing any fix you or Perception made, and checks the domain's users and auditing. It takes 2 to 5 minutes and costs nothing extra.")
         : t("This runs the Active Directory signals from the member server again (starting the servers if they are stopped). It takes about 5 minutes.")}
@@ -80,7 +85,7 @@ export function IdentityPanel({ lab, identity, locked, why, groupUrl, runOperati
     </div></div>}
     <div className="form-actions">
       <button className="button primary" onClick={() => setAsking("identity-signals")} disabled={locked || !!asking || !identity.watched} title={why ?? (identity.watched ? undefined : t("Waits for Defender for Identity's sensor."))}><Icon name="play" size={15} />{t("Send the signals again")}</button>
-      <button className="button" onClick={() => setAsking("identity-reset")} disabled={locked || !!asking || !identity.domainReady} title={why ?? t("Sets the domain's weak spots up again after someone fixed them")}><Icon name="undo" size={15} />{t("Set up the weak spots again")}</button>
+      <button className="button" onClick={() => setAsking("identity-reset")} disabled={locked || !!asking || !domainThere} title={why ?? (domainThere ? t("Sets the domain's weak spots up again after someone fixed them") : t("Waits for the domain: Hydrate makes it."))}><Icon name="undo" size={15} />{t("Set up the weak spots again")}</button>
       <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
       <button className="button ghost" onClick={() => openLink(groupUrl(identity.resourceGroup)).catch(onError)}>{t("Open the domain's servers")}<Icon name="external" size={13} /></button>
     </div>

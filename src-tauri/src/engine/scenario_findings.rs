@@ -410,10 +410,11 @@ pub fn server_script(storage: &str, vault: &str, client_id: &str) -> Result<Stri
 }
 
 /// Sets the web server up (see [`SERVER_SCRIPT`]) and records what it did.
-/// Does not fail the step for what could not be set up: that is said, and
-/// the rest of the scenario stands. Only a run that reported back counts as
-/// this server's set-up; one that did not run through (Run Command failed,
-/// or said nothing readable) is tried again by the next Continue hydrating.
+/// A run that reported back counts as this server's set-up, with whatever
+/// it could not do said on the finding. One that did not run through (Run
+/// Command failed, or said nothing readable) is recorded without the
+/// server's id: the step then fails with its reason ([`not_set_up`]) and
+/// the next Continue hydrating runs the set-up alone.
 /// A stop is not a result at all: it ends the step, with nothing recorded.
 pub async fn set_up_server(ctx: &StepCtx<'_>, names: &Names<'_>, vm_id: &str) -> Result<ServerRun, String> {
     let vm = vm_name(names.lab_id);
@@ -430,12 +431,14 @@ pub async fn set_up_server(ctx: &StepCtx<'_>, names: &Names<'_>, vm_id: &str) ->
     let mut run = match said {
         Ok(output) => match output.lines().rev().find_map(|line| serde_json::from_str::<ServerRun>(line.trim()).ok()) {
             Some(reported) => ServerRun { vm_id: Some(vm_id.to_owned()), ..reported },
-            None => ServerRun { library: format!("the set-up run said nothing the app could read ({}). Choose Continue hydrating to try again", output.trim()), ..Default::default() },
+            None => ServerRun { library: nothing_readable(&output), ..Default::default() },
         },
         Err(e) if super::stop::is_stopped(&e) => return Err(e),
         Err(e) => {
+            // The log keeps Azure's whole answer; the record keeps it as it is shown.
             crate::activitylog::write(names.lab_id, "error", ctx.step_id, &format!("Setting up web server {vm}: {e}"));
-            ServerRun { library: e.clone(), data: e.clone(), vault: e, ..Default::default() }
+            let shown = crate::engine::readable_message(&e);
+            ServerRun { library: shown.clone(), data: shown.clone(), vault: shown, ..Default::default() }
         }
     };
     for part in [&mut run.data, &mut run.vault] {
@@ -492,19 +495,65 @@ pub fn blocked(ctx: &StepCtx<'_>) -> Result<BTreeMap<String, String>, String> {
 pub fn record_blocked(ctx: &StepCtx<'_>, seen: &Observed, server: Option<&ServerRun>) -> Result<BTreeMap<String, String>, String> {
     let mut blocked = BTreeMap::new();
     for finding in Finding::ALL.into_iter().filter(|f| !seen.present.contains(f)) {
-        let why = match (finding, server) {
-            (Finding::VulnerableLibrary, Some(run)) if run.library != "ok" => sentence(&run.library),
-            (Finding::SensitiveData, Some(run)) if run.data != "ok" => sentence(&run.data),
-            (f, _) if f.on_server() => "The web server was not set up for it.".into(),
+        let why = match finding {
+            f if f.on_server() => server_reason(f, server),
             // Turned on as Azure made the vault, or since (Reset keeps the vault):
             // either way it stays on.
-            (Finding::VaultNoPurgeProtection, _) if seen.purge_protected => PURGE_PROTECTED.into(),
+            Finding::VaultNoPurgeProtection if seen.purge_protected => PURGE_PROTECTED.into(),
             _ => "Azure turned this off as it made the resource: an Azure Policy of this subscription does not allow it.".into(),
         };
         blocked.insert(finding.id().to_owned(), why);
     }
     ctx.set_output(BLOCKED_KEY, &serde_json::to_string(&blocked).map_err(|e| e.to_string())?)?;
     Ok(blocked)
+}
+
+/// Just after the web server's set-up alone (nothing else was built): only
+/// the server's own findings are judged again. What the build recorded for
+/// the other resources stands, so one fixed since is not taken for refused.
+pub fn record_server_blocked(ctx: &StepCtx<'_>, seen: &Observed, server: Option<&ServerRun>) -> Result<BTreeMap<String, String>, String> {
+    let mut blocked = blocked(ctx)?;
+    for finding in Finding::ALL.into_iter().filter(|f| f.on_server()) {
+        blocked.remove(finding.id());
+        if !seen.present.contains(&finding) {
+            blocked.insert(finding.id().to_owned(), server_reason(finding, server));
+        }
+    }
+    ctx.set_output(BLOCKED_KEY, &serde_json::to_string(&blocked).map_err(|e| e.to_string())?)?;
+    Ok(blocked)
+}
+
+/// Why a finding of the web server is not there.
+fn server_reason(finding: Finding, server: Option<&ServerRun>) -> String {
+    match (finding, server) {
+        (Finding::VulnerableLibrary, Some(run)) if run.library != "ok" => sentence(&run.library),
+        (Finding::SensitiveData, Some(run)) if run.data != "ok" => sentence(&run.data),
+        _ => "The web server was not set up for it.".into(),
+    }
+}
+
+/// What the step says when the set-up run did not go through: what was not
+/// done, why (as it is shown, not as the API client words it), and that
+/// Continue hydrating tries it again.
+pub fn not_set_up(vm: &str, reason: &str) -> String {
+    let why = sentence(&crate::engine::readable_message(reason));
+    let mut said = vec![format!("Web server {vm} was not set up for the scenario."), why];
+    if !said[1].contains("Continue hydrating") {
+        said.push("Choose Continue hydrating to try again.".to_owned());
+    }
+    said.join(" ")
+}
+
+/// The reason when the set-up run ended without the line the app reads: a
+/// whole sentence with the last thing the run printed, cut at a word.
+/// [`not_set_up`] adds what to do next.
+pub(crate) fn nothing_readable(output: &str) -> String {
+    let last = output.lines().rev().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).find(|line| !line.is_empty()).unwrap_or_default();
+    if last.is_empty() {
+        "The set-up run said nothing the app could read.".to_owned()
+    } else {
+        format!("The set-up run said nothing the app could read ({}).", crate::api::clip(&last, 200))
+    }
 }
 
 pub const PURGE_PROTECTED: &str = "The key vault has purge protection, and Azure never lets anyone turn it off again, so this vault cannot show this finding.";

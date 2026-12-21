@@ -8,6 +8,18 @@ pub fn cleanup_reason(error: &str, again: &str) -> String {
     readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace("Dehydrate again", again)
 }
 
+/// What Microsoft said, closed as a sentence. Its messages often end in a
+/// link, or are cut, with no full stop: the app's next sentence would run on
+/// from it, and the window could not tell the two apart to translate them.
+pub fn closed(message: &str) -> String {
+    let message = message.trim();
+    if message.is_empty() || message.ends_with(['.', '!', '?', '…']) {
+        message.to_owned()
+    } else {
+        format!("{message}.")
+    }
+}
+
 /// A stored step message as the user should read it.
 pub fn readable_message(message: &str) -> String {
     if message.contains("hostname is already used") {
@@ -61,6 +73,10 @@ pub(crate) fn known_reason(code: &str) -> Option<&'static str> {
             "Azure has no room for this VM size in this region right now."
         }
         "QuotaExceeded" => "The subscription's quota for this is used up in this region.",
+        // Foundry (Cognitive Services) model deployments.
+        "InsufficientQuota" => "The subscription has no quota left for this model in this region.",
+        "DeploymentModelNotSupported" | "ModelNotSupported" => "This region does not offer the model, or not as this kind of deployment.",
+        "ServiceModelDeprecated" | "ModelDeprecated" => "Microsoft has retired this model version.",
         "NoRegisteredProviderFound" | "LocationNotAvailableForResourceType" => "Azure does not offer this in the location the app asked for.",
         "MissingSubscriptionRegistration" => "The subscription has not registered the Azure service this needs yet.",
         "PublicAccessNotPermitted" => "The storage account does not allow public access.",
@@ -145,9 +161,16 @@ pub fn summarize_error(error: &str) -> String {
             _ => format!("Microsoft answered {status}{what}."),
         };
         if let Some(details) = details.filter(|_| !([401, 429].contains(&status) || permission || busy)) {
-            let details: String = details.chars().take(240).collect();
-            text = format!("{} Details: {}", text, details.trim_end_matches('.'));
-            text.push('.');
+            // Cut at a word, and shown as cut, so it never ends in half a word.
+            let cut = details.chars().count() > 240;
+            let mut details: String = details.chars().take(240).collect();
+            if cut {
+                if let Some(at) = details.rfind(' ') {
+                    details.truncate(at);
+                }
+            }
+            text = format!("{} Details: {}", text, details.trim_end_matches(['.', ',', ';', ':']));
+            text.push(if cut { '…' } else { '.' });
         }
         // The caller's words end as a sentence of their own, so each part translates.
         let before = before.trim_end_matches(':').trim_end();

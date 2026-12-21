@@ -45,6 +45,47 @@ fn teardown_headlines_fail_while_money_may_still_be_spent() {
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
     assert!(headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());
+    // Azure still at a delete: nothing failed, and nothing is confirmed gone
+    // either. As after Dehydrate, the command does not end as done.
+    let deleting = headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [], "deleting": [["k n", "Still being deleted:"]]}})).unwrap_err();
+    assert_eq!(deleting, "Azure is still deleting some of the leftovers.");
+    assert_eq!(headlines("dehydrate", &json!({"removed": [], "residuals": [{"label": "Resource group", "reason": format!("{} Azure is still deleting it.", crate::engine::STILL_DELETING), "portalUrl": null}]})).unwrap_err(), "Azure is still deleting some of the lab.");
+}
+
+#[test]
+fn a_look_says_what_azure_is_deleting_and_never_to_remove_it() {
+    use super::output::{found_line, look_advice};
+    use serde_json::json;
+    let group = json!({"kind": "Azure resource group (being deleted)", "name": "rg-e7lab-20261221-2100", "deleteUrl": null, "billable": true});
+    let resource = json!({"kind": "Azure resource (Microsoft.Cdn/profiles, being deleted)", "name": "afd-e7lab", "deleteUrl": null, "billable": true});
+    let script = json!({"kind": "Intune script", "name": "E7 Lab 20261221-2100 onboarding", "deleteUrl": "https://graph.microsoft.com/beta/x", "billable": false});
+    assert_eq!(found_line(&group, true), "STILL BEING DELETED Azure resource group: rg-e7lab-20261221-2100");
+    assert_eq!(found_line(&resource, true), "STILL BEING DELETED Azure resource (Microsoft.Cdn/profiles): afd-e7lab");
+    assert_eq!(found_line(&script, true), "LEFTOVER Intune script: E7 Lab 20261221-2100 onboarding");
+    // With --remove the report says what became of it; the list stays what was found.
+    assert_eq!(found_line(&group, false), "LEFTOVER Azure resource group (being deleted) (costs money): rg-e7lab-20261221-2100");
+    // Only what Azure is deleting: nothing to remove, so no advice to remove.
+    let only = look_advice(0, 2, true);
+    assert_eq!(only.len(), 1, "{only:?}");
+    assert!(only[0].starts_with("ALMOST CLEAN: Azure is still deleting 2 item(s)") && !only[0].contains("--remove"), "{only:?}");
+    // Something else is left, or a place was not read: not almost clean.
+    let mixed = look_advice(1, 1, true);
+    assert_eq!(mixed[0], "Run again with --remove --yes to delete them.");
+    assert!(mixed[1].starts_with("Azure is still deleting 1 item(s)") && !mixed[1].contains("ALMOST CLEAN"), "{mixed:?}");
+    assert!(!look_advice(0, 1, false).iter().any(|line| line.contains("ALMOST CLEAN") || line.contains("--remove")));
+    assert_eq!(look_advice(3, 0, true), ["Run again with --remove --yes to delete them."]);
+    // A look that worked ends as done; the lines above say what is left.
+    assert!(headlines("sweep", &json!({"leftovers": [group], "unchecked": []})).is_ok());
+}
+
+#[test]
+fn a_leftover_s_reason_names_the_command_not_a_button() {
+    use super::output::sweep_reason;
+    for again in ["Remove leftovers again", "the same command again"] {
+        assert_eq!(sweep_reason(&format!("Still being deleted: Azure is still deleting it. Choose {again} in 15 minutes to confirm it is gone.")), "Still being deleted: Azure is still deleting it. Run the same command again in 15 minutes to confirm it is gone.");
+        assert_eq!(sweep_reason(&format!("Microsoft answered 409: wait a few minutes, then choose {again}.")), "Microsoft answered 409: wait a few minutes, then run the same command again.");
+        assert_eq!(sweep_reason(&format!("Not tried: the network was lost. {again} once that is fixed.")), "Not tried: the network was lost. Run the same command again once that is fixed.");
+    }
 }
 
 #[test]
@@ -382,4 +423,42 @@ fn json_for_a_pipe_holds_only_ascii_and_means_the_same() {
     assert!(text.is_ascii(), "{text}");
     assert!(text.contains("\\ud83d\\ude42"), "a character outside the BMP is a surrogate pair: {text}");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), value);
+}
+
+#[test]
+fn prereqs_waits_for_a_running_step_before_every_way_it_installs() {
+    use super::updates::waits_for_a_run;
+    let said = waits_for_a_run(false, Some("Hydrate of lab 20261221-2100")).expect("a run holds the install back");
+    assert!(said.starts_with("Hydrate of lab 20261221-2100 is running on this computer") && said.contains("--check-only"), "{said}");
+    assert_eq!(crate::engine::readable_message(&said), said);
+    // Looking installs nothing, and with nothing running there is nothing to wait for.
+    assert_eq!(waits_for_a_run(true, Some("Hydrate of lab 20261221-2100")), None);
+    assert_eq!(waits_for_a_run(false, None), None);
+    // --skip-powershell runs the module script, which installs too: the wait comes first.
+    let source = include_str!("updates.rs");
+    let body = &source[source.find("pub(super) async fn prereqs(").expect("the prereqs command")..];
+    let (wait, skip) = (body.find("waits_for_a_run(").expect("the wait"), body.find("args.flag(\"skip-powershell\")").expect("the module-only way"));
+    assert!(wait < skip, "the wait for a running step must come before --skip-powershell");
+}
+
+#[test]
+fn the_command_line_names_commands_where_the_window_names_buttons() {
+    use super::output::for_command_line;
+    let role = "If the role is eligible for you in Privileged Identity Management, activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles), then choose Sign in again on Connect. Otherwise choose Sign in again and use the lab tenant's admin account.";
+    let said = for_command_line(role, Some("20261221-2100"));
+    assert!(said.contains("then run cli sign-in --lab 20261221-2100 --remember again") && !said.contains("Connect") && !said.contains("choose"), "{said}");
+    for (window, command) in [
+        ("To add PowerShell 7, choose Install on this row (Windows asks for administrator approval).", "run cli prereqs --only powershell"),
+        ("Optional: Install on this row updates it (Windows asks for administrator approval).", "cli prereqs --only powershell updates it"),
+        ("Not installed. Fix everything installs it for your user account.", "cli prereqs installs it"),
+        ("This check did not get an answer for it. Choose Check again.", "Run cli prereqs again."),
+        ("PowerShell 7 is optional: choose Fix everything to ask again, or carry on without it.", "run cli prereqs --only powershell to ask again"),
+        ("In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package).", "Run cli prereqs (it installs"),
+    ] {
+        let said = for_command_line(window, None);
+        assert!(said.contains(command), "{said}");
+        assert!(!said.contains("on this row") && !said.contains("Fix everything") && !said.contains("Check again"), "{said}");
+    }
+    // Words that name no button stay as they are.
+    assert_eq!(for_command_line("Version 7.4.6.", None), "Version 7.4.6.");
 }

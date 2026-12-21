@@ -122,12 +122,13 @@ impl Step for DirectoryRoles {
                             ctx.note(format!("Waiting for {} to reach Entra PIM (attempt {attempt} of {})…", upn(ctx, persona), PIM_REPLICATION_WAITS.len()));
                             crate::engine::stop::pause(&ctx.lab.lab_id, Duration::from_secs(PIM_REPLICATION_WAITS[attempt - 1])).await?;
                         }
-                        Err(ApiError::Failed(m)) if duration + 1 < durations.len() && (m.contains("PolicyValidationFailed") || m.contains("ExpirationRule")) => {
+                        Err(ApiError::Failed(m)) if duration + 1 < durations.len() && pim_duration_refused(&m) => {
                             duration += 1;
                         }
                         Err(e) => {
                             ctx.abandon(entry, &e)?;
-                            return Err(format!("{role} for {}: {e}", upn(ctx, persona)));
+                            let who = format!("{role} for {}", upn(ctx, persona));
+                            return Err(pim_rule_refusal(&e.to_string(), role, &who).unwrap_or_else(|| format!("{who}: {e}")));
                         }
                     }
                 }
@@ -156,6 +157,33 @@ const PIM_REPLICATION_WAITS: [u64; 6] = [10, 20, 30, 40, 60, 60];
 
 #[cfg(test)]
 const PIM_REPLICATION_WAITS: [u64; 6] = [0; 6];
+
+/// The Entra PIM role settings, besides the longest duration, that can
+/// refuse an active assignment, and what each asks for.
+const PIM_RULES: &[(&str, &str)] = &[
+    ("TicketingRule", "a ticket number"),
+    ("MfaRule", "multifactor authentication"),
+    ("AuthenticationContextRule", "a Conditional Access authentication context"),
+    ("ApprovalRule", "an approval"),
+    ("JustificationRule", "a justification"),
+];
+
+/// A refusal that names one of those settings: a shorter duration cannot
+/// help, and Microsoft's own text does not say where to change it. `who` is
+/// the role and whom it is for.
+fn pim_rule_refusal(error: &str, role: &str, who: &str) -> Option<String> {
+    let (_, asks) = PIM_RULES.iter().find(|(rule, _)| error.contains(rule))?;
+    Some(format!(
+        "{who}: this tenant's Entra PIM settings for {role} ask for {asks} on an active assignment, which the app cannot give. In the Entra admin center, open Privileged Identity Management > Microsoft Entra roles > Settings > {role} and turn that off under Assignment (or assign the role there yourself), then choose Continue hydrating. Microsoft said: {}",
+        crate::engine::readable_message(error)
+    ))
+}
+
+/// A refusal a shorter duration can answer: PIM names its expiration rule, or
+/// refuses the policy without naming any rule.
+fn pim_duration_refused(error: &str) -> bool {
+    error.contains("ExpirationRule") || (error.contains("PolicyValidationFailed") && !PIM_RULES.iter().any(|(rule, _)| error.contains(rule)))
+}
 
 /// True when PIM does not know the principal yet. Every HTTP 404 is
 /// [ApiError::NotFound]; older paths carried it in a failure message.
@@ -298,7 +326,7 @@ impl Step for OperatorRoles {
                     Err(ApiError::Failed(m)) if m.contains("ExpirationRule") => continue,
                     Err(e) => {
                         ctx.abandon(entry, &e)?;
-                        return Err(format!("{role}: {e}"));
+                        return Err(pim_rule_refusal(&e.to_string(), role, role).unwrap_or_else(|| format!("{role}: {e}")));
                     }
                 }
             }

@@ -292,7 +292,35 @@ async fn no_room_for_any_size_says_what_azure_said_last() {
     let lab = scenario_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
     let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
-    assert!(error.starts_with("Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed."), "{error}");
+    assert_eq!(
+        error,
+        "Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. Azure said last: Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off."
+    );
+    assert_eq!(crate::engine::readable_message(&error), error, "shown as it is written");
+}
+
+/// The usual no-room case: Azure refuses the request itself, with a 400
+/// that names the size. That answer is the API client's wording; it is put
+/// as the window shows it before the advice, so the advice (try later,
+/// another region, turn the scenario off) is still there where it is shown.
+#[tokio::test]
+async fn no_room_at_the_request_itself_keeps_what_to_do_where_it_is_shown() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    let skus = json!({"value": [{"resourceType": "virtualMachines", "name": "Standard_D2s_v3", "family": "standardDSv3Family", "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "2"}]}]});
+    let refused = json!({"error": {"code": "InvalidTemplateDeployment", "message": "The template deployment 'e7lab-scenario' is not valid according to the validation procedure.", "details": [{"code": "SkuNotAvailable", "message": "The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_D2s_v3' is currently not available in location 'eastus2'. Please try another size or deploy to a different location or different zone. See https://aka.ms/azureskunotavailable for details."}]}});
+    api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))
+        .expect(Method::Get, "Microsoft.Compute/skus", 200, skus)
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 400, refused);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with("Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. Azure said last: Azure has no room for this VM size in this region right now. Microsoft answered 400 (InvalidTemplateDeployment): "), "{error}");
+    assert!(error.ends_with("Please try another size or deploy to a different location or… Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off."), "{error}");
+    assert!(!error.contains("PUT /") && !error.contains(" returned 400"), "{error}");
+    assert_eq!(crate::engine::readable_message(&error), error, "shown as it is written: nothing is cut off");
 }
 
 /// The scenario's resources as Azure makes them under a policy like an
@@ -338,6 +366,24 @@ fn a_vault_with_purge_protection_is_not_blamed_on_azure_policy() {
     let blocked = findings::record_blocked(&ctx, &seen, None).unwrap();
     assert_eq!(blocked[Finding::VaultNoPurgeProtection.id()], findings::PURGE_PROTECTED);
     assert!(blocked[Finding::SharedKey.id()].contains("Azure Policy"));
+}
+
+#[test]
+fn a_set_up_run_that_said_nothing_readable_is_told_in_whole_sentences() {
+    use crate::engine::scenario_findings::{self as findings};
+    // The last line the run printed, on one line, in a sentence of its own.
+    let reason = findings::nothing_readable("Reading package lists...\nbash: line 3:   jq: command not found\n\n");
+    assert_eq!(reason, "The set-up run said nothing the app could read (bash: line 3: jq: command not found).");
+    let shown = findings::not_set_up("vm-e7lab-abc123-web", &reason);
+    assert_eq!(
+        shown,
+        "Web server vm-e7lab-abc123-web was not set up for the scenario. The set-up run said nothing the app could read (bash: line 3: jq: command not found). Choose Continue hydrating to try again."
+    );
+    assert_eq!(crate::engine::readable_message(&shown), shown, "shown as it is written");
+    // Nothing printed at all: no empty brackets. A long line is cut at a word.
+    assert_eq!(findings::nothing_readable(" \n"), "The set-up run said nothing the app could read.");
+    let long = findings::nothing_readable(&"word ".repeat(80));
+    assert!(long.ends_with("word…).") && long.chars().count() < 260, "{long}");
 }
 
 #[tokio::test]
@@ -464,6 +510,172 @@ async fn a_set_up_that_did_not_run_through_is_tried_again() {
     crate::engine::stop::clear(&id);
     assert!(crate::engine::stop::is_stopped(&error), "{error}");
     assert!(findings::server_run(&ctx).unwrap().is_none(), "nothing recorded for a stop");
+}
+
+/// The step itself says so when the set-up did not run through (it used
+/// to end as built and then fail on "Microsoft accepted the change but does
+/// not show it yet"), and the next run does the set-up alone: nothing is
+/// built again, so what was fixed since stays fixed.
+#[tokio::test]
+async fn a_set_up_that_fails_ends_the_step_with_its_reason_and_runs_alone_next_time() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
+    let group = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}});
+    let built = json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "0f1e2d3c-1111-2222-3333-444455556666"}, "identityPrincipalId": {"value": "p1"}}}});
+    let running = json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}});
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, group.clone())
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 404, json!({"error": {"code": "ResourceNotFound", "message": "not found"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built.clone())
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Get, "vm-e7lab-abc123-web/instanceView", 200, running.clone())
+        .expect(Method::Put, "runCommands/e7lab-preparing", 201, json!({}))
+        .expect(Method::Get, "runCommands/e7lab-preparing", 200, json!({"properties": {"instanceView": {"executionState": "Failed", "exitCode": 1, "error": "pip: no network"}}}));
+    policy_world(&api, false);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
+    assert_eq!(
+        error,
+        "Web server vm-e7lab-abc123-web was not set up for the scenario. Ended on vm-e7lab-abc123-web with Failed (exit code 1): preparing the scenario's web server. It said: pip: no network. Choose Continue hydrating to try again."
+    );
+    assert_eq!(crate::engine::readable_message(&error), error, "shown as it is written");
+    // What was built is on record with why the server's two findings are not there.
+    use crate::engine::scenario_findings::{self as findings, FindingState as S};
+    let blocked = findings::blocked(&ctx).unwrap();
+    assert!(blocked["vulnerable-library"].contains("pip: no network") && blocked["sensitive-data"].contains("pip: no network"), "{blocked:?}");
+    assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").len(), 1);
+    // The scenario is built and billing, so the page keeps showing it and
+    // says what is left; a reset is not refused as "not built".
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, &error).unwrap();
+    let shown = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    assert!(shown.set_up_unfinished && !shown.reset_unfinished && !shown.resources.is_empty() && !shown.findings.is_empty(), "{shown:?}");
+    assert!(scenarios::view_lines(&shown).iter().any(|l| l.starts_with("SERVER   NOT SET UP")));
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok());
+    // While the set-up runs again the scenario is shown, with nothing said about it yet.
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Running, "").unwrap();
+    let shown = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    assert!(!shown.set_up_unfinished && !shown.resources.is_empty());
+
+    // Perception turns HTTPS-only on, then Continue hydrating: the set-up alone.
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, group)
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built);
+    policy_world(&api, true);
+    api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}})).expect(Method::Get, "vm-e7lab-abc123-web/instanceView", 200, running);
+    expect_run(&api, "preparing", r#"{"library": "ok", "data": "ok", "vault": "ok"}"#);
+    policy_world(&api, true);
+    let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Set up web server vm-e7lab-abc123-web of the scenario in rg-e7lab-abc123-scenario: 7 findings"), "{message}");
+    assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").len(), 1, "nothing is built again");
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    assert!(!view.set_up_unfinished);
+    let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
+    assert_eq!((state("vulnerable-library"), state("sensitive-data")), (S::Present, S::Present));
+    assert_eq!(state("storage-http"), S::Fixed, "fixed since, not refused by Azure Policy");
+    assert_eq!((state("public-container"), state("shared-key")), (S::Blocked, S::Blocked));
+}
+
+/// A set-up alone goes by the build's own record of what Azure refused. A
+/// run cut off before that was written (the set-up failed and the read
+/// after it failed too) builds again instead: a set-up alone would call
+/// every finding Azure Policy refused "fixed since it was built".
+#[tokio::test]
+async fn a_set_up_alone_needs_the_builds_record_of_what_azure_refused() {
+    use crate::engine::scenario_findings::{self as findings, FindingState as S};
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-bbbb").unwrap();
+    journal.set_output("abc123", findings::SERVER_KEY, r#"{"vmId":null,"library":"Azure could not be reached.","data":"Azure could not be reached.","vault":"Azure could not be reached."}"#).unwrap();
+    let group = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}});
+    let built = json!({"properties": {"provisioningState": "Succeeded", "outputs": {"publicIp": {"value": "20.1.2.3"}, "identityClientId": {"value": "0f1e2d3c-1111-2222-3333-444455556666"}, "identityPrincipalId": {"value": "p1"}}}});
+    let running = json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}});
+    scenario_providers(&api);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, group)
+        .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built.clone())
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built)
+        .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1"}}))
+        .expect(Method::Get, "vm-e7lab-abc123-web/instanceView", 200, running);
+    expect_run(&api, "preparing", r#"{"library": "ok", "data": "ok", "vault": "ok"}"#);
+    policy_world(&api, false);
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    let message = scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Built the scenario in rg-e7lab-abc123-scenario"), "{message}");
+    assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").len(), 1, "built again, so what Azure refused is judged again");
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
+    assert_eq!((state("public-container"), state("shared-key")), (S::Blocked, S::Blocked), "refused by Azure Policy, not fixed by someone");
+}
+
+/// A reset that failed or was stopped leaves its step not done while what
+/// it resets is still there: the page keeps showing it and says the reset
+/// is not finished, and the same reset again is not refused as "not built".
+/// A flag left from before the thing was removed does not count.
+#[test]
+fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
+    use crate::engine::identity;
+    let journal = Journal::in_memory().unwrap();
+    let lab = scenario_lab();
+    let view = |journal: &Journal| scenarios::view(journal, "abc123", "sub-1", &lab.options).unwrap();
+    let entry = journal.record("abc123", scenarios::CLOUD_STEP, &Change::Created { label: "Resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None }).unwrap();
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok() && !view(&journal).reset_unfinished);
+    crate::scenario_prepare(&journal, "abc123", "reset").unwrap();
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, "The scenario's deployment failed.").unwrap();
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok());
+    let shown = view(&journal);
+    assert!(shown.reset_unfinished && !shown.resources.is_empty(), "the scenario is still shown");
+    assert!(scenarios::view_lines(&shown).iter().any(|l| l.starts_with("RESET    NOT FINISHED | The last scenario-reset did not finish: run scenario-reset again")));
+    // While the reset runs (in this window or on the command line) the
+    // scenario is shown, and nothing says it did not finish.
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Running, "").unwrap();
+    let shown = view(&journal);
+    assert!(!shown.reset_unfinished && !shown.resources.is_empty(), "running is not unfinished");
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, "").unwrap();
+    // Removed since (Save cost, Dehydrate): the flag alone builds nothing,
+    // and it goes with what it was about.
+    journal.mark_undone(entry).unwrap();
+    let refused = crate::scenario_ready(&journal, "abc123", "reset").unwrap_err();
+    assert!(refused.contains("is not built"), "{refused}");
+    assert!(!view(&journal).reset_unfinished && view(&journal).resources.is_empty());
+    scenarios::forget_resets(&journal, "abc123").unwrap();
+    assert!(journal.output("abc123", scenarios::RESET).unwrap().is_none(), "forgotten with the scenario");
+    // The next Hydrate builds a new group and is cut off: that is a build
+    // that did not finish, not a reset, and Reset builds nothing.
+    journal.record("abc123", scenarios::CLOUD_STEP, &Change::Created { label: "Resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None }).unwrap();
+    let shown = view(&journal);
+    assert!(!shown.reset_unfinished && !shown.set_up_unfinished && shown.resources.is_empty(), "{shown:?}");
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_err());
+
+    // The domain's set-up of the weak spots: its servers are another step's.
+    for step in [identity::SERVERS_STEP, identity::DOMAIN_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    crate::scenario_prepare(&journal, "abc123", "identity-reset").unwrap();
+    journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Pending, "").unwrap();
+    assert!(crate::scenario_ready(&journal, "abc123", "identity-reset").is_ok());
+    let shown = identity::view(&journal, "abc123").unwrap();
+    assert!(shown.reset_unfinished && shown.domain_there && !shown.domain_ready);
+    assert!(identity::view_lines(&shown).iter().any(|l| l.starts_with("DOMAIN   RESET NOT FINISHED")));
+    journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Running, "").unwrap();
+    let shown = identity::view(&journal, "abc123").unwrap();
+    assert!(!shown.reset_unfinished && shown.domain_there, "running is not unfinished, and the domain is there");
+    journal.set_step("abc123", identity::SERVERS_STEP, StepState::Pending, "Removed to save cost.").unwrap();
+    assert!(crate::scenario_ready(&journal, "abc123", "identity-reset").is_err());
 }
 
 #[tokio::test]

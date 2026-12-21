@@ -57,7 +57,7 @@ pub(crate) async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bo
     if let Some(mark) = mark {
         mark.end().await;
     }
-    activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}", report.removed.len(), report.left.len()));
+    activitylog::write(&lab_id, "sweep", "", &format!("Removed {}; left {}; still being deleted by Azure {}", report.removed.len(), report.left.len(), report.deleting.len()));
     Ok(json!({ "leftovers": found, "unchecked": findings.unchecked, "report": report }))
 }
 
@@ -188,7 +188,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     let swept = engine::sweep::remove(api.as_ref(), &ctx.lab_id, &findings.leftovers, &format!("Remove lab {}'s objects again", ctx.lab_id), &mut notify).await;
     mark.end().await;
     let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
-    for (label, reason) in swept.left {
+    for (label, reason) in swept.left.into_iter().chain(swept.deleting) {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
     }
     // A place the search could not read: that lab's objects may still be there.

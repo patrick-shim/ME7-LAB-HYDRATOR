@@ -137,14 +137,17 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             if let Some(client_id) = args.value("id") {
                 // An existing app registration: check the ids and store it. No browser, no admin consent.
                 let checked = auth::AuthConfig { tenant: profile.tenant.clone(), client_id: client_id.to_owned() }.validate()?;
+                let changed = !profile.client_id.eq_ignore_ascii_case(&checked.client_id);
                 profile.client_id = checked.client_id;
                 print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+                new_registration_note(&id, changed)?;
                 return Ok(());
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
             let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
             // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
             let _ = state.journal.delete_output(&id, engine::published::TIDY_KEY);
+            let changed = !profile.client_id.eq_ignore_ascii_case(&result.app_id);
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
                 profile.tenant_id = result.tenant_id;
@@ -153,6 +156,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 profile.tenant_name = result.tenant_name;
             }
             print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
+            new_registration_note(&id, changed)?;
         }
         "browser-profile" => {
             let id = lab_id()?;
@@ -219,6 +223,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 }
             };
             if let Some(warning) = warning {
+                // The window's buttons are not here: name the command.
+                let warning = super::output::for_command_line(&warning, Some(&id));
                 println!("NOTE {warning}");
                 summary["roleWarning"] = json!(warning);
             }
@@ -547,6 +553,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 if !args.flag("yes") {
                     return Err(format!("This deletes the objects of lab {other}. Pass --yes."));
                 }
+                // Held like any other removal: a window run on this lab waits, and an update does not start under it.
+                let _lock = crate::lablock::acquire(&id, &format!("Removing the objects of lab {other}"))?;
                 let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(&state, &id, true));
                 let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
                 let forgotten = state.profiles.forgotten_lab(other).map(|p| p.tenant_id);
@@ -1028,11 +1036,14 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             save_rotated(&state, &id).await?;
             match billing {
                 Err(why) => println!("NOT YET: {why}"),
-                Ok(()) => println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept, and nothing of it still bills. Run remove-setup to remove the tenant setup."),
+                Ok(()) => println!("READY: nothing of lab {id} is left on this computer's record apart from tenant-wide changes you kept, and nothing of it still bills. Run remove-setup --lab {id} --yes to remove the tenant setup."),
             }
         }
         "remove-setup" => {
             let id = lab_id()?;
+            if !args.flag("yes") {
+                return Err(REMOVE_SETUP_NEEDS_YES.into());
+            }
             let _lock = crate::lablock::acquire(&id, &format!("Removing the tenant setup of lab {id}"))?;
             if let Some(why) = engine::setup_removal_blocker(&state.journal, &id)? {
                 return Err(why);
@@ -1044,7 +1055,10 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             let mut kept = String::new();
             if !profile.client_id.is_empty() {
                 let keep = state.profiles.client_ids_of_other_labs(&id)?;
-                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?.kept;
+                kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| eprintln!("SETUP: {step}"))
+                    .await
+                    .map_err(|e| bootstrap::removal_message(&e, Some(&id)))?
+                    .kept;
             }
             forget_refresh(&id)?;
             // As in the window: the lab leaves this PC with its setup.
@@ -1060,6 +1074,27 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// After `setup` stored another app registration: a sign-in kept for the
+/// command line was made with the old one and cannot be resumed with the
+/// new one, so it is forgotten and the way on is said (the window does the
+/// same after its own setup).
+fn new_registration_note(lab_id: &str, changed: bool) -> Result<(), String> {
+    if !changed {
+        return Ok(());
+    }
+    let kept = load_refresh(lab_id).ok().flatten().is_some();
+    forget_refresh(lab_id)?;
+    if kept {
+        println!("NOTE Lab {lab_id} now uses another app registration, so the sign-in kept on this computer no longer fits and was removed. Run cli sign-in --lab {lab_id} --remember before other commands.");
+    } else {
+        println!("NOTE Lab {lab_id} now uses this app registration. Run cli sign-in --lab {lab_id} --remember before other commands.");
+    }
+    Ok(())
+}
+
+/// Said when remove-setup comes without --yes, here and through the window.
+pub(crate) const REMOVE_SETUP_NEEDS_YES: &str = "remove-setup deletes the lab's app registration in the tenant and forgets the lab on this computer. To see first whether it can be removed, add --check-only. To remove it, pass --yes.";
 
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[

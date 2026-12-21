@@ -252,6 +252,9 @@ where
     // One row again needs the others from an earlier check; without one
     // (a new command-line process), everything is checked.
     let earlier = last();
+    // The row that was asked for keeps its say on PowerShell 7, which only
+    // its own row installs, also when everything is checked.
+    let asked = only;
     let only = only.filter(|_| earlier.is_some());
     let mut items = match (only, earlier) {
         (Some(_), Some(report)) => report.items,
@@ -283,7 +286,7 @@ where
     let targets: Vec<Endpoint> = ENDPOINTS.iter().copied().filter(|(id, ..)| redo(id)).collect();
     reach(client, &mut run, targets).await;
     if redo("powershell") || only.is_some_and(script_row) {
-        powershell_and_modules(client, &mut run, repair, only).await;
+        powershell_and_modules(client, &mut run, repair, asked).await;
     }
     // A row nothing answered never spins for ever: it goes back to what it
     // said before, or says that it was not checked.
@@ -854,7 +857,8 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
             }
             run.line(format!("PowerShell download: {last}"));
         }
-        let bytes = bytes.ok_or(format!("The download from GitHub failed {TRIES} times. {last} {}", by_hand()))?;
+        // Three texts joined: what failed, why, and how to install it by hand.
+        let bytes = bytes.ok_or_else(|| [format!("The download from GitHub failed {TRIES} times."), last.clone(), by_hand()].join(" "))?;
         tokio::fs::write(&pkg, &bytes).await.map_err(|_| "Could not save the download.")?;
         run.set("powershell", State::Verifying, "Checking that the package is Microsoft's and notarized by Apple...");
         let signature = tokio::process::Command::new("/usr/sbin/pkgutil").arg("--check-signature").arg(&pkg).output().await.map_err(|_| "pkgutil could not be run.")?;
@@ -871,7 +875,7 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
             } else if std::env::var_os("SSH_CONNECTION").is_some() {
                 "Installing PowerShell 7 needs the macOS password prompt, which cannot show over SSH. Run this in Terminal on the Mac itself.".to_owned()
             } else {
-                format!("The macOS installer stopped: {} {}", text.trim().chars().take(200).collect::<String>(), by_hand())
+                [installer_stopped(&text), by_hand()].join(" ")
             });
         }
         run.line(format!("PowerShell {} installed.", tag.trim_start_matches('v')));
@@ -880,6 +884,17 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     outcome
+}
+
+/// What the macOS installer said when it stopped, as one closed sentence:
+/// its lines on one line, cut at a word, ending in a stop. The advice that
+/// follows then starts a sentence of its own, in every language.
+fn installer_stopped(said: &str) -> String {
+    let said = crate::api::clip(&said.split_whitespace().collect::<Vec<_>>().join(" "), 400);
+    if said.is_empty() {
+        return "The macOS installer stopped without saying why.".to_owned();
+    }
+    format!("The macOS installer stopped: {}", crate::engine::closed(&said))
 }
 
 /// The way to install it without the app.
@@ -948,6 +963,29 @@ mod tests {
         }
         assert!(needed("net:graph"));
         assert!(starting_items().iter().filter(|item| item.id == "powershell").all(|item| !item.needed));
+    }
+
+    #[test]
+    fn what_the_mac_installer_said_is_one_closed_sentence_before_the_advice() {
+        // osascript's usual ending "(1)" gets its stop, so the advice starts a sentence.
+        assert_eq!(
+            installer_stopped("0:146: execution error: installer: Error - the package path specified was invalid: '/tmp/x.pkg'. (1)\n"),
+            "The macOS installer stopped: 0:146: execution error: installer: Error - the package path specified was invalid: '/tmp/x.pkg'. (1)."
+        );
+        // Several lines become one, and the installer's own reason is kept whole.
+        let long = "0:146: execution error: installer: Package name is PowerShell - 7.6.2\ninstaller: Installing at base path /\ninstaller: The install failed. (The Installer encountered an error that caused the installation to fail. Contact the software manufacturer for assistance. An unknown installation error occurred.) (1)";
+        assert_eq!(
+            installer_stopped(long),
+            "The macOS installer stopped: 0:146: execution error: installer: Package name is PowerShell - 7.6.2 installer: Installing at base path / installer: The install failed. (The Installer encountered an error that caused the installation to fail. Contact the software manufacturer for assistance. An unknown installation error occurred.) (1)."
+        );
+        // A text without an end mark gets one; nothing said is said so.
+        assert_eq!(installer_stopped("The administrator user name or password was incorrect"), "The macOS installer stopped: The administrator user name or password was incorrect.");
+        assert_eq!(installer_stopped(" \n "), "The macOS installer stopped without saying why.");
+        // A very long answer is cut at a word, never mid-word, and the advice starts its own sentence.
+        let cut = installer_stopped(&"installer said ".repeat(60));
+        assert!((cut.ends_with(" installer…") || cut.ends_with(" said…")) && cut.chars().count() < 440, "{cut}");
+        let shown = [cut, by_hand()].join(" ");
+        assert!(shown.contains("… To install it yourself: download"), "{shown}");
     }
 
     #[test]

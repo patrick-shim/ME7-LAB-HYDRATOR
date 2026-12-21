@@ -137,7 +137,7 @@ async fn delete_foundry_agent_again(api: &dyn Api, url: &str, mut last: crate::a
         tokio::time::sleep(POLL).await;
         match api.send(Method::Delete, url, None).await {
             Ok(r) if r.ok() => return Ok(UndoOutcome::Removed),
-            Ok(r) if r.status == 404 && !crate::api::foundry_not_reached(url, &r.body.to_string()) => return Ok(UndoOutcome::Removed),
+            Ok(r) if r.not_there() && !crate::api::foundry_not_reached(url, &r.body.to_string()) => return Ok(UndoOutcome::Removed),
             Ok(r) => last = r,
             Err(e) => return Err(e.to_string()),
         }
@@ -346,10 +346,85 @@ async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, 
 
 /// Deletes one object the way Dehydrate does (Azure: until it answers 404;
 /// recycle bin: purge retried until it takes). Used by the leftover sweep.
-pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<(), String> {
+/// A long Azure delete (a resource group, say) gets a minute and is then
+/// answered with its address: the sweep goes on with the rest and waits for
+/// all of them together (`wait_for_leftovers`), not 15 minutes each.
+pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Option<&str>) -> Result<Option<String>, String> {
     let change = Change::Created { label: String::new(), delete_url: delete_url.to_owned(), purge_url: purge_url.map(str::to_owned) };
     // The leftover search lists only objects that carry the lab's marker.
-    undo(api, None, &change, false).await.map(|_| ())
+    Ok(match undo(api, None, &change, true).await? {
+        UndoOutcome::Deleting(url) => Some(url),
+        _ => None,
+    })
+}
+
+/// Why a leftover Azure is still deleting stays on the list, naming the
+/// button (or command) that looks again.
+pub(crate) fn leftover_still_deleting(again: &str) -> String {
+    format!("{STILL_DELETING} {} {}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes.", named("Choose Dehydrate lab again in 15 minutes to confirm it is gone.", again))
+}
+
+/// One of Dehydrate's sentences with the button (or command) of another
+/// cleanup in it. The window knows the sentence in Dehydrate's wording and
+/// puts that button's name in, so it reads right in every language.
+fn named(sentence: &str, again: &str) -> String {
+    sentence.replace("Dehydrate lab again", again)
+}
+
+/// What became of the leftovers Azure was still deleting.
+#[derive(Default)]
+pub(crate) struct Settled {
+    pub(crate) gone: Vec<String>,
+    /// Label and why: Azure is still at it.
+    pub(crate) deleting: Vec<(String, String)>,
+    /// Label and why: Azure stopped, so it still exists.
+    pub(crate) stopped: Vec<(String, String)>,
+}
+
+/// Waits for the leftovers Azure is still deleting (label and address), all
+/// together, and says each minute what it waits for.
+pub(crate) async fn wait_for_leftovers<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, mut pending: Vec<(String, String)>, again: &str, notify: &mut F) -> Settled {
+    let mut settled = Settled::default();
+    let mut idle: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    for poll in 0..PENDING_POLLS {
+        if pending.is_empty() || halt_reason(lab_id, None).is_some() {
+            break;
+        }
+        let mut still = vec![];
+        for (label, url) in pending {
+            match api.get_opt(&url).await {
+                Ok(None) => settled.gone.push(label),
+                Ok(Some(body)) if is_deleting(&body) => {
+                    idle.remove(&url);
+                    still.push((label, url));
+                }
+                // There, and Azure is not deleting it (any more).
+                Ok(Some(_)) => {
+                    let seen = idle.entry(url.clone()).or_default();
+                    *seen += 1;
+                    if *seen >= STOPPED_AFTER {
+                        let why = format!("{} {}", "Azure stopped deleting it, so it still exists and still costs what it cost before.", named("Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again.", again));
+                        settled.stopped.push((label, why));
+                    } else {
+                        still.push((label, url));
+                    }
+                }
+                // A read that failed: asked again next time.
+                Err(_) => still.push((label, url)),
+            }
+        }
+        pending = still;
+        if pending.is_empty() {
+            break;
+        }
+        if poll % 6 == 0 {
+            let names: Vec<&str> = pending.iter().map(|(label, _)| label.as_str()).collect();
+            notify(format!("Waiting for Azure to finish deleting {} (this can take up to 25 minutes)…", names.join(", ")));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    settled.deleting = pending.into_iter().map(|(label, _)| (label, leftover_still_deleting(again))).collect();
+    settled
 }
 
 /// Remembers which undos failed, so the leftover search and the billing
@@ -373,8 +448,8 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
             // needs purging, and its absence there is final.
             let mut gone_already = false;
             let deleted = match api.send(Method::Delete, delete_url, None).await {
-                Ok(r) if r.status == 404 && crate::api::foundry_not_reached(delete_url, &r.body.to_string()) => return delete_foundry_agent_again(api, delete_url, r).await,
-                Ok(r) if r.status == 404 => {
+                Ok(r) if r.not_there() && crate::api::foundry_not_reached(delete_url, &r.body.to_string()) => return delete_foundry_agent_again(api, delete_url, r).await,
+                Ok(r) if r.not_there() => {
                     gone_already = true;
                     Ok(())
                 }
@@ -475,8 +550,8 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
                             break;
                         }
                         // Not listed yet: the soft delete is still settling.
-                        Ok(r) if r.status == 404 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
-                        Ok(r) if r.status == 404 => {}
+                        Ok(r) if r.not_there() && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
+                        Ok(r) if r.not_there() => {}
                         // A 429 comes back only after the client's own waits
                         // (a few minutes): try it twice more, not 19 times.
                         Ok(r) if r.status == 429 && attempt < 2 => tokio::time::sleep(PURGE_WAIT).await,

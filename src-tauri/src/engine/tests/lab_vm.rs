@@ -193,8 +193,179 @@ async fn a_failed_build_keeps_the_existing_vms_size_and_names_the_deployed_size(
     assert_eq!(steps::SessionHost::existing_size(&ctx).await.unwrap(), None);
     // The advice names the size that was deployed, and why it differs.
     journal.set_output("abc123", "vmSize", "Standard_D4as_v5").unwrap();
-    let advice = steps::deployment_next_step("AllocationFailed", "", &ctx);
+    let advice = steps::deployment_next_step("QuotaExceeded", "Operation could not be completed as it results in exceeding approved quota.", &ctx, &[]);
     assert!(advice.contains("Standard_D4as_v5 (the app chose it because Standard_D4s_v5 had no free cores)"), "{advice}");
+    // Chosen in this build because Azure had no room for the first size: said as that.
+    let advice = steps::deployment_next_step("QuotaExceeded", "Operation could not be completed as it results in exceeding approved quota.", &ctx, &["Standard_D4s_v5".into()]);
+    assert!(advice.contains("Standard_D4as_v5 (the app chose it because Azure had no room for Standard_D4s_v5)") && !advice.contains("free cores)"), "{advice}");
+}
+
+/// A busy region often has no room for one size: the build goes on with
+/// the next size by itself, and says so, instead of failing for the user
+/// to choose a size.
+#[tokio::test]
+async fn a_size_azure_has_no_room_for_is_followed_by_the_next_size_in_the_same_build() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = |name: &str| json!({"resourceType": "virtualMachines", "name": name, "family": "standardDSv5Family", "restrictions": [], "capabilities": []});
+    let skus = json!({"value": [sku("Standard_D4s_v5"), sku("Standard_D4ds_v5")]});
+    let no_room = json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "details": [{"code": "ZonalAllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this zone."}]}}});
+    // The deployment: not there (asked twice before the build), fails for room, is read again, then succeeds.
+    api.expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room.clone())
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room)
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone()).expect(Method::Get, "Microsoft.Compute/skus", 200, skus);
+    // No device in Entra holds the VM's name.
+    api.expect(Method::Get, "/v1.0/devices", 200, json!({"value": []})).expect(Method::Get, "/v1.0/devices", 200, json!({"value": []}));
+    api.expect(Method::Put, "deployments/e7lab-session-host?", 201, json!({})).expect(Method::Put, "deployments/e7lab-session-host?", 201, json!({}));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let message = steps::SessionHost.apply(&ctx).await.unwrap();
+    assert!(message.contains("deployed"), "{message}");
+    let sizes: Vec<Value> = api.calls_matching(Method::Put, "deployments/e7lab-session-host?").into_iter().flatten().map(|body| body["properties"]["parameters"]["vmSize"]["value"].clone()).collect();
+    assert_eq!(sizes, vec![json!("Standard_D4s_v5"), json!("Standard_D4ds_v5")]);
+    assert_eq!(journal.output("abc123", "vmSize").unwrap().as_deref(), Some("Standard_D4ds_v5"));
+}
+
+/// Every size the app can try had no room: the build ends with what Azure
+/// said and the sizes it tried. Nothing is kept for the next build, which
+/// starts with the size from Lab options again: room may be back.
+#[tokio::test]
+async fn when_no_size_has_room_the_build_says_which_it_tried() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = |name: &str| json!({"resourceType": "virtualMachines", "name": name, "family": "standardDSv5Family", "restrictions": [], "capabilities": []});
+    let skus = json!({"value": [sku("Standard_D4s_v5"), sku("Standard_D4ds_v5")]});
+    let no_room = json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "details": [{"code": "AllocationFailed", "message": "No capacity."}]}}});
+    api.expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null)).expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null));
+    for _ in 0..5 {
+        api.expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room.clone());
+        api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone());
+        api.expect(Method::Get, "/v1.0/devices", 200, json!({"value": []}));
+        api.expect(Method::Put, "deployments/e7lab-session-host?", 201, json!({}));
+    }
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let error = steps::SessionHost.apply(&ctx).await.unwrap_err();
+    assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-session-host?").len(), 2, "each size once");
+    assert_eq!(
+        error,
+        "VM deployment failed (AllocationFailed): No capacity. Azure has no capacity for Standard_D4ds_v5 in eastus2 right now. The app also tried Standard_D4s_v5. Try again later with Continue hydrating, or choose another size in Lab options (on the command line: options --vm-size <size>)."
+    );
+    // As the window shows it: nothing of the next step is cut off.
+    assert_eq!(crate::engine::readable_message(&error), error);
+}
+
+/// Azure's own no-room message ends in a link with no full stop. It is
+/// closed before the app's sentences follow, so each stays a sentence of
+/// its own (and can be shown in Korean and Japanese). The size without room
+/// is the failed deployment's own, also when this run only joined a
+/// deployment that was already running and this computer's record has no size.
+#[tokio::test]
+async fn azures_no_room_message_is_closed_and_the_size_is_the_deployments_own() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = |name: &str| json!({"resourceType": "virtualMachines", "name": name, "family": "standardDSv5Family", "restrictions": [], "capabilities": []});
+    let skus = json!({"value": [sku("Standard_D4s_v5"), sku("Standard_D4ds_v5")]});
+    let said = "Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Read more about improving likelihood of allocation success at http://aka.ms/allocation-guidance";
+    let no_room = |size: &str| json!({"properties": {"provisioningState": "Failed", "parameters": {"vmSize": {"value": size}}, "error": {"code": "DeploymentFailed", "details": [{"code": "AllocationFailed", "message": said}]}}});
+    // Not built (the plan's look), then already running: this run joins it.
+    api.expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, json!({"properties": {"provisioningState": "Running"}}))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room("Standard_D4s_v5"))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room("Standard_D4s_v5"))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room("Standard_D4ds_v5"))
+        .expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room("Standard_D4ds_v5"));
+    for _ in 0..3 {
+        api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone());
+        api.expect(Method::Get, "/v1.0/devices", 200, json!({"value": []}));
+        api.expect(Method::Put, "deployments/e7lab-session-host?", 201, json!({}));
+    }
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    assert_eq!(journal.output("abc123", "vmSize").unwrap(), None, "no size on this computer's record");
+    let error = steps::SessionHost.apply(&ctx).await.unwrap_err();
+    let sizes: Vec<Value> = api.calls_matching(Method::Put, "deployments/e7lab-session-host?").into_iter().flatten().map(|body| body["properties"]["parameters"]["vmSize"]["value"].clone()).collect();
+    assert_eq!(sizes, vec![json!("Standard_D4ds_v5")], "the size that just failed is not deployed again");
+    assert_eq!(
+        error,
+        format!("VM deployment failed (AllocationFailed): {said}. Azure has no capacity for Standard_D4ds_v5 in eastus2 right now. The app also tried Standard_D4s_v5. Try again later with Continue hydrating, or choose another size in Lab options (on the command line: options --vm-size <size>).")
+    );
+    assert_eq!(crate::engine::readable_message(&error), error);
+}
+
+/// With one size without room, a size over the subscription's core quota is
+/// no way on: it would end in a quota error for a size nobody chose.
+#[tokio::test]
+async fn a_size_over_the_quota_is_not_tried_after_one_without_room() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = |name: &str, family: &str| json!({"resourceType": "virtualMachines", "name": name, "family": family, "restrictions": [], "capabilities": [{"name": "vCPUs", "value": "4"}]});
+    let skus = json!({"value": [sku("Standard_D4s_v5", "standardDSv5Family"), sku("Standard_D4as_v5", "standardDASv5Family")]});
+    // Cores for the DSv5 family only.
+    let usages = json!({"value": [
+        {"name": {"value": "cores"}, "currentValue": 0, "limit": 100},
+        {"name": {"value": "standardDSv5Family"}, "currentValue": 0, "limit": 8},
+        {"name": {"value": "standardDASv5Family"}, "currentValue": 0, "limit": 0},
+    ]});
+    let no_room = json!({"properties": {"provisioningState": "Failed", "error": {"code": "DeploymentFailed", "details": [{"code": "AllocationFailed", "message": "No capacity."}]}}});
+    api.expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null)).expect(Method::Get, "deployments/e7lab-session-host?", 404, json!(null));
+    for _ in 0..3 {
+        api.expect(Method::Get, "deployments/e7lab-session-host?", 200, no_room.clone());
+        api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone());
+        api.expect(Method::Get, "Microsoft.Compute/locations/", 200, usages.clone());
+        api.expect(Method::Get, "/v1.0/devices", 200, json!({"value": []}));
+        api.expect(Method::Put, "deployments/e7lab-session-host?", 201, json!({}));
+    }
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let error = steps::SessionHost.apply(&ctx).await.unwrap_err();
+    let sizes: Vec<Value> = api.calls_matching(Method::Put, "deployments/e7lab-session-host?").into_iter().flatten().map(|body| body["properties"]["parameters"]["vmSize"]["value"].clone()).collect();
+    assert_eq!(sizes, vec![json!("Standard_D4s_v5")], "the size over the quota is not deployed");
+    // The other size was left out for the quota: said, with ways on that work.
+    assert!(
+        error.ends_with("Azure has no capacity for Standard_D4s_v5 in eastus2 right now. The other sizes the app can try need more free cores than this subscription has in eastus2. Try again later with Continue hydrating, or free cores or request more in the Azure portal (Quotas)."),
+        "{error}"
+    );
+    assert!(!error.contains("also tried") && !error.contains("choose another size"), "{error}");
+}
+
+/// Azure can refuse the size before it builds anything. What to do then is
+/// still there where the window shows the failure.
+#[tokio::test]
+async fn a_deployment_azure_refuses_at_once_keeps_its_next_step_where_it_is_shown() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let mut with_vm = lab();
+    with_vm.options.include_vm = true;
+    let sku = |name: &str| json!({"resourceType": "virtualMachines", "name": name, "family": "standardDSv5Family", "restrictions": [], "capabilities": []});
+    let skus = json!({"value": [sku("Standard_D4s_v5")]});
+    let refused = |code: &str, message: &str| json!({"error": {"code": "InvalidTemplateDeployment", "message": "The template deployment 'e7lab-session-host' is not valid according to the validation procedure. See inner errors for details.", "details": [{"code": code, "message": message}]}});
+    // A policy: said with Microsoft's reason and what to do.
+    api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone());
+    // No device in Entra holds the VM's name.
+    api.expect(Method::Get, "/v1.0/devices", 200, json!({"value": []})).expect(Method::Get, "/v1.0/devices", 200, json!({"value": []}));
+    api.expect(Method::Put, "deployments/e7lab-session-host?", 400, refused("RequestDisallowedByPolicy", "Resource 'vm' was disallowed by policy 'Allowed VM sizes'."));
+    let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
+    let error = steps::SessionHost.apply(&ctx).await.unwrap_err();
+    let shown = crate::engine::readable_message(&error);
+    assert!(shown.contains("ask the subscription owner for an exemption for the lab resource group, then choose Continue hydrating."), "{shown}");
+    assert!(shown.contains("Allowed VM sizes"), "{shown}");
+    assert!(!shown.contains("PUT /"), "{shown}");
+    // No room, and no other size: the last word names the size and the way on.
+    api.expect(Method::Get, "Microsoft.Compute/skus", 200, skus.clone()).expect(Method::Get, "Microsoft.Compute/skus", 200, skus);
+    api.expect(Method::Put, "deployments/e7lab-session-host?", 400, refused("SkuNotAvailable", "The requested VM size is currently not available in location 'eastus2'."));
+    let error = steps::SessionHost.apply(&ctx).await.unwrap_err();
+    assert_eq!(
+        crate::engine::readable_message(&error),
+        "Azure refused the VM deployment (SkuNotAvailable). Azure has no capacity for Standard_D4s_v5 in eastus2 right now. Try again later with Continue hydrating, or choose another size in Lab options (on the command line: options --vm-size <size>)."
+    );
 }
 
 #[tokio::test]

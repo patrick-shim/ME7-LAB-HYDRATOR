@@ -258,9 +258,14 @@ pub(super) async fn resume(state: &AppState, lab_id: &str) -> Result<(), String>
 }
 
 /// Store the rotated refresh token after work that may have refreshed it.
+/// A credential store that refuses (a keychain that locked during a long
+/// run) is said in a line and never ends the command: its result, and the
+/// check of what still bills, come after this.
 pub(super) async fn save_rotated(state: &AppState, lab_id: &str) -> Result<(), String> {
     if let Some(session) = state.session.lock().await.as_ref() {
-        store_refresh(lab_id, &session.auth)?;
+        if let Err(e) = store_refresh(lab_id, &session.auth) {
+            println!("NOTE The renewed sign-in could not be kept on this computer ({e}). This command's result stands. If the next command asks you to sign in, run: cli sign-in --lab {lab_id} --remember");
+        }
     }
     Ok(())
 }

@@ -47,6 +47,14 @@ impl ApiResponse {
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
+
+    /// Microsoft itself says the object is not there. A 404 page from a
+    /// proxy or firewall on this network says nothing about the object: read
+    /// as "gone", a Dehydrate would call a resource group removed while it
+    /// still exists and bills.
+    pub fn not_there(&self) -> bool {
+        self.status == 404 && self.body.pointer("/error/code").and_then(Value::as_str) != Some(NOT_FROM_MICROSOFT)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +127,7 @@ pub trait Api: Send + Sync {
     /// GET that maps 404 to `None` instead of an error.
     async fn get_opt(&self, url: &str) -> Result<Option<Value>, ApiError> {
         let response = self.send(Method::Get, url, None).await?;
-        if response.status == 404 {
+        if response.not_there() {
             return Ok(None);
         }
         classify(Method::Get, url, response).map(Some)
@@ -128,7 +136,7 @@ pub trait Api: Send + Sync {
     /// DELETE that treats 404 as already gone.
     async fn delete(&self, url: &str) -> Result<(), ApiError> {
         let response = self.send(Method::Delete, url, None).await?;
-        if response.status == 404 || response.ok() {
+        if response.not_there() || response.ok() {
             return Ok(());
         }
         classify(Method::Delete, url, response).map(|_| ())
@@ -577,11 +585,17 @@ impl Api for HttpApi {
                     Err(_) => Value::Null,
                 }
             };
-            // 404 on a GET is how "not there yet" is read: not a failure.
-            if status >= 400 && !(status == 404 && method == Method::Get) {
-                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&body));
+            let response = ApiResponse { status, body, follow };
+            // 404 on a GET is how "not there yet" is read: not a failure,
+            // unless this network answered it and not Microsoft.
+            if status >= 400 && !(response.not_there() && method == Method::Get) {
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&response.body));
             }
-            return Ok(ApiResponse { status, body, follow });
+            // Callers that read the status themselves take any 404 as "gone".
+            if status == 404 && !response.not_there() {
+                return classify(method, url, response).map(|body| ApiResponse { status, body, follow: None });
+            }
+            return Ok(response);
         }
     }
 }
@@ -802,6 +816,24 @@ mod tests {
         assert!(matches!(api.get("https://graph.microsoft.com/v1.0/a").await, Err(ApiError::Permission(m)) if m.contains("Insufficient privileges")));
         assert_eq!(api.get_opt("https://graph.microsoft.com/v1.0/b").await.unwrap(), None);
         assert!(api.delete("https://graph.microsoft.com/v1.0/c").await.is_ok());
+    }
+
+    /// A proxy or firewall on the network that answers with its own 404
+    /// page says nothing about the object: it is neither "not there" for a
+    /// read nor "already deleted" for a delete.
+    #[tokio::test]
+    async fn a_404_page_from_the_network_is_not_read_as_gone() {
+        let page = json!({"error": {"code": NOT_FROM_MICROSOFT, "message": "The answer came from this network, not from Microsoft."}});
+        let api = FakeApi::new();
+        api.expect(Method::Get, "/resourceGroups/rg", 404, page.clone()).expect(Method::Delete, "/resourceGroups/rg", 404, page);
+        let read = api.get_opt("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap_err();
+        assert!(matches!(&read, ApiError::Failed(m) if m.contains("from this network")), "{read:?}");
+        let deleted = api.delete("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap_err();
+        assert!(matches!(&deleted, ApiError::Failed(m) if m.contains("from this network")), "{deleted:?}");
+        // Microsoft's own 404 still is.
+        api.expect(Method::Get, "/resourceGroups/rg", 404, json!({"error": {"code": "ResourceGroupNotFound"}})).expect(Method::Delete, "/resourceGroups/rg", 404, json!(null));
+        assert_eq!(api.get_opt("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap(), None);
+        api.delete("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap();
     }
 
     #[tokio::test]

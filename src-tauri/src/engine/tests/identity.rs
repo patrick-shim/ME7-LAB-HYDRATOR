@@ -84,3 +84,33 @@ async fn a_new_user_not_yet_in_pim_is_waited_for_not_failed() {
     assert!(matches!(&entries[0].change, Change::RoleAssigned { principal_id, .. } if principal_id == "u-sec"));
     assert_eq!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").len(), 3);
 }
+
+/// A PIM role setting that asks for a ticket number refuses every duration
+/// alike: one request, not four, and an error that says which setting to
+/// change and where. Only the expiration rule is answered with a shorter grant.
+#[tokio::test]
+async fn a_pim_setting_the_app_cannot_meet_is_said_once_with_where_to_change_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.personas = vec!["lab-secadmin".into()];
+    journal.set_output("abc123", "user:lab-secadmin", "u-sec").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "directory-roles" };
+    let refused = |rule: &str| json!({"error": {"code": "RoleAssignmentRequestPolicyValidationFailed", "message": format!("The following policy rules failed: [\"{rule}\"]")}});
+    api.expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec", "displayName": "Security Administrator"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 400, refused("TicketingRule"));
+    let error = steps::DirectoryRoles.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("ask for a ticket number") && error.contains("Privileged Identity Management") && error.contains("Continue hydrating"), "{error}");
+    assert_eq!(api.calls_matching(Method::Post, "roleAssignmentScheduleRequests").len(), 1, "a shorter duration cannot help");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing was granted");
+
+    // The expiration rule is: 30 days refused, 15 days taken.
+    api.expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec", "displayName": "Security Administrator"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 400, refused("ExpirationRule"))
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({}));
+    let message = steps::DirectoryRoles.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Granted 1 role assignment"), "{message}");
+    assert_eq!(api.remaining(), 0);
+}

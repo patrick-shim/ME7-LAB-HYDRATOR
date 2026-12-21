@@ -16,6 +16,11 @@ use std::time::Duration;
 
 const SECURITY_INSIGHTS_API: &str = "2025-09-01";
 /// Data connector kind of the Microsoft Defender XDR connector.
+/// The label of the reminder Hydrate records for Perception: Dehydrate's
+/// own line for Perception carries it (the access its agents were given is
+/// on other lines).
+pub const PERCEPTION_LABEL: &str = "Microsoft Perception set up with pay-as-you-go";
+
 pub const XDR_CONNECTOR_KIND: &str = "MicrosoftThreatProtection";
 /// The GA API leaves the Defender XDR connector out of dataConnectors lists.
 const DATA_CONNECTORS_API: &str = "2025-07-01-preview";
@@ -612,7 +617,7 @@ impl Step for Perception {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         ctx.record(Change::Manual {
-            label: "Microsoft Perception set up with pay-as-you-go".into(),
+            label: PERCEPTION_LABEL.into(),
             undo_hint: "Defender portal > Perception > Agents: pause or remove each agent, then turn off pay as you go in Perception settings (billing placed in the lab resource group also ends when that group is deleted). Check Entra ID > Agent identities for leftovers. Charges continue while agents run.".into(),
             portal_url: "https://security.microsoft.com/".into(),
         })?;

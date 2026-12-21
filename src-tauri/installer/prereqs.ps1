@@ -594,7 +594,7 @@ try {
     $line = $out | Where-Object { $_ -like 'E7MOD *' -and $_ -notlike 'E7MOD BASE *' } | Select-Object -Last 1
     if (-not $line) {
         Add-Content -Path $log -Value ("  $Name check output: " + ($out -join ' | ')) -ErrorAction SilentlyContinue
-        return 'BROKEN PowerShell stopped while checking it (see the log)'
+        return 'BROKEN ' + 'PowerShell stopped while checking it (see the log)'
     }
     return $line.Substring(6)
 }

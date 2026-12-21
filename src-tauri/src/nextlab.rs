@@ -33,20 +33,42 @@ pub(crate) fn starts_over(journal: &Journal, lab_id: &str) -> Result<bool, Strin
     journal.undid_own(lab_id)
 }
 
+/// Whether a lab this computer removed whole gets a new id, given what the
+/// tenant shows now. A tenant with no lab, or one that cannot be read, does
+/// (the run itself checks again before it builds). A tenant that has a lab
+/// does not: this same lab was built again from another computer, so the
+/// Hydrate continues it, or it is another lab, and the run says so under
+/// the id the user knows.
+fn new_id_for(tenant: &Result<Option<crate::tenantlab::TenantLab>, String>) -> bool {
+    !matches!(tenant, Ok(Some(_)))
+}
+
 /// Gives the lab a new id when `starts_over` says so, before a Hydrate.
 pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Option<Renamed>, String> {
     if !starts_over(&state.journal, lab_id)? {
         return Ok(None);
     }
     let _lock = crate::lablock::acquire(lab_id, &format!("Starting a new lab after lab {lab_id}"))?;
+    // Read again under the lock: another run may have started meanwhile.
+    if !starts_over(&state.journal, lab_id)? {
+        return Ok(None);
+    }
+    let domain = state.profiles.get(lab_id)?.default_domain;
+    let tenant = crate::tenantlab::owner(&crate::engine_api(state, lab_id, false), &domain).await;
+    if !new_id_for(&tenant) {
+        if let Ok(Some(owner)) = &tenant {
+            if owner.lab_id.eq_ignore_ascii_case(lab_id) {
+                let machine = if owner.last_machine.is_empty() { "another computer".to_owned() } else { format!("the computer {}", owner.last_machine) };
+                crate::activitylog::write(lab_id, "note", "", &format!("Lab {lab_id} was removed by Dehydrate on this computer and built again on {machine}, so this Hydrate continues it under the same id."));
+            }
+        }
+        return Ok(None);
+    }
     let to = state.profiles.fresh_id()?;
     for entry in state.journal.open_entries(lab_id)? {
         state.journal.transfer(entry.id, &to)?;
     }
-    if let Some(grants) = state.journal.output(lab_id, engine::journal::GRANTS_TO_CHECK)? {
-        state.journal.set_output(&to, engine::journal::GRANTS_TO_CHECK, &grants)?;
-        state.journal.delete_output(lab_id, engine::journal::GRANTS_TO_CHECK)?;
-    }
+    state.journal.move_grants_to_check(lab_id, &to)?;
     state.profiles.rename(lab_id, &to)?;
     if let Some(session) = state.session.lock().await.as_mut().filter(|s| s.lab_id == lab_id) {
         session.lab_id = to.clone();
@@ -113,5 +135,35 @@ mod tests {
             .unwrap();
         other.mark_undone(only_setting).unwrap();
         assert!(!starts_over(&other, "abc123").unwrap());
+    }
+    #[test]
+    fn a_removed_lab_gets_a_new_id_only_when_the_tenant_has_no_lab() {
+        use crate::tenantlab::TenantLab;
+        let lab = |id: &str| TenantLab {
+            lab_id: id.into(),
+            group_id: "g1".into(),
+            created: String::new(),
+            options: None,
+            last_machine: "DESKTOP-B".into(),
+            subscription_id: String::new(),
+            subscription_name: String::new(),
+        };
+        assert!(new_id_for(&Ok(None)));
+        assert!(new_id_for(&Err("Microsoft could not be reached.".into())), "the run checks again before it builds");
+        // Built again from another computer: the Hydrate continues it.
+        assert!(!new_id_for(&Ok(Some(lab("20261221-0930")))));
+    }
+
+    #[test]
+    fn grants_still_to_check_move_with_the_lab() {
+        use crate::engine::journal::GRANTS_TO_CHECK;
+        let journal = Journal::in_memory().unwrap();
+        journal.move_grants_to_check("old", "new").unwrap();
+        assert_eq!(journal.output("new", GRANTS_TO_CHECK).unwrap(), None, "nothing to move");
+        journal.set_output("old", GRANTS_TO_CHECK, "o:role-sec:me1 a:ara1").unwrap();
+        journal.set_output("new", GRANTS_TO_CHECK, "a:ara1 a:ara2").unwrap();
+        journal.move_grants_to_check("old", "new").unwrap();
+        assert_eq!(journal.output("new", GRANTS_TO_CHECK).unwrap().as_deref(), Some("a:ara1 a:ara2 o:role-sec:me1"));
+        assert_eq!(journal.output("old", GRANTS_TO_CHECK).unwrap(), None);
     }
 }

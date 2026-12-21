@@ -175,6 +175,9 @@ impl Step for LabGroup {
 
 pub struct Personas;
 
+/// How the block for a persona another lab made reads after the persona's name.
+const OTHER_LABS_PERSONA: &str = "belongs to lab";
+
 #[derive(Debug, PartialEq)]
 enum PersonaOwner {
     ThisLab,
@@ -208,6 +211,10 @@ impl Step for Personas {
         }
     }
 
+    fn block_ends_run(&self, reason: &str) -> bool {
+        reason.contains(OTHER_LABS_PERSONA)
+    }
+
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut missing = Vec::new();
         let members: Option<Vec<String>> = match ctx.output("groupId")? {
@@ -231,8 +238,17 @@ impl Step for Personas {
                                 continue;
                             }
                             PersonaOwner::OtherLab(other) => {
+                                // Signing in again continues the other lab only while this one has nothing that bills.
+                                let id = &ctx.lab.lab_id;
+                                let billing = ctx.journal.open_entries(id)?.iter().any(|e| crate::engine::BILLABLE_STEPS.contains(&e.step_id.as_str()));
+                                let way_on = if billing {
+                                    format!("Lab {id} on this computer already has Azure resources that cost money, so choose Dehydrate lab for it first; then choose Sign in again on Connect (command line: sign-in), and this computer continues lab {other}.")
+                                } else {
+                                    format!("Choose Sign in again on Connect (command line: sign-in): this computer then continues lab {other}.")
+                                };
                                 return Ok(Inspection::Blocked {
-                                    reason: format!("{upn} belongs to lab {other}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {other}."),
+                                    // Worded with OTHER_LABS_PERSONA, which block_ends_run looks for.
+                                    reason: format!("{upn} belongs to lab {other}, which another computer made in this tenant. Two labs cannot share the personas, so this run built nothing more. {way_on}"),
                                 });
                             }
                             PersonaOwner::Unmarked => {

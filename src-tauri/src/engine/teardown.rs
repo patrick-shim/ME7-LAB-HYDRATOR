@@ -12,7 +12,7 @@ use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Residual {
     pub label: String,
@@ -47,6 +47,44 @@ pub enum ResidualKind {
 
 /// Before the reason of a kept item that still costs money.
 pub const KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money.";
+
+/// Dehydrate's line for Perception left on by choice; with `still_billing`,
+/// as the billing check words it once it found pay-as-you-go still enabled.
+pub fn perception_kept(still_billing: bool) -> String {
+    let affects = affects("perception").0;
+    if still_billing {
+        format!("Kept: you chose to leave it, and it still costs money. {affects} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.")
+    } else {
+        format!("Kept: you chose to leave it. {affects} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.")
+    }
+}
+
+/// Whether a kept line is one the person chose (a tenant-wide change left
+/// as it is, Front Door kept). One kept for another lab that still uses the
+/// thing is not: nobody was asked, and it bills for that lab.
+pub fn kept_by_choice(reason: &str) -> bool {
+    // A raw string: how such a line starts is a mark, not a text of its own.
+    reason.starts_with(r"Kept: you chose to leave it") || reason == juice_waf::HOME_KEPT
+}
+
+/// A line kept by choice whose thing the billing check found still costing
+/// money: the same line, saying so first. Perception's and Front Door's are
+/// whole texts of their own; the others are sentences the window knows one
+/// by one.
+pub fn kept_and_billing(reason: &str) -> String {
+    if reason == juice_waf::HOME_KEPT {
+        return juice_waf::HOME_KEPT_BILLING.to_owned();
+    }
+    if reason == perception_kept(false) {
+        return perception_kept(true);
+    }
+    let why = reason.trim_start_matches("Kept:").trim_start().trim_start_matches("you chose to leave it.").trim_start();
+    if why.is_empty() {
+        KEPT_BILLING.to_owned()
+    } else {
+        format!("{KEPT_BILLING} {why}")
+    }
+}
 
 impl Residual {
     pub fn kind(&self) -> ResidualKind {
@@ -83,12 +121,28 @@ pub struct DehydrateReport {
 pub const NOT_REMOVED_KEY: &str = "lastDehydrateNotRemoved";
 /// How many of those Azure was only still deleting.
 pub const STILL_DELETING_KEY: &str = "lastDehydrateStillDeleting";
+/// How many of those are places the last Dehydrate could not search: nothing
+/// failed to delete there, the listing itself was refused or timed out.
+pub const NOT_SEARCHED_KEY: &str = "lastDehydrateNotSearched";
 
 /// Keeps what the last Dehydrate could not remove, for Remove the tenant setup.
 pub fn record_not_removed(journal: &Journal, lab_id: &str, report: &DehydrateReport) -> Result<(), String> {
     let deleting = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Pending).count();
     journal.set_output(lab_id, NOT_REMOVED_KEY, &not_removed(report).to_string())?;
-    journal.set_output(lab_id, STILL_DELETING_KEY, &deleting.to_string())
+    journal.set_output(lab_id, STILL_DELETING_KEY, &deleting.to_string())?;
+    journal.set_output(lab_id, NOT_SEARCHED_KEY, &not_searched(report).to_string())
+}
+
+/// A place a cleanup could not search (a listing refused or timed out), so
+/// the lab may still have objects there. Grants only you can check in Entra
+/// carry its link and are not counted: the setup is not needed to remove them.
+fn is_unsearched(residual: &Residual) -> bool {
+    residual.kind() == ResidualKind::Unknown && residual.label.starts_with(UNCHECKED) && residual.portal_url.is_none()
+}
+
+/// How many places a cleanup could not search.
+pub fn not_searched(report: &DehydrateReport) -> usize {
+    report.residuals.iter().filter(|r| is_unsearched(r)).count()
 }
 
 /// How many items a cleanup could not remove (not what was kept, left as is,
@@ -101,11 +155,7 @@ pub fn not_removed(report: &DehydrateReport) -> usize {
     report
         .residuals
         .iter()
-        .filter(|r| match r.kind() {
-            ResidualKind::Failed | ResidualKind::Pending => true,
-            ResidualKind::Unknown => r.label.starts_with(UNCHECKED) && r.portal_url.is_none(),
-            _ => false,
-        })
+        .filter(|r| matches!(r.kind(), ResidualKind::Failed | ResidualKind::Pending) || is_unsearched(r))
         .count()
 }
 
@@ -182,10 +232,14 @@ pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<S
 /// not remove, and removing the setup takes away the access that needs.
 pub fn not_clean(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
     let count = |key: &str| -> Result<usize, String> { Ok(journal.output(lab_id, key)?.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)) };
-    let (left, deleting) = (count(NOT_REMOVED_KEY)?, count(STILL_DELETING_KEY)?);
-    let failed = left.saturating_sub(deleting);
-    Ok(if failed > 0 {
+    let (left, deleting, unsearched) = (count(NOT_REMOVED_KEY)?, count(STILL_DELETING_KEY)?, count(NOT_SEARCHED_KEY)?);
+    let failed = left.saturating_sub(deleting).saturating_sub(unsearched);
+    Ok(if failed > 0 && unsearched > 0 {
+        Some(format!("The last Dehydrate was not clean: {failed} item(s) could not be removed, and {unsearched} place(s) could not be searched, so the lab may still have objects there. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs."))
+    } else if failed > 0 {
         Some(format!("The last Dehydrate was not clean: {failed} item(s) could not be removed. Dehydrate again until it ends clean; removing the tenant setup takes away the access that needs."))
+    } else if unsearched > 0 {
+        Some(format!("The last Dehydrate could not search {unsearched} place(s), so the lab may still have objects there. Choose Dehydrate lab again so the app can search them; removing the tenant setup takes away the access that needs."))
     } else if left > 0 {
         Some(format!("Azure is still deleting {left} item(s) from the last Dehydrate. Wait about 15 minutes, choose Dehydrate lab again so the app sees they are gone, then remove the tenant setup."))
     } else {
@@ -444,15 +498,19 @@ impl Teardown {
                 // Only waiting for Azure to finish: the roles wait with it, and
                 // that is no failure of its own. Anything that failed, or a
                 // place not searched, keeps the run not clean, roles included.
-                let waiting = report.residuals.iter().all(|r| match r.kind() {
-                    ResidualKind::Failed => false,
-                    ResidualKind::Unknown => !(r.label.starts_with(UNCHECKED) && r.portal_url.is_none()),
-                    _ => true,
-                });
+                let unsearched = not_searched(report);
+                let items = left - unsearched;
+                let waiting = unsearched == 0 && report.residuals.iter().all(|r| r.kind() != ResidualKind::Failed);
                 report.residuals.push(Residual {
                     label: "Your admin roles and subscription Owner".into(),
                     reason: if waiting {
                         format!("Left as is for now: Azure is still deleting the {left} item(s) above, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those are gone and removes these roles last.")
+                    } else if items == 0 {
+                        // Nothing failed to delete: a listing was refused or timed
+                        // out. A note, like the wait above, not a failed item.
+                        format!("Left as is for now: {unsearched} place(s) above could not be searched, and removing what the lab may still have there needs these roles. Choose Dehydrate lab again once those places can be read: it searches them and removes these roles last.")
+                    } else if unsearched > 0 {
+                        format!("Kept for now: removing the {items} item(s) above may still need them, and {unsearched} place(s) could not be searched. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
                     } else {
                         format!("Kept for now: removing the {left} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
                     },
@@ -494,7 +552,7 @@ impl Teardown {
                         report.removed.push(PERCEPTION_OFF.into());
                     }
                     Ok(secops::PerceptionBilling::OutOfView) => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url: match &entry.change { Change::Manual { portal_url, .. } => Some(portal_url.clone()), _ => None } }),
-                    _ => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: you chose to leave it. {} Remind me to turn it off: it stays on this list while pay-as-you-go is enabled.", affects(&entry.step_id).0), portal_url: None }),
+                    _ => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: perception_kept(false), portal_url: None }),
                 }
                 continue;
             }
@@ -641,6 +699,7 @@ impl Teardown {
                 journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             }
             super::scenarios::forget_signals(journal, &lab.lab_id)?;
+            super::scenarios::forget_resets(journal, &lab.lab_id)?;
             super::identity::forget(journal, &lab.lab_id)?;
         }
         Ok(report)
@@ -672,6 +731,12 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
     // this record does not hold (built from another computer and not read
     // just now) may still run: its sensor stays with its domain controller.
     let id = &lab.lab_id;
+    // A domain built from another computer: this one never noted its sensor.
+    // Once this run removed the domain's group, the sensor is looked up by
+    // the domain controller's name, so its record is deleted or named too.
+    if journal.output(id, super::identity::SENSOR_ID_KEY)?.is_none() && report.removed.iter().any(|label| label.contains(&super::identity::rg_name(id))) {
+        journal.set_output(id, super::identity::SENSOR_ID_KEY, super::identity::SENSOR_BUILT_ELSEWHERE)?;
+    }
     if journal.output(id, super::identity::SENSOR_ID_KEY)?.is_some() && !super::identity::on_record(journal, id)? && !lab.subscription_id.is_empty() {
         match api.get_opt(&super::identity::group_url(&lab.subscription_id, id)).await {
             Ok(None) => {}

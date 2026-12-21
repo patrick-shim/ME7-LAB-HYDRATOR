@@ -399,14 +399,18 @@ impl ScenarioCloud {
     /// What to tell when Azure refused the deployment for a reason other than room.
     fn failure(ctx: &StepCtx<'_>, code: &str, message: &str) -> String {
         let rg = rg_name(&ctx.lab.lab_id);
+        // Azure's answer as it is shown, closed as a sentence, between the
+        // app's own sentences: each is a text of its own, and what to do
+        // stays where the window shows the failure.
+        let said = said_by_azure(message);
         if code.contains("RequestDisallowedByPolicy") || message.contains("RequestDisallowedByPolicy") {
-            format!("An Azure Policy on this subscription refuses a resource the scenario needs ({message}). Ask whoever manages the subscription's policies which one, or turn Perception scenarios off in Lab options.")
+            ["An Azure Policy on this subscription refuses a resource the scenario needs.".to_owned(), said, "Ask whoever manages the subscription's policies which one, or turn Perception scenarios off in Lab options.".to_owned()].join(" ")
         } else if code.is_empty() && message.is_empty() {
             format!("The scenario's deployment failed and Azure gave no reason. Open resource group {rg} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.")
         } else if code.is_empty() {
-            format!("The scenario's deployment failed: {message} Choose Continue hydrating to try again.")
+            ["The scenario's deployment failed.".to_owned(), said, "Choose Continue hydrating to try again.".to_owned()].join(" ")
         } else {
-            format!("The scenario's deployment failed ({code}): {message} Choose Continue hydrating to try again.")
+            [format!("The scenario's deployment failed ({code})."), said, "Choose Continue hydrating to try again.".to_owned()].join(" ")
         }
     }
 
@@ -468,10 +472,31 @@ impl ScenarioCloud {
                 Err((code, message)) => return Err(Self::failure(ctx, &code, &message)),
             }
         }
-        Err(format!(
-            "Azure had no room for any of the {} server sizes the scenario tries in {region} right now. It said last: {last} Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off.",
-            sizes.len()
-        ))
+        Err([
+            format!("Azure had no room for any of the {} server sizes the scenario tries in {region} right now.", sizes.len()),
+            "Azure said last:".to_owned(),
+            said_by_azure(&last),
+            "Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off.".to_owned(),
+        ]
+        .join(" "))
+    }
+
+    /// Whether the scenario stands as built and only the web server's
+    /// set-up is left: the last run recorded a set-up that did not run
+    /// through and what Azure refused at the build, the deployment ended
+    /// well, and nothing it built is missing. Without the build's record of
+    /// what was refused (the run was cut off before it), the whole build
+    /// runs again: a set-up alone would call those findings fixed.
+    async fn only_set_up_left(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<bool, String> {
+        if !set_up_left(ctx.journal, &ctx.lab.lab_id)? {
+            return Ok(false);
+        }
+        let built = ctx.api.get_opt(&deployment_url(ctx)).await?.is_some_and(|d| text(&d, "/properties/provisioningState") == "Succeeded");
+        if !built {
+            return Ok(false);
+        }
+        let names = Names { lab_id: &ctx.lab.lab_id, storage, vault };
+        Ok(findings::observe(ctx, &names).await?.missing.is_empty())
     }
 
     /// The scenario's findings now, kept for the scenarios page.
@@ -562,8 +587,9 @@ impl Step for ScenarioCloud {
             // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
             Some(_) => ctx.adopt(&label, &rg, None)?,
             None => {
-                // A new group: nothing of an earlier one is kept.
-                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY] {
+                // A new group: nothing of an earlier one is kept, and there is
+                // nothing in it to reset.
+                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY, RESET] {
                     ctx.journal.delete_output(&id, key)?;
                 }
                 let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
@@ -591,9 +617,15 @@ impl Step for ScenarioCloud {
         }
         ctx.set_output(STORAGE_KEY, &storage)?;
         ctx.set_output(VAULT_KEY, &vault)?;
-        let deployment = Self::deploy(ctx, &storage, &vault).await?;
-        Self::keep_outputs(ctx, &deployment)?;
         let reset = ctx.output(RESET)?.is_some();
+        // Everything is built and only the web server's set-up did not run
+        // through last time: that alone runs now. Building again would put
+        // back what has been fixed since.
+        let set_up_only = existing.is_some() && !reset && Self::only_set_up_left(ctx, &storage, &vault).await?;
+        if !set_up_only {
+            let deployment = Self::deploy(ctx, &storage, &vault).await?;
+            Self::keep_outputs(ctx, &deployment)?;
+        }
         if reset {
             ctx.journal.delete_output(&id, findings::SERVER_KEY)?;
         }
@@ -604,16 +636,25 @@ impl Step for ScenarioCloud {
         if let (None, Some(vm_id)) = (&server, &vm_id) {
             server = Some(findings::set_up_server(ctx, &names, vm_id).await?);
         }
-        // Just built: whatever is not there, Azure refused.
+        // Just built: whatever is not there, Azure refused. After a set-up
+        // alone, only the web server's own findings are judged again.
         let seen = findings::observe(ctx, &names).await?;
-        let blocked = findings::record_blocked(ctx, &seen, server.as_ref())?;
+        let blocked = if set_up_only { findings::record_server_blocked(ctx, &seen, server.as_ref())? } else { findings::record_blocked(ctx, &seen, server.as_ref())? };
         let list = findings::report(&seen, &blocked, &names);
         findings::keep(ctx, &list)?;
+        // The resources are as a reset leaves them from here on, whatever the set-up did.
         ctx.journal.delete_output(&id, RESET)?;
+        // A set-up that did not run through fails the step with its reason:
+        // the next Continue hydrating runs the set-up alone.
+        if let Some(run) = server.as_ref().filter(|run| run.vm_id.is_none()) {
+            return Err(findings::not_set_up(&vm_name(&id), &run.library));
+        }
         let ip = ctx.output(IP_KEY)?.unwrap_or_default();
         let present = list.iter().filter(|f| f.state == findings::FindingState::Present).count();
         let mut said = vec![if reset {
             format!("The scenario in {} is set up wrong again, as at first: {present} findings.", rg_name(&id))
+        } else if set_up_only {
+            format!("Set up web server {} of the scenario in {}: {present} findings for Defender for Cloud.", vm_name(&id), rg_name(&id))
         } else {
             format!(
                 "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.",
@@ -886,6 +927,87 @@ fn area(region: &str) -> &'static str {
     } else {
         "other"
     }
+}
+
+/// What Azure answered, as the window shows it and closed as a sentence, to
+/// stand between the app's own sentences. An answer to a refused request is
+/// the API client's wording ("PUT /… returned 400 (…): …"): left as that
+/// before the advice, the advice would be cut off with it where it is shown.
+pub(crate) fn said_by_azure(message: &str) -> String {
+    super::closed(&super::readable_message(message))
+}
+
+/// The mark a reset leaves until it has finished, by the step it runs again.
+fn reset_flag(step: &str) -> Option<&'static str> {
+    match step {
+        CLOUD_STEP => Some(RESET),
+        super::juice_waf::STEP => Some(super::juice_waf::RESET_KEY),
+        super::identity::DOMAIN_STEP => Some(super::identity::RESET),
+        _ => None,
+    }
+}
+
+/// Whether the last run built the cloud scenario and only the web server's
+/// set-up did not run through: that run recorded a set-up without the
+/// server's id, and what Azure refused at the build.
+fn set_up_left(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+    let pending = journal.output(lab_id, findings::SERVER_KEY)?.and_then(|v| serde_json::from_str::<findings::ServerRun>(&v).ok()).is_some_and(|run| run.vm_id.is_none());
+    Ok(pending && journal.output(lab_id, findings::BLOCKED_KEY)?.is_some())
+}
+
+/// Whether what `step` builds is there although the step is not Done: a
+/// reset, or the web server's set-up, ran the step again and it failed, was
+/// stopped, was cut off or is still running, while what it works on is
+/// still on record. That is built, not "not built yet": the same reset
+/// again, or Continue hydrating, finishes it. Nothing left from before Save
+/// cost or Dehydrate removed the thing counts ([`forget_resets`]), so a
+/// reset never builds anything behind the cost dialog's back.
+pub fn still_there(journal: &Journal, lab_id: &str, step: &str) -> Result<bool, String> {
+    let Some(flag) = reset_flag(step) else { return Ok(false) };
+    if journal.step_state(lab_id, step)? == StepState::Done {
+        return Ok(false);
+    }
+    let done = |other: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, other)? == StepState::Done) };
+    let reset = journal.output(lab_id, flag)?.is_some();
+    // The domain is made on servers another step builds; the others record what they build.
+    if step == super::identity::DOMAIN_STEP {
+        return Ok(reset && done(super::identity::SERVERS_STEP)?);
+    }
+    if !journal.open_entries(lab_id)?.iter().any(|entry| entry.step_id == step) {
+        return Ok(false);
+    }
+    Ok(match step {
+        CLOUD_STEP => reset || set_up_left(journal, lab_id)?,
+        // Front Door's host name is connected only once everything behind it was built.
+        _ => reset || done(super::juice_waf::DOMAIN_STEP)?,
+    })
+}
+
+/// Whether a reset of `step` was asked for and did not finish: it failed,
+/// was stopped or was cut off. One that is still running has not ended yet.
+pub fn reset_unfinished(journal: &Journal, lab_id: &str, step: &str) -> Result<bool, String> {
+    let Some(flag) = reset_flag(step) else { return Ok(false) };
+    Ok(journal.output(lab_id, flag)?.is_some() && journal.step_state(lab_id, step)? != StepState::Running && still_there(journal, lab_id, step)?)
+}
+
+/// Whether the cloud scenario is built and only the web server's set-up
+/// did not run through: Continue hydrating runs the set-up alone.
+pub fn set_up_unfinished(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+    Ok(journal.output(lab_id, RESET)?.is_none() && journal.step_state(lab_id, CLOUD_STEP)? != StepState::Running && set_up_left(journal, lab_id)? && still_there(journal, lab_id, CLOUD_STEP)?)
+}
+
+/// Once Save cost or Dehydrate removed what a reset works on, a reset that
+/// was asked for and never finished is history too: the next Hydrate
+/// builds the thing new, as it starts. (The domain's is forgotten with its
+/// servers, `identity::forget`.)
+pub fn forget_resets(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    let open = journal.open_entries(lab_id)?;
+    for step in [CLOUD_STEP, super::juice_waf::STEP] {
+        if let (Some(flag), false) = (reset_flag(step), open.iter().any(|entry| entry.step_id == step)) {
+            journal.delete_output(lab_id, flag)?;
+        }
+    }
+    Ok(())
 }
 
 /// Once Save cost or a Dehydrate removed the scenario or the lab VM, the
@@ -1226,6 +1348,8 @@ pub struct Playbook {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WafView {
+    /// The last Reset WAF did not finish ([`reset_unfinished`]).
+    pub reset_unfinished: bool,
     /// The host name Perception tests, such as juice-waf.contoso.com.
     pub host: String,
     /// The WAF policy Perception's agent changes.
@@ -1251,6 +1375,11 @@ pub struct ScenarioResource {
 #[serde(rename_all = "camelCase")]
 pub struct ScenarioView {
     pub chosen: bool,
+    /// The last Reset the scenario did not finish ([`reset_unfinished`]).
+    pub reset_unfinished: bool,
+    /// The scenario is built, but the web server's set-up did not run
+    /// through ([`set_up_unfinished`]).
+    pub set_up_unfinished: bool,
     pub resource_group: String,
     /// What the cloud scenario made, once it is built.
     pub resources: Vec<ScenarioResource>,
@@ -1283,7 +1412,10 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let output = |key: &str| journal.output(lab_id, key);
     let chosen = options.perception_scenarios;
     let perception = done("perception-ready")?;
-    let cloud = chosen && done(CLOUD_STEP)?;
+    // A reset or a set-up that did not finish leaves the step not Done; the scenario is still there.
+    let cloud_reset = chosen && reset_unfinished(journal, lab_id, CLOUD_STEP)?;
+    let cloud_set_up = chosen && set_up_unfinished(journal, lab_id)?;
+    let cloud = chosen && (done(CLOUD_STEP)? || still_there(journal, lab_id, CLOUD_STEP)?);
     let plans = chosen && done(PLANS_STEP)?;
     let signals_at = if chosen { output(SIGNALS_AT)? } else { None };
     let host = super::juice::host_name(options).unwrap_or_default();
@@ -1291,7 +1423,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let waf_host = super::juice_waf::host_name(options).filter(|_| options.juice_waf && options.juice_shop).unwrap_or_default();
     // Front Door and the second Juice Shop are there and the host name is connected:
     // after Save cost removed them, the panel and its Reset WAF go too.
-    let waf_built = !waf_host.is_empty() && done(super::juice_waf::DOMAIN_STEP)? && super::plan::has_built(journal, lab_id, super::juice_waf::STEP)?;
+    let waf_reset = reset_unfinished(journal, lab_id, super::juice_waf::STEP)?;
+    let waf_built = !waf_host.is_empty() && done(super::juice_waf::DOMAIN_STEP)? && (super::plan::has_built(journal, lab_id, super::juice_waf::STEP)? || still_there(journal, lab_id, super::juice_waf::STEP)?);
     let identity = identity_name(lab_id);
     let rg = rg_name(lab_id);
     let vm = output("vmName")?.unwrap_or_else(|| super::default_vm_name(lab_id));
@@ -1499,12 +1632,13 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     };
     let signal_kinds = if signals_at.is_some() { kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect() } else { Vec::new() };
     let waf = waf_built.then(|| WafView {
+        reset_unfinished: waf_reset,
         host: waf_host,
         policy: super::juice_waf::POLICY,
         resource_group: super::juice_waf::RG,
         tier: super::juice_waf::tier_name(journal.output(lab_id, super::juice_waf::TIER_KEY).ok().flatten().is_some_and(|t| t == "premium")).to_owned(),
     });
-    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries, waf, identity: ad })
+    Ok(ScenarioView { chosen, reset_unfinished: cloud_reset, set_up_unfinished: cloud_set_up, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries, waf, identity: ad })
 }
 
 /// The scenario's lines for the command line.
@@ -1517,8 +1651,17 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     if let Some(problems) = &view.signal_problems {
         lines.push(format!("SIGNALS  NOT ALL SENT | {problems}"));
     }
+    if view.reset_unfinished {
+        lines.push("RESET    NOT FINISHED | The last scenario-reset did not finish: run scenario-reset again, or hydrate, to finish it.".into());
+    }
+    if view.set_up_unfinished {
+        lines.push("SERVER   NOT SET UP | The scenario is built, but the web server's set-up did not run through: run hydrate to run it again.".into());
+    }
     if let Some(waf) = &view.waf {
         lines.push(format!("WAF      https://{} through Azure Front Door {}, WAF policy {} in {} | reset: e7lab waf-reset", waf.host, waf.tier, waf.policy, waf.resource_group));
+        if waf.reset_unfinished {
+            lines.push("WAF      RESET NOT FINISHED | The last waf-reset did not finish: run waf-reset again, or hydrate, to finish it.".into());
+        }
     }
     if let Some(identity) = &view.identity {
         lines.extend(super::identity::view_lines(identity));

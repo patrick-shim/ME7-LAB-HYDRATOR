@@ -99,7 +99,10 @@ where
     // Settings put back here leave the lab's list in the tenant, which stays
     // with the lab group for the next Hydrate.
     let mut put_back: Vec<String> = vec![];
+    // The steps something was recorded for when Save cost started.
+    let mut recorded: Vec<String> = vec![];
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        recorded.push(entry.step_id.clone());
         if let Some(other) = still_used_by(lab, journal, &entry)? {
             report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off."), portal_url: None });
             continue;
@@ -253,9 +256,12 @@ where
         }
     }
     // A step left out by the lab's options built nothing: it stays as it is.
+    // One that failed on what is now removed (a reset that did not finish, a
+    // build cut off) no longer has anything to fail on: it starts over too.
     let built = built_steps(journal, &lab.lab_id)?;
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
-        if built.iter().any(|b| b == step) && !still_open.iter().any(|s| s == step) {
+        let failed_on_it = recorded.iter().any(|r| r == step) && journal.step_state(&lab.lab_id, step)? == StepState::Failed;
+        if (built.iter().any(|b| b == step) || failed_on_it) && !still_open.iter().any(|s| s == step) {
             journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
         }
     }
@@ -271,7 +277,21 @@ where
             }
         }
     }
+    // Defender for Servers, turned on for the whole subscription because
+    // the lab's servers needed it, stays on and bills the other servers
+    // there: said with the servers gone. The reminder stays on the record
+    // for Dehydrate.
+    if recorded.iter().any(|r| r == identity::SERVERS_STEP) && !still_open.iter().any(|s| s == identity::SERVERS_STEP) {
+        for entry in journal.open_entries(&lab.lab_id)?.into_iter().filter(|e| e.step_id == identity::SENSOR_STEP) {
+            if let Change::Manual { label, undo_hint, portal_url } = entry.change {
+                if label == identity::PLAN_REMINDER {
+                    report.residuals.push(Residual { label, reason: undo_hint, portal_url: Some(portal_url) });
+                }
+            }
+        }
+    }
     scenarios::forget_signals(journal, &lab.lab_id)?;
+    scenarios::forget_resets(journal, &lab.lab_id)?;
     identity::forget(journal, &lab.lab_id)?;
     // Perception may have billed the lab subscription: read it again on the
     // next hydrate instead of trusting an earlier confirmation.

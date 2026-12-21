@@ -84,7 +84,9 @@ pub(crate) fn scenario_ready(journal: &engine::journal::Journal, lab_id: &str, a
         "identity-reset" => (engine::identity::DOMAIN_STEP, "The lab's Active Directory domain"),
         _ => return Ok(()),
     };
-    if engine::has_built(journal, lab_id, step)? {
+    // Built, or built and left unfinished by a reset or by the web
+    // server's set-up: the reset puts back what is there.
+    if engine::has_built(journal, lab_id, step)? || engine::scenarios::still_there(journal, lab_id, step)? {
         return Ok(());
     }
     Err(format!("{what} is not built: Hydrate has not built it yet, or Save cost removed it, so there is nothing to reset. Choose Continue hydrating on Hydrate (command line: hydrate): it shows the monthly cost first, then builds it."))

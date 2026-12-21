@@ -113,15 +113,19 @@ impl Step for Agent365 {
         // Agent 365 lists the lab agent in the package catalog once it is
         // active. A refused read (no permission yet) falls back to you.
         let name = ctx.agent_name()?;
+        // The catalog may list the agent under its Foundry name or under the
+        // name it is published with in Teams and Copilot: either one counts.
+        let published = super::foundry::published_name(&ctx.lab.lab_id);
         match ctx.api.list(&format!("{GRAPH}/v1.0/copilot/admin/catalog/packages")).await {
             Ok(packages) => {
-                if packages.iter().any(|p| p.get("displayName").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
-                    return Ok(Inspection::Done { evidence: format!("Agent 365 lists the lab agent {name}.") });
+                let listed = packages.iter().filter_map(|p| p.get("displayName").and_then(Value::as_str)).find(|n| n.eq_ignore_ascii_case(&name) || n.eq_ignore_ascii_case(&published));
+                if let Some(listed) = listed {
+                    return Ok(Inspection::Done { evidence: format!("Agent 365 lists the lab agent {listed}.") });
                 }
                 if let Some(when) = ctx.output(&attested_key(ctx.step_id))? {
-                    return Ok(Inspection::Done { evidence: format!("You confirmed this on {when}. Agent 365 does not list {name} yet.") });
+                    return Ok(Inspection::Done { evidence: format!("You confirmed this on {when}. Agent 365 lists neither {name} nor '{published}' yet.") });
                 }
-                ctx.note(format!("Agent 365 answered but does not list {name} yet."));
+                ctx.note(format!("Agent 365 answered but lists neither {name} nor '{published}' yet."));
             }
             Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => {}
             // A sign-in or network loss stops the run. Any other refusal of
@@ -132,7 +136,7 @@ impl Step for Agent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
-            format!("If the lab's Foundry agent is built, check that Agents > All agents lists {name}"),
+            format!("If the lab's Foundry agent is built, check that Agents > All agents lists it: as {name}, and under its name in Teams and Copilot, '{published}'"),
         ])
     }
 

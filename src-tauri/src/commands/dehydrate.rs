@@ -12,6 +12,9 @@ use crate::state::{engine_api, ensure_idle, take_busy, AppState};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
 
+/// The command line's way to remove what the lab left behind.
+const SWEEP_REMOVE: &str = "sweep --remove --yes";
+
 /// Dehydrate in order: the lab's recorded changes, then what carries its
 /// marker but is not on this computer's record (made while another computer
 /// ran the lab, or left by an interrupted run, removed the way Find
@@ -66,7 +69,7 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
     // Look-alikes (the lab's name without its marker, say): never deleted
     // unasked, but named so a Clean result does not hide them. What costs
     // money is named by the billing check that follows.
-    for item in findings.leftovers.iter().filter(|l| l.delete_url.is_none() && !l.billable && !l.kind.contains("being deleted")) {
+    for item in findings.leftovers.iter().filter(|l| l.delete_url.is_none() && !l.billable && !l.being_deleted()) {
         report.residuals.push(engine::Residual {
             label: format!("Check in the portal: {}", item.name),
             reason: format!("Left as is: {} It carries the lab's name, but the app cannot tell it is the lab's, so it is not deleted. Delete it in the portal if it is.", item.kind),
@@ -80,7 +83,8 @@ pub(crate) async fn remove_unrecorded<F: FnMut(String) + Send>(lab: &LabContext,
     notify(format!("Removing {} object(s) of this lab that are not on this computer's record (made on another computer or by an interrupted run)…", removable.len()));
     let swept = engine::sweep::remove(api, &lab.lab_id, &removable, "Dehydrate lab again", &mut notify).await;
     report.removed.extend(swept.removed);
-    for (label, reason) in swept.left {
+    // Azure still deleting one counts as that (Almost clean), not as a failure.
+    for (label, reason) in swept.left.into_iter().chain(swept.deleting) {
         report.residuals.push(engine::Residual { label, reason, portal_url: None });
     }
 }
@@ -175,17 +179,24 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
         Ok(found) => {
             for item in &found.leftovers {
                 let label = format!("{} {}", item.kind, item.name);
+                // Perception's own line carries the label of the reminder the
+                // lab recorded, not the place it bills. The access its agents
+                // were given is on other lines, which also name Perception:
+                // those are never taken for it.
+                let perception = item.kind.contains("Perception");
+                let same = |r: &engine::Residual| if perception { r.label == engine::secops::PERCEPTION_LABEL } else { r.label == item.name };
                 // Already listed by Dehydrate (Perception kept open while it bills).
-                if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || label.contains("Perception") && r.label.contains("Perception"))) {
+                if report.residuals.iter().any(|r| r.reason.starts_with("Still costs money") && (r.label == label || same(r))) {
                     continue;
                 }
                 // Kept by choice, or for another lab: already said, with why. Kept
                 // by choice and still billing (a Defender plan left as is): said
-                // too, so the verdict never reads "nothing billable is left".
-                if let Some(kept) = report.residuals.iter_mut().find(|r| r.label == item.name && r.reason.starts_with("Kept")) {
-                    if !kept.reason.starts_with("Kept: still used by") && kept.kind() == engine::ResidualKind::Kept {
-                        let why = kept.reason.trim_start_matches("Kept:").trim_start().trim_start_matches("you chose to leave it.").trim_start();
-                        kept.reason = if why.is_empty() { engine::KEPT_BILLING.to_owned() } else { format!("{} {why}", engine::KEPT_BILLING) };
+                // too, so the verdict never reads "nothing billable is left". A
+                // line kept for another lab stays as written: nobody chose it,
+                // and what it names bills for that lab.
+                if let Some(kept) = report.residuals.iter_mut().find(|r| same(r) && r.reason.starts_with("Kept")) {
+                    if engine::kept_by_choice(&kept.reason) && kept.kind() == engine::ResidualKind::Kept {
+                        kept.reason = engine::kept_and_billing(&kept.reason);
                     }
                     continue;
                 }
@@ -204,15 +215,16 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                         engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
                     });
                 let reason = if persona {
-                    "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center."
+                    "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center.".to_owned()
                 } else if item.kind == "Defender for Cloud plan" {
-                    "Still costs money for every resource it covers in the subscription. Choose Save cost or Dehydrate again: they put back the plan the subscription had before the lab."
+                    "Still costs money for every resource it covers in the subscription. Choose Save cost or Dehydrate again: they put back the plan the subscription had before the lab.".to_owned()
                 } else if item.delete_url.is_some() {
-                    "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again."
+                    // The command is a value: the sentence around it is a text the window knows.
+                    format!("Still costs money. Delete it with Remove leftovers under Leftovers below (command line: {}), or Dehydrate again.", SWEEP_REMOVE)
                 } else {
-                    "Still costs money. Turn it off or delete it in the portal."
+                    "Still costs money. Turn it off or delete it in the portal.".to_owned()
                 };
-                report.residuals.push(engine::Residual { label: label.clone(), reason: reason.into(), portal_url: None });
+                report.residuals.push(engine::Residual { label: label.clone(), reason, portal_url: None });
                 lines.push(format!("Still costs money: {label}"));
             }
             for (label, reason) in &found.notes {
@@ -276,16 +288,7 @@ pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, s
         })
         .await
         // The setup's own words name setup buttons; this is the removal.
-        .map_err(|e| {
-            if e == bootstrap::SETUP_TIMED_OUT {
-                return "Removing the tenant setup timed out after 15 minutes. Choose Remove tenant setup and forget this lab again: it picks up what was already done.".to_owned();
-            }
-            e.replace("Tenant setup stopped", "Removing the tenant setup stopped")
-                .replace("Tenant setup finished", "Removing the tenant setup finished")
-                .replace("the Setup log", "the Cleanup log")
-                .replace("Choose Set up tenant again", "Choose Remove tenant setup and forget this lab again")
-                .replace("choose Set up tenant again", "choose Remove tenant setup and forget this lab again")
-        })?
+        .map_err(|e| bootstrap::removal_message(&e, None))?
         .kept;
     }
     cancel_sign_in(state.clone()).await?;

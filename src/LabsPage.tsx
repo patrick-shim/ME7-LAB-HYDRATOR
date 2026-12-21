@@ -1,4 +1,5 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useConfirmFocus } from "./confirm-focus";
 import { invoke } from "@tauri-apps/api/core";
 import { labLabel } from "./lab-view";
 import { Icon, desktop, errorText } from "./ui";
@@ -16,9 +17,15 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
   const [busy, setBusy] = useState(false);
   // The lab being asked about, with what it still has in the tenant.
   const [forgetting, setForgetting] = useState<{ labId: string; left: number; usd: number } | null>(null);
+  // The Forget button is replaced by the question: after Keep, focus goes back to the new one.
+  const forgetButtons = useRef<Record<string, HTMLButtonElement | null>>({});
+  const askedLab = useRef<string | null>(null);
+  const forgetReturn = useMemo(() => ({ get current() { return forgetButtons.current[askedLab.current ?? ""] ?? null; } }), []);
+  const forgetQuestion = useConfirmFocus<HTMLSpanElement>(!!forgetting, forgetReturn);
   const [forgetResult, setForgetResult] = useState<{ labId: string; text: string; failed: boolean } | null>(null);
 
   async function askForget(id: string) {
+    askedLab.current = id;
     setForgetResult(null);
     let left = 0;
     let usd = 0;
@@ -67,13 +74,13 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
         </dl>
         <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>{t("Open lab")}<Icon name="arrow" size={13} /></button>
           {forgetting?.labId === item.labId
-            ? <><span className="field-hint">{forgetting.left === 0
+            ? <span ref={forgetQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Forget")}><span className="field-hint">{forgetting.left === 0
                 ? t("Forget it on this computer? Nothing in the tenant changes.")
                 : forgetting.usd > 0
                   ? t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there, about US${amount} a month. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left, amount: forgetting.usd })
                   : t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left })}</span>
-              <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></>
-            : <button className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
+              <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></span>
+            : <button ref={element => { forgetButtons.current[item.labId] = element; }} className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
         </div>
         {forgetResult?.labId === item.labId && <div className={`notice ${forgetResult.failed ? "error" : ""}`} role="status"><Icon name={forgetResult.failed ? "warning" : "info"} size={17} /><div>{tx(forgetResult.text)}</div></div>}
       </article>)}</div>

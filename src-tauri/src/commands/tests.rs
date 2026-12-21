@@ -89,6 +89,119 @@ async fn dehydrate_also_removes_the_labs_objects_made_on_another_computer_but_no
     assert_eq!(engine::not_removed(&report), 1, "{report:?}");
 }
 
+/// Perception left on by choice ("Remind me to turn it off") still bills:
+/// said once, on its own line, as kept and still costing money. Not a
+/// second line that reads as something Dehydrate failed to remove.
+#[tokio::test]
+async fn perception_kept_on_purpose_is_said_once_as_kept_and_still_billing() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "perception", &Change::Manual { label: "Microsoft Perception set up with pay-as-you-go".into(), undo_hint: "Turn it off.".into(), portal_url: "https://x".into() }).unwrap();
+    let api = FakeApi::lenient();
+    // No Azure resource of the lab is left; Perception still bills.
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "sub-1", "resourceGroup": "rg-perception"}]}));
+    // As Dehydrate lists them: the access of Perception's agents first
+    // (kept as is by default), Perception's own reminder last.
+    let access = |label: &str| engine::Residual { label: label.into(), reason: "Kept: you chose to leave it. The access Perception's agents were given. You can undo it later from Dehydrate.".into(), portal_url: None };
+    let agents = [access("Security Reader for Perception's Threat Hunting Agent"), access("Azure Reader on the lab subscription for a Perception agent")];
+    let kept = engine::Residual { label: engine::secops::PERCEPTION_LABEL.into(), reason: engine::perception_kept(false), portal_url: None };
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![agents[0].clone(), agents[1].clone(), kept] };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    let perception: Vec<&engine::Residual> = report.residuals.iter().filter(|r| r.label.contains("Perception")).collect();
+    assert_eq!(perception.len(), 3, "{:?}", report.residuals);
+    // The access lines stay as they were: they cost nothing.
+    assert_eq!((perception[0], perception[1]), (&agents[0], &agents[1]));
+    assert_eq!(perception[2].kind(), engine::ResidualKind::KeptBilling, "{:?}", perception[2]);
+    // One whole text the window has in every language, not one put together here.
+    assert_eq!(perception[2].reason, engine::perception_kept(true));
+    assert!(perception[2].reason.starts_with(engine::KEPT_BILLING) && perception[2].reason.contains("Remind me to turn it off"), "{:?}", perception[2]);
+    assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
+
+    // Perception bills the lab's resource group, and this computer holds no
+    // reminder for it (another computer turned it on): the agents' access
+    // lines are not taken for Perception, so it is said as still costing money.
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [{"subscriptionId": "sub-1", "resourceGroup": lab.resource_group()}]}));
+    let mut report = DehydrateReport { removed: vec![], residuals: agents.to_vec() };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    assert_eq!((&report.residuals[0], &report.residuals[1]), (&agents[0], &agents[1]), "{:?}", report.residuals);
+    assert!(report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad && r.label.contains("Microsoft Perception pay-as-you-go")), "{:?}", report.residuals);
+}
+
+/// A Defender plan Save cost kept because another lab in the subscription
+/// still uses it is still on, for that lab: its line stays as Save cost
+/// wrote it (a whole text the window has in every language). Nobody chose
+/// to leave it, so it is never reworded into "you chose to leave it".
+#[tokio::test]
+async fn a_plan_kept_for_another_lab_is_not_said_as_kept_by_choice() {
+    use crate::api::FakeApi;
+    use engine::scenarios;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    let change = scenarios::plan_change("sub-1", "CloudPosture", "Free").unwrap();
+    let label = change.label().to_owned();
+    journal.record("abc123", scenarios::PLANS_STEP, &change).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}));
+    let kept = "Kept: lab xyz789 still uses it. Save cost or Dehydrate of lab xyz789 turns it off.";
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![engine::Residual { label: label.clone(), reason: kept.into(), portal_url: None }] };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    let lines: Vec<&engine::Residual> = report.residuals.iter().filter(|r| r.label.contains(&label)).collect();
+    assert_eq!(lines.len(), 1, "{:?}", report.residuals);
+    assert_eq!((lines[0].reason.as_str(), lines[0].kind()), (kept, engine::ResidualKind::Kept), "{:?}", lines[0]);
+    assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
+    // Left as is by choice, the same plan is said as still costing money.
+    let chosen = "Kept: you chose to leave it. It serves the whole tenant. You can undo it later from Dehydrate.";
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}));
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![engine::Residual { label, reason: chosen.into(), portal_url: None }] };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    assert!(report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::KeptBilling && r.reason.starts_with(engine::KEPT_BILLING)), "{:?}", report.residuals);
+}
+
+/// Front Door kept by choice and still there: its line says first that it
+/// costs money, as one whole text.
+#[test]
+fn a_kept_line_that_still_bills_is_a_text_the_window_knows() {
+    use engine::{juice_waf, kept_and_billing};
+    assert_eq!(kept_and_billing(juice_waf::HOME_KEPT), juice_waf::HOME_KEPT_BILLING);
+    assert!(juice_waf::HOME_KEPT_BILLING.starts_with(engine::KEPT_BILLING) && juice_waf::HOME_KEPT_BILLING.ends_with(juice_waf::HOME_KEPT.trim_start_matches("Kept: ")));
+    assert_eq!(engine::Residual { label: juice_waf::home_label(), reason: juice_waf::HOME_KEPT_BILLING.into(), portal_url: None }.kind(), engine::ResidualKind::KeptBilling);
+    // Any other kept line: sentences the catalog holds one by one.
+    assert_eq!(kept_and_billing("Kept: you chose to leave it. It serves the whole tenant. You can undo it later from Dehydrate."), format!("{} It serves the whole tenant. You can undo it later from Dehydrate.", engine::KEPT_BILLING));
+    assert_eq!(kept_and_billing("Kept: you chose to leave it."), engine::KEPT_BILLING);
+}
+
+/// Everything on the record is removed, but one listing was refused: no item
+/// failed to delete, so neither the roles line nor Remove tenant setup may
+/// say "item(s) could not be removed".
+#[tokio::test]
+async fn a_place_that_could_not_be_searched_is_not_said_as_an_item_that_failed() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    let owner = "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Authorization/roleAssignments/ra1?api-version=2022-04-01";
+    journal.record("abc123", "operator-roles", &Change::Created { label: "Your Owner role on the subscription".into(), delete_url: owner.into(), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": []})).expect(Method::Get, "/groups?$filter", 503, json!({"error": {"code": "ServiceUnavailable"}}));
+    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "roleAssignments/ra1").is_empty(), "the roles stay for the next Dehydrate");
+    let held = report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
+    assert!(held.reason.contains("1 place(s) above could not be searched") && !held.reason.contains("item(s)"), "{held:?}");
+    assert_eq!((engine::not_removed(&report), engine::not_searched(&report)), (1, 1), "{:?}", report.residuals);
+    engine::record_not_removed(&journal, "abc123", &report).unwrap();
+    let refused = super::dehydrate::refuse_if_not_clean(&journal, "abc123").unwrap_err();
+    assert!(refused.starts_with("The last Dehydrate could not search 1 place(s)"), "{refused}");
+}
+
 #[tokio::test]
 async fn dehydrate_removes_the_labs_changes_then_its_unrecorded_objects_then_your_own_roles() {
     use crate::api::FakeApi;

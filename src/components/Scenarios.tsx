@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
+import { useConfirmFocus } from "../confirm-focus";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, desktop, errorText, openLink } from "../ui";
 import { AgentChips, TeamLegend } from "./AgentChip";
@@ -46,6 +47,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   const show = useCallback((name: string) => setShown({ name, at: Date.now() }), []);
   const [gaps, setGaps] = useState<string[]>([]);
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
+  const question = useConfirmFocus<HTMLDivElement>(!!asking);
   const read = useCallback(() => {
     if (!desktop) return;
     invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(setView).catch(onError);
@@ -102,9 +104,11 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
         ? t("Last sent {time}.", { time: view.signalsAt })
         : t("Not sent yet. Hydrate sends them once the scenario is built."), view?.signals && tx(view.signals))}</p>
       {view?.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(view.signalProblems))}</div></div>}
+      {view?.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last reset of the scenario did not finish, so some findings may not be set up again yet. Choose Reset the scenario again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
+      {view?.setUpUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The scenario is built, but the set-up of its web server did not run through, so the findings on the server are not there yet. Choose Continue hydrating on Hydrate to run the set-up again.")}</div></div>}
       {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="key" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={onSignIn}>{t("Open Connect")}</button></div></div>)}
       <p className="panel-copy">{t("Each set raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish to report in Outlook (Report > Report phishing). Alerts reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
-      {asking && <div className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
+      {asking && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={asking === "reset" ? t("Reset the scenario") : t("Send the signals again")}><Icon name="hand" size={17} /><div>
         {asking === "reset"
           ? t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra: the scenario's resources stay the ones you already pay for.")
           : t("This runs the detection test on the lab VM again (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
@@ -140,6 +144,7 @@ export function WafPanel({ lab, waf, locked, why, runOperation, onDone, onError 
   onDone: () => void; onError: (value: unknown) => void;
 }) {
   const [asking, setAsking] = useState(false);
+  const question = useConfirmFocus<HTMLDivElement>(asking);
   async function reset() {
     setAsking(false);
     await runOperation(lab.labId, "hydrate", () => invoke("scenario_run", { labId: lab.labId, action: "waf-reset" }));
@@ -149,7 +154,8 @@ export function WafPanel({ lab, waf, locked, why, runOperation, onDone, onError 
     <div className="panel-title"><span className="brand-chip"><Icon name="shield" size={20} /></span><h2>{t("Juice Shop behind Azure WAF")}</h2></div>
     <p className="panel-copy">{t("https://{host} reaches the second Juice Shop through Azure Front Door {tier} and its WAF policy {policy}. Compare it with your first Juice Shop: Perception's Protect web app playbook finds the same weaknesses here, and its Web App Risk Reduction Agent may change this policy to block them.", { host: waf.host, tier: waf.tier, policy: waf.policy })}</p>
     <p className="panel-copy">{t("Perception tests a host name only after you verify it: in Perception > Approved targets, add {host} and its _msft-verify TXT record.", { host: waf.host })}</p>
-    {asking && <div className="notice turn" role="alertdialog" aria-label={t("Reset WAF")}><Icon name="hand" size={17} /><div>
+    {waf.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last Reset WAF did not finish, so the policy may not be back as it started yet. Choose Reset WAF again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
+    {asking && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={t("Reset WAF")}><Icon name="hand" size={17} /><div>
       {t("Reset WAF puts policy {policy} back as it started: Detection mode, no custom rules. Rules that you or Perception's agent added are removed. Front Door and Juice Shop stay as they are. It takes 1 to 3 minutes and costs nothing extra.", { policy: waf.policy })}
       <div className="form-actions">
         <button className="button primary small" onClick={reset} disabled={locked}><Icon name="undo" size={13} />{t("Reset WAF")}</button>

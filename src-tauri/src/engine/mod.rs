@@ -64,18 +64,18 @@ mod undo;
 
 pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
 pub(crate) use errors::access_lost;
-pub use errors::{cleanup_reason, readable_message, summarize_error};
+pub use errors::{cleanup_reason, closed, readable_message, summarize_error};
 pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
 pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
 use teardown::halt_reason;
 #[cfg(test)]
 pub use teardown::dehydrate;
 pub use teardown::{
-    adopt_lab_grants, dehydrate_preview, not_clean, not_removed, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
-    ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
+    adopt_lab_grants, dehydrate_preview, not_clean, not_removed, not_searched, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
+    kept_and_billing, kept_by_choice, perception_kept, ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, NOT_SEARCHED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
 pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, not_shown, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
-use undo::{remove_object, UndoOutcome, POLL};
+use undo::{leftover_still_deleting, remove_object, wait_for_leftovers, UndoOutcome, POLL};
 pub use undo::{DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 
 use crate::api::{Api, ApiError};
@@ -442,6 +442,12 @@ pub trait Step: Send + Sync {
     /// Guided steps that no API can observe: the operator's confirmation is
     /// the verification, and it is recorded with its date.
     fn self_attested(&self) -> bool {
+        false
+    }
+    /// Whether this block ends the run: nothing after it should be built
+    /// while it stands (the tenant's personas belong to another lab, so
+    /// this run would build a second lab that bills beside it).
+    fn block_ends_run(&self, _reason: &str) -> bool {
         false
     }
     /// DNS records the user adds for this step, with what public DNS shows now.

@@ -847,3 +847,78 @@ async fn an_unregistered_provider_reads_as_not_there_so_apply_can_register_it() 
     let inspection = steps::LogAnalytics.inspect(&ctx).await.unwrap();
     assert!(matches!(&inspection, Inspection::Needed { changes } if changes[0].starts_with("Create workspace")), "{inspection:?}");
 }
+
+/// A step whose check is cut by Stop (a paused read, say).
+struct StoppedInCheck;
+
+#[async_trait::async_trait]
+impl Step for StoppedInCheck {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "built", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        super::stop::request(&ctx.lab.lab_id)?;
+        super::stop::check(&ctx.lab.lab_id, "'built'")?;
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn a_built_step_stays_built_when_the_run_stops_during_its_check() {
+    // Its VM still bills: a step set back to "to do" would drop out of the
+    // cost the app shows.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = format!("stopcheck{}", std::process::id());
+    journal.set_step(&lab.lab_id, "built", StepState::Done, "ok").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(StoppedInCheck)];
+    let err = hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert!(super::stop::is_stopped(&err), "{err}");
+    assert_eq!(journal.step_state(&lab.lab_id, "built").unwrap(), StepState::Done);
+    let message = journal.steps(&lab.lab_id).unwrap().into_iter().find(|r| r.step_id == "built").unwrap().message;
+    assert_eq!(message, "Built. Not checked again, because the run stopped first.");
+}
+
+/// A step the tenant shows as done, which notes something when it is seen so.
+struct NotesWhenSeen(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl Step for NotesWhenSeen {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "seen", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Done { evidence: "The tenant shows it.".into() })
+    }
+    async fn found_done(&self, _: &StepCtx<'_>, _: &str) -> Result<(), String> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn check_now_notes_what_a_run_notes_when_it_sees_a_step_done() {
+    // The sensor's id is noted this way: without it, a Dehydrate right
+    // after Check now would leave the sensor's record behind unsaid.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "seen", StepState::WaitingForUser, "Activate it in the portal.").unwrap();
+    let noted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let step = NotesWhenSeen(noted.clone());
+    assert!(confirm_guided(&lab(), &api, &journal, &step, false).await.unwrap());
+    assert_eq!(journal.step_state("abc123", "seen").unwrap(), StepState::Done);
+    assert_eq!(noted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}

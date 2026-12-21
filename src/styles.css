@@ -81,6 +81,8 @@ a { color: var(--accent-text); }
 .status-pill.working { cursor: pointer; color: var(--text); border-color: color-mix(in srgb, var(--j-signals) 55%, var(--line)); }
 .status-pill.working i { background: var(--j-signals); animation: beacon 1.6s ease-out infinite; }
 .status-pill span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.status-pill .pill-turn { font-weight: 600; color: var(--turn); flex-shrink: 0; }
+.banner-turn { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 6px; color: var(--turn); }
 .version-pill { flex: none; font-size: 11.5px; font-weight: 600; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 3px 9px; font-variant-numeric: tabular-nums; }
 .tenant-pill { display: flex; align-items: center; gap: 9px; font-size: 12.5px; color: var(--muted); min-width: 0; }
 .tenant-pill > span { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -170,6 +172,10 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .check-line input, .check-field input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; }
 .form-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .form-actions.end { justify-content: flex-end; margin-top: 6px; }
+/* A question asked in place of the button that opened it; it takes the focus when it opens. */
+.inline-confirm { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; border-radius: 6px; }
+[role="alertdialog"][tabindex="-1"]:focus { outline: none; }
+[role="alertdialog"][tabindex="-1"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .inline-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .inline-form .field { flex: 1; min-width: 260px; }
 .done-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
@@ -301,6 +307,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .deck-left { display: flex; gap: 7px; align-items: flex-start; }
 .deck-text p.deck-left { color: var(--turn); margin-top: 8px; font-size: 13px; }
 .deck-left > .glyph { flex-shrink: 0; margin-top: 3px; }
+.deck-text p.check-failed { color: var(--turn); margin-top: 8px; font-size: 13px; }
 .deck-action { flex-shrink: 0; }
 .deck-track { list-style: none; margin: 18px 0 10px; padding: 0; display: flex; gap: 3px; }
 .deck-track li { flex: 1; }

@@ -5,7 +5,7 @@ import { Icon, desktop, openLink, readableDate, type IconName } from "./ui";
 import { PerceptionCostPanel, TryAgentPanel } from "./components/TryAgent";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { T, mark, t, tx } from "./i18n";
-import type { DesktopAccess, LabProfile, LabStatus, StepState } from "./types";
+import type { DesktopAccess, LabProfile, LabStatus, Operation, StepState } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 
 const stateLabels: Record<StepState, string> = {
@@ -38,7 +38,7 @@ const POWER_WORDS: Record<string, string> = {
 };
 const powerWord = (power: string) => POWER_WORDS[power] ? t(POWER_WORDS[power]) : power;
 
-export function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; onError: (value: unknown) => void }) {
+export function OverviewPage({ lab, signedIn, operator, titles, operation, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; operation: Operation | null; onError: (value: unknown) => void }) {
   const [desktopState, setDesktop] = useState<DesktopAccess | undefined>(undefined);
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const refreshDesktop = useCallback(() => {
@@ -55,7 +55,18 @@ export function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
-  useEffect(() => { invoke<LabStatus>("lab_status", { labId: lab.labId }).then(setStatus).catch(onError); }, [lab.labId, onError]);
+  // Read again while a run of this lab goes on and once more when it ends:
+  // the personas, the agent and the recorded changes on this page are what it makes.
+  const running = !!operation && operation.labId === lab.labId;
+  useEffect(() => {
+    const read = () => { invoke<LabStatus>("lab_status", { labId: lab.labId }).then(setStatus).catch(onError); };
+    read();
+    if (!running) return;
+    const timer = setInterval(read, 30_000);
+    return () => clearInterval(timer);
+  }, [lab.labId, running, onError]);
+  // The VM's power is left alone while anything runs: the app would refuse it.
+  const runReason = operation ? t("{operation} is running.", { operation: tx(operation.label) }) : undefined;
 
   async function issue(alias: string) {
     setBusy(alias); setPass(null); setCopied(false);
@@ -133,8 +144,8 @@ export function OverviewPage({ lab, signedIn, operator, titles, onError }: { lab
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />{t("Open Windows App (web)")}</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || deleting || (desktopState !== undefined && !deallocated && powerState !== "stopped")}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || missing || deleting || stopped}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />{t("Stop the VM (stops compute charges)")}</button>
+          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || !!operation || missing || deleting || (desktopState !== undefined && !deallocated && powerState !== "stopped")} title={runReason}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
+          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || !!operation || missing || deleting || stopped} title={runReason}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />{t("Stop the VM (stops compute charges)")}</button>
         </div>
         <p className="field-hint">{t("Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {time} ({zone}).", { time: (lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2"), zone: lab.options?.timeZone ?? "" })}</p>
         {note && <div className="field-hint" role="status">{tx(note)}</div>}

@@ -1,9 +1,10 @@
 // The window's language: English (the default), Korean or Japanese.
 //
-// - t("English text {name}", { name }) for the window's own text. The English
-//   text is the key; a missing translation shows the English.
-// - <T text="… {name} …" name={<strong>…</strong>} /> when a placeholder is an
-//   element.
+// - t(text, values) for the window's own text, written in English with
+//   {name} placeholders. The English text is the key; a missing translation
+//   shows the English.
+// - The T element, with the same kind of text, when a placeholder is an
+//   element (a link or bold text inside a sentence).
 // - tx(text) for text the engine sends (step titles, results, errors). The
 //   engine, the command line and the logs stay in English: tx matches the text
 //   against the engine's templates (src/i18n/en.json) at display time, so a
@@ -86,7 +87,7 @@ export function t(english: string, values?: Record<string, string | number>): st
   return fill(catalog()?.window[english] ?? english, values);
 }
 
-/** Like t, with elements as placeholder values: <T text="Open {link} now" link={<a>…</a>} />. */
+/** Like t, with elements as placeholder values: a link or bold text inside a sentence. */
 export function T({ text, ...values }: { text: string } & Record<string, ReactNode>): ReactNode {
   const translated = catalog()?.window[text] ?? text;
   const parts = translated.split(/\{(\w+)\}/);
@@ -124,13 +125,60 @@ export function dateLocale(): string | undefined {
 // ---- Engine text ----------------------------------------------------------
 
 interface Template {
-  pattern: RegExp;
   translation: string;
   /** The longest piece of text between placeholders: a quick test before the pattern. */
   anchor: string;
   literal: number;
   /** The text opens with a value ("{0} is running on {1} since {2}."). */
   led: boolean;
+  /** The text after each value, in the order of the values. */
+  after: string[];
+  /** The text around the values, in order: what the patterns are made of. */
+  pieces: string[];
+  /**
+   * The values written straight after a sentence's end ("…then run it
+   * again.{2}"): nothing, or more sentences after a space.
+   */
+  glued: boolean[];
+  /**
+   * The values that stand where a sentence stands, a space after a sentence's
+   * end ("Version {0} is available. {1}"): whole sentences of their own.
+   */
+  spaced: boolean[];
+  /** The patterns a text is tried against, best first; made when first needed. */
+  ways?: Way[];
+}
+
+/** One way to read a text as a template: `sentences` when the values after a sentence's end are read as sentences. */
+interface Way {
+  pattern: RegExp;
+  sentences: boolean;
+}
+
+/** One character of a value: any; or one that keeps the value's brackets closed, three deep. */
+const ANY = "[\\s\\S]";
+const CLOSED = [1, 2, 3].reduce(unit => `(?:[^()]|\\((?:${unit})*\\))`, "[^()]");
+
+/**
+ * The patterns of a template. A value whose brackets close comes first: "Not
+ * tried: {0}. {1} once that is fixed." must not end {0} at the first full stop
+ * inside "(… at https://graph.microsoft.com. Check the network …)". Any text
+ * comes after it, for a value Microsoft cut inside a bracket. Before both, for
+ * a text with a value straight after a sentence's end, that value as what the
+ * engine writes there (nothing, or more sentences); as the rest of a name
+ * ("_dnsauth.{1}") only when that does not match.
+ */
+function ways(template: Template): Way[] {
+  if (!template.ways) {
+    const last = template.pieces.length - 1;
+    const build = (unit: string, sentences: boolean): Way => ({
+      pattern: new RegExp(`^${template.pieces.map((piece, index) => escape(piece) + (index === last ? "" : sentences && template.glued[index] ? `((?:\\s${unit}+?)?)` : `(${unit}+?)`)).join("")}$`),
+      sentences,
+    });
+    const glue = template.glued.some(Boolean);
+    template.ways = [...(glue ? [build(CLOSED, true), build(ANY, true)] : []), build(CLOSED, false), build(ANY, false)];
+  }
+  return template.ways;
 }
 
 /**
@@ -153,15 +201,24 @@ const engineCache = new Map<string, string>();
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export function compileTemplate(key: string, translation: string): Template {
-  const pieces = key.split(/\{\d+\}/);
-  const literal = pieces.map(piece => piece.replace(/\{\{/g, "{").replace(/\}\}/g, "}"));
-  const source = literal.map(escape).join("([\\s\\S]+?)");
+  const marks = key.split(/\{\d+\}/);
+  const pieces = marks.map(piece => piece.replace(/\{\{/g, "{").replace(/\}\}/g, "}"));
+  // A value that stands where sentences stand: after a sentence's end, with what
+  // follows it, if anything, starting a sentence. Written straight after the stop
+  // ("…then run it again.{2}", "…for {0}.{1} A browser window opens: …") the engine
+  // makes it "" or " More sentences."; after a space ("… is available. {1}") it is
+  // one sentence or more.
+  const last = pieces.length - 1;
+  const opens = (index: number) => (pieces[index] === "" ? index === last : /^\s+[A-Z"'(“‘]/.test(pieces[index]));
   return {
-    pattern: new RegExp(`^${source}$`),
     translation,
-    anchor: literal.reduce((a, b) => (b.length > a.length ? b : a), ""),
-    literal: literal.join("").length,
-    led: pieces[0] === "",
+    anchor: pieces.reduce((a, b) => (b.length > a.length ? b : a), ""),
+    literal: pieces.join("").length,
+    led: marks[0] === "",
+    after: pieces.slice(1),
+    pieces,
+    glued: pieces.slice(0, -1).map((piece, index) => /[.!?]$/.test(piece) && opens(index + 1)),
+    spaced: pieces.slice(0, -1).map((piece, index) => /[.!?…] $/.test(piece) && opens(index + 1)),
   };
 }
 
@@ -179,8 +236,12 @@ function templates(lang: Lang): Template[] {
   return list;
 }
 
-/** Where a message splits into sentences that may each be a template of their own. */
-const SENTENCE = /(?<=[.!?…:)"”])\s+(?=[A-Z"'(“‘])/;
+/**
+ * Where a message splits into sentences that may each be a template of their
+ * own. A bracket that opens right after one that closed goes on with the same
+ * sentence ("… for Microsoft Graph (write) (extra verification, …)").
+ */
+const SENTENCE = /(?:(?<=[.!?…:"”])\s+(?=[A-Z"'(“‘])|(?<=\))\s+(?=[A-Z"'“‘]))/;
 
 /**
  * The translation of one template that matches the whole text. With `tight`,
@@ -193,15 +254,23 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
   if (exact !== undefined) return exact;
   for (const template of templates(lang)) {
     if (!text.includes(template.anchor)) continue;
-    const match = template.pattern.exec(text);
+    let match: RegExpExecArray | null = null;
+    let sentences = false;
+    for (const way of ways(template)) {
+      match = way.pattern.exec(text);
+      sentences = way.sentences;
+      if (match) break;
+    }
     if (!match) continue;
-    if (tight && match.slice(1).some(value => value !== undefined && SENTENCE.test(value))) continue;
+    // Whole sentences after a sentence's end are a message of their own, translated as one.
+    const whole = (value: string, index: number) => (sentences && template.glued[index]) || (template.spaced[index] && /^[A-Z0-9"'(“‘[]/.test(value));
+    if (tight && match.slice(1).some((value, index) => value !== undefined && !whole(value, index) && SENTENCE.test(value))) continue;
     // "A: already held; B: assigned for 30 days" is a list of results, not one result about "A: already held; B".
     if (tight && template.led && match[1]?.includes("; ")) continue;
     return template.translation
       .replace(/\{(\d+)\}/g, (whole, index: string) => {
         const value = match[Number(index) + 1];
-        return value === undefined ? whole : translateEngine(value, lang, depth + 1);
+        return value === undefined ? whole : translateValue(value, template.after[Number(index)], lang, depth + 1);
       })
       .replace(/\{\{/g, "{")
       .replace(/\}\}/g, "}");
@@ -217,6 +286,28 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
     });
   }
   return null;
+}
+
+/**
+ * A value in its template's language: as it is written, which is how most
+ * values have a text of their own ("delete it in the Entra admin center:
+ * Entra ID > Agents > Agent blueprints"). A sentence, or several, in a
+ * template that closes it ("Microsoft said: {0}.", "… was lost ({0})", "…
+ * did not delete it ({0}); …") lost its last full stop to the template, and
+ * its last sentence has a text of its own only with it: when that sentence
+ * found none as written, it is tried with the stop.
+ */
+function translateValue(value: string, after: string | undefined, lang: Lang, depth: number): string {
+  const plain = translateEngine(value, lang, depth);
+  if (lang === "en" || !after || !/^[.)]/.test(after)) return plain;
+  const core = value.trim();
+  // Words of a sentence, not a name or a number, and no end mark of its own.
+  if (!/[A-Za-z]\s+[A-Za-z]/.test(core) || /[.!?…:]$/.test(core)) return plain;
+  const last = core.split(SENTENCE).pop() ?? "";
+  if (!last || !plain.trimEnd().endsWith(last)) return plain;
+  // With the stop it reads as before, or some of it found its text ("Microsoft answered {0} ({1}): {2}.").
+  const stopped = translateEngine(`${value.trimEnd()}.`, lang, depth).replace(/[.。]$/, "");
+  return stopped === plain.trimEnd() ? plain : stopped;
 }
 
 /**
@@ -293,17 +384,30 @@ export function txIn(lang: Lang, text: string): string {
 
 /**
  * Dehydrate, Save cost and Remove leftovers show a failed removal with the
- * engine's usual advice, the button named in it changed from Continue
- * hydrating to their own ("…then choose Remove leftovers again."). Such a
- * sentence matches no template: put Continue hydrating back to translate it,
+ * engine's usual advice, the button named in it changed to their own
+ * ("…then choose Remove leftovers again."). Such a sentence matches no
+ * template: put back the button the engine wrote it with, translate that,
  * then name the button that runs the removal again.
  */
-const RETRY_BUTTONS: { pattern: RegExp; english: string; label: (match: RegExpMatchArray, lang: Lang) => string }[] = [
-  { pattern: /Save cost again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Save cost") },
-  { pattern: /Remove leftovers again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Remove leftovers") },
-  { pattern: /Dehydrate lab again/, english: "Continue hydrating", label: (_, lang) => windowText(lang, "Dehydrate lab") },
-  { pattern: /Remove lab ([A-Za-z0-9]+)'s objects again/, english: "Continue hydrating", label: (match, lang) => fill(windowText(lang, "Remove lab {lab}'s objects"), { lab: match[1] }) },
-  { pattern: /choose Re-check/, english: "choose Continue hydrating", label: (_, lang) => windowText(lang, "Re-check") },
+const RETRY_BUTTONS: { pattern: RegExp; label: (match: RegExpMatchArray, lang: Lang) => string; standIns?: StandIn[] }[] = [
+  { pattern: /Save cost again/, label: (_, lang) => windowText(lang, "Save cost") },
+  { pattern: /Remove leftovers again/, label: (_, lang) => windowText(lang, "Remove leftovers") },
+  { pattern: /Dehydrate lab again/, label: (_, lang) => windowText(lang, "Dehydrate lab") },
+  { pattern: /Remove lab ([A-Za-z0-9-]+)'s objects again/, label: (match, lang) => fill(windowText(lang, "Remove lab {lab}'s objects"), { lab: match[1] }) },
+  { pattern: /choose Re-check/, label: (_, lang) => windowText(lang, "Re-check"), standIns: [{ english: "choose Continue hydrating", button: "Continue hydrating" }] },
+];
+
+/** What the engine wrote where a sentence now names another button, and the button its translation names. */
+type StandIn = { english: string; button: string };
+
+/**
+ * The engine's advice names Continue hydrating; its sentences about a delete
+ * Azure has not finished are Dehydrate's own ("Choose Dehydrate lab again in
+ * 15 minutes to confirm it is gone.").
+ */
+const STAND_INS: StandIn[] = [
+  { english: "Continue hydrating", button: "Continue hydrating" },
+  { english: "Dehydrate lab again", button: "Dehydrate lab" },
 ];
 
 function windowText(lang: Lang, english: string): string {
@@ -317,10 +421,14 @@ function translate(text: string, lang: Lang): string {
     const match = text.match(button.pattern);
     // Nothing to do when the text does not name the button, or a template already took it.
     if (!match || !plain.includes(match[0])) continue;
-    const continueHydrating = windowText(lang, "Continue hydrating");
-    const translated = tidy(translateEngine(text.split(match[0]).join(button.english), lang, 0), lang);
-    if (!translated.includes(continueHydrating)) continue;
-    return relabel(translated, continueHydrating, button.label(match, lang), lang);
+    for (const standIn of button.standIns ?? STAND_INS) {
+      if (standIn.english === match[0]) continue;
+      const written = windowText(lang, standIn.button);
+      const translated = tidy(translateEngine(text.split(match[0]).join(standIn.english), lang, 0), lang);
+      // Still in English, or a sentence that does not name the button after all.
+      if (translated.includes(standIn.english) || !translated.includes(written)) continue;
+      return relabel(translated, written, button.label(match, lang), lang);
+    }
   }
   return plain;
 }

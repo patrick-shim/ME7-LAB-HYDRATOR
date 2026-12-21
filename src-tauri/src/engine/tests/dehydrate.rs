@@ -332,8 +332,16 @@ fn remove_the_tenant_setup_waits_for_a_clean_dehydrate() {
     assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().starts_with("Azure is still deleting 2 item(s)"));
     journal.set_output("abc123", super::NOT_REMOVED_KEY, "3").unwrap();
     assert!(crate::refuse_if_not_clean(&journal, "abc123").unwrap_err().contains("not clean: 1 item(s)"));
-    journal.set_output("abc123", super::NOT_REMOVED_KEY, "0").unwrap();
+    // A place that could not be searched is no item that failed to delete.
+    journal.set_output("abc123", super::NOT_SEARCHED_KEY, "1").unwrap();
     journal.set_output("abc123", super::STILL_DELETING_KEY, "0").unwrap();
+    let both = crate::refuse_if_not_clean(&journal, "abc123").unwrap_err();
+    assert!(both.contains("not clean: 2 item(s) could not be removed, and 1 place(s) could not be searched"), "{both}");
+    journal.set_output("abc123", super::NOT_REMOVED_KEY, "1").unwrap();
+    let only = crate::refuse_if_not_clean(&journal, "abc123").unwrap_err();
+    assert!(only.starts_with("The last Dehydrate could not search 1 place(s)") && !only.contains("could not be removed"), "{only}");
+    journal.set_output("abc123", super::NOT_REMOVED_KEY, "0").unwrap();
+    journal.set_output("abc123", super::NOT_SEARCHED_KEY, "0").unwrap();
     assert!(crate::refuse_if_not_clean(&journal, "abc123").is_ok());
 }
 
@@ -377,6 +385,22 @@ async fn a_resource_group_azure_is_still_deleting_is_not_a_failure() {
     assert!(line.reason.starts_with(super::STILL_DELETING) && line.reason.contains("Dehydrate lab again"), "{line:?}");
     assert_eq!(super::not_removed(&report), 1, "Remove tenant setup waits until it is gone");
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the next Dehydrate confirms it");
+}
+
+/// A proxy's 404 page for the delete is no proof the group is gone: it
+/// stays on the record as not removed, instead of "removed" while it bills.
+#[tokio::test]
+async fn a_404_page_from_the_network_does_not_count_as_deleted() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    lab_group_rg_entry(&journal);
+    let page = json!({"error": {"code": crate::api::NOT_FROM_MICROSOFT, "message": "The answer came from this network, not from Microsoft (a web page without Microsoft's request id)."}});
+    api.expect(Method::Delete, "rg-e7lab-abc123", 404, page.clone()).expect(Method::Get, "rg-e7lab-abc123", 404, page);
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.removed.is_empty(), "{report:?}");
+    let line = report.residuals.iter().find(|r| r.label.contains("rg-e7lab-abc123")).expect("a line for the group");
+    assert!(line.reason.contains("from this network"), "{line:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "still on the record for the next Dehydrate");
 }
 
 /// A delete Azure accepted and then gave up on puts the group back as it

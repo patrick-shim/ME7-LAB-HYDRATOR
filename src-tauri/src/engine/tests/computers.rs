@@ -62,10 +62,20 @@ async fn personas_of_this_lab_are_continued_and_another_labs_personas_name_that_
         .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u2", "employeeType": "E7 Lab zzz999"}));
     let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("another lab's user") };
     assert!(reason.contains("belongs to lab zzz999") && reason.contains("Sign in again"), "{reason}");
+    assert!(!reason.contains("Dehydrate lab for it first"), "nothing here bills yet: {reason}");
+    // A second lab beside it would bill: the run ends here, before the Azure steps.
+    assert!(Step::block_ends_run(&super::steps::Personas, &reason));
+    // With Azure resources of its own, signing in again is refused until they are removed: said first.
+    other.record("abc123", "session-host", &Change::Created { label: "VM".into(), delete_url: "https://management.azure.com/vm".into(), purge_url: None }).unwrap();
+    api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
+        .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u2", "employeeType": "E7 Lab zzz999"}));
+    let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("another lab's user") };
+    assert!(reason.contains("choose Dehydrate lab for it first; then choose Sign in again"), "{reason}");
     api.expect(Method::Get, "/groups/g1/members", 200, json!({"value": []}))
         .expect(Method::Get, "/users/lab-user1%40", 200, json!({"id": "u3"}));
     let Inspection::Blocked { reason } = super::steps::Personas.inspect(&ctx).await.unwrap() else { panic!("someone's account") };
     assert!(reason.contains("not created by this lab"), "{reason}");
+    assert!(!Step::block_ends_run(&super::steps::Personas, &reason), "only what needs the persona waits");
 }
 
 #[tokio::test]

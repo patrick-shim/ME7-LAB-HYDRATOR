@@ -449,21 +449,38 @@ impl RefreshError {
     pub fn message(&self, resource: Resource) -> String {
         let reason = match self {
             RefreshError::Network => {
-                return format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", crate::computer::proxy_hint());
+                return network_marked(sentences([
+                    "Microsoft sign-in could not be reached to renew access (network, proxy or timeout).".to_owned(),
+                    "Check the network connection (Wi-Fi, VPN or proxy), then run it again.".to_owned(),
+                    crate::computer::proxy_hint().trim().to_owned(),
+                ]));
             }
             RefreshError::Refused(reason) => reason,
         };
         let name = resource_name(resource);
+        // Each sentence is a text of its own (the service's name is the only
+        // value in the first), so the window can show every one in the
+        // user's language, also inside a step's message. The sign-in's first
+        // sentence holds SIGN_IN_AGAIN, the last two hold REFUSED_MARK.
         match remedy(reason) {
-            Remedy::Network => format!("{NETWORK_PREFIX} A proxy or firewall answered instead of Microsoft's sign-in service while renewing {name} access.{reason} Check the network connection (Wi-Fi, VPN or proxy), then run it again."),
-            Remedy::SignIn => format!(
-                "{SIGN_IN_AGAIN} for {name} (extra verification, or the sign-in ended).{reason} In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
-            ),
-            Remedy::Blocked => format!(
-                "{name} {REFUSED_MARK}, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in.{reason} If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account."
-            ),
-            Remedy::Setup => format!(
-                "{name} {REFUSED_MARK}. {}{reason}",
+            Remedy::Network => network_marked(sentences([
+                format!("A proxy or firewall answered instead of Microsoft's sign-in service while renewing {name} access."),
+                reason.trim().to_owned(),
+                "Check the network connection (Wi-Fi, VPN or proxy), then run it again.".to_owned(),
+            ])),
+            Remedy::SignIn => sentences([
+                format!("Microsoft asks you to sign in again for {name} (extra verification, or the sign-in ended)."),
+                reason.trim().to_owned(),
+                "In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first.".to_owned(),
+                "On the command line, run cli sign-in --lab <id> --remember again.".to_owned(),
+            ]),
+            Remedy::Blocked => sentences([
+                format!("For {name}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in."),
+                reason.trim().to_owned(),
+                "If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account.".to_owned(),
+            ]),
+            Remedy::Setup => sentences([
+                format!("For {name}, access was refused for this sign-in."),
                 match resource {
                     Resource::Azure => "Choose Set up this tenant again on Connect, then Sign in again there.",
                     Resource::Graph => "Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
@@ -471,9 +488,22 @@ impl RefreshError {
                     Resource::Foundry => "Choose Set up this tenant again on Connect so the lab app can create Foundry agents, then Sign in again there.",
                     Resource::Exchange | Resource::Compliance => "Choose Set up this tenant again on Connect so the lab app can read the audit and Purview settings, then Sign in again there.",
                 }
-            ),
+                .to_owned(),
+                reason.trim().to_owned(),
+            ]),
         }
     }
+}
+
+/// The sentences that say something, one space apart.
+fn sentences<const N: usize>(parts: [String; N]) -> String {
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// A message with the mark that ends the whole run for a lost network
+/// ([`NETWORK_PREFIX`]): the mark is no part of what a person reads.
+fn network_marked(message: String) -> String {
+    format!("{NETWORK_PREFIX} {message}")
 }
 
 /// The renewal message as a person reads it: without the internal network
@@ -555,6 +585,9 @@ where
     }
 }
 
+/// The setup's browser sign-in was not finished in time, worded for setting up.
+pub const SETUP_SIGN_IN_TIMED_OUT: &str = "Sign-in timed out after five minutes. Start setup again.";
+
 /// Microsoft Graph PowerShell's public client, which every tenant trusts for
 /// admin sign-in. Tenant setup uses it once to create the lab app.
 const GRAPH_POWERSHELL_CLIENT: &str = "14d82eec-204b-4c2f-b7e8-296a70dab67e";
@@ -574,7 +607,7 @@ where
         .collect();
     let mut session = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_inner(config, &scopes, open_browser))
         .await
-        .map_err(|_| "Sign-in timed out after five minutes. Start setup again.".to_string())??;
+        .map_err(|_| SETUP_SIGN_IN_TIMED_OUT.to_string())??;
     session.access_token(Resource::Graph).await
 }
 
@@ -655,12 +688,7 @@ where
         .await
         .map_err(|e| {
             let reason = token_error_reason(&e);
-            match remedy(&reason) {
-                Remedy::Network => format!("Microsoft did not finish the sign-in.{reason} Check the network connection (Wi-Fi, VPN or proxy), then sign in again.{}", crate::computer::proxy_hint()),
-                Remedy::SignIn => format!("Microsoft did not finish the sign-in.{reason} Sign in again and finish the verification it asks for."),
-                Remedy::Setup => format!("Microsoft did not finish the sign-in.{reason} Choose Set up this tenant again on Connect, then sign in again."),
-                Remedy::Blocked => format!("Microsoft refused the sign-in.{reason} The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account."),
-            }
+            sign_in_failure(remedy(&reason), &reason, crate::computer::proxy_hint())
         })?;
     Ok(AuthSession {
         config,
@@ -673,6 +701,24 @@ where
         refresh_token: response.refresh_token().cloned(),
         http,
     })
+}
+
+/// Why a browser sign-in did not end in a session, and what to do. Each
+/// sentence is a text of its own, with nothing where there is no reason or
+/// no proxy hint, so the window can show every one in the user's language.
+fn sign_in_failure(remedy: Remedy, reason: &str, proxy_hint: &str) -> String {
+    let lead = "Microsoft did not finish the sign-in.".to_owned();
+    let reason = reason.trim().to_owned();
+    match remedy {
+        Remedy::Network => sentences([lead, reason, "Check the network connection (Wi-Fi, VPN or proxy), then sign in again.".to_owned(), proxy_hint.trim().to_owned()]),
+        Remedy::SignIn => sentences([lead, reason, "Sign in again and finish the verification it asks for.".to_owned()]),
+        Remedy::Setup => sentences([lead, reason, "Choose Set up this tenant again on Connect, then sign in again.".to_owned()]),
+        Remedy::Blocked => sentences([
+            "Microsoft refused the sign-in.".to_owned(),
+            reason,
+            "The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
+        ]),
+    }
 }
 
 /// The waits before trying a kept sign-in again when Microsoft's sign-in
@@ -729,8 +775,12 @@ fn token_error_reason<RE: std::error::Error, T: oauth2::ErrorResponse>(error: &o
             return " Could not reach login.microsoftonline.com (network, proxy or timeout).".into();
         }
         oauth2::RequestTokenError::Parse(parse, body) => {
-            let kind = if body.trim_ascii_start().starts_with(b"<") { "an HTML page" } else { "unexpected JSON" };
-            return format!(" Microsoft's token endpoint returned {kind} (field '{}').", parse.path());
+            // Each a whole text of its own, so it is shown in the window's language.
+            return if body.trim_ascii_start().starts_with(b"<") {
+                format!(" Microsoft's token endpoint returned an HTML page (field '{}').", parse.path())
+            } else {
+                format!(" Microsoft's token endpoint returned unexpected JSON (field '{}').", parse.path())
+            };
         }
         oauth2::RequestTokenError::Other(message) => {
             let message: String = message.chars().take(160).collect();
@@ -979,6 +1029,49 @@ mod tests {
         assert!(renewal_refused(&RefreshError::Refused(mfa.into()).message(Resource::Foundry)));
         assert!(renewal_refused(&RefreshError::Refused(consent.into()).message(Resource::Foundry)));
         assert!(!renewal_refused("Permission required: Foundry User role is still propagating."));
+    }
+
+    /// Every renewal and sign-in message is made of whole sentences, one
+    /// space apart: the window has each as a text of its own, also where a
+    /// step's message holds it after "Permission required:" and where
+    /// there is no reason or no proxy hint (nothing is left dangling).
+    #[test]
+    fn renewal_and_sign_in_messages_are_whole_sentences_one_space_apart() {
+        let mfa = " Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'.";
+        let message = RefreshError::Refused(mfa.into()).message(Resource::Azure);
+        assert_eq!(
+            message,
+            "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
+        );
+        // The words the run looks for to open a browser sign-in are still in it.
+        assert!(message.starts_with(&format!("{SIGN_IN_AGAIN} for Azure")), "{message}");
+        // With no reason from Microsoft, nothing is left where it would stand.
+        assert_eq!(
+            RefreshError::Refused(" interaction_required".into()).message(Resource::Graph).matches("  ").count(),
+            0
+        );
+        let proxy = " Microsoft's token endpoint returned an HTML page (field 'access_token').";
+        assert_eq!(
+            user_message(&RefreshError::Refused(proxy.into()), Resource::Azure),
+            "A proxy or firewall answered instead of Microsoft's sign-in service while renewing Azure access. Microsoft's token endpoint returned an HTML page (field 'access_token'). Check the network connection (Wi-Fi, VPN or proxy), then run it again."
+        );
+        let unreachable = user_message(&RefreshError::Network, Resource::Azure);
+        assert!(unreachable.starts_with("Microsoft sign-in could not be reached to renew access (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run it again."), "{unreachable}");
+        assert!(RefreshError::Network.message(Resource::Azure).starts_with(&format!("{NETWORK_PREFIX} Microsoft sign-in could not be reached")));
+
+        // A browser sign-in that did not end in a session.
+        let unreached = " Could not reach login.microsoftonline.com (network, proxy or timeout).";
+        assert_eq!(
+            sign_in_failure(Remedy::Network, unreached, ""),
+            "Microsoft did not finish the sign-in. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then sign in again."
+        );
+        assert_eq!(
+            sign_in_failure(Remedy::Network, unreached, " This computer gets its proxy from a script."),
+            "Microsoft did not finish the sign-in. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then sign in again. This computer gets its proxy from a script."
+        );
+        assert_eq!(sign_in_failure(Remedy::Setup, "", ""), "Microsoft did not finish the sign-in. Choose Set up this tenant again on Connect, then sign in again.");
+        assert_eq!(sign_in_failure(Remedy::SignIn, mfa, "").matches("Sign in again and finish the verification it asks for.").count(), 1);
+        assert!(sign_in_failure(Remedy::Blocked, " Microsoft said: AADSTS700016: Application was not found.", "").starts_with("Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found. The lab app was removed or disabled"));
     }
 
     #[test]

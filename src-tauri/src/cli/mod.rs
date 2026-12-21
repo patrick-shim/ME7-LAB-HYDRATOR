@@ -41,6 +41,7 @@ mod updates;
 
 // What the app and the engine's tests use of the command line.
 pub(crate) use sign_in::{forget_refresh, keep_rotated, load_refresh, move_refresh, save_ticket, store_refresh_token_at};
+pub(crate) use run::REMOVE_SETUP_NEEDS_YES;
 #[cfg(test)]
 pub(crate) use output::headlines;
 #[cfg(test)]

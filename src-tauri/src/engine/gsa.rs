@@ -136,7 +136,8 @@ impl Step for GsaProfiles {
         let absent = absent_lab_profiles(&profiles);
         if !absent.is_empty() {
             let done = if enabled.is_empty() { String::new() } else { format!("Enabled {}. ", enabled.join(" and ")) };
-            return Err(format!("{done}{}", absent.iter().map(|kind| not_listed_yet(kind)).collect::<Vec<_>>().join(" ")));
+            // Expected for a few minutes after activation: the run asks again at its end, and only then is it a failure.
+            return Err(format!("{}{done}{}", super::SETTLING, absent.iter().map(|kind| not_listed_yet(kind)).collect::<Vec<_>>().join(" ")));
         }
         Ok(if enabled.is_empty() { "Microsoft and Internet traffic forwarding profiles are enabled.".into() } else { format!("Enabled {}.", enabled.join(" and ")) })
     }

@@ -104,8 +104,11 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         let items: Vec<crate::engine::TenantWideItem> = serde_json::from_value(crate::control::send(endpoint, "tenant-wide", json!({ "lab": lab })).await?).map_err(|e| e.to_string())?;
         undo = json!(tenant_choice(args, &items)?);
     }
+    // hydrate --only a,b and retry --step a: the window runs just those steps.
+    let only: Vec<String> = if command == "hydrate" { args.value("only").or(args.value("step")).map(step_list).unwrap_or_default() } else { vec![] };
     if matches!(command, "hydrate") && !args.flag("yes") {
-        let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab })).await?;
+        // What the chosen steps start, as when the command runs here.
+        let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab, "only": only })).await?;
         let items = cost.as_array().cloned().unwrap_or_default();
         if !items.is_empty() {
             let total: u64 = items.iter().filter_map(|i| i["usd"].as_u64()).sum();
@@ -121,8 +124,9 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     if matches!(command, "remove-billable") && !args.flag("yes") {
         return Err("Save cost deletes the lab's billable resources. Pass --yes.".into());
     }
-    // hydrate --only a,b and retry --step a: the window runs just those steps.
-    let only: Vec<String> = if command == "hydrate" { args.value("only").or(args.value("step")).map(step_list).unwrap_or_default() } else { vec![] };
+    if matches!(command, "remove-setup") && !args.flag("yes") {
+        return Err(super::run::REMOVE_SETUP_NEEDS_YES.into());
+    }
     let request = json!({
         "lab": lab,
         "only": only,

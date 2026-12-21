@@ -49,6 +49,15 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
         summarize_error(arm),
         "Azure has no room for this VM size in this region right now. Microsoft answered 400 (InvalidTemplateDeployment): The template deployment failed. Details: SkuNotAvailable: Standard_D4s_v5 is not available in eastus2."
     );
+    // Long details are cut at a word and shown as cut, never in half a word;
+    // what the app says next still starts a sentence of its own.
+    let long = format!("{arm}. The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_D4s_v5' is currently not available in location 'eastus2'. Please try another size or deploy to a different location or different zone. See https://aka.ms/azureskunotavailable for details.");
+    let shown = summarize_error(&long);
+    assert!(shown.ends_with("is currently not available in location 'eastus2'. Please try another…"), "{shown}");
+    assert_eq!(crate::engine::closed(&shown), shown, "already closed");
+    assert_eq!(crate::engine::closed("See http://aka.ms/allocation-guidance"), "See http://aka.ms/allocation-guidance.");
+    assert_eq!(crate::engine::closed(" Done. "), "Done.");
+
     let region = "Defender for Cloud did not take the request: POST /subscriptions/s/providers/Microsoft.Security/locations/westcentralus/alerts/default/simulate returned 400 (NoRegisteredProviderFound): No registered resource provider found for location 'westcentralus' and API version '2022-01-01' for type 'locations/alerts'. The supported locations are 'centralus, westeurope'.";
     assert_eq!(
         summarize_error(region),

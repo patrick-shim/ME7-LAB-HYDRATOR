@@ -318,11 +318,15 @@ pub fn agent_version_body(lab_id: &str, mcp_endpoint: &str) -> Value {
     })
 }
 
-/// Whether an agent (or one of its versions) already has the weather tool at this endpoint.
+/// Whether an agent (or one of its versions) already has the weather tool
+/// at this endpoint, set to run without asking as the lab sets it. A tool
+/// someone switched to ask for approval counts as not there, so the step
+/// writes it again (Try the agent says to choose Continue hydrating).
 pub fn agent_has_tool(agent: &Value, mcp_endpoint: &str) -> bool {
+    let asks = |tool: &Value| text(tool, "/require_approval") == "always" || tool.pointer("/require_approval/always").is_some();
     ["/versions/latest/definition/tools", "/definition/tools"].iter().any(|pointer| {
         agent.pointer(pointer).and_then(Value::as_array).is_some_and(|tools| {
-            tools.iter().any(|t| text(t, "/type") == "mcp" && text(t, "/server_url").eq_ignore_ascii_case(mcp_endpoint))
+            tools.iter().any(|t| text(t, "/type") == "mcp" && text(t, "/server_url").eq_ignore_ascii_case(mcp_endpoint) && !asks(t))
         })
     })
 }
@@ -1233,6 +1237,16 @@ mod tests {
         assert_eq!(tool["type"], "mcp");
         assert_eq!(tool["project_connection_id"], connection_name("abc123"));
         assert!(agent_has_tool(&json!({ "versions": { "latest": version.clone() } }), "https://gw/mcp"));
-        assert!(!agent_has_tool(&json!({ "versions": { "latest": version } }), "https://other/mcp"));
+        assert!(!agent_has_tool(&json!({ "versions": { "latest": version.clone() } }), "https://other/mcp"));
+        // Switched to ask for approval in the portal: written again, as Try the agent promises.
+        for approval in [json!("always"), json!({ "always": { "tool_names": ["get_weather"] } })] {
+            let mut asks = version.clone();
+            asks["definition"]["tools"][0]["require_approval"] = approval;
+            assert!(!agent_has_tool(&json!({ "versions": { "latest": asks } }), "https://gw/mcp"));
+        }
+        // A reply that leaves the setting out is taken as the lab's own.
+        let mut silent = version;
+        silent["definition"]["tools"][0].as_object_mut().unwrap().remove("require_approval");
+        assert!(agent_has_tool(&json!({ "versions": { "latest": silent } }), "https://gw/mcp"));
     }
 }

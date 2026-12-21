@@ -711,3 +711,33 @@ async fn icons_microsoft_refuses_do_not_stop_the_publish() {
     assert!(journal.output("abc123", ICON_KEY).unwrap().is_some(), "not published again for the icon");
     assert_eq!(api.remaining(), 0);
 }
+
+/// A model deployment refused for quota fails the same way on every
+/// Continue: the error says what changes it, and that only the agent steps
+/// wait for it.
+#[tokio::test]
+async fn a_model_deployment_refused_for_quota_says_what_to_do() {
+    use super::foundry::FoundryModel;
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "foundryAccount", "e7lab-abc123-foundry").unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-model" };
+    let refused = json!({"error": {"code": "InsufficientQuota", "message": "This operation require 10 new capacity in quota Tokens Per Minute (thousands) - gpt-5.4-mini - GlobalStandard, which is bigger than the current available capacity 0."}});
+    api.expect(Method::Get, "/deployments/", 404, json!(null)).expect(Method::Put, "/deployments/", 400, refused);
+    let error = FoundryModel.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("no quota left for this model") && error.contains("Quota page") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.contains("The agent steps wait for this model; the rest of the lab does not."), "{error}");
+    assert_eq!(crate::engine::readable_message(&error), error, "shown as it is written");
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing was built");
+    // A model the region does not give: the advice does not say where the
+    // resource is (the region option may have changed since it was made).
+    let not_here = json!({"error": {"code": "DeploymentModelNotSupported", "message": "The model is not supported in this region."}});
+    api.expect(Method::Get, "/deployments/", 404, json!(null)).expect(Method::Put, "/deployments/", 400, not_here);
+    let error = FoundryModel.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("in the region of the lab's Foundry resource. To use another region, Dehydrate this lab, choose the region in Lab options and hydrate again. The agent steps wait"), "{error}");
+    assert_eq!(crate::engine::readable_message(&error), error, "shown as it is written");
+    // Any other failure stays as Azure worded it.
+    api.expect(Method::Get, "/deployments/", 404, json!(null)).expect(Method::Put, "/deployments/", 409, json!({"error": {"code": "RequestConflict", "message": "Another operation is being performed."}}));
+    let other = FoundryModel.apply(&ctx).await.unwrap_err();
+    assert!(!other.contains("Quota page") && !other.contains("another region"), "{other}");
+}

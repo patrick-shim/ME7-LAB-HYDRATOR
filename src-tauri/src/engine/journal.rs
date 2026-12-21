@@ -280,6 +280,21 @@ impl Journal {
         Ok(())
     }
 
+    /// Moves the grants a Dehydrate could not check from one lab id to
+    /// another (a lab continued or built again under another id), next to
+    /// what that lab already lists, so its next Dehydrate checks them.
+    pub fn move_grants_to_check(&self, from: &str, to: &str) -> Result<(), String> {
+        let Some(mine) = self.output(from, GRANTS_TO_CHECK)? else { return Ok(()) };
+        let mut all: Vec<String> = self.output(to, GRANTS_TO_CHECK)?.map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
+        for key in mine.split_whitespace() {
+            if !all.iter().any(|k| k == key) {
+                all.push(key.to_owned());
+            }
+        }
+        self.set_output(to, GRANTS_TO_CHECK, &all.join(" "))?;
+        self.delete_output(from, GRANTS_TO_CHECK)
+    }
+
     pub fn output(&self, lab_id: &str, key: &str) -> Result<Option<String>, String> {
         self.conn()
             .query_row("SELECT value FROM outputs WHERE lab_id = ?1 AND key = ?2", params![lab_id, key], |r| r.get(0))

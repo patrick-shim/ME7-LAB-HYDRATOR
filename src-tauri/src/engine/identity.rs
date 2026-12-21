@@ -72,9 +72,19 @@ pub const SENSOR_ID_KEY: &str = "identitySensorId";
 /// the sensor and the app saw it run from its activity: Dehydrate looks it
 /// up then, or leaves its record to the portal.
 pub const SENSOR_SEEN_BY_ACTIVITY: &str = "seen-by-activity";
+/// In place of the sensor's id on a computer that removed the domain but
+/// never set its sensor up (the lab was built elsewhere): Dehydrate looks
+/// the sensor up by the domain controller's name.
+pub const SENSOR_BUILT_ELSEWHERE: &str = "built-elsewhere";
 /// How Defender for Endpoint reaches the servers: "subscription:<plan>",
 /// "servers" (Plan 1 on each) or "onboarded" (the app onboards them).
 pub const MDE_KEY: &str = "identityMde";
+/// The reminder kept on the lab's record once you turned Defender for
+/// Servers on for the whole subscription because the sensor step asked.
+pub const PLAN_REMINDER: &str = "Defender for Servers turned on for the subscription";
+/// What to do about it, on Dehydrate, Save cost and Remove Active Directory.
+pub const PLAN_REMINDER_HINT: &str = "You turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.";
+const PLAN_REMINDER_PORTAL: &str = "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings";
 /// Set by Reset the scenario: the domain step sets the weak spots up again.
 pub const RESET: &str = "identityReset";
 /// When the identity signals were last sent, what went and what did not.
@@ -564,10 +574,12 @@ impl IdentityServers {
                 Err((code, message)) => {
                     let answer = format!("{code} {message}");
                     if !no_room(&answer) && !size_refused(&answer, &size.name) {
+                        // Azure's answer as it is shown, between the app's own sentences.
+                        let said = super::scenarios::said_by_azure(&message);
                         if answer.contains("RequestDisallowedByPolicy") {
-                            return Err(format!("An Azure Policy on this subscription refuses a resource of the lab's domain ({message}). Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options."));
+                            return Err(["An Azure Policy on this subscription refuses a resource of the lab's domain.".to_owned(), said, "Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options.".to_owned()].join(" "));
                         }
-                        return Err(format!("The deployment of {vm} failed: {} Choose Continue hydrating to try again.", message.trim()));
+                        return Err([format!("The deployment of {vm} failed."), said, "Choose Continue hydrating to try again.".to_owned()].join(" "));
                     }
                     last = message;
                     if let Some(next) = sizes.get(n + 1) {
@@ -576,10 +588,13 @@ impl IdentityServers {
                 }
             }
         }
-        Err(format!(
-            "Azure had no room for, or its policy refused, each of the {} sizes {vm} tries in {region}. It said last: {last} Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.",
-            sizes.len()
-        ))
+        Err([
+            format!("Azure had no room for, or its policy refused, each of the {} sizes {vm} tries in {region}.", sizes.len()),
+            "Azure said last:".to_owned(),
+            super::scenarios::said_by_azure(&last),
+            "Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.".to_owned(),
+        ]
+        .join(" "))
     }
 
     /// Defender for Servers for the two servers: the subscription's plan when
@@ -589,19 +604,36 @@ impl IdentityServers {
             ctx.set_output(MDE_KEY, &format!("subscription:{plan}"))?;
             return Ok(format!("Defender for Servers {plan} is on for the subscription: Defender for Endpoint covers both servers through it."));
         }
+        // Each server is asked: a refusal on one does not hide that the other has the plan, and pays for it.
+        let (mut on, mut refused) = (Vec::new(), Vec::new());
         for role in [Role::Dc, Role::Ws] {
+            let name = vm_name(&ctx.lab.lab_id, role);
             let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
-            let on = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
-            if !on {
-                if let Err(e) = ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } }))).await {
-                    ctx.set_output(MDE_KEY, "onboarded")?;
-                    crate::activitylog::write(&ctx.lab.lab_id, "error", SERVERS_STEP, &format!("Defender for Servers Plan 1 on {}: {e}", vm_name(&ctx.lab.lab_id, role)));
-                    return Ok("Defender for Servers Plan 1 could not be turned on for the servers, so the app onboards them to Defender for Endpoint itself (step 'Watch the domain with Defender for Identity').".into());
+            let has = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+            if has {
+                on.push(name);
+                continue;
+            }
+            match ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } }))).await {
+                Ok(_) => on.push(name),
+                Err(e) => {
+                    crate::activitylog::write(&ctx.lab.lab_id, "error", SERVERS_STEP, &format!("Defender for Servers Plan 1 on {name}: {e}"));
+                    refused.push(name);
                 }
             }
         }
-        ctx.set_output(MDE_KEY, "servers")?;
-        Ok("Turned on Defender for Servers Plan 1 on the two servers: Defender for Endpoint covers them.".into())
+        if refused.is_empty() {
+            ctx.set_output(MDE_KEY, "servers")?;
+            return Ok("Turned on Defender for Servers Plan 1 on the two servers: Defender for Endpoint covers them.".into());
+        }
+        ctx.set_output(MDE_KEY, "onboarded")?;
+        Ok(match on.first() {
+            None => "Defender for Servers Plan 1 could not be turned on for the servers, so the app onboards them to Defender for Endpoint itself (step 'Watch the domain with Defender for Identity').".into(),
+            Some(has) => format!(
+                "Defender for Servers Plan 1 is on for {has} (it bills until that server is removed) but could not be turned on for {}, so the app onboards the servers to Defender for Endpoint itself (step 'Watch the domain with Defender for Identity').",
+                refused.join(" and ")
+            ),
+        })
     }
 }
 
@@ -1077,7 +1109,12 @@ impl IdentitySensor {
                 package if package.is_empty() => Err("Defender for Cloud keeps no Defender for Endpoint onboarding package for this subscription".into()),
                 package => Ok(package),
             },
-            Err(e) => Err(format!("Defender for Cloud did not give the subscription's Defender for Endpoint onboarding package ({e})")),
+            // Microsoft's own answer goes to the log: inside the request below it
+            // would be cut where the window shows it, and the request with it.
+            Err(e) => {
+                crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &format!("Reading the subscription's Defender for Endpoint onboarding package: {e}"));
+                Err("Defender for Cloud did not give the subscription's Defender for Endpoint onboarding package".into())
+            }
         }
     }
 
@@ -1090,10 +1127,10 @@ impl IdentitySensor {
     }
 
     /// What the app asks you to do when nothing onboards the servers: no
-    /// Defender for Servers plan covers them and the app has no package.
+    /// Defender for Servers plan covers both of them and the app has no package.
     fn onboarding_guide(ctx: &StepCtx<'_>, why: &str) -> String {
         format!(
-            "{NEEDS_PORTAL} Nothing onboards the lab's servers to Defender for Endpoint, and Defender for Identity's sensor runs inside it: Defender for Servers could not be turned on for {dc} and {ws}, and {why}. Turn on Defender for Servers for the subscription: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: On, Plan 1 (about US${plan:.0} a server a month, for every server in the subscription). Then choose Continue hydrating: the app waits until both servers are onboarded and goes on with the sensor.",
+            "{NEEDS_PORTAL} Nothing onboards the lab's servers to Defender for Endpoint, and Defender for Identity's sensor runs inside it: no Defender for Servers plan covers both {dc} and {ws}, and {why}. Turn on Defender for Servers for the subscription: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: On, Plan 1 (about US${plan:.0} a server a month, for every server in the subscription). Then choose Continue hydrating: the app waits until both servers are onboarded and goes on with the sensor.",
             dc = vm_name(&ctx.lab.lab_id, Role::Dc),
             ws = vm_name(&ctx.lab.lab_id, Role::Ws),
             plan = PLAN_1_USD,
@@ -1130,11 +1167,23 @@ impl IdentitySensor {
                         }
                         continue;
                     }
-                    // Nothing else will onboard them: waiting longer changes nothing.
-                    Err(why) if ours => {
-                        crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
-                        return Err(Self::onboarding_guide(ctx, &why));
-                    }
+                    Err(why) if ours => match subscription_plan(ctx).await.ok().flatten() {
+                        // The plan is on for the subscription by now, as the app
+                        // asked: Defender for Servers onboards them, and the app waits.
+                        Some(plan) => {
+                            ctx.set_output(MDE_KEY, &format!("subscription:{plan}"))?;
+                            // It was off when the servers were built and bills every
+                            // server in the subscription: a reminder for the day the
+                            // lab goes, since nothing of the lab's turns it off.
+                            ctx.record(Change::Manual { label: PLAN_REMINDER.into(), undo_hint: PLAN_REMINDER_HINT.into(), portal_url: PLAN_REMINDER_PORTAL.into() })?;
+                            ctx.note(format!("Defender for Servers {plan} is on for the subscription now: waiting for it to onboard the servers."));
+                        }
+                        // Nothing else will onboard them: waiting longer changes nothing.
+                        None => {
+                            crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
+                            return Err(Self::onboarding_guide(ctx, &why));
+                        }
+                    },
                     Err(why) => {
                         crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
                         ctx.note(format!("{why}, so the app cannot onboard {} itself: it keeps waiting for Defender for Servers to do it.", names.join(" and ")));
@@ -1547,10 +1596,21 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
     let dc = computer_name(lab_id, Role::Dc);
     let label = format!("Defender for Identity sensor record of {dc}");
     let in_portal = format!("Delete it in the Defender portal: Settings > Identities > Sensors, select {dc} and choose Delete. It costs nothing; it shows as disconnected until then.");
-    // Graph did not show the sensor while it ran: perhaps it does now.
-    let sensor = if sensor == SENSOR_SEEN_BY_ACTIVITY {
+    // Graph did not show the sensor while it ran: perhaps it does now. A
+    // domain built from another computer has its sensor looked up the same way.
+    let elsewhere = sensor == SENSOR_BUILT_ELSEWHERE;
+    let sensor = if sensor == SENSOR_SEEN_BY_ACTIVITY || elsewhere {
         match api.list(&format!("{GRAPH}{SENSORS_URL}")).await {
-            Ok(sensors) => find_sensor(&sensors, lab_id).map(|s| s.id),
+            Ok(sensors) => match find_sensor(&sensors, lab_id) {
+                Some(found) => Some(found.id),
+                // Read, and it has none: only the device records are left to name.
+                None if elsewhere => {
+                    journal.delete_output(lab_id, SENSOR_ID_KEY)?;
+                    left.push(device_records(lab_id));
+                    return Ok((removed, left));
+                }
+                None => None,
+            },
             Err(_) => None,
         }
     } else {
@@ -1558,7 +1618,12 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
     };
     let Some(sensor) = sensor else {
         journal.delete_output(lab_id, SENSOR_ID_KEY)?;
-        left.push((label, format!("Microsoft Graph does not show Defender for Identity's sensors in this tenant, so the app cannot delete it. {in_portal}"), Some(SENSORS_PORTAL.to_owned())));
+        let reason = if elsewhere {
+            format!("This computer did not set the sensor up, and Microsoft Graph does not show Defender for Identity's sensors in this tenant, so the app cannot tell whether {dc} has a sensor record. If the Defender portal lists {dc} under Settings > Identities > Sensors, select it and choose Delete. It costs nothing; it shows as disconnected until then.")
+        } else {
+            format!("Microsoft Graph does not show Defender for Identity's sensors in this tenant, so the app cannot delete it. {in_portal}")
+        };
+        left.push((label, reason, Some(SENSORS_PORTAL.to_owned())));
         left.push(device_records(lab_id));
         return Ok((removed, left));
     };
@@ -1600,6 +1665,12 @@ pub struct IdentityView {
     /// The servers are built, the domain is made, the sensor runs.
     pub built: bool,
     pub domain_ready: bool,
+    /// The domain is there: made, or made and being set up again by a run
+    /// that has not finished (`scenarios::still_there`).
+    pub domain_there: bool,
+    /// The last set-up of the weak spots did not finish
+    /// (`scenarios::reset_unfinished`): the domain is there, the step is not done.
+    pub reset_unfinished: bool,
     pub watched: bool,
     /// The sensor step's last word.
     pub sensor: String,
@@ -1629,6 +1700,8 @@ pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
         member_server: computer_name(lab_id, Role::Ws),
         built: done(SERVERS_STEP)?,
         domain_ready: done(DOMAIN_STEP)?,
+        domain_there: done(DOMAIN_STEP)? || super::scenarios::still_there(journal, lab_id, DOMAIN_STEP)?,
+        reset_unfinished: super::scenarios::reset_unfinished(journal, lab_id, DOMAIN_STEP)?,
         watched: done(SENSOR_STEP)?,
         sensor,
         weaknesses: journal.output(lab_id, WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
@@ -1660,7 +1733,11 @@ pub fn view_lines(view: &IdentityView) -> Vec<String> {
     )];
     let state = |ok: bool| if ok { "DONE" } else { "WAITING" };
     lines.push(format!("SERVERS  {}", state(view.built)));
-    lines.push(format!("DOMAIN   {}", state(view.domain_ready)));
+    lines.push(if view.reset_unfinished {
+        "DOMAIN   RESET NOT FINISHED | The last identity-reset did not finish: run identity-reset again, or hydrate, to finish it.".to_owned()
+    } else {
+        format!("DOMAIN   {}", state(view.domain_ready))
+    });
     lines.push(format!("SENSOR   {} | {}", state(view.watched), view.sensor));
     if !view.weaknesses.is_empty() {
         lines.push(format!("WEAK     {}", view.weaknesses.join(", ")));

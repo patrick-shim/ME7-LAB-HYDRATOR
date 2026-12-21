@@ -6,6 +6,7 @@ import type { CommandResult } from "./lab-view";
 import { Icon, desktop, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
+import { useConfirmFocus } from "./confirm-focus";
 import type { BillablePreview, CleanupKind, IdentityRemoval, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 
@@ -32,6 +33,9 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [removed, setRemoved] = useState<SweepResult["report"] | null>(null);
   const [sweeping, setSweeping] = useState<"find" | "remove" | null>(null);
   const [confirmSweep, setConfirmSweep] = useState(false);
+  // The Remove leftovers button is replaced by the question: after Cancel, focus goes back to the new one.
+  const sweepButton = useRef<HTMLButtonElement | null>(null);
+  const sweepQuestion = useConfirmFocus<HTMLSpanElement>(confirmSweep, sweepButton);
   const [confirmSetup, setConfirmSetup] = useState("");
   const [grantsChecked, setGrantsChecked] = useState(false);
   useEffect(() => setGrantsChecked(false), [report]);
@@ -215,17 +219,18 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Leftovers")}</h2></div>
       <p className="panel-copy">{t("Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you confirm.")}</p>
       {sweep && sweep.leftovers.length === 0 && sweep.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("Nothing left over.")}</strong></div></div>}
-      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{tx(item.kind)}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">{t("costs money")}</span>}{!item.deleteUrl && !item.held && <span className="field-hint">{t("remove it in the portal")}</span>}</li>)}</ul>}
+      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{tx(item.kind)}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">{t("costs money")}</span>}{!item.deleteUrl && !item.held && <span className="field-hint">{item.kind.includes("being deleted") ? t("Azure is deleting it: nothing to do") : t("remove it in the portal")}</span>}</li>)}</ul>}
       {sweep && sweep.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>{t("Not checked, so this list may be incomplete:")}</strong><ul>{sweep.unchecked.map((item, index) => <li key={index}>{tx(item)}</li>)}</ul></div></div>}
       {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{t("{removed} removed, {left} could not be removed:", { removed: removed.removed.length, left: removed.left.length })}</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><strong>{name}</strong>: {tx(reason)}</li>)}</ul></div></div>}
+      {removed && (removed.deleting?.length ?? 0) > 0 && <div className="notice"><Icon name="hourglass" size={17} /><div><strong>{t("Azure is still deleting {count} item(s). Nothing failed: choose Look again in 15 minutes to confirm they are gone.", { count: removed.deleting!.length })}</strong><ul>{removed.deleting!.map(([name], index) => <li key={index}>{name}</li>)}</ul></div></div>}
       {removed && removed.left.length === 0 && removed.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div>{t("Removed {count} leftover(s).", { count: removed.removed.length })}</div></div>}
       <div className="form-actions">
         <button className="button" onClick={findLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation} title={lockReason}><Icon name={sweeping === "find" ? "refresh" : "search"} size={15} spin={sweeping === "find"} />{sweeping === "find" ? t("Looking…") : sweep ? t("Look again") : t("Find leftovers")}</button>
         {sweep && sweep.leftovers.some(item => item.deleteUrl) && (confirmSweep
-          ? <><span className="field-hint">{t("Delete {count} item(s) listed above? This cannot be undone.", { count: sweep.leftovers.filter(item => item.deleteUrl).length })}</span>
+          ? <span ref={sweepQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Remove leftovers")}><span className="field-hint">{t("Delete {count} item(s) listed above? This cannot be undone.", { count: sweep.leftovers.filter(item => item.deleteUrl).length })}</span>
             <button className="button primary danger" onClick={removeLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name="trash" size={15} />{t("Delete them")}</button>
-            <button className="button ghost" onClick={() => setConfirmSweep(false)}>{t("Cancel")}</button></>
-          : <button className="button danger" onClick={() => setConfirmSweep(true)} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name={sweeping === "remove" ? "refresh" : "trash"} size={15} spin={sweeping === "remove"} />{t("Remove leftovers")}</button>)}
+            <button className="button ghost" onClick={() => setConfirmSweep(false)}>{t("Cancel")}</button></span>
+          : <button ref={sweepButton} className="button danger" onClick={() => setConfirmSweep(true)} disabled={!signedIn || !!sweeping || !!busy || !!operation}><Icon name={sweeping === "remove" ? "refresh" : "trash"} size={15} spin={sweeping === "remove"} />{t("Remove leftovers")}</button>)}
       </div>
     </section>
 

@@ -223,6 +223,56 @@ async fn removing_leftovers_waits_for_azure_and_lists_what_it_could_not_remove()
     assert_eq!(api.remaining(), 0);
 }
 
+/// Seen from the audit: three lab resource groups removed on a second
+/// computer waited up to 15 minutes each, one after another, on one log
+/// line. They are now given a minute each, then waited for together, with a
+/// line that says what the app is waiting for.
+#[tokio::test]
+async fn long_azure_deletes_of_leftovers_are_waited_for_together_with_a_progress_line() {
+    let api = FakeApi::new();
+    let url = |name: &str| format!("https://management.azure.com/subscriptions/s/resourceGroups/{name}?api-version=2021-04-01");
+    let deleting = json!({"properties": {"provisioningState": "Deleting"}});
+    for name in ["rg-e7lab-abc123?", "rg-e7lab-abc123-identity"] {
+        // Listed, deleted (202), then still deleting for the first minute.
+        api.expect(Method::Get, name, 200, json!({})).expect(Method::Delete, name, 202, json!(null));
+        for _ in 0..6 {
+            api.expect(Method::Get, name, 200, deleting.clone());
+        }
+    }
+    // Together at the end: one more look each, then both are gone.
+    for answer in [(200, deleting.clone()), (404, json!(null))] {
+        for name in ["rg-e7lab-abc123?", "rg-e7lab-abc123-identity"] {
+            api.expect(Method::Get, name, answer.0, answer.1.clone());
+        }
+    }
+    let group = |name: &str| super::sweep::Leftover { kind: "Azure resource group (and everything in it)".into(), name: name.into(), delete_url: Some(url(name)), purge_url: None, billable: true, held: false };
+    let items = vec![group("rg-e7lab-abc123"), group("rg-e7lab-abc123-identity")];
+    let mut lines = vec![];
+    let report = super::sweep::remove(&api, "abc123", &items, "Remove leftovers again", |m| lines.push(m)).await;
+    assert_eq!(report.removed.len(), 2, "{report:?}");
+    assert!(report.left.is_empty() && report.deleting.is_empty(), "{report:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Waiting for Azure to finish deleting") && l.contains("rg-e7lab-abc123-identity")), "{lines:?}");
+    assert_eq!(api.remaining(), 0);
+}
+
+/// A resource group Azure is already deleting has no delete address. It is
+/// not something Remove leftovers failed to remove, and not something to
+/// delete in the portal.
+#[tokio::test]
+async fn a_leftover_azure_is_already_deleting_is_a_note_not_a_failure() {
+    let api = FakeApi::new();
+    let items = vec![super::sweep::Leftover { kind: "Azure resource group (being deleted)".into(), name: "rg-e7lab-abc123".into(), delete_url: None, purge_url: None, billable: false, held: false }];
+    assert!(items[0].being_deleted());
+    let report = super::sweep::remove(&api, "abc123", &items, "Remove leftovers again", |_| {}).await;
+    assert!(report.left.is_empty() && report.removed.is_empty(), "{report:?}");
+    assert_eq!(report.deleting.len(), 1, "{report:?}");
+    let reason = &report.deleting[0].1;
+    assert!(reason.starts_with(super::STILL_DELETING) && reason.ends_with("Choose Remove leftovers again in 15 minutes to confirm it is gone."), "{reason}");
+    // As a Dehydrate line it reads "still being deleted", never "failed".
+    let line = super::Residual { label: report.deleting[0].0.clone(), reason: reason.clone(), portal_url: None };
+    assert_eq!(line.kind(), super::ResidualKind::Pending);
+}
+
 #[tokio::test]
 async fn an_azure_object_deleted_a_moment_ago_is_not_removed_again() {
     // Seen 2026-12-19: Resource Graph still listed the resource group Dehydrate had just deleted.

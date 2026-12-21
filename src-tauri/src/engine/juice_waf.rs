@@ -505,6 +505,11 @@ pub fn home_label() -> String {
 /// Dehydrate's line when you keep Front Door.
 pub const HOME_KEPT: &str = "Kept: Front Door, its WAF policy and the agent's access stay, so the WAF host name keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
 
+/// The same line once the billing check found Front Door still there: it
+/// says first that what was kept costs money. A whole text of its own, so
+/// the window shows it in the user's language.
+pub const HOME_KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money. Front Door, its WAF policy and the agent's access stay, so the WAF host name keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
+
 /// Dehydrate's line for the DNS records while Front Door stays.
 pub const DNS_KEPT: &str = "Left as is: keep these records at your DNS provider. Front Door stays, so the next Hydrate brings Juice Shop behind WAF back at the same host name.";
 
@@ -752,7 +757,6 @@ impl Step for JuiceWaf {
         let reset = ctx.output(RESET_KEY)?.is_some();
         let policy = put_ready(ctx, &policy_url(ctx), policy_body(premium), &format!("WAF policy {POLICY}"), reset).await?;
         if reset {
-            ctx.journal.delete_output(&id, RESET_KEY)?;
             ctx.note(format!("WAF policy {POLICY} is back as it started: {}.", policy_summary(&policy)));
         }
 
@@ -782,6 +786,9 @@ impl Step for JuiceWaf {
 
         // 5. The agent may change the policy.
         let agent = grant_agent(ctx).await?;
+        // The reset is finished only now: until here a failure leaves it to
+        // be done again, with the panel and Reset WAF still there.
+        ctx.journal.delete_output(&id, RESET_KEY)?;
 
         let address = text(&endpoint, "/properties/hostName");
         ctx.set_output(TIER_KEY, &tier.to_ascii_lowercase())?;

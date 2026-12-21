@@ -5,6 +5,23 @@ use crate::AppState;
 use crate::engine;
 use crate::engine::journal::StepState;
 use serde_json::Value;
+/// Text written for the window, said for the command line: a button it
+/// names becomes the command that does the same. `lab` fills the lab id in
+/// where the command needs one.
+pub(super) fn for_command_line(text: &str, lab: Option<&str>) -> String {
+    let lab = lab.map_or(" --lab <id>".to_owned(), |id| format!(" --lab {id}"));
+    text.replace(
+        "then choose Sign in again on Connect. Otherwise choose Sign in again and use the lab tenant's admin account.",
+        &format!("then run cli sign-in{lab} --remember again. Otherwise run it again and sign in with the lab tenant's admin account."),
+    )
+    .replace("In the app, open This computer and choose Fix everything", "Run cli prereqs")
+    .replace("choose Fix everything to ask again", "run cli prereqs --only powershell to ask again")
+    .replace("choose Install on this row", "run cli prereqs --only powershell")
+    .replace("Install on this row updates it", "cli prereqs --only powershell updates it")
+    .replace("Fix everything", "cli prereqs")
+    .replace("Choose Check again", "Run cli prereqs again")
+    .replace("choose Check again", "run cli prereqs again")
+}
 
 pub(super) fn print(value: &Value) {
     use std::io::IsTerminal;
@@ -124,7 +141,6 @@ pub(super) fn tenant_wide_line(item: &engine::TenantWideItem) {
 /// through the window, and an error (exit 1) when money may still be spent
 /// or something could not be removed or checked.
 pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut problems: Vec<String> = vec![];
     match command {
         "dehydrate" | "remove-billable" | "remove-lab" | "identity-remove" => {
@@ -208,23 +224,33 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
         "sweep" => {
             let leftovers = value.get("leftovers").and_then(Value::as_array).cloned().unwrap_or_default();
             let unchecked: Vec<String> = value.get("unchecked").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-            for item in &leftovers {
-                let billable = item.get("billable").and_then(Value::as_bool).unwrap_or(false);
-                println!("LEFTOVER {}{}: {}", text(item, "kind"), if billable { " (costs money)" } else { "" }, text(item, "name"));
+            // A look alone (no --remove): what Azure is already deleting is
+            // not a leftover to remove, and is said as --remove says it.
+            let looked_only = value.get("report").is_none();
+            let found: Vec<String> = leftovers.iter().map(|item| found_line(item, looked_only)).collect();
+            for line in &found {
+                println!("{line}");
             }
             for why in &unchecked {
                 println!("COULD NOT CHECK {why}");
             }
             let left = value.pointer("/report/left").and_then(Value::as_array).cloned().unwrap_or_default();
             for pair in &left {
-                println!("LEFT {}: {}", pair[0].as_str().unwrap_or(""), pair[1].as_str().unwrap_or(""));
+                println!("LEFT {}: {}", pair[0].as_str().unwrap_or(""), sweep_reason(pair[1].as_str().unwrap_or("")));
+            }
+            let deleting = value.pointer("/report/deleting").and_then(Value::as_array).cloned().unwrap_or_default();
+            for pair in &deleting {
+                println!("STILL BEING DELETED {}: {}", pair[0].as_str().unwrap_or(""), sweep_reason(pair[1].as_str().unwrap_or("")));
             }
             if leftovers.is_empty() && unchecked.is_empty() {
                 println!("CLEAN Nothing of the lab is left outside its record.");
             } else if leftovers.is_empty() {
                 println!("NONE FOUND in the places that could be read.");
-            } else if value.get("report").is_none() {
-                println!("Run again with --remove --yes to delete them.");
+            } else if looked_only {
+                let being_deleted = found.iter().filter(|line| line.starts_with("STILL BEING DELETED ")).count();
+                for line in look_advice(leftovers.len() - being_deleted, being_deleted, unchecked.is_empty()) {
+                    println!("{line}");
+                }
             }
             if !unchecked.is_empty() {
                 problems.push(format!("Could not check {} source(s).", unchecked.len()));
@@ -232,10 +258,59 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
             if !left.is_empty() {
                 problems.push(format!("{} leftover(s) were not removed.", left.len()));
             }
+            // Azure is at it and nothing failed, but nothing has confirmed
+            // it gone either: as after Dehydrate, the command does not end
+            // as done, so a script does not go on to forget the lab.
+            if !deleting.is_empty() {
+                if left.is_empty() && unchecked.is_empty() {
+                    println!("ALMOST CLEAN: Azure is still deleting {} item(s). Run sweep --remove --yes again in 15 minutes to confirm they are gone.", deleting.len());
+                }
+                problems.push("Azure is still deleting some of the leftovers.".into());
+            }
         }
         _ => {}
     }
     if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
+}
+
+/// One line for something a sweep found. `looked_only`: no --remove, so
+/// the line is all the command says about it.
+pub(super) fn found_line(item: &Value, looked_only: bool) -> String {
+    let text = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (kind, name) = (text("kind"), text("name"));
+    // As engine::sweep::Leftover marks it: Azure is at it, and the app has no way to delete it.
+    if looked_only && text("deleteUrl").is_empty() && kind.contains("being deleted") {
+        return format!("STILL BEING DELETED {}: {name}", kind.replace(" (being deleted)", "").replace(", being deleted)", ")"));
+    }
+    let billable = item.get("billable").and_then(Value::as_bool).unwrap_or(false);
+    format!("LEFTOVER {kind}{}: {name}", if billable { " (costs money)" } else { "" })
+}
+
+/// What a look says to do next. `to_remove`: leftovers that are still
+/// there; `being_deleted`: those Azure is already deleting, which
+/// --remove could do nothing about.
+pub(super) fn look_advice(to_remove: usize, being_deleted: usize, all_read: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    if to_remove > 0 {
+        lines.push("Run again with --remove --yes to delete them.".to_owned());
+    }
+    if being_deleted > 0 && to_remove == 0 && all_read {
+        lines.push(format!("ALMOST CLEAN: Azure is still deleting {being_deleted} item(s), and nothing else is left. Run sweep again in 15 minutes to confirm they are gone."));
+    } else if being_deleted > 0 {
+        lines.push(format!("Azure is still deleting {being_deleted} item(s): there is nothing to do for those but look again in 15 minutes."));
+    }
+    lines
+}
+
+/// Why a leftover stayed, as the command line should say it: the engine
+/// names the app's button (the command went through the open app) or "the
+/// same command again", and words the sentence for a button.
+pub(super) fn sweep_reason(text: &str) -> String {
+    ["Remove leftovers again", "the same command again"].iter().fold(text.to_owned(), |said, again| {
+        said.replace(&format!("Choose {again}"), "Run the same command again")
+            .replace(&format!("choose {again}"), "run the same command again")
+            .replace(&format!(". {again} once"), ". Run the same command again once")
+    })
 }
 
 /// One line per Juice Shop DNS record: its status, type, name and value,

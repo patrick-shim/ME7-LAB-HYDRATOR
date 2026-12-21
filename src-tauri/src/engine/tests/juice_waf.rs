@@ -256,20 +256,49 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
     let lab = waf_lab();
     journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
     journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
-    for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
+    for step in [HOME_STEP, juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
-    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_some());
+    let waf = |journal: &Journal| crate::engine::scenarios::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf;
+    assert_eq!(waf(&journal).map(|w| w.reset_unfinished), Some(false));
+
+    // A Reset WAF that failed or was stopped leaves the step not done. Front
+    // Door is still there: the panel stays and says so, and the same reset
+    // again is not refused as "not built".
+    crate::scenario_prepare(&journal, "abc123", "waf-reset").unwrap();
+    for state in [StepState::Failed, StepState::Pending] {
+        journal.set_step("abc123", juice_waf::STEP, state, "").unwrap();
+        assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
+        assert_eq!(waf(&journal).map(|w| w.reset_unfinished), Some(true));
+        assert!(crate::engine::scenarios::view_lines(&crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap()).iter().any(|l| l.starts_with("WAF      RESET NOT FINISHED")));
+    }
+    // While it runs, the panel stays and nothing says it did not finish.
+    journal.set_step("abc123", juice_waf::STEP, StepState::Running, "").unwrap();
+    assert_eq!(waf(&journal).map(|w| w.reset_unfinished), Some(false));
+    // A reset whose policy went back, and that failed in a later part or in
+    // the check after it, has no flag left: Front Door is there all the same.
+    journal.delete_output("abc123", juice_waf::RESET_KEY).unwrap();
+    journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
+    assert!(waf(&journal).is_some() && crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
+    // Once Save cost removed Front Door, a reset that never finished is
+    // forgotten with it: nothing left over makes it count as built.
+    crate::scenario_prepare(&journal, "abc123", "waf-reset").unwrap();
 
     crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1, "Front Door's group goes");
     for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
         assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Pending, "{step}");
     }
-    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none(), "no WAF panel for a Front Door that is gone");
+    assert!(journal.output("abc123", juice_waf::RESET_KEY).unwrap().is_none(), "the reset is forgotten with what it was about");
+    assert!(waf(&journal).is_none(), "no WAF panel for a Front Door that is gone");
     let refused = crate::scenario_ready(&journal, "abc123", "waf-reset").unwrap_err();
     assert!(refused.contains("is not built") && refused.contains("shows the monthly cost first"), "{refused}");
+    // The next Hydrate is cut off while it makes the second Juice Shop:
+    // still not built, so Reset WAF builds no Front Door without its cost shown.
+    journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
+    assert!(waf(&journal).is_none() && crate::scenario_ready(&journal, "abc123", "waf-reset").is_err());
     // The other resets wait for what they reset, too; sending signals builds nothing.
     assert!(crate::scenario_ready(&journal, "abc123", "reset").is_err());
     assert!(crate::scenario_ready(&journal, "abc123", "identity-reset").is_err());

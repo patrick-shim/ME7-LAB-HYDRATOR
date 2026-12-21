@@ -897,7 +897,8 @@ impl Step for JuiceShop {
         if let Err(e) = ctx.api.call(Method::Patch, &format!("{}/providers/Microsoft.Resources/tags/default?{RG_API}", home_rg_url(ctx)), Some(tags)).await {
             ctx.note(format!("Could not note Juice Shop's address on its home ({e}); nothing else depends on it."));
         }
-        Ok(format!("OWASP Juice Shop {VERSION} answers at {origin}. {}", where_it_runs(made, moved, previous.as_deref(), &fqdn)))
+        // Two texts: where it runs is one of several sentences of its own.
+        Ok([format!("OWASP Juice Shop {VERSION} answers at {origin}."), where_it_runs(made, moved, previous.as_deref(), &fqdn)].join(" "))
     }
 }
 

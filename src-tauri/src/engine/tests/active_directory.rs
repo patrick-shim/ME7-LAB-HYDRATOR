@@ -189,6 +189,30 @@ async fn a_size_azure_policy_refuses_moves_on_to_the_next_size() {
 
 /// A policy that refuses something other than the size stops at once and
 /// says so: another size would not help.
+/// Plan 1 refused on one server only: the other has it, and pays for it,
+/// so the result names each.
+#[tokio::test]
+async fn plan_1_refused_on_one_server_says_which_one_has_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_build_world(&api);
+    for role in ["dc", "ws"] {
+        api.expect(Method::Get, &format!("deployments/e7lab-identity-{role}?"), 404, json!(null))
+            .expect(Method::Put, &format!("deployments/e7lab-identity-{role}?"), 201, json!({}))
+            .expect(Method::Get, &format!("deployments/e7lab-identity-{role}?"), 200, json!({ "properties": { "provisioningState": "Succeeded" } }));
+    }
+    api.expect(Method::Put, "pricings/virtualMachines?", 200, json!({}))
+        .expect(Method::Put, "pricings/virtualMachines?", 403, json!({ "error": { "code": "RequestDisallowedByPolicy", "message": "Denied on this server." } }));
+    expect_running(&api, 1);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+    let message = IdentityServers.apply(&ctx).await.unwrap();
+    assert!(message.contains("Plan 1 is on for vm-e7lab-abc123-dc") && message.contains("could not be turned on for vm-e7lab-abc123-ws"), "{message}");
+    assert!(!message.contains("could not be turned on for the servers"), "{message}");
+    assert_eq!(api.calls_matching(Method::Put, "pricings/virtualMachines?").len(), 2, "both servers are asked");
+    assert_eq!(journal.output("abc123", identity::MDE_KEY).unwrap().as_deref(), Some("onboarded"));
+}
+
 #[tokio::test]
 async fn a_policy_refusing_something_else_stops_with_what_it_said() {
     let api = FakeApi::lenient();
@@ -198,7 +222,12 @@ async fn a_policy_refusing_something_else_stops_with_what_it_said() {
     let lab = ad_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
     let error = IdentityServers.apply(&ctx).await.unwrap_err();
-    assert!(error.starts_with("An Azure Policy on this subscription refuses a resource of the lab's domain"), "{error}");
+    // What Azure said as the window shows it, and what to do still there after it.
+    assert_eq!(
+        error,
+        "An Azure Policy on this subscription refuses a resource of the lab's domain. An Azure Policy of this subscription does not allow it. Microsoft answered 400 (RequestDisallowedByPolicy): Resource 'nsg-e7lab-abc123-identity' was disallowed by policy 'Deny NSG rules'. Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options."
+    );
+    assert_eq!(crate::engine::readable_message(&error), error);
     assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-identity-dc?").len(), 1);
 }
 
@@ -466,10 +495,58 @@ async fn servers_nothing_onboards_ask_for_defender_for_servers_at_once() {
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
     let error = IdentitySensor.apply(&ctx).await.unwrap_err();
     assert!(error.starts_with(NEEDS_PORTAL), "{error}");
-    assert!(error.contains("vm-e7lab-abc123-dc and vm-e7lab-abc123-ws") && error.contains("Defender for Cloud did not give"), "{error}");
+    assert!(error.contains("no Defender for Servers plan covers both vm-e7lab-abc123-dc and vm-e7lab-abc123-ws") && error.contains("Defender for Cloud did not give"), "{error}");
     assert!(error.contains("Servers: On, Plan 1 (about US$5 a server a month") && error.contains("Then choose Continue hydrating"), "{error}");
+    // Microsoft's own answer is not in it: where the window shows the request, nothing of it is cut.
+    assert!(!error.contains("GET /") && !error.contains("returned 404"), "{error}");
+    assert_eq!(crate::engine::readable_message(&error), error);
     assert!(run_bodies(&api, "onboarding").is_empty(), "nothing to onboard with");
     assert_eq!(run_bodies(&api, "checking").len(), 2, "one look at each server, no waiting");
+}
+
+/// The user turned Defender for Servers on for the subscription, as the
+/// step asked. The app's own way still has no package: the step waits for
+/// Defender for Servers to onboard the servers instead of asking again.
+#[tokio::test]
+async fn once_the_subscription_has_defender_for_servers_the_step_waits_instead_of_asking_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "checking", "ONBOARDED=0");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    api.expect(Method::Get, "mdeOnboardings/default", 403, json!({ "error": { "code": "AuthorizationFailed", "message": "The client does not have authorization." } }));
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } }));
+    // Defender for Servers has onboarded both by the next look.
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let message = IdentitySensor.apply(&ctx).await.unwrap();
+    assert!(message.contains("Defender for Endpoint covers e7dc-abc123 and e7ws-abc123"), "{message}");
+    assert_eq!(journal.output("abc123", identity::MDE_KEY).unwrap().as_deref(), Some("subscription:Plan 1"));
+    assert!(run_bodies(&api, "onboarding").is_empty(), "the app had no package to onboard with");
+    // The plan bills every server in the subscription and nothing of the lab
+    // turns it off: the lab's record keeps a reminder, once, for the day the
+    // lab goes (Dehydrate, Save cost and Remove Active Directory list it).
+    let reminders = |journal: &Journal| -> Vec<crate::engine::journal::Entry> {
+        journal.open_entries("abc123").unwrap().into_iter().filter(|e| e.step_id == identity::SENSOR_STEP && e.change.label() == identity::PLAN_REMINDER).collect()
+    };
+    assert_eq!(reminders(&journal).len(), 1);
+    assert!(matches!(&reminders(&journal)[0].change, Change::Manual { undo_hint, portal_url, .. } if undo_hint.contains("Servers: Off") && portal_url.starts_with("https://portal.azure.com/")));
+    // Save cost removes the servers and says that the plan stays on; the
+    // reminder stays on the record.
+    journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: identity::group_label("abc123"), delete_url: identity::group_url(&lab.subscription_id, "abc123"), purge_url: None }).unwrap();
+    let report = crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    let line = report.residuals.iter().find(|r| r.label == identity::PLAN_REMINDER).expect("Save cost says the plan stays on");
+    assert_eq!((line.reason.as_str(), line.kind()), (identity::PLAN_REMINDER_HINT, crate::engine::ResidualKind::Portal), "{line:?}");
+    assert_eq!(reminders(&journal).len(), 1, "kept for Dehydrate");
+    // Remove Active Directory (and Dehydrate) list it as a reminder with its portal link.
+    let report = crate::engine::remove_identity(&lab, &api, &journal, |_| {}).await.unwrap();
+    let line = report.residuals.iter().find(|r| r.label == identity::PLAN_REMINDER).expect("the reminder is listed");
+    assert_eq!((line.reason.as_str(), line.kind()), (identity::PLAN_REMINDER_HINT, crate::engine::ResidualKind::Portal), "{line:?}");
+    assert!(reminders(&journal).is_empty(), "said once");
 }
 
 /// With the subscription's package, the app onboards the servers that are
@@ -945,6 +1022,34 @@ async fn remove_active_directory_finds_the_group_built_elsewhere() {
     let journal = Journal::in_memory().unwrap();
     let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
     assert!(report.removed.is_empty() && report.residuals.is_empty(), "{report:?}");
+}
+
+/// Built on another computer, which also set the sensor up: this computer
+/// never noted the sensor, so it looks it up by the domain controller's
+/// name once the domain is removed, deletes its record and names the
+/// device records, as the computer that built it would.
+#[tokio::test]
+async fn a_domain_built_elsewhere_has_its_sensor_record_removed_too() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, RG, 200, json!({ "name": "rg-e7lab-abc123-identity", "tags": { "e7lab": "abc123", "e7lab-identity": "lab" } }));
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("sensor-7", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T10:00:00Z")] }));
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-7").len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
+    assert!(report.residuals.iter().any(|r| r.label.starts_with("Defender for Endpoint device records of e7dc-abc123")), "{:?}", report.residuals);
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
+
+    // Graph does not show the sensors: said as something to look at, not as a record that is there.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, RG, 200, json!({ "name": "rg-e7lab-abc123-identity", "tags": { "e7lab": "abc123", "e7lab-identity": "lab" } }));
+    api.expect(Method::Get, SENSORS, REFUSED, refused());
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
+    assert!(left.reason.contains("cannot tell whether e7dc-abc123 has a sensor record"), "{}", left.reason);
+    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 }
 
 /// What Remove Active Directory lists before it runs, and the servers step's

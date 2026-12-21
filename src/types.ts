@@ -147,6 +147,10 @@ export interface SignalAlerts {
 /** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
 export interface ScenarioView {
   chosen: boolean;
+  /** The last Reset the scenario did not finish: the scenario is there, the reset is still to do. Missing before 1.0.44. */
+  resetUnfinished?: boolean;
+  /** The scenario is built, but the web server's set-up did not run through: Continue hydrating runs it alone. Missing before 1.0.44. */
+  setUpUnfinished?: boolean;
   resourceGroup: string;
   /** What the cloud scenario made, once it is built. */
   resources: ScenarioResource[];
@@ -181,6 +185,10 @@ export interface IdentityView {
   built: boolean;
   /** The domain is made, with its weak spots. */
   domainReady: boolean;
+  /** The domain is there: made, or made and being set up again by a run that has not finished. Missing before 1.0.44. */
+  domainThere?: boolean;
+  /** The last set-up of the weak spots did not finish: the domain is there, the set-up is still to do. Missing before 1.0.44. */
+  resetUnfinished?: boolean;
   /** Defender for Identity's sensor runs on the domain controller. */
   watched: boolean;
   /** The sensor step's last word. */
@@ -200,6 +208,8 @@ export interface IdentityView {
 
 /** Juice Shop behind Azure Front Door's WAF (engine/scenarios.rs WafView). */
 export interface WafView {
+  /** The last Reset WAF did not finish. Missing before 1.0.44. */
+  resetUnfinished?: boolean;
   host: string;
   /** The WAF policy Perception's agent changes. */
   policy: string;
@@ -483,8 +493,8 @@ export interface SweepResult {
   leftovers: Leftover[];
   /** Places the search could not read; the list is not complete while any remain. */
   unchecked: string[];
-  /** Only after a removal: what went, and what stayed with why. */
-  report?: { removed: string[]; left: [string, string][] };
+  /** Only after a removal: what went, what stayed with why, and what Azure is still deleting (nothing failed). */
+  report?: { removed: string[]; left: [string, string][]; deleting?: [string, string][] };
 }
 
 export interface TenantWideItem {

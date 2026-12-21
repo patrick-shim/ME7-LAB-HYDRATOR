@@ -15,8 +15,89 @@ pub const SCRIPT: &str = include_str!("../templates/bootstrap.ps1");
 const RESULT_PREFIX: &str = "E7LAB-RESULT:";
 /// Tenant setup's own time limit, worded for setting up (Remove tenant setup words its own).
 pub const SETUP_TIMED_OUT: &str = "Tenant setup timed out after 15 minutes. Choose Set up tenant again: it picks up what was already done.";
+/// Cancelled while the browser sign-in waited.
+pub const SETUP_CANCELLED: &str = "Tenant setup was cancelled before anything changed.";
 #[cfg(test)]
 const ERROR_PREFIX: &str = "E7LAB-ERROR:";
+
+/// A setup error said for Remove tenant setup: the setup's own words name
+/// setup buttons, and following them would set the tenant up again. `lab`
+/// is given on the command line, where the way on is a command.
+pub fn removal_message(error: &str, lab: Option<&str>) -> String {
+    let command = lab.map(|id| format!("remove-setup --lab {id} --yes"));
+    if error == SETUP_TIMED_OUT {
+        return match &command {
+            None => "Removing the tenant setup timed out after 15 minutes. Choose Remove tenant setup and forget this lab again: it picks up what was already done.".to_owned(),
+            Some(command) => format!("Removing the tenant setup timed out after 15 minutes. Run {command} again: it picks up what was already done."),
+        };
+    }
+    if error == crate::auth::SETUP_SIGN_IN_TIMED_OUT {
+        return match &command {
+            None => "The sign-in timed out after five minutes, so nothing was removed. Choose Remove tenant setup and forget this lab again.".to_owned(),
+            Some(command) => format!("The sign-in timed out after five minutes, so nothing was removed. Run {command} again."),
+        };
+    }
+    if let Some(why) = error.strip_prefix("Tenant setup failed: ") {
+        return match &command {
+            None => format!("Removing the tenant setup failed: {why}"),
+            Some(command) => format!("Removing the tenant setup failed: {why} Once that is solved, run {command} again."),
+        };
+    }
+    if error == SETUP_CANCELLED {
+        return "Removing the tenant setup was cancelled before anything changed.".to_owned();
+    }
+    if error.starts_with("Could not open your default browser") {
+        return match &command {
+            None => "Could not open your default browser, so nothing was removed. Check your default browser settings, then choose Remove tenant setup and forget this lab again.".to_owned(),
+            Some(command) => format!("Could not open your default browser, so nothing was removed. Check your default browser settings, then run {command} again."),
+        };
+    }
+    // The browser sign-in did not go through. Its own advice is for signing
+    // in to a lab ("choose Set up this tenant again"): the removal keeps what
+    // Microsoft said and gives its own way on.
+    if let Some(said) = sign_in_refusal(error) {
+        let what = "The sign-in was not finished, so nothing was removed.".to_owned();
+        let next = match &command {
+            None => "Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant.".to_owned(),
+            Some(command) => format!("Run {command} again, and sign in with a Global Administrator of the lab tenant."),
+        };
+        return [Some(what), said, Some(next)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    }
+    let again = command.map_or("Remove tenant setup and forget this lab again".to_owned(), |command| format!("{command} again"));
+    let (choose, run) = if lab.is_some() { ("Run", "run") } else { ("Choose", "choose") };
+    error
+        .replace("Tenant setup stopped", "Removing the tenant setup stopped")
+        .replace("Tenant setup finished", "Removing the tenant setup finished")
+        .replace("the Setup log", "the Cleanup log")
+        .replace("Choose Set up tenant again", &format!("{choose} {again}"))
+        .replace("choose Set up tenant again", &format!("{run} {again}"))
+        .replace("Start setup again", &format!("{choose} {again}"))
+}
+
+/// A browser sign-in Microsoft declined or did not finish (`auth::sign_in_as`
+/// and its `denied_reason`): Some, with what Microsoft said as a sentence of
+/// its own when it said anything. None for any other error.
+fn sign_in_refusal(error: &str) -> Option<Option<String>> {
+    // Raw strings: words to find in a message, not texts to show (the list
+    // of shown texts leaves raw strings out, so none of these stands in the
+    // way of the whole message's translation).
+    const LEADS: [&str; 4] = [r"This account has not approved the lab app", r"Microsoft did not let you in", r"Microsoft did not finish the sign-in.", r"Microsoft refused the sign-in."];
+    // Where the sign-in's own advice begins, in each of its messages.
+    const ADVICE: [&str; 6] = [
+        r" Sign in with the admin account",
+        r" Check that you picked",
+        r" Check the network connection",
+        r" Sign in again and finish",
+        r" Choose Set up this tenant again",
+        r" The lab app was removed or disabled",
+    ];
+    let lead = LEADS.iter().find(|lead| error.starts_with(**lead))?;
+    let end = ADVICE.iter().filter_map(|advice| error.find(advice)).min().unwrap_or(error.len());
+    // "(Microsoft said: …)." after the first two leads, " Microsoft said: …." or another reason after the others.
+    let said = error[lead.len()..end].trim().trim_end_matches('.');
+    let said = said.strip_prefix('(').map_or(said, |inner| inner.strip_suffix(')').unwrap_or(inner)).trim();
+    Some((!said.is_empty()).then(|| format!("{said}.")))
+}
 
 #[cfg(test)]
 /// Removes terminal colour codes (ESC [ ... letter) that PowerShell 7 adds.
@@ -148,7 +229,7 @@ where
     // Cancel works while the browser sign-in waits; nothing has changed yet.
     let token = tokio::select! {
         biased;
-        _ = cancel.cancelled() => return Err("Tenant setup was cancelled before anything changed.".into()),
+        _ = cancel.cancelled() => return Err(SETUP_CANCELLED.into()),
         token = crate::auth::admin_setup_token(tenant, crate::browser::open) => token?,
     };
     progress(SIGNED_IN.into());
@@ -229,6 +310,65 @@ pub fn script_policy_message(what: &str, instead: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setup_error_during_removal_never_sends_the_user_to_set_the_tenant_up_again() {
+        for error in [SETUP_TIMED_OUT, crate::auth::SETUP_SIGN_IN_TIMED_OUT, "Tenant setup failed: Microsoft Graph refused DELETE v1.0/applications/x: Insufficient privileges.", "Tenant setup finished without a result. Look at the Setup log for the error, then choose Set up tenant again."] {
+            let window = removal_message(error, None);
+            assert!(!window.contains("Set up tenant") && !window.contains("Start setup") && !window.contains("Setup log") && !window.starts_with("Tenant setup"), "{window}");
+            let cli = removal_message(error, Some("20261221-2100"));
+            assert!(!cli.contains("Set up tenant") && !cli.contains("Start setup") && !cli.contains("Choose") && !cli.contains("choose"), "the command line has no buttons: {cli}");
+            assert!(cli.contains("remove-setup --lab 20261221-2100 --yes again"), "{cli}");
+        }
+        assert_eq!(
+            removal_message(SETUP_TIMED_OUT, None),
+            "Removing the tenant setup timed out after 15 minutes. Choose Remove tenant setup and forget this lab again: it picks up what was already done."
+        );
+        assert_eq!(removal_message("Tenant setup failed: Graph said no.", None), "Removing the tenant setup failed: Graph said no.");
+        // Anything else is said as it is.
+        assert_eq!(removal_message("You are not a Global Administrator of this tenant.", None), "You are not a Global Administrator of this tenant.");
+    }
+
+    /// The errors a removal really gets come from the browser sign-in, whose
+    /// advice is for signing in to a lab: none of it reaches the removal.
+    #[test]
+    fn a_sign_in_that_fails_during_removal_says_how_to_remove_not_how_to_set_up() {
+        let consent = "AADSTS65004: User declined to consent to access the app";
+        let sign_in = [
+            format!("This account has not approved the lab app (Microsoft said: {consent}). Sign in with the admin account that set up this tenant, or choose Set up this tenant again with this account."),
+            "Microsoft did not let you in (Microsoft said: access_denied). Check that you picked the lab tenant's admin account, not your everyday work account, and finish any extra verification Microsoft asks for. Then sign in again.".to_owned(),
+            "Microsoft did not finish the sign-in. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then sign in again.".to_owned(),
+            "Microsoft did not finish the sign-in. Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication. Sign in again and finish the verification it asks for.".to_owned(),
+            "Microsoft did not finish the sign-in. Microsoft said: AADSTS65001: The user or administrator has not consented to use the application. Choose Set up this tenant again on Connect, then sign in again.".to_owned(),
+            "Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found in the directory. The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
+            "Microsoft did not finish the sign-in. Sign in again and finish the verification it asks for.".to_owned(),
+            "Could not open your default browser. Check your default browser settings and retry sign-in.".to_owned(),
+            SETUP_CANCELLED.to_owned(),
+        ];
+        for error in &sign_in {
+            let window = removal_message(error, None);
+            assert!(!window.contains("Set up th") && !window.contains("Set up tenant") && !window.contains("lab app") && !window.contains("sign in again") && !window.starts_with("Tenant setup"), "{window}");
+            let cli = removal_message(error, Some("20261221-2100"));
+            assert!(!cli.contains("Set up th") && !cli.contains("Choose") && !cli.contains("choose") && !cli.contains("sign in again"), "the command line has no buttons: {cli}");
+            if error != SETUP_CANCELLED {
+                assert!(window.contains("nothing was removed") && window.contains("Remove tenant setup and forget this lab again"), "{window}");
+                assert!(cli.contains("remove-setup --lab 20261221-2100 --yes again"), "{cli}");
+            }
+        }
+        assert_eq!(
+            removal_message(&sign_in[0], None),
+            format!("The sign-in was not finished, so nothing was removed. Microsoft said: {consent}. Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant.")
+        );
+        assert_eq!(
+            removal_message(&sign_in[2], Some("20261221-2100")),
+            "The sign-in was not finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Run remove-setup --lab 20261221-2100 --yes again, and sign in with a Global Administrator of the lab tenant."
+        );
+        // Microsoft gave no reason: no empty sentence in its place.
+        assert_eq!(
+            removal_message(&sign_in[6], None),
+            "The sign-in was not finished, so nothing was removed. Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant."
+        );
+    }
 
     #[test]
     fn a_powershell_policy_refusal_is_named() {

@@ -32,6 +32,14 @@ pub struct Leftover {
     pub held: bool,
 }
 
+impl Leftover {
+    /// Azure is deleting it already: nothing to remove, and nothing to do
+    /// in the portal.
+    pub fn being_deleted(&self) -> bool {
+        self.delete_url.is_none() && self.kind.contains("being deleted")
+    }
+}
+
 /// What a search found, and the places it could not look.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -496,6 +504,9 @@ pub struct SweepReport {
     pub removed: Vec<String>,
     /// Name and why it stays (no permission, only the portal can, an error).
     pub left: Vec<(String, String)>,
+    /// Name and what to do: Azure is deleting it already, or has not finished
+    /// the delete this removal started. Nothing failed.
+    pub deleting: Vec<(String, String)>,
 }
 
 /// Removes the leftovers it can, the way Dehydrate does: an Azure delete
@@ -507,6 +518,9 @@ pub struct SweepReport {
 pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
     let mut report = SweepReport::default();
     let mut halted: Option<String> = None;
+    // Long Azure deletes run on while the rest goes; all are waited for
+    // together at the end, with a line each minute.
+    let mut deleting: Vec<(String, String)> = vec![];
     for item in leftovers {
         let label = format!("{} {}", item.kind, item.name);
         if halted.is_none() {
@@ -517,10 +531,13 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
             continue;
         }
         let Some(url) = &item.delete_url else {
+            if item.being_deleted() {
+                // Nothing to remove and nothing that failed: Azure is at it.
+                report.deleting.push((label, super::leftover_still_deleting(again)));
+                continue;
+            }
             let why = if item.held {
                 "Kept: part of the lab made on another computer. Hydrate here takes it over; Dehydrate removes the whole lab. Do not delete it in a portal."
-            } else if item.kind.contains("being deleted") {
-                "Azure is deleting it already."
             } else {
                 "Not removed by the app: it is not marked as this lab's, or only the portal can remove it. Check it and delete it there if it is the lab's."
             };
@@ -535,7 +552,8 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
         }
         notify(format!("Removing leftover {label}…"));
         match super::remove_object(api, url, item.purge_url.as_deref()).await {
-            Ok(()) => report.removed.push(label),
+            Ok(None) => report.removed.push(label),
+            Ok(Some(address)) => deleting.push((label, address)),
             Err(e) => {
                 // Each further delete would wait and fail the same way.
                 if super::access_lost(&e) {
@@ -545,5 +563,9 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
             }
         }
     }
+    let settled = super::wait_for_leftovers(api, lab_id, deleting, again, &mut notify).await;
+    report.removed.extend(settled.gone);
+    report.left.extend(settled.stopped);
+    report.deleting.extend(settled.deleting);
     report
 }

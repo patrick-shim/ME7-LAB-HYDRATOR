@@ -94,6 +94,9 @@ pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Resul
     for entry in &open {
         state.journal.transfer(entry.id, &tenant_lab)?;
     }
+    // Grants a Dehydrate here could not check go with them: the next
+    // Dehydrate of the tenant's lab checks them.
+    state.journal.move_grants_to_check(lab_id, &tenant_lab)?;
     state.journal.reset_lab(lab_id)?;
     state
         .profiles
@@ -437,7 +440,9 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     let refreshed = match refresher.refresh(resource, lab_id).await {
         Ok(refreshed) => refreshed,
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) && !ask.browser => {
-            return Err(format!("{name} asks for a browser sign-in (extra verification, or the sign-in ended).{reason} {}", ask.again));
+            // Three texts joined: the request, what Microsoft said, the next step.
+            let asks = format!("{name} asks for a browser sign-in (extra verification, or the sign-in ended).");
+            return Err(format!("{asks}{reason} {}", ask.again));
         }
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) => {
             // One browser sign-in per resource at a time. Its token sits in

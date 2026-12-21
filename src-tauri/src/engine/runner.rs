@@ -226,8 +226,11 @@ where
             Ok(i) => i,
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             Err(e) => {
-                // A step built before stays built: only this check failed.
-                if was == StepState::Done && !stop::is_stopped(&e) {
+                // A step built before stays built: only this check failed,
+                // or the run stopped before it could look.
+                if was == StepState::Done && stop::is_stopped(&e) {
+                    self.update(info.id, StepState::Done, "Built. Not checked again, because the run stopped first.".into())?;
+                } else if was == StepState::Done {
                     self.update(info.id, StepState::Done, format!("Built; could not check it again just now: {}", readable_message(&e)))?;
                 } else {
                     self.update(info.id, StepState::Failed, e.clone())?;
@@ -257,7 +260,7 @@ where
                 self.update(info.id, StepState::Pending, format!("{BLOCKED}{reason}"))?;
                 // The pre-flight comes first: nothing has changed yet, and
                 // nothing should while it is blocked.
-                if info.id == preflight::STEP_ID {
+                if info.id == preflight::STEP_ID || step.block_ends_run(&reason) {
                     return Err(reason);
                 }
                 return Ok(());
@@ -528,6 +531,11 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
         // Continue hydrating then builds whatever is left.
         return match step.inspect(&ctx).await {
             Ok(Inspection::Done { evidence }) => {
+                // What a run notes when it sees the step done (the sensor's
+                // id, say), so that Dehydrate knows what to remove.
+                if let Err(e) = step.found_done(&ctx, &evidence).await {
+                    ctx.note(format!("Could not note this step as seen done ({e}); it is checked again next time."));
+                }
                 journal.set_step(&lab.lab_id, info.id, StepState::Done, &evidence)?;
                 Ok(true)
             }

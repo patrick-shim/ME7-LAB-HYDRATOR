@@ -105,7 +105,17 @@ export default function App() {
   const [log, setLog] = useState<LogLine[]>([]);
   const [stepStarted, setStepStarted] = useState<Record<string, number>>({});
   const [titles, setTitles] = useState<Record<string, string>>({});
-  useEffect(() => { if (desktop) invoke<{ id: string; title: string }[]>("step_catalog").then(list => setTitles(Object.fromEntries(list.map(item => [item.id, item.title])))).catch(() => {}); }, []);
+  // Which steps only wait for Microsoft: the pill and the banner say so instead of "Now".
+  const [waitSteps, setWaitSteps] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    if (!desktop) return;
+    invoke<{ id: string; title: string; mode: string }[]>("step_catalog").then(list => {
+      setTitles(Object.fromEntries(list.map(item => [item.id, item.title])));
+      setWaitSteps(new Set(list.filter(item => item.mode === "wait").map(item => item.id)));
+    }).catch(() => {});
+  }, []);
+  // Steps of the run under way that wait for you: shown on every page, since the run goes on meanwhile.
+  const [needYou, setNeedYou] = useState<string[]>([]);
   const addLog = useCallback((level: LogLine["level"], text: string, step?: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text, ...(step ? { step } : {}) }]), []);
   const outcomes = useRef<Record<string, StepUpdate>>({});
   const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
@@ -144,6 +154,12 @@ export default function App() {
     const title = titles[update.stepId] ?? update.stepId;
     outcomes.current[update.stepId] = update;
     if (update.state === "running") setCurrentStep(previous => previous?.id === update.stepId ? previous : { id: update.stepId, since: Date.now() });
+    // No longer under way: "Now: X" must not stay on a step that ended or went to Your turn.
+    else setCurrentStep(previous => previous?.id === update.stepId ? null : previous);
+    setNeedYou(previous => {
+      const waits = update.state === "waiting_for_user";
+      return waits === previous.includes(update.stepId) ? previous : waits ? [...previous, update.stepId] : previous.filter(id => id !== update.stepId);
+    });
     if (update.state === "running") setStepStarted(previous => previous[update.stepId] && Date.now() - previous[update.stepId] < 3600_000 ? previous : { ...previous, [update.stepId]: Date.now() });
     const blocked = blockedReason(update);
     const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" || blocked !== null ? "turn" : "info";
@@ -163,7 +179,7 @@ export default function App() {
   useEffect(() => {
     if (operation && !lastOperation.current && operation.kind === "update") addLog("info", english("{0}. The app restarts by itself.", operation.label));
     else if (operation && !lastOperation.current) {
-      addLog("info", english("{0} started.", operation.label)); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setEnded(null);
+      addLog("info", english("{0} started.", operation.label)); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setNeedYou([]); setEnded(null);
       const tracked = command.current;
       if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
     }
@@ -172,6 +188,7 @@ export default function App() {
       addLog("info", english("{0} ended.", was.label));
       pendingEnd.current = was;
       setCurrentStep(null);
+      setNeedYou([]);
       setSettled(count => count + 1);
       // Whatever ran changed the tenant: the next visit to Hydrate re-reads it.
       setPlans(previous => { const next = { ...previous }; delete next[was.labId]; return next; });
@@ -325,7 +342,8 @@ export default function App() {
   }
 
   const current = pages.find(item => item.id === page)!;
-  const otherLabRunning = !!operation && !!lab && operation.labId !== lab.labId;
+  // An app update belongs to no lab: the banner says the app restarts.
+  const otherLabRunning = !!operation && !!lab && operation.kind !== "update" && operation.labId !== lab.labId;
 
   return <div className="app">
     <aside className="sidebar" aria-label={t("Lab steps")}>
@@ -363,7 +381,7 @@ export default function App() {
       <header className="topbar">
         <div className="breadcrumb">{lab ? labLabel(lab) : t("Labs")}<Icon name="chevron" size={11} /><strong>{t(current.name)}</strong></div>
         <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
-        <StatusPill operation={operation} titles={titles} step={currentStep} onOpen={() => operation && reachable.has(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
+        <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={() => operation && reachable.has(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>
       </header>
@@ -373,7 +391,7 @@ export default function App() {
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
-        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} />}
+        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={() => go("hydrate")} />}
         {!operation && ended && <div ref={endedRef} tabIndex={-1} className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
@@ -406,9 +424,9 @@ export default function App() {
         </>}
         {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
-          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={plan => savePlan(lab.labId, plan)} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
+          ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
-        {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} onError={fail} />}
+        {page === "overview" && lab && <OverviewPage lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} operation={operation} onError={fail} />}
         {page === "scenarios" && lab && <ScenariosPage lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
         {page === "dehydrate" && lab && <DehydratePage lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [], labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
 
@@ -430,12 +448,15 @@ function showNotice(element: HTMLElement | null) {
 }
 
 /** One glance at the top of every page: working, waiting on Microsoft, or idle. */
-function StatusPill({ operation, step, titles, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; onOpen: () => void }) {
+/** Working, waiting on Microsoft, or idle, and whether a step of the run waits for you. */
+function StatusPill({ operation, step, titles, waits, needYou, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; waits: boolean; needYou: number; onOpen: () => void }) {
   if (!operation) return <div className="status-pill idle" role="status"><i />{t("Idle")}</div>;
   const now = step && titles[step.id] ? tx(titles[step.id]) : null;
   const label = tx(operation.label);
-  return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={now ? t("{operation}, now {step}. Open it", { operation: label, step: now }) : t("{operation}. Open it", { operation: label })}>
-    <i />{label}{now && <span>{t("Now: {step}", { step: now })}</span>}
+  const doing = now ? (waits ? t("Waiting on Microsoft: {step}", { step: now }) : t("Now: {step}", { step: now })) : null;
+  const yours = needYou > 0 ? t("{count} step(s) need you", { count: needYou }) : null;
+  return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={sentences([label, doing, yours].filter(Boolean).join(". ") + ".", t("Open it"))}>
+    <i />{label}{doing && <span>{doing}</span>}{yours && <b className="pill-turn">{yours}</b>}
   </button>;
 }
 
@@ -712,7 +733,7 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
 /** The steps behind the run's long wait: the VM build and its Intune enrollment. */
 const VM_WAIT_STEPS = ["session-host", "intune-enrollment"];
 
-function OperationBanner({ operation, step, titles }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string> }) {
+function OperationBanner({ operation, step, titles, waits, needYou, onOpen }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string>; waits: boolean; needYou: string[]; onOpen: () => void }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
@@ -727,7 +748,10 @@ function OperationBanner({ operation, step, titles }: { operation: Operation; st
   const stepTitle = step && titles[step.id] ? tx(titles[step.id]) : null;
   // The clocks tick every second: only the operation and its step are spoken.
   return <div className="notice running"><span className="orb-mini" aria-hidden="true" /><div>
-    <span className="sr-only" role="status">{stepTitle ? t("{operation}. Now: {step}", { operation: label, step: stepTitle }) : label}</span>
-    <span aria-hidden="true"><T text="{operation}, {time} so far." operation={<strong>{label}</strong>} time={clock(seconds)} />{stepTitle && <> <T text="Now: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} /></>}</span> {hint}
+    <span className="sr-only" role="status">{stepTitle ? (waits ? t("{operation}. Waiting on Microsoft: {step}", { operation: label, step: stepTitle }) : t("{operation}. Now: {step}", { operation: label, step: stepTitle })) : label}</span>
+    <span aria-hidden="true"><T text="{operation}, {time} so far." operation={<strong>{label}</strong>} time={clock(seconds)} />{stepTitle && <> {waits
+      ? <T text="Waiting on Microsoft: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />
+      : <T text="Now: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />}</>}</span> {hint}
+    {needYou.length > 0 && <div className="banner-turn" role="status"><Icon name="hand" size={14} /><span>{t("{count} step(s) wait for you while the run goes on: {names}.", { count: needYou.length, names: needYou.map(id => titles[id] ? tx(titles[id]) : id).join(", ") })}</span> <button className="button small ghost" onClick={onOpen}>{t("Open Hydrate")}</button></div>}
   </div></div>;
 }

@@ -435,10 +435,17 @@ async fn an_azure_resource_scheduled_for_delete_counts_as_still_being_deleted() 
     let api = FakeApi::new();
     let env = "https://management.azure.com/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/e7lab-home?api-version=2024-03-01";
     api.expect(Method::Delete, "managedEnvironments/e7lab-home", 202, json!(null));
-    for _ in 0..90 {
+    // A minute for the delete itself, then up to 25 minutes with the other long deletes.
+    for _ in 0..(6 + 150) {
         api.expect(Method::Get, "managedEnvironments/e7lab-home", 200, json!({"properties": {"provisioningState": "ScheduledForDelete"}}));
     }
-    // The leftover search waits the whole way, as before.
-    let error = super::remove_object(&api, env, None).await.unwrap_err();
-    assert!(error.starts_with(super::STILL_DELETING), "{error}");
+    // The leftover search gives it a minute, then waits for it with the rest.
+    let address = super::remove_object(&api, env, None).await.unwrap().expect("still being deleted after the first minute");
+    let mut lines = vec![];
+    let settled = super::wait_for_leftovers(&api, "abc123", vec![("Juice Shop home".into(), address)], "Remove leftovers again", &mut |m| lines.push(m)).await;
+    assert!(settled.gone.is_empty() && settled.stopped.is_empty());
+    assert_eq!(settled.deleting.len(), 1);
+    assert!(settled.deleting[0].1.starts_with(super::STILL_DELETING), "{:?}", settled.deleting);
+    assert!(lines.iter().any(|l| l.starts_with("Waiting for Azure to finish deleting Juice Shop home")), "{lines:?}");
+    assert_eq!(api.remaining(), 0);
 }

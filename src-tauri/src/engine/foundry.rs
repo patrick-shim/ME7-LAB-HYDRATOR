@@ -259,9 +259,36 @@ impl Step for FoundryModel {
             "sku": { "name": "GlobalStandard", "capacity": 10 },
             "properties": { "model": { "format": "OpenAI", "name": MODEL, "version": MODEL_VERSION } }
         });
-        create_and_wait(ctx, &url, body, format!("Model deployment {MODEL}"), None, "The model deployment").await?;
+        create_and_wait(ctx, &url, body, format!("Model deployment {MODEL}"), None, "The model deployment").await.map_err(|e| model_refusal(&e))?;
         Ok(format!("Deployed {MODEL} (billed per token)."))
     }
+}
+
+/// A model deployment Azure refuses for quota or because the region does not
+/// offer the model: the same failure on every Continue, so say what changes it.
+/// Every agent step waits for this one. Each sentence is a text of its own,
+/// so the window can show every one of them in the user's language.
+fn model_refusal(error: &str) -> String {
+    let said = format!("{}.", crate::engine::readable_message(error).trim_end_matches('.'));
+    let names = |codes: &[&str]| codes.iter().any(|code| error.contains(code));
+    let advice = if names(&["InsufficientQuota", "QuotaExceeded"]) {
+        vec![format!("Ask for more quota for {MODEL} (Global Standard) for this subscription on the Foundry portal's Quota page, then choose Continue hydrating.")]
+    } else if names(&["ServiceModelDeprecated", "ModelDeprecated"]) {
+        vec![
+            format!("Microsoft no longer deploys {MODEL} version {MODEL_VERSION}."),
+            "Update the app (Check for updates): a newer version deploys a current model.".to_owned(),
+            "Then choose Continue hydrating.".to_owned(),
+        ]
+    } else if names(&["DeploymentModelNotSupported", "ModelNotSupported"]) {
+        vec![
+            format!("This subscription does not get {MODEL} as a Global Standard deployment in the region of the lab's Foundry resource."),
+            "To use another region, Dehydrate this lab, choose the region in Lab options and hydrate again.".to_owned(),
+        ]
+    } else {
+        return error.to_owned();
+    };
+    let waits = "The agent steps wait for this model; the rest of the lab does not.".to_owned();
+    std::iter::once(said).chain(advice).chain(std::iter::once(waits)).collect::<Vec<_>>().join(" ")
 }
 
 // ------------------------------------------------------------ access
@@ -503,7 +530,7 @@ impl FoundryAgent {
         let mut tries = 0;
         loop {
             let answer = ctx.api.send(Method::Delete, &url, None).await.map_err(|e| e.to_string())?;
-            if answer.ok() || (answer.status == 404 && !crate::api::foundry_not_reached(&url, &answer.body.to_string())) {
+            if answer.ok() || (answer.not_there() && !crate::api::foundry_not_reached(&url, &answer.body.to_string())) {
                 break;
             }
             if answer.status != 404 {
@@ -581,7 +608,8 @@ impl FoundryAgent {
                 Err(e) => return Err(e.to_string()),
             }
         }
-        unreachable!("the loop returns")
+        // The last read was still waiting for the address.
+        Err(host_not_ready_message(ctx))
     }
 }
 

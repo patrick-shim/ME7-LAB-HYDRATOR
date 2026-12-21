@@ -28,6 +28,12 @@ async fn agent365_is_verified_when_the_catalog_lists_the_lab_agent() {
     api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": [{"displayName": "e7lab-abc123-helpdesk"}]}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "agent365" };
     assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    // Listed under the name it is published with in Teams and Copilot: found too.
+    api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": [{"displayName": "Something else"}, {"displayName": "E7 Lab helpdesk abc123"}]}));
+    match governance::Agent365.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("E7 Lab helpdesk abc123"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
     // Not listed yet: your confirmation is still asked for.
     api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": []}));
     assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
