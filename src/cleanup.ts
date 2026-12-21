@@ -1,5 +1,10 @@
 import { and, t } from "./i18n";
-import type { DehydrateReport } from "./types";
+import type { CleanupKind, DehydrateReport, Operation } from "./types";
+
+/** The operations whose report the Dehydrate page shows. */
+export function isCleanup(kind: Operation["kind"]): kind is CleanupKind {
+  return kind === "dehydrate" || kind === "remove-billable" || kind === "identity-remove";
+}
 
 /** Before the label of an item Dehydrate could not check (grants made on another computer). */
 export const UNCHECKED = "Could not check: ";
@@ -27,7 +32,7 @@ export function residualKind(residual: { label: string; reason: string; portalUr
 }
 
 /** The one-line result of a cleanup: clean, clean apart from what was kept or only a portal can undo, or not clean. */
-export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "remove-billable" | null): { tone: "ok" | "bad" | "unknown"; headline: string; detail: string } {
+export function cleanupVerdict(report: DehydrateReport, kind: CleanupKind | null): { tone: "ok" | "bad" | "unknown"; headline: string; detail: string } {
   const kinds = report.residuals.map(residualKind);
   const count = (k: ResidualKind) => kinds.filter(x => x === k).length;
   const [keptBilling, failed, unknown, portal] = [count("kept-billing"), count("failed"), count("unknown"), count("portal")];
@@ -49,6 +54,11 @@ export function cleanupVerdict(report: DehydrateReport, kind: "dehydrate" | "rem
   }
   if (unknown) {
     return { tone: "unknown", headline: t("Not confirmed clean: {what} could not be checked. Check the items below and run this again.", { what }), detail };
+  }
+  if (kind === "identity-remove") {
+    // Only Active Directory was removed: nothing is said about the rest of the lab.
+    if (portal) return { tone: "ok", headline: t("Active Directory removed, apart from what only you can delete in the Defender portal (listed below). The rest of the lab is as it was."), detail };
+    return { tone: "ok", headline: t("Active Directory removed. The rest of the lab is as it was."), detail };
   }
   if (kind === "remove-billable") {
     // Kept by choice (the persona licenses): they still cost money, and the headline says so.

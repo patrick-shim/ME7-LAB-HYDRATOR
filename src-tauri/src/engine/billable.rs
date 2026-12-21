@@ -273,3 +273,87 @@ where
     identity_gone(lab, api, journal, &mut report).await?;
     Ok(report)
 }
+
+/// Remove Active Directory: only the lab's domain controller and member
+/// server (their resource group, with their disks and network) and Defender
+/// for Identity's record of the sensor are deleted; the rest of the lab
+/// stays as it is. The Active Directory steps start over, so turning the
+/// option on again and hydrating builds a new domain.
+pub async fn remove_identity<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, mut notify: F) -> Result<DehydrateReport, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    let id = &lab.lab_id;
+    // Built from another computer: this one has no record of the group. It
+    // is the lab's when its name and its tag both say so.
+    if !identity::on_record(journal, id)? && !lab.subscription_id.is_empty() {
+        let url = identity::group_url(&lab.subscription_id, id);
+        let label = identity::group_label(id);
+        match api.get_opt(&url).await {
+            Ok(Some(group)) if group.pointer("/tags/e7lab").and_then(serde_json::Value::as_str) == Some(id.as_str()) => {
+                journal.record(id, identity::SERVERS_STEP, &Change::Created { label, delete_url: url, purge_url: None })?;
+            }
+            Ok(Some(_)) => report.residuals.push(Residual {
+                label,
+                reason: format!("Left as is: it was not made by lab {id} (its e7lab tag says otherwise). Delete it in the Azure portal if it is yours to delete."),
+                portal_url: None,
+            }),
+            Ok(None) => {}
+            Err(e) => {
+                crate::activitylog::write(id, "error", identity::SERVERS_STEP, &format!("Remove Active Directory: could not read {label}: {e}"));
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e.to_string(), "Choose Remove Active Directory again"), portal_url: None });
+            }
+        }
+    }
+    let mut halted = None;
+    let mut pending = vec![];
+    for entry in dehydrate_preview(journal, id)?.into_iter().filter(|e| identity::STEPS.contains(&e.step_id.as_str())) {
+        if let Some(why) = halt_reason(id, None) {
+            halted = Some(why);
+            break;
+        }
+        let label = entry.change.label().to_owned();
+        notify(format!("Removing {label}…"));
+        let outcome = undo(api, Some(id), &entry.change, true).await;
+        note_undo(journal, id, entry.id, outcome.is_err())?;
+        match outcome {
+            Ok(UndoOutcome::Removed) => {
+                journal.mark_undone(entry.id)?;
+                report.removed.push(label);
+            }
+            Ok(UndoOutcome::Deleting(url)) => {
+                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
+                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
+            }
+            Ok(UndoOutcome::Drifted(reason)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason, portal_url: None });
+            }
+            Ok(UndoOutcome::Manual(hint, portal)) => {
+                journal.mark_undone(entry.id)?;
+                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
+            }
+            Err(e) => {
+                crate::activitylog::write(id, "error", &entry.step_id, &format!("Remove Active Directory: could not remove {label}: {e}"));
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Choose Remove Active Directory again"), portal_url: None });
+                if let Some(why) = halt_reason(id, Some(&e)) {
+                    halted = Some(why);
+                    break;
+                }
+            }
+        }
+    }
+    settle_deletes(id, api, journal, pending, &mut report, &mut notify, "Choose Remove Active Directory again in 15 minutes to confirm it is gone.").await?;
+    if let Some(why) = &halted {
+        crate::activitylog::note(id, "", &format!("Remove Active Directory stopped: {why}."));
+        report.residuals.push(not_tried(why, "Choose Remove Active Directory again"));
+    }
+    // The servers are gone: the sensor's record goes too, and the domain,
+    // the sensor and the signals are done again on the next build.
+    if !identity::on_record(journal, id)? {
+        identity::start_over(journal, id)?;
+    }
+    identity_gone(lab, api, journal, &mut report).await?;
+    Ok(report)
+}

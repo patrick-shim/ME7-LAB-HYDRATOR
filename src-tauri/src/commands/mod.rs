@@ -21,7 +21,7 @@ use labs::{forget_lab, setup_tenant};
 use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
 use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
-use save_cost::{billable_preview, remove_billable};
+use save_cost::{billable_preview, remove_billable, remove_identity};
 use scenarios::{agent_chat, perception_cost, scenario_alerts, scenario_run};
 use session::{get_session, lab_app_permission_gaps, sign_in, sign_out, stop_operation};
 use status::{issue_access_pass, lab_status, vm_access, vm_power};
@@ -101,9 +101,10 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "vm" => value(vm_power(lab()?, text("action").ok_or("Missing --action start|deallocate.")?, state()).await),
         "vm-access" => value(vm_access(lab()?, state()).await),
         "billable" => value(billable_preview(lab()?, state()).await),
-        "remove-billable" | "dehydrate" if args.get("yes").and_then(Value::as_bool) != Some(true) => {
+        "remove-billable" | "dehydrate" | "identity-remove" if args.get("yes").and_then(Value::as_bool) != Some(true) => {
             Err("This deletes lab resources. Pass --yes.".into())
         }
+        "identity-remove" => value(remove_identity(lab()?, app.clone(), state()).await),
         "remove-billable" => value(remove_billable(lab()?, !args.get("keepLicenses").and_then(Value::as_bool).unwrap_or(false), app.clone(), state()).await),
         "scenario-signals" => value(scenario_run(lab()?, "signals".into(), app.clone(), state()).await),
         "scenario-reset" => value(scenario_run(lab()?, "reset".into(), app.clone(), state()).await),

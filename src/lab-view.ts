@@ -1,4 +1,4 @@
-import { residualKind } from "./cleanup";
+import { isCleanup, residualKind } from "./cleanup";
 import { mark, t, tx } from "./i18n";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
@@ -232,7 +232,7 @@ export function settleInterrupted(plan: PlannedStep[], live: Record<string, Step
 export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepState>, operation: Operation | null, planError: string | null = null): RunStatus {
   const empty = { step: null, done: 0, total: 0, remaining: [0, 0] as [number, number] };
   // Dehydrate, Save cost and the leftover search are not about a hydrate step.
-  if (operation && (operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep")) return { ...empty, kind: "cleanup" };
+  if (operation && (isCleanup(operation.kind) || operation.kind === "sweep")) return { ...empty, kind: "cleanup" };
   if (!plan) return { ...empty, kind: operation ? "running" : planError ? "error" : "reading" };
   if (!operation) ({ plan, live } = settleInterrupted(plan, live));
   const statuses = plan.map(step => ({ step, status: stepStatus(step, live) }));

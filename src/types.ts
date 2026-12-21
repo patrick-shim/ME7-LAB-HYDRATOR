@@ -90,7 +90,7 @@ export interface LabOptions {
   agentOrgShare?: boolean;
   /** Lab option: signals and Azure resources set up wrong on purpose, for Perception's playbooks (1.0.26). */
   perceptionScenarios?: boolean;
-  /** Lab option: an Active Directory domain watched by Defender for Identity (1.0.38). */
+  /** Lab option: an Active Directory domain watched by Defender for Identity (1.0.39). */
   identity?: boolean;
 }
 
@@ -164,7 +164,7 @@ export interface ScenarioView {
   queries: HuntingQuery[];
   /** Juice Shop behind Azure WAF, once its host name serves it. Missing before 1.0.33. */
   waf?: WafView | null;
-  /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.38. */
+  /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.39. */
   identity?: IdentityView | null;
 }
 
@@ -503,11 +503,23 @@ export interface BillablePreview {
   monthlyUsd: number;
 }
 
+/** The cleanups whose report the Dehydrate page shows. */
+export type CleanupKind = "dehydrate" | "remove-billable" | "identity-remove";
+
+/** What Remove Active Directory deletes (engine/identity.rs IdentityRemoval). */
+export interface IdentityRemoval {
+  resourceGroup: string;
+  domain: string;
+  domainController: string;
+  memberServer: string;
+  monthlyUsd: number;
+}
+
 /** The one long lab operation running now (hydrate, cleanup, portal step). */
 export interface Operation {
   labId: string;
   /** "update": the app installs a newer version and restarts (no lab). */
-  kind: "hydrate" | "dehydrate" | "remove-billable" | "portal" | "sweep" | "update";
+  kind: "hydrate" | "dehydrate" | "remove-billable" | "identity-remove" | "portal" | "sweep" | "update";
   label: string;
   startedAt: string;
   /** "here": this window runs it; "elsewhere": another app window or the command line. */

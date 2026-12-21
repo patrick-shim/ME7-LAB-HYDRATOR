@@ -376,6 +376,8 @@ pub(super) async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle
         // Save cost and Other labs also remove the lab's Foundry agent.
         Purpose::SaveCost => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose Save cost again and sign in when the browser opens."),
         Purpose::Leftovers => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove leftovers again and sign in when the browser opens."),
+        // Graph deletes Defender for Identity's record of the sensor.
+        Purpose::RemoveIdentity => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove Active Directory again and sign in when the browser opens."),
         Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose to remove that lab's objects again and sign in when the browser opens."),
     };
     let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in at the top of the window to stop waiting.", shown: &shown };
@@ -392,6 +394,7 @@ pub(super) enum Purpose {
     Dehydrate,
     SaveCost,
     Leftovers,
+    RemoveIdentity,
     OtherLab,
 }
 

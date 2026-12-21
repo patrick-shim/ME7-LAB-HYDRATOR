@@ -86,6 +86,7 @@ On **Lab overview**:
 ## 7. Save cost or Dehydrate
 
 - **Save cost** deletes only the billable Azure resources (the VM and desktop, Sentinel and the workspace, Foundry, the option resources and the resource group) and, by default, takes the personas' licenses back. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
+- **Remove Active Directory** (shown once the lab has the Active Directory option) deletes only the domain controller, the member server and Defender for Identity's record of the sensor, and turns the option off. The rest of the lab stays ([details](perception.md#active-directory-and-defender-for-identity-lab-option)).
 - **Dehydrate** undoes everything the lab recorded and asks **Undo** or **Leave as is** for each tenant-wide change. It ends by reading the tenant back and says **Clean**, **Clean, apart from** what only you can undo in a portal, or what is left and why ([details](lab-reference.md#dehydrate-what-it-removes-and-what-it-asks)).
 
 ## One lab from several computers

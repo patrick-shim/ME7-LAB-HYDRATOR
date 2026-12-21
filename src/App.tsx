@@ -13,13 +13,14 @@ import { ScenariosPage } from "./components/Scenarios";
 import { Logo } from "./components/Logo";
 import { AUTHOR, CLOSING_LINE, PRODUCT_NAME, PRODUCT_TAGLINE } from "./copy/taglines";
 import { LANGUAGES, T, english, isLang, mark, sentences, setLang, t, tx, useLang } from "./i18n";
-import type { LogLine, Operation, ActiveSession, DehydrateReport, LabOptions, LabProfile, LicenseSku, PersonaInfo, SignedIn, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
+import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabOptions, LabProfile, LicenseSku, PersonaInfo, SignedIn, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
 import { ConnectPage } from "./ConnectPage";
 import { OverviewPage } from "./OverviewPage";
 import { DehydratePage } from "./DehydratePage";
+import { isCleanup } from "./cleanup";
 
 const VERSION: string = pkg.version;
 
@@ -118,17 +119,17 @@ export default function App() {
   const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
   const pendingEnd = useRef<Operation | null>(null);
   const [settled, setSettled] = useState(0);
-  const [cleanupReport, setCleanupReport] = useState<{ labId: string; kind: "dehydrate" | "remove-billable"; report: DehydrateReport } | null>(null);
+  const [cleanupReport, setCleanupReport] = useState<{ labId: string; kind: CleanupKind; report: DehydrateReport } | null>(null);
 
   const runOperation = useCallback(async (labId: string, kind: Operation["kind"], call: () => Promise<unknown>): Promise<CommandResult> => {
     const tracked = { labId, kind, started: false, result: null as CommandResult | null };
     command.current = tracked;
     // Ask for notifications when a long run starts, not when it ends and nobody is looking.
-    if (kind === "hydrate" || kind === "dehydrate" || kind === "remove-billable") notifyAllowed().catch(() => {});
-    if (kind === "dehydrate" || kind === "remove-billable") setCleanupReport(null);
+    if (kind === "hydrate" || isCleanup(kind)) notifyAllowed().catch(() => {});
+    if (isCleanup(kind)) setCleanupReport(null);
     let result: CommandResult;
     try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: errorText(value) }; }
-    if (result.ok && (kind === "dehydrate" || kind === "remove-billable")) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
+    if (result.ok && isCleanup(kind)) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
     if (command.current === tracked) {
       tracked.result = result;
       if (tracked.started) setSettled(count => count + 1);
@@ -337,7 +338,7 @@ export default function App() {
       <header className="topbar">
         <div className="breadcrumb">{lab ? labLabel(lab) : t("Labs")}<Icon name="chevron" size={11} /><strong>{t(current.name)}</strong></div>
         <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
-        <StatusPill operation={operation} titles={titles} step={currentStep} onOpen={() => operation && reachable.has(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(operation.kind === "dehydrate" || operation.kind === "remove-billable" || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
+        <StatusPill operation={operation} titles={titles} step={currentStep} onOpen={() => operation && reachable.has(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>
       </header>
@@ -353,7 +354,7 @@ export default function App() {
           <div>{ended.text}
             {ended.items.length > 0 && <ul>{ended.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
             {(ended.tone !== "done" || ended.outside) && (() => {
-              const target: Page = ended.kind === "dehydrate" || ended.kind === "remove-billable" ? "dehydrate" : "hydrate";
+              const target: Page = isCleanup(ended.kind) ? "dehydrate" : "hydrate";
               return page !== target && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go(target); }}>{target === "dehydrate" ? t("Open Dehydrate") : t("Open Hydrate")}</button></>;
             })()}</div>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button>

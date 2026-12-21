@@ -1,5 +1,5 @@
 //! Save cost: what still bills, and removing it (with the persona licenses
-//! when asked).
+//! when asked). Remove Active Directory: the lab's Active Directory alone.
 
 use super::dehydrate::nothing_billable_left;
 use super::runs::{lab_context, mark_run};
@@ -81,4 +81,45 @@ pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: 
     }
     nothing_billable_left(&lab, &api, &state.journal, &mut report, !remove_licenses).await;
     Ok(report)
+}
+
+/// What Remove Active Directory would delete; None when nothing of the
+/// lab's Active Directory was built from this computer.
+#[tauri::command]
+pub(crate) fn identity_removal(lab_id: String, state: State<'_, AppState>) -> Result<Option<engine::identity::IdentityRemoval>, String> {
+    engine::identity::removal(&state.journal, &lab_id)
+}
+
+/// Turns Active Directory and Defender for Identity off in the lab's
+/// options, so no later Hydrate builds it again unasked.
+pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<(), String> {
+    if state.profiles.get(lab_id)?.options.is_some_and(|o| o.identity) {
+        state.profiles.update(lab_id, |profile| {
+            if let Some(options) = profile.options.as_mut() {
+                options.identity = false;
+            }
+        })?;
+        activitylog::write(lab_id, "decision", "", "Remove Active Directory turned off Active Directory and Defender for Identity in Lab options.");
+    }
+    Ok(())
+}
+
+/// Dehydrate > Remove Active Directory: deletes the lab's domain controller
+/// and member server (their resource group) and Defender for Identity's
+/// record of the sensor, and turns the option off. The rest of the lab stays.
+#[tauri::command]
+pub(crate) async fn remove_identity(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
+    let _busy = take_busy(&state, &app, &lab_id, "identity-remove", format!("Removing the Active Directory of lab {lab_id}"))?;
+    let lab = lab_context(&state, &lab_id).await?;
+    ensure_write_access(&state, &app, &lab_id, Purpose::RemoveIdentity).await?;
+    turn_identity_off(&state, &lab_id)?;
+    let api = engine_api(&state, &lab_id, true);
+    let mark = mark_run(&state, &lab_id, "Remove Active Directory").await?;
+    let report = engine::remove_identity(&lab, &api, &state.journal, |message| {
+        activitylog::write(&lab_id, "undo", "", &message);
+        let _ = app.emit("dehydrate-progress", message);
+    })
+    .await;
+    mark.end().await;
+    report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))
 }

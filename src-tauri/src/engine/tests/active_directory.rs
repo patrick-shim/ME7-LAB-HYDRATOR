@@ -1,6 +1,6 @@
-//! Active Directory and Defender for Identity (1.0.38): names, sizes and
+//! Active Directory and Defender for Identity (1.0.39): names, sizes and
 //! cost, building the servers, the domain, the sensor, the signals, the
-//! scenarios page, Save cost and Dehydrate.
+//! scenarios page, Save cost, Remove Active Directory and Dehydrate.
 
 use super::*;
 use crate::engine::identity::{self, IdentityDomain, IdentitySensor, IdentityServers, IdentitySignals, Role};
@@ -726,6 +726,95 @@ async fn save_cost_removes_the_servers_and_the_domain_is_made_again_later() {
     }
     for key in [identity::DOMAIN_FOR_KEY, identity::SIGNALS_AT, identity::WEAKNESSES_KEY, identity::SENSOR_ID_KEY] {
         assert!(journal.output("abc123", key).unwrap().is_none(), "{key}");
+    }
+}
+
+/// Remove Active Directory deletes the domain's group and the sensor
+/// record, and nothing else of the lab: the lab's own group, its VM and the
+/// steps built for it stay. Every Active Directory step starts over.
+#[tokio::test]
+async fn remove_active_directory_deletes_only_the_domain() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    let lab_rg = format!("https://management.azure.com/subscriptions/{SUB}/resourcegroups/rg-e7lab-abc123?api-version=2021-04-01");
+    journal.record("abc123", "resource-group", &Change::Created { label: "Resource group rg-e7lab-abc123".into(), delete_url: lab_rg, purge_url: None }).unwrap();
+    journal.set_step("abc123", "session-host", StepState::Done, "Built.").unwrap();
+    journal.set_step("abc123", identity::SENSOR_STEP, StepState::WaitingForUser, "Activate it in the portal.").unwrap();
+    let mut progress = vec![];
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |m| progress.push(m)).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1);
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
+    assert_eq!(api.calls_matching(Method::Delete, "").len(), 2, "nothing else is deleted");
+    assert!(report.removed.iter().any(|r| r == "Active Directory resource group rg-e7lab-abc123-identity"), "{:?}", report.removed);
+    assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
+    assert!(progress.iter().any(|m| m.starts_with("Removing Active Directory resource group")), "{progress:?}");
+    // The rest of the lab is as it was.
+    let open: Vec<String> = journal.open_entries("abc123").unwrap().into_iter().map(|e| e.step_id).collect();
+    assert_eq!(open, vec!["resource-group".to_string()]);
+    assert_eq!(journal.step_state("abc123", "session-host").unwrap(), StepState::Done);
+    for step in identity::STEPS {
+        assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Pending, "{step}");
+    }
+    for key in [identity::DOMAIN_FOR_KEY, identity::SIGNALS_AT, identity::WEAKNESSES_KEY, identity::SENSOR_ID_KEY] {
+        assert!(journal.output("abc123", key).unwrap().is_none(), "{key}");
+    }
+    // Nothing of it left to remove.
+    assert_eq!(identity::removal(&journal, "abc123").unwrap(), None);
+}
+
+/// Built on another computer: Remove Active Directory finds the domain's
+/// group by its name and the lab's tag, and leaves a group that only shares
+/// the name.
+#[tokio::test]
+async fn remove_active_directory_finds_the_group_built_elsewhere() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, RG, 200, json!({ "name": "rg-e7lab-abc123-identity", "tags": { "e7lab": "abc123", "e7lab-identity": "lab" } }));
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Active Directory resource group rg-e7lab-abc123-identity"), "{:?}", report.removed);
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, RG, 200, json!({ "name": "rg-e7lab-abc123-identity", "tags": { "e7lab": "zzz999" } }));
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "").is_empty());
+    let left = report.residuals.iter().find(|r| r.label == "Active Directory resource group rg-e7lab-abc123-identity").expect("named");
+    assert_eq!(left.kind(), teardown::ResidualKind::Note);
+
+    // Nothing there at all: nothing to do, and nothing failed.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    assert!(report.removed.is_empty() && report.residuals.is_empty(), "{report:?}");
+}
+
+/// What Remove Active Directory lists before it runs, and the servers step's
+/// word while the option is off and the domain is still there.
+#[tokio::test]
+async fn remove_active_directory_says_what_it_removes() {
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(identity::removal(&journal, "abc123").unwrap(), None);
+    record_built(&journal);
+    journal.set_output("abc123", identity::DC_SIZE_KEY, "Standard_D2as_v6").unwrap();
+    journal.set_output("abc123", identity::WS_SIZE_KEY, "Standard_D2als_v6").unwrap();
+    let removal = identity::removal(&journal, "abc123").unwrap().expect("built");
+    assert_eq!(removal.resource_group, "rg-e7lab-abc123-identity");
+    assert_eq!((removal.domain_controller.as_str(), removal.member_server.as_str()), ("e7dc-abc123", "e7ws-abc123"));
+    assert_eq!(removal.monthly_usd, identity::recorded_usd(&journal, "abc123").unwrap());
+    let lines = identity::removal_lines(&removal);
+    assert!(lines[0].starts_with("WOULD REMOVE resource group rg-e7lab-abc123-identity") && lines[2].starts_with("WOULD TURN OFF"), "{lines:?}");
+
+    let api = FakeApi::lenient();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+    match IdentityServers.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => {
+            assert!(evidence.starts_with("Not chosen in Lab options.") && evidence.contains("Remove Active Directory on the Dehydrate page"), "{evidence}")
+        }
+        other => panic!("{other:?}"),
     }
 }
 

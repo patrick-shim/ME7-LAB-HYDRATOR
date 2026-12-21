@@ -84,7 +84,7 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
 pub struct Held {
     /// "Hydrating lab abc123 (started 10:24)".
     pub label: String,
-    /// hydrate, dehydrate, remove-billable, sweep or other.
+    /// hydrate, dehydrate, remove-billable, identity-remove, sweep or other.
     pub kind: String,
     pub started_at: String,
     pub pid: u32,
@@ -98,6 +98,8 @@ fn kind_of(label: &str) -> &'static str {
         "dehydrate"
     } else if label.starts_with("Removing billable") {
         "remove-billable"
+    } else if label.starts_with("Removing the Active Directory") {
+        "identity-remove"
     } else if label.starts_with("Looking for leftovers") || label.starts_with("Removing leftovers") {
         "sweep"
     } else {
@@ -173,6 +175,7 @@ mod tests {
         }
         assert!(free, "the lab is free once its lock is dropped");
         assert_eq!(kind_of("Removing billable resources of lab x"), "remove-billable");
+        assert_eq!(kind_of("Removing the Active Directory of lab x"), "identity-remove");
         assert_eq!(kind_of("Checking a step of lab x"), "other");
         let _ = std::fs::remove_dir_all(&dir);
     }

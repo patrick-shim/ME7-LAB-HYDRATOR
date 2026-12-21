@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanupVerdict, residualKind } from "./cleanup";
+import { cleanupVerdict, isCleanup, residualKind } from "./cleanup";
 
 const report = (residuals: { label: string; reason: string; portalUrl?: string | null }[], removed = 3) => ({ removed: Array(removed).fill("x"), residuals: residuals.map(r => ({ portalUrl: null, ...r })) });
 
@@ -90,6 +90,15 @@ describe("the cleanup result", () => {
   it("after removing billable resources only, does not claim the whole lab is gone", () => {
     const v = cleanupVerdict(report([]), "remove-billable");
     expect(v.headline).toMatch(/^Nothing billable left/);
+  });
+
+  it("after removing Active Directory, speaks only of Active Directory", () => {
+    expect(cleanupVerdict(report([]), "identity-remove").headline).toBe("Active Directory removed. The rest of the lab is as it was.");
+    const sensor = { label: "Defender for Identity sensor record of e7dc-abc123", reason: "Delete it in the Defender portal.", portalUrl: "https://security.microsoft.com/settings/identities?tabid=sensor" };
+    expect(cleanupVerdict(report([sensor]), "identity-remove").headline).toMatch(/^Active Directory removed, apart from what only you can delete in the Defender portal/);
+    const failed = { label: "Active Directory resource group rg-e7lab-abc123-identity", reason: "HTTP 500" };
+    expect(cleanupVerdict(report([failed]), "identity-remove").tone).toBe("unknown");
+    expect(isCleanup("identity-remove") && isCleanup("remove-billable") && !isCleanup("sweep")).toBe(true);
   });
 
   it("does not call kept persona licenses nothing billable", () => {

@@ -56,6 +56,8 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("remove_other_lab", "other-labs --remove-lab <id> --yes"),
     ("billable_preview", "billable"),
     ("remove_billable", "save-cost --yes [--keep-licenses]"),
+    ("identity_removal", "identity-remove (lists what it would remove)"),
+    ("remove_identity", "identity-remove --yes"),
     ("remove_tenant_setup", "remove-setup"),
     ("setup_removal_blocker", "remove-setup --check-only"),
     ("grants_checked", "grants-checked"),

@@ -6,7 +6,7 @@ import type { CommandResult } from "./lab-view";
 import { Icon, desktop, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
-import type { BillablePreview, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
+import type { BillablePreview, CleanupKind, IdentityRemoval, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 
 /** Shared homes kept for the next lab: Remove or Keep, not Undo or Leave. */
@@ -14,13 +14,15 @@ const HOMES = new Set(["juice-home", "juice-waf-home"]);
 
 /** How a cleanup report line reads: a billing verdict, something kept on purpose, or a note. */
 export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, runOperation, report, reportKind, onRemoved, onError, onGo }: {
-  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: "dehydrate" | "remove-billable" | null;
+  lab: LabProfile; signedIn: boolean; operation: Operation | null; otherLabRunning: boolean; log: LogLine[]; report: DehydrateReport | null; reportKind: CleanupKind | null;
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
   onRemoved: (kept: string) => void; onError: (value: unknown) => void; onGo: () => void;
 }) {
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [confirm, setConfirm] = useState("");
-  const [busy, setBusy] = useState<"dehydrate" | "remove" | "billable" | null>(null);
+  const [busy, setBusy] = useState<"dehydrate" | "remove" | "billable" | "identity" | null>(null);
+  const [identity, setIdentity] = useState<IdentityRemoval | null>(null);
+  const [confirmIdentity, setConfirmIdentity] = useState(false);
   const [billable, setBillable] = useState<BillablePreview | null>(null);
   const [removeLicenses, setRemoveLicenses] = useState(true);
   const [confirmBillable, setConfirmBillable] = useState(false);
@@ -74,6 +76,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
 
   const load = useCallback(() => Promise.all([
     invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(setBillable),
+    invoke<IdentityRemoval | null>("identity_removal", { labId: lab.labId }).then(setIdentity),
     // The tenant-wide list first records the grants this lab gave on another
     // computer, so the recorded changes are read after it.
     invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
@@ -95,6 +98,13 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     setBusy("billable"); setLogFrom(Date.now());
     await runOperation(lab.labId, "remove-billable", () => invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses }));
     setBusy(null); setConfirmBillable(false);
+    await load();
+  }
+
+  async function removeIdentity() {
+    setBusy("identity"); setLogFrom(Date.now());
+    await runOperation(lab.labId, "identity-remove", () => invoke<DehydrateReport>("remove_identity", { labId: lab.labId }));
+    setBusy(null); setConfirmIdentity(false);
     await load();
   }
 
@@ -148,6 +158,18 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       {billable.licensedPersonas > 0 && <label className="check-field"><input type="checkbox" checked={removeLicenses} onChange={event => setRemoveLicenses(event.target.checked)} />{t("Also take the license back from {count} persona(s); the users stay", { count: billable.licensedPersonas })}</label>}
       <label className="check-field"><input type="checkbox" checked={confirmBillable} onChange={event => setConfirmBillable(event.target.checked)} />{t("I understand the VM, its disks and the Log Analytics data are deleted")}</label>
       <div className="form-actions"><button className="button primary" onClick={removeBillable} disabled={locked || !confirmBillable} title={lockReason}><Icon name={busy === "billable" ? "refresh" : "broom"} size={15} spin={busy === "billable"} />{busy === "billable" ? t("Removing…") : t("Save cost")}</button></div>
+    </section>}
+
+    {identity && <section className="panel form-panel">
+      <div className="panel-title"><Icon name="people" size={19} /><h2>{t("Remove Active Directory")}</h2></div>
+      <p className="panel-copy">{t("Deletes only the lab's Active Directory: the domain controller and member server of domain {domain}, with their disks and network, and Defender for Identity's record of the sensor. The rest of the lab stays as it is. Active Directory and Defender for Identity is turned off in Lab options; turn it on again and choose Continue hydrating to build a new domain.", { domain: identity.domain })}</p>
+      <div className="mini-head"><T text="Will be deleted, saving about {amount}" amount={<strong>{t("US${amount} a month", { amount: identity.monthlyUsd })}</strong>} /></div>
+      <ul className="change-list">
+        <li>{t("Resource group {group}, with domain controller {dc} and member server {member}", { group: identity.resourceGroup, dc: identity.domainController, member: identity.memberServer })}</li>
+        <li>{t("Defender for Identity's record of the sensor on {dc}", { dc: identity.domainController })}</li>
+      </ul>
+      <label className="check-field"><input type="checkbox" checked={confirmIdentity} onChange={event => setConfirmIdentity(event.target.checked)} />{t("I understand the domain, its servers and their disks are deleted")}</label>
+      <div className="form-actions"><button className="button primary" onClick={removeIdentity} disabled={locked || !confirmIdentity} title={lockReason}><Icon name={busy === "identity" ? "refresh" : "trash"} size={15} spin={busy === "identity"} />{busy === "identity" ? t("Removing…") : t("Remove Active Directory")}</button></div>
     </section>}
 
     {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">

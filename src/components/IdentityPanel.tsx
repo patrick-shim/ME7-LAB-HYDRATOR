@@ -84,7 +84,7 @@ export function IdentityPanel({ lab, identity, locked, why, groupUrl, runOperati
       <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
       <button className="button ghost" onClick={() => openLink(groupUrl(identity.resourceGroup)).catch(onError)}>{t("Open the domain's servers")}<Icon name="external" size={13} /></button>
     </div>
-    <span className="field-hint">{t("Costs about US${amount} a month while the servers exist. Save cost and Dehydrate remove them.", { amount: identity.monthlyUsd })}</span>
+    <span className="field-hint">{t("Costs about US${amount} a month while the servers exist. Remove Active Directory on the Dehydrate page removes just them; Save cost and Dehydrate remove them with the rest of the lab.", { amount: identity.monthlyUsd })}</span>
     {identity.queries.length > 0 && <HuntingQueries queries={identity.queries} open={false} onError={onError} />}
   </section>;
 }

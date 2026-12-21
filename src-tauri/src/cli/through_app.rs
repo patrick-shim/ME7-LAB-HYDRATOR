@@ -30,6 +30,8 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "waf-reset" => "waf-reset",
         "identity-signals" => "identity-signals",
         "identity-reset" => "identity-reset",
+        // Without --yes it only lists what it would remove: read here.
+        "identity-remove" if args.flag("yes") => "identity-remove",
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
         "tenant-wide" => "tenant-wide",

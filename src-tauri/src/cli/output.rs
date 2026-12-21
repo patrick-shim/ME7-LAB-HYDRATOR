@@ -127,7 +127,7 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
     let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut problems: Vec<String> = vec![];
     match command {
-        "dehydrate" | "remove-billable" | "remove-lab" => {
+        "dehydrate" | "remove-billable" | "remove-lab" | "identity-remove" => {
             use engine::ResidualKind as K;
             let residuals: Vec<engine::Residual> = value.get("residuals").cloned().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
             // The same classification as the window's (engine::Residual::kind).
@@ -164,7 +164,7 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
             if !still.is_empty() {
                 println!("STILL BILLING {}", still.join("; "));
                 problems.push(format!("Still billing: {}", still.join("; ")));
-            } else if !bill_unknown && command != "remove-lab" {
+            } else if !bill_unknown && command != "remove-lab" && command != "identity-remove" {
                 // Kept on purpose and still billing (persona licenses, a Defender plan): never "nothing billable".
                 if kept_billing.is_empty() {
                     println!("NOTHING BILLABLE LEFT");

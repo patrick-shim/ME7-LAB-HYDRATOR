@@ -62,7 +62,7 @@ mod teardown;
 mod tenant_wide;
 mod undo;
 
-pub use billable::{billable_preview, remove_billable, BillableItem, BillablePreview, BILLABLE_STEPS};
+pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
 pub(crate) use errors::access_lost;
 pub use errors::{cleanup_reason, readable_message, summarize_error};
 pub use plan::{change_summary, effect_of, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
@@ -213,7 +213,7 @@ pub struct LabOptions {
     pub perception_scenarios: bool,
     /// Lab option: an Active Directory domain (a domain controller and a
     /// member server) watched by Defender for Identity, for Perception's
-    /// identity scenarios (1.0.38).
+    /// identity scenarios (1.0.39).
     #[serde(default)]
     pub identity: bool,
 }

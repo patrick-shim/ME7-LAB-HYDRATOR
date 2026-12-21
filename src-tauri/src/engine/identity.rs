@@ -1,4 +1,4 @@
-//! Active Directory and Defender for Identity (lab option, 1.0.38): a small
+//! Active Directory and Defender for Identity (lab option, 1.0.39): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
 //! Perception's playbooks get identity alerts, identity posture findings and
 //! identity attack paths to work on.
@@ -10,7 +10,8 @@
 //!   network (10.80.0.0/24, nothing reaches it from the internet), a domain
 //!   controller and a member server, both Windows Server 2025. Defender for
 //!   Servers Plan 1 on the two servers when the subscription has no plan.
-//!   Dehydrate and Save cost delete the group.
+//!   Dehydrate and Save cost delete the group; Remove Active Directory
+//!   (Dehydrate page, `identity-remove`) deletes it alone.
 //! - `identity-domain`: the forest e7lab-<id>.internal, the lab's users, the
 //!   auditing Defender for Identity reads, the member server joined, and a
 //!   few weak spots set up wrong on purpose (Reset the scenario sets them up
@@ -212,11 +213,26 @@ fn spray_users() -> String {
 }
 
 fn rg_path(ctx: &StepCtx<'_>) -> String {
-    format!("{ARM}/subscriptions/{}/resourceGroups/{}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
+    group_path(&ctx.lab.subscription_id, &ctx.lab.lab_id)
+}
+
+fn group_path(subscription_id: &str, lab_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}", rg_name(lab_id))
 }
 
 fn rg_url(ctx: &StepCtx<'_>) -> String {
     format!("{}?{DEPLOY_API}", rg_path(ctx))
+}
+
+/// The Active Directory resource group's address, as its journal entry
+/// records it.
+pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
+    format!("{}?{DEPLOY_API}", group_path(subscription_id, lab_id))
+}
+
+/// The Active Directory resource group's name on the lab's record.
+pub fn group_label(lab_id: &str) -> String {
+    format!("Active Directory resource group {}", rg_name(lab_id))
 }
 
 /// A server's ARM address without api-version.
@@ -569,7 +585,13 @@ impl Step for IdentityServers {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
-            return super::mcp::not_chosen(ctx, &rg_url(ctx), "The lab's Active Directory");
+            return Ok(Inspection::Done {
+                evidence: if ctx.recorded(&rg_url(ctx))? {
+                    "Not chosen in Lab options. The lab's Active Directory from an earlier run is still in the lab and costs money: Remove Active Directory on the Dehydrate page removes it, or choose the option again to use it.".into()
+                } else {
+                    super::mcp::NOT_CHOSEN.into()
+                },
+            });
         }
         let id = &ctx.lab.lab_id;
         match ctx.api.get_opt(&rg_url(ctx)).await? {
@@ -612,7 +634,7 @@ impl Step for IdentityServers {
             super::secops::register_provider(ctx, namespace).await?;
         }
         let rg = rg_url(ctx);
-        let label = format!("Active Directory resource group {}", rg_name(&id));
+        let label = group_label(&id);
         let existing = ctx.api.get_opt(&rg).await?;
         match &existing {
             Some(group) if deleting(group) => {
@@ -1297,8 +1319,59 @@ pub fn forget(journal: &Journal, lab_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// After Remove Active Directory: every step of it starts over, so turning
+/// the option on again and hydrating builds a new domain.
+pub fn start_over(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    for step in STEPS {
+        if journal.step_state(lab_id, step)? != StepState::Pending {
+            journal.set_step(lab_id, step, StepState::Pending, "Removed by Remove Active Directory.")?;
+        }
+    }
+    forget(journal, lab_id)
+}
+
+/// What Remove Active Directory deletes, for the Dehydrate page and the
+/// command line.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityRemoval {
+    pub resource_group: String,
+    pub domain: String,
+    pub domain_controller: String,
+    pub member_server: String,
+    pub monthly_usd: u32,
+}
+
+/// None when this computer built nothing of the lab's Active Directory.
+/// Reads only what the app recorded, so it needs no sign-in.
+pub fn removal(journal: &Journal, lab_id: &str) -> Result<Option<IdentityRemoval>, String> {
+    let built = super::plan::built_steps(journal, lab_id)?.iter().any(|s| STEPS.contains(&s.as_str()));
+    if !built && !on_record(journal, lab_id)? {
+        return Ok(None);
+    }
+    Ok(Some(IdentityRemoval {
+        resource_group: rg_name(lab_id),
+        domain: domain_name(lab_id),
+        domain_controller: computer_name(lab_id, Role::Dc),
+        member_server: computer_name(lab_id, Role::Ws),
+        monthly_usd: recorded_usd(journal, lab_id)?,
+    }))
+}
+
+/// What Remove Active Directory would do, for the command line.
+pub fn removal_lines(removal: &IdentityRemoval) -> Vec<String> {
+    vec![
+        format!(
+            "WOULD REMOVE resource group {} with domain controller {} and member server {} (domain {}, their disks and network), about US${} a month",
+            removal.resource_group, removal.domain_controller, removal.member_server, removal.domain, removal.monthly_usd
+        ),
+        format!("WOULD REMOVE Defender for Identity's record of the sensor on {}", removal.domain_controller),
+        "WOULD TURN OFF Active Directory and Defender for Identity in Lab options; the rest of the lab stays as it is".into(),
+    ]
+}
+
 /// Whether the lab's Active Directory group is still on the lab's record.
-fn group_open(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+pub fn on_record(journal: &Journal, lab_id: &str) -> Result<bool, String> {
     Ok(journal.open_entries(lab_id)?.iter().any(|e| e.step_id == SERVERS_STEP))
 }
 
@@ -1312,7 +1385,7 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
     let Some(sensor) = journal.output(lab_id, SENSOR_ID_KEY)? else {
         return Ok((removed, left));
     };
-    if group_open(journal, lab_id)? {
+    if on_record(journal, lab_id)? {
         // The domain controller is still there: its sensor stays with it.
         return Ok((removed, left));
     }

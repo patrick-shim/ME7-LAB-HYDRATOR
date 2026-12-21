@@ -32,6 +32,10 @@ fn teardown_headlines_fail_while_money_may_still_be_spent() {
     // Removing another lab's objects ends with the same verdicts, and fails when anything is left.
     assert!(headlines("remove-lab", &unknown).is_err());
     assert!(headlines("remove-lab", &json!({"removed": ["x"], "residuals": []})).is_ok());
+    // Remove Active Directory: a sensor record left to the portal is clean; a group not deleted is not.
+    let portal = json!({"removed": ["Active Directory resource group rg-e7lab-abc123-identity"], "residuals": [{"label": "Defender for Identity sensor record of e7dc-abc123", "reason": "Delete it in the Defender portal.", "portalUrl": "https://security.microsoft.com/settings/identities?tabid=sensor"}]});
+    assert!(headlines("identity-remove", &portal).is_ok());
+    assert!(headlines("identity-remove", &failed).is_err());
     // Perception may bill where nobody can read: not confirmed clean, never "nothing billable".
     let out_of_view = json!({"removed": [], "residuals": [{"label": "Perception", "reason": format!("{} (it may be a subscription you cannot read).", crate::engine::PERCEPTION_OUT_OF_VIEW_START), "portalUrl": "https://security.microsoft.com/"}]});
     assert!(headlines("dehydrate", &out_of_view).unwrap_err().starts_with("Could not check whether anything still costs money"));
@@ -200,6 +204,10 @@ fn button_names_reach_the_same_commands() {
     // cost is Save cost's list: with the window open, the window counts its licenses.
     assert_eq!(app_command(&parse_args(&v(&["cost", "--lab", "abc123"])).unwrap()), Some("billable"));
     assert_eq!(app_command(&parse_args(&v(&["save-cost", "--lab", "abc123", "--yes"])).unwrap()), Some("remove-billable"));
+    // Remove Active Directory runs in the open window; without --yes it only lists, here.
+    assert_eq!(app_command(&parse_args(&v(&["identity-remove", "--lab", "abc123", "--yes"])).unwrap()), Some("identity-remove"));
+    assert_eq!(app_command(&parse_args(&v(&["identity-remove", "--lab", "abc123"])).unwrap()), None);
+    assert!(crate::control::COMMANDS.iter().any(|(c, _)| *c == "identity-remove"));
     assert_eq!(app_command(&parse_args(&v(&["portal", "--lab", "abc123", "--step", "defender-portal"])).unwrap()), Some("portal"));
     assert_eq!(app_command(&parse_args(&v(&["status", "--lab", "abc123"])).unwrap()), None, "status reads files and needs no app");
     assert_eq!(app_command(&parse_args(&v(&["forget-sign-in", "--lab", "abc123"])).unwrap()), Some("sign-out"), "the open window is signed out too, so it does not keep the sign-in again");

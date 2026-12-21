@@ -959,6 +959,35 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             print(&value);
             headlines("remove-billable", &value)?;
         }
+        // Dehydrate > Remove Active Directory: without --yes, what it would remove.
+        "identity-remove" => {
+            let id = lab_id()?;
+            if !args.flag("yes") {
+                match engine::identity::removal(&state.journal, &id)? {
+                    Some(removal) => engine::identity::removal_lines(&removal).iter().for_each(|line| println!("{line}")),
+                    None => println!("NOTHING ON RECORD this computer built nothing of the Active Directory of lab {id}. With --yes the app still looks for resource group {} in Azure.", engine::identity::rg_name(&id)),
+                }
+                return Err("Remove Active Directory deletes the lab's domain controller and member server. Pass --yes.".into());
+            }
+            let _lock = crate::lablock::acquire(&id, &format!("Removing the Active Directory of lab {id}"))?;
+            resume(&state, &id).await?;
+            let ctx = crate::lab_context(&state, &id).await?;
+            crate::turn_identity_off(&state, &id)?;
+            let api = crate::engine_api(&state, &id, true);
+            let mark = crate::mark_run(&state, &id, "Remove Active Directory").await?;
+            let report = engine::remove_identity(&ctx, &api, &state.journal, |m| {
+                crate::activitylog::write(&id, "undo", "", &m);
+                println!("UNDO {m}")
+            })
+            .await;
+            mark.end().await;
+            save_rotated(&state, &id).await?;
+            let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            let value = serde_json::to_value(report).unwrap_or_default();
+            print(&value);
+            println!("NOTE Active Directory and Defender for Identity is off in Lab options: options --identity on, then hydrate, builds a new domain.");
+            headlines("identity-remove", &value)?;
+        }
         "grants-checked" => {
             let id = lab_id()?;
             state.journal.delete_output(&id, engine::journal::GRANTS_TO_CHECK)?;
@@ -1019,7 +1048,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
-    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset",
+    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];
@@ -1028,7 +1057,7 @@ pub(crate) const COMMANDS: &[&str] = &[
 pub(super) fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios" | "identity"
+        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios" | "identity" | "identity-remove"
     )
 }
 
