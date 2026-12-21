@@ -259,3 +259,19 @@ async fn juice_waf_off_builds_nothing() {
     assert!(crate::scenario_allowed(Some(&lab.options), "waf-reset").is_err());
     assert!(crate::scenario_allowed(Some(&waf_lab().options), "waf-reset").is_ok());
 }
+
+/// Records that were already right when the DNS step looked are not on the
+/// lab's record; Front Door's group and the agent's grant on its policy then
+/// list them once, not once for each.
+#[tokio::test]
+async fn removing_front_door_lists_its_dns_records_once() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal
+        .record("abc123", HOME_STEP, &Change::Created { label: "Network Contributor on e7labjuicewaf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/1?api-version=2022-04-01"), purge_url: None })
+        .unwrap();
+    let report = dehydrate(&waf_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let dns: Vec<_> = report.residuals.iter().filter(|r| r.label == "DNS records for juice-waf.contoso.com").collect();
+    assert_eq!(dns.len(), 1, "{:?}", report.residuals);
+}

@@ -130,6 +130,15 @@ fn dns_reminder(step_id: &str, lab: &LabContext, dns_on_record: bool, waf_dns_on
     None
 }
 
+/// Adds a DNS reminder unless the report already has it: a home made of
+/// several objects (Front Door's group and the agent's grant on its policy)
+/// would otherwise list the same records once for each.
+fn remind_once(report: &mut DehydrateReport, reminder: Option<Residual>) {
+    if let Some(reminder) = reminder.filter(|r| !report.residuals.iter().any(|x| x.label == r.label)) {
+        report.residuals.push(reminder);
+    }
+}
+
 /// Why a removal pass stops before its next item: another computer took the
 /// lab over, or (after `error`) the network or the sign-in was lost.
 pub(crate) fn halt_reason(lab_id: &str, error: Option<&str>) -> Option<String> {
@@ -483,7 +492,7 @@ impl Teardown {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
                 report.removed.push(if licenses::is_borrow(&entry.change) { format!("Gave back: {label}") } else { label });
-                report.residuals.extend(dns_reminder(&entry.step_id, lab, dns_on_record, waf_dns_on_record));
+                remind_once(report, dns_reminder(&entry.step_id, lab, dns_on_record, waf_dns_on_record));
             }
             Ok(UndoOutcome::Drifted(reason)) => {
                 journal.mark_undone(entry.id)?;
@@ -515,7 +524,7 @@ impl Teardown {
         }
         // Slow Azure deletes ran on meanwhile: wait for them together.
         for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, "Choose Dehydrate lab again in 15 minutes to confirm it is gone.").await? {
-            report.residuals.extend(dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
+            remind_once(report, dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
         }
         Ok(())
     }
