@@ -452,6 +452,9 @@ const SCENARIO_MONTHLY_USD = 39;
 /** The same with the largest server size the app falls back to (engine/scenarios.rs most_usd). */
 const SCENARIO_MOST_USD = 129;
 const CSPM_USD = "5.11";
+/** The lab's Active Directory: with each server's first size, and at most (engine/identity.rs MONTHLY_USD, MOST_USD). */
+const IDENTITY_MONTHLY_USD = 288;
+const IDENTITY_MOST_USD = 337;
 
 /** The IANA zone this computer reports, which the app maps to a Windows ID for a new lab. */
 function browserZone(): string | null {
@@ -608,6 +611,15 @@ function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab
       <p className="panel-copy"><strong>{t("Cost: about US${scenario} a month for the scenario's resources. Defender CSPM adds about US${cspm} a month for each server, storage account and database in the whole subscription, and Defender for Key Vault about US$0.25 a month for each key vault; the plan shows the total for your subscription. Dehydrate and Save cost remove the resources and put both plans back the way they were.", { scenario: SCENARIO_MONTHLY_USD, cspm: CSPM_USD })}</strong></p>
       <span className="field-hint">{t("If Azure has no small server size open to your subscription in the lab's region, the app builds the next size that fits, which can raise the scenario's resources to about US${most} a month. The plan shows the price before anything is built.", { most: SCENARIO_MOST_USD })}</span>
       <span className="field-hint">{t("The web server allows no password and has a key nobody holds, so nobody can sign in to it. The storage container is empty and the key vault holds one made-up secret. Attack paths appear after Defender's first agentless scan, which runs once a day.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="entra-id" icon="people" /><h2>{t("Active Directory and Defender for Identity")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.identity} onChange={event => set("identity", event.target.checked)} />{t("Build a small Active Directory domain watched by Defender for Identity, for Perception's identity playbooks")}</label>
+      <p className="panel-copy">{t("Optional. Defender for Identity watches Active Directory domain controllers, which a cloud-only tenant does not have. Hydrate builds a domain of the lab's own, {domain}, in resource group {group}: a domain controller and a member server, both Windows Server 2025, on a private network that nothing on the internet reaches. Defender for Endpoint covers both through Defender for Servers, and Defender for Identity's sensor runs on the domain controller. The domain has a few weak spots set up on purpose (an admin whose password never expires, an unused admin, an admin service account open to Kerberoasting, a server trusted for unconstrained delegation), and Hydrate sends Active Directory signals from the member server: reconnaissance, a small password spray and a honeytoken sign-in. The Perception scenarios page shows it all.", { domain: `e7lab-${lab.labId}.internal`, group: `rg-e7lab-${lab.labId}-identity` })}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${amount} a month for the two servers, their disks and Defender for Servers Plan 1 on each; both run around the clock. Dehydrate and Save cost remove them.", { amount: IDENTITY_MONTHLY_USD })}</strong></p>
+      <span className="field-hint">{t("If Azure has none of the smaller server sizes open to your subscription in the lab's region, or the subscription already has Defender for Servers Plan 2, it can come to about US${most} a month. The plan shows the price before anything is built.", { most: IDENTITY_MOST_USD })}</span>
+      <span className="field-hint">{t("The first build takes about an hour and a half: the domain controller restarts while it becomes one, and Defender for Identity can take up to an hour to switch its sensor on. Nobody signs in to the servers: the app works on them through Azure Run Command, and their passwords are random and kept nowhere.")}</span>
     </section>
 
     <section className="panel form-panel">

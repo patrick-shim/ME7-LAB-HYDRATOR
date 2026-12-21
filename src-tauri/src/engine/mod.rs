@@ -45,6 +45,7 @@ pub mod scenario_alerts;
 pub mod scenario_findings;
 pub mod scenario_phish;
 pub mod gsa;
+pub mod identity;
 pub mod secops;
 pub mod steps;
 pub mod stop;
@@ -210,6 +211,11 @@ pub struct LabOptions {
     /// Perception's playbooks, and the Perception scenarios page (1.0.26).
     #[serde(default)]
     pub perception_scenarios: bool,
+    /// Lab option: an Active Directory domain (a domain controller and a
+    /// member server) watched by Defender for Identity, for Perception's
+    /// identity scenarios (1.0.34).
+    #[serde(default)]
+    pub identity: bool,
 }
 
 impl LabOptions {

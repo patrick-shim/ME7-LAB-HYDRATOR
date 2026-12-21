@@ -11,6 +11,7 @@ use crate::api::{FakeApi, Method};
 use serde_json::json;
 
 mod computers;
+mod active_directory;
 mod defender;
 mod dehydrate;
 mod foundry_steps;
@@ -64,6 +65,7 @@ fn lab() -> LabContext {
             license_lenders: vec![],
             agent_org_share: false,
             perception_scenarios: false,
+            identity: false,
         },
         other_labs: vec![],
     }

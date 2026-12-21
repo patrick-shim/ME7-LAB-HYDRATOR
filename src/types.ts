@@ -90,6 +90,8 @@ export interface LabOptions {
   agentOrgShare?: boolean;
   /** Lab option: signals and Azure resources set up wrong on purpose, for Perception's playbooks (1.0.26). */
   perceptionScenarios?: boolean;
+  /** Lab option: an Active Directory domain watched by Defender for Identity (1.0.34). */
+  identity?: boolean;
 }
 
 /** One of Perception's playbooks, with what this lab gives it (engine/scenarios.rs Playbook). */
@@ -99,7 +101,7 @@ export interface Playbook {
   /** The Perception agents it runs, by their names in the Defender portal. */
   agents: string[];
   /** Which part of the lab gives it its input. */
-  source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "none";
+  source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "identity" | "none";
   /** What the playbook asks for when you run it. */
   input: string;
   state: "ready" | "waiting" | "partly" | "unavailable";
@@ -162,6 +164,36 @@ export interface ScenarioView {
   queries: HuntingQuery[];
   /** Juice Shop behind Azure WAF, once its host name serves it. Missing before 1.0.33. */
   waf?: WafView | null;
+  /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.34. */
+  identity?: IdentityView | null;
+}
+
+/** The lab's Active Directory, watched by Defender for Identity (engine/identity.rs IdentityView). */
+export interface IdentityView {
+  domain: string;
+  netbios: string;
+  resourceGroup: string;
+  domainController: string;
+  memberServer: string;
+  /** The servers are built. */
+  built: boolean;
+  /** The domain is made, with its weak spots. */
+  domainReady: boolean;
+  /** Defender for Identity's sensor runs on the domain controller. */
+  watched: boolean;
+  /** The sensor step's last word. */
+  sensor: string;
+  /** The weak spots set up on purpose (engine/identity.rs WEAKNESSES). */
+  weaknesses: string[];
+  signalsAt: string | null;
+  signals: string | null;
+  signalProblems: string | null;
+  monthlyUsd: number;
+  thresholdsUrl: string;
+  tagsUrl: string;
+  /** The account to tag as a honeytoken. */
+  honeytoken: string;
+  queries: HuntingQuery[];
 }
 
 /** Juice Shop behind Azure Front Door's WAF (engine/scenarios.rs WafView). */

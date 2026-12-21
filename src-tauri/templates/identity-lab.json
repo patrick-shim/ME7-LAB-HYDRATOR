@@ -1,0 +1,166 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "One server of the lab's Active Directory (the domain controller or the member server), with the network they share. Deployed once for each server. No public address: the app reaches the servers only through Azure Run Command."
+  },
+  "parameters": {
+    "location": { "type": "string" },
+    "labId": { "type": "string" },
+    "vmName": { "type": "string" },
+    "computerName": { "type": "string", "maxLength": 15 },
+    "role": { "type": "string", "allowedValues": [ "dc", "ws" ] },
+    "privateIp": { "type": "string" },
+    "vmSize": { "type": "string", "defaultValue": "Standard_D2as_v6" },
+    "diskControllerType": { "type": "string", "defaultValue": "SCSI", "allowedValues": [ "SCSI", "NVMe" ] },
+    "adminPassword": {
+      "type": "securestring",
+      "metadata": { "description": "Random, made for this deployment only: the app never keeps it." }
+    },
+    "dnsServers": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": { "description": "The network's DNS servers as they are now: empty before the domain exists, then the domain controller." }
+    }
+  },
+  "variables": {
+    "vnetName": "[format('vnet-e7lab-{0}-identity', parameters('labId'))]",
+    "nsgName": "[format('nsg-e7lab-{0}-identity', parameters('labId'))]",
+    "nicName": "[format('nic-{0}', parameters('vmName'))]",
+    "tags": {
+      "e7lab": "[parameters('labId')]",
+      "e7lab-identity": "[parameters('role')]",
+      "managed-by": "E7 Lab Hydrator"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('nsgName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "deny-internet-inbound",
+            "properties": {
+              "priority": 4000,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourceAddressPrefix": "Internet",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "*",
+              "description": "Nothing on the internet reaches the lab's domain."
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('vnetName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+      ],
+      "properties": {
+        "addressSpace": { "addressPrefixes": [ "10.80.0.0/24" ] },
+        "dhcpOptions": { "dnsServers": "[parameters('dnsServers')]" },
+        "subnets": [
+          {
+            "name": "identity",
+            "properties": {
+              "addressPrefix": "10.80.0.0/24",
+              "networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2023-09-01",
+      "name": "[variables('nicName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('vnetName'))]"
+      ],
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "[parameters('privateIp')]",
+              "subnet": { "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'identity')]" }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-03-01",
+      "name": "[parameters('vmName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]"
+      ],
+      "properties": {
+        "hardwareProfile": { "vmSize": "[parameters('vmSize')]" },
+        "osProfile": {
+          "computerName": "[parameters('computerName')]",
+          "adminUsername": "e7labadmin",
+          "adminPassword": "[parameters('adminPassword')]",
+          "windowsConfiguration": {
+            "provisionVMAgent": true,
+            "timeZone": "UTC"
+          }
+        },
+        "securityProfile": {
+          "securityType": "TrustedLaunch",
+          "uefiSettings": { "secureBootEnabled": true, "vTpmEnabled": true }
+        },
+        "storageProfile": {
+          "diskControllerType": "[parameters('diskControllerType')]",
+          "imageReference": {
+            "publisher": "MicrosoftWindowsServer",
+            "offer": "WindowsServer",
+            "sku": "2025-datacenter-azure-edition",
+            "version": "latest"
+          },
+          "osDisk": {
+            "createOption": "FromImage",
+            "deleteOption": "Delete",
+            "diskSizeGB": 128,
+            "managedDisk": { "storageAccountType": "StandardSSD_LRS" }
+          }
+        },
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName'))]",
+              "properties": { "deleteOption": "Delete" }
+            }
+          ]
+        },
+        "diagnosticsProfile": {
+          "bootDiagnostics": { "enabled": true }
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "vmId": {
+      "type": "string",
+      "value": "[reference(resourceId('Microsoft.Compute/virtualMachines', parameters('vmName')), '2024-03-01').vmId]"
+    }
+  }
+}

@@ -701,6 +701,34 @@ pub fn dns_remove_hint(label: &str) -> String {
     format!("At your DNS provider, remove the CNAME, the asuid TXT and the _msft-verify TXT records for {host}: Juice Shop and its home are gone, so they point at nothing.")
 }
 
+/// Once Dehydrate removed the Juice Shop home, its resource group is left
+/// with nothing in it: delete the group too, but only when the app made it
+/// (its tag) and it holds nothing but the home. True when it is gone or
+/// going.
+pub async fn remove_empty_home_group(api: &dyn crate::api::Api, subscription_id: &str) -> Result<bool, String> {
+    let group_url = format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{HOME_RG}");
+    let Some(group) = api.get_opt(&format!("{group_url}?{RG_API}")).await.map_err(|e| e.to_string())? else {
+        return Ok(true);
+    };
+    if text(&group, &format!("/tags/{HOME_TAG}")).is_empty() {
+        return Ok(false);
+    }
+    if text(&group, "/properties/provisioningState") == "Deleting" {
+        return Ok(true);
+    }
+    let inside = api.list(&format!("{group_url}/resources?{RG_API}")).await.map_err(|e| e.to_string())?;
+    // Azure may still list the home for a moment after deleting it.
+    let only_home = inside.iter().all(|r| {
+        let id = text(r, "/id").to_ascii_lowercase();
+        id.contains(&format!("/managedenvironments/{}", HOME_ENV.to_ascii_lowercase()))
+    });
+    if !only_home {
+        return Ok(false);
+    }
+    api.delete(&format!("{group_url}?{RG_API}")).await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 pub fn home_label() -> String {
     format!("Juice Shop home {HOME_ENV} (resource group {HOME_RG})")
 }

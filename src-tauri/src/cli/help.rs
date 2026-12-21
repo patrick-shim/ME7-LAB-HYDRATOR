@@ -11,7 +11,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("agent_chat", "agent-chat --message <text> [--conversation <id>]"),
     ("perception_cost", "perception-cost"),
     ("scenario_view", "scenarios"),
-    ("scenario_run", "scenario-signals (or scenario-reset, waf-reset)"),
+    ("scenario_run", "scenario-signals (or scenario-reset, waf-reset, identity-signals, identity-reset)"),
     ("scenario_alerts", "scenario-alerts"),
     ("get_session", "session"),
     ("current_operation", "operation"),
@@ -38,7 +38,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--borrow/--scenarios"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--borrow/--scenarios/--identity"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -75,7 +75,7 @@ pub(super) fn usage(asked: bool) {
     for (action, command) in PARITY {
         text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
-    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf] [--wait], get --url [--write], check-edr-api, sign-in --remember.\n");
+    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
     text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
     if asked {
         println!("{text}");

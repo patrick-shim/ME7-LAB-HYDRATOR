@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PlaybookList, WafPanel, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
-import type { LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
+import { IdentityPanel } from "./components/IdentityPanel";
+import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
 const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
   ({ name, agents, source, input: "An alert", state, value, how: `How to run ${name}.` });
@@ -148,5 +149,43 @@ describe("Perception scenario tree", () => {
     const still = renderToStaticMarkup(<ScenarioTree view={view} />);
     expect(still).toContain("disabled");
     expect(still).not.toContain("Choose a playbook to see how to run it.");
+  });
+});
+
+describe("Active Directory and Defender for Identity panel", () => {
+  const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
+  const identity: IdentityView = {
+    domain: "e7lab-abc123.internal", netbios: "E7LABABC123", resourceGroup: "rg-e7lab-abc123-identity",
+    domainController: "e7dc-abc123", memberServer: "e7ws-abc123",
+    built: true, domainReady: true, watched: false, sensor: "Waiting for Defender for Identity's sensor on e7dc-abc123 to run (5 min so far)…",
+    weaknesses: ["admin-password-never-expires", "unconstrained-delegation"],
+    signalsAt: null, signals: null, signalProblems: null, monthlyUsd: 288,
+    thresholdsUrl: "https://security.microsoft.com/settings/identities?tabid=alertThresholds",
+    tagsUrl: "https://security.microsoft.com/settings/identities?tabid=entityTags",
+    honeytoken: "e7lab-honeytoken", queries: [],
+  };
+  const panel = (view: IdentityView) => renderToStaticMarkup(<IdentityPanel lab={lab} identity={view} locked={false} groupUrl={group => groupUrl(lab, group)} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+
+  it("says what it waits for and keeps the signals for once the sensor runs", () => {
+    const html = panel(identity);
+    expect(html).toContain("The domain is ready; waiting for Defender for Identity&#x27;s sensor on e7dc-abc123.");
+    expect(html).toContain("An admin whose password never expires (e7lab-admin-noexpire).");
+    expect(html).toContain("The member server, trusted for unconstrained delegation.");
+    expect(html).toMatch(/<button class="button primary" disabled=""[^>]*>.*Send the signals again/);
+    expect(html).toContain("Costs about US$288 a month");
+  });
+
+  it("offers the signals once watched and says what did not go out", () => {
+    const html = panel({ ...identity, watched: true, signalsAt: "2026-12-21 13:00", signals: "Listed the domain's users.", signalProblems: "The password spray was skipped." });
+    expect(html).toContain("Defender for Identity&#x27;s sensor runs on e7dc-abc123.");
+    expect(html).toContain("Last sent 2026-12-21 13:00.");
+    expect(html).toContain("Not everything in the last set went out.");
+    expect(html).not.toMatch(/<button class="button primary" disabled=""/);
+  });
+
+  it("before the build, shows no weak spots", () => {
+    const html = panel({ ...identity, built: false, domainReady: false, weaknesses: [], sensor: "" });
+    expect(html).toContain("Not built yet.");
+    expect(html).not.toContain("Weak spots set up on purpose");
   });
 });

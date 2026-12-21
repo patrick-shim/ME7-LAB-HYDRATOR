@@ -1162,6 +1162,8 @@ pub mod source {
     pub const JUICE: &str = "juice";
     /// Microsoft's threat intelligence articles: nothing to build.
     pub const THREAT_INTELLIGENCE: &str = "threat-intelligence";
+    /// The lab's Active Directory, watched by Defender for Identity.
+    pub const IDENTITY: &str = "identity";
     /// Needs something this lab does not build.
     pub const NONE: &str = "none";
 }
@@ -1178,7 +1180,7 @@ pub const PLAYBOOK_AGENTS: &[(&str, &[&str], &str)] = &[
     (POSTURE, &["Posture Prioritization Agent"], source::SCENARIO),
     (EXPOSURES, &["Risk Reduction Agent"], source::SCENARIO),
     (PHISHING_RISK, &["Identity Risk Reduction Agent"], source::PERSONAS),
-    (IDENTITY_PATHS, &["Identity Risk Reduction Agent"], source::NONE),
+    (IDENTITY_PATHS, &["Identity Risk Reduction Agent"], source::IDENTITY),
     (ASSESS_IDENTITY, &["Recon Agent"], source::SCENARIO),
     (WEB_PEN_TEST, &["Web App Pen Test Agent"], source::JUICE),
     (PROTECT_WEB, &["Web App Pen Test Agent", "Web App Risk Reduction Agent"], source::JUICE),
@@ -1252,6 +1254,9 @@ pub struct ScenarioView {
     pub findings: Vec<FindingView>,
     /// Queries to paste into Defender advanced hunting to see the signals arrive.
     pub queries: Vec<super::hunting::HuntingQuery>,
+    /// The lab's Active Directory and Defender for Identity; None when that
+    /// Lab option is off.
+    pub identity: Option<super::identity::IdentityView>,
 }
 
 /// The tenant's 13 playbooks, as read in the Defender portal on 2026-12-18,
@@ -1290,17 +1295,40 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         (false, false, true) => "Choose a sample alert from Defender for Cloud.".to_owned(),
         (false, _, _) => format!("Choose the alert Defender raised on {vm} after the detection test, or a sample alert from Defender for Cloud."),
     };
-    let triage = [phish.clone().unwrap_or_default(), choose, "The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself.".to_owned()]
+    // The lab's Active Directory (its own Lab option): its signals raise
+    // Defender for Identity's alerts once its sensor runs.
+    let ad = if options.identity { Some(super::identity::view(journal, lab_id)?) } else { None };
+    let ad_watched = ad.as_ref().is_some_and(|a| a.watched);
+    let ad_signals = ad.as_ref().is_some_and(|a| a.watched && a.signals_at.is_some());
+    let domain = ad.as_ref().map(|a| a.domain.clone()).unwrap_or_default();
+    let member = ad.as_ref().map(|a| a.member_server.clone()).unwrap_or_default();
+    let ad_timing = "With Recommended test mode on in Defender for Identity's settings, its alerts come within minutes; otherwise many wait for a learning period of up to 4 weeks.";
+    let ad_waits = "Waits for Active Directory and Defender for Identity on Hydrate: once its sensor runs, Hydrate sends the Active Directory signals.";
+    let ad_alert = if signals {
+        format!("Or choose an alert Defender for Identity raised about domain {domain} after the Active Directory signals.")
+    } else {
+        format!("Choose an alert Defender for Identity raised about domain {domain} after the Active Directory signals.")
+    };
+    let perception_alert = if signals { vec![phish.clone().unwrap_or_default(), choose] } else { vec![] };
+    let ad_lines = if ad_signals { vec![ad_alert, ad_timing.to_owned()] } else { vec![] };
+    let triage = perception_alert
         .into_iter()
+        .chain(ad_lines)
+        .chain(["The Triage Agent may be set to pick up only some kinds of alert by itself, so run this playbook on the alert yourself.".to_owned()])
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let incident = if sent("endpoint") {
+    let perception_incident = if sent("endpoint") {
         format!("Choose the incident Defender made from the test alert on {vm}.")
     } else if phish.is_some() {
         "Choose the incident Defender makes from the test phish once you report it.".to_owned()
     } else {
         "Choose an incident Defender made from one of the sample alerts.".to_owned()
+    };
+    let incident = match (signals, ad_signals) {
+        (true, true) => format!("{perception_incident} Or choose the incident Defender made from an alert Defender for Identity raised about domain {domain}."),
+        (false, true) => format!("Choose the incident Defender made from an alert Defender for Identity raised about domain {domain}. {ad_timing}"),
+        _ => perception_incident,
     };
 
     // What the scenario still shows: a policy of the organization can close
@@ -1331,18 +1359,25 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let pick = |ok: bool, ready: String, waiting: &str| -> (&'static str, String) {
         if ok { ("ready", ready) } else { ("waiting", if chosen { waiting.to_owned() } else { need_option.to_owned() }) }
     };
+    // Playbooks either part feeds: the Perception scenario's text first, then
+    // the Active Directory's; while neither is ready, what each waits for.
+    let either = |scenario: Option<String>, identity: Option<String>, waiting: &str| -> (&'static str, String) {
+        match (scenario, identity) {
+            (Some(a), Some(b)) => ("ready", format!("{a} {b}")),
+            (Some(a), None) | (None, Some(a)) => ("ready", a),
+            (None, None) if chosen => ("waiting", waiting.to_owned()),
+            (None, None) if ad.is_some() => ("waiting", ad_waits.to_owned()),
+            (None, None) => ("waiting", need_option.to_owned()),
+        }
+    };
     let mut list = Vec::new();
     let mut add = |name: &'static str, input: &'static str, (state, how): (&'static str, String), value: String| {
         let (agents, source) = PLAYBOOK_AGENTS.iter().find(|(n, _, _)| *n == name).map(|(_, a, s)| (*a, *s)).unwrap_or((&[], source::NONE));
         list.push(Playbook { name, agents, source, input, state, value, how });
     };
-    add(
-        TRIAGE,
-        "An alert",
-        pick(signals, triage, need_signals),
-        String::new(),
-    );
-    add(INVESTIGATE, "An incident or alert", pick(signals, incident, need_signals), String::new());
+    let any_signals = signals || ad_signals;
+    add(TRIAGE, "An alert", either(any_signals.then_some(triage), None, need_signals), String::new());
+    add(INVESTIGATE, "An incident or alert", either(any_signals.then_some(incident), None, need_signals), String::new());
     let article = || ("ready", "Choose any recent article under Threat intelligence > Threat analytics; the lab needs nothing more.".to_owned());
     add(PROTECT_THREAT, "A threat intelligence article", article(), String::new());
     add(DETECT_EMERGING, "A threat intelligence article", article(), String::new());
@@ -1357,20 +1392,45 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         },
         subscription_id.to_owned(),
     );
-    add(POSTURE, "Nothing to choose", pick(cloud, format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours."), "Waits for the cloud scenario on Hydrate."), String::new());
-    add(EXPOSURES, "Exposure recommendations", pick(cloud, exposures, "Waits for the cloud scenario on Hydrate."), String::new());
+    add(
+        POSTURE,
+        "Nothing to choose",
+        either(
+            cloud.then(|| format!("Defender for Cloud lists the scenario's misconfigurations in {rg} as recommendations within a few hours.")),
+            ad_watched.then(|| format!("Defender for Identity lists the weak spots of domain {domain}, such as an admin whose password never expires, as recommendations once it has assessed the domain (allow up to a day after its sensor runs).")),
+            "Waits for the cloud scenario on Hydrate.",
+        ),
+        String::new(),
+    );
+    add(
+        EXPOSURES,
+        "Exposure recommendations",
+        either(
+            cloud.then_some(exposures),
+            ad_watched.then(|| if cloud {
+                format!("Or choose recommendations about domain {domain}, such as member server {member} trusted for unconstrained delegation.")
+            } else {
+                format!("Choose recommendations about domain {domain}, such as member server {member} trusted for unconstrained delegation.")
+            }),
+            "Waits for the cloud scenario on Hydrate.",
+        ),
+        String::new(),
+    );
     add(
         PHISHING_RISK,
         "Nothing to choose",
         if done("personas")? { ("ready", "The lab's admin personas hold admin roles and sign in with an access pass, not with phishing-resistant sign-in, so the playbook has findings.".to_owned()) } else { ("waiting", "Waits for the lab personas on Hydrate.".to_owned()) },
         String::new(),
     );
-    add(
-        IDENTITY_PATHS,
-        "Nothing to choose",
-        ("unavailable", "Needs identity attack paths from an on-premises Active Directory watched by Defender for Identity, which this lab does not have.".to_owned()),
-        String::new(),
-    );
+    let identity_paths = match &ad {
+        Some(a) if a.watched => (
+            "ready",
+            format!("Defender for Identity watches domain {} on domain controller {}. The domain has weak spots set up on purpose for this playbook: an admin whose password never expires, an admin who never signs in, an admin service account with a service principal name, and member server {} trusted for unconstrained delegation. Allow up to a day after the sensor runs for Defender to map the paths through them.", a.domain, a.domain_controller, a.member_server),
+        ),
+        Some(_) => ("waiting", "Waits for Active Directory and Defender for Identity on Hydrate (Watch the domain with Defender for Identity).".to_owned()),
+        None => ("waiting", format!("Turn on Active Directory and Defender for Identity in Lab options (about US${} a month): it builds a domain watched by Defender for Identity.", super::identity::MONTHLY_USD)),
+    };
+    add(IDENTITY_PATHS, "Nothing to choose", identity_paths, String::new());
     add(
         ASSESS_IDENTITY,
         "A subscription and a managed identity",
@@ -1425,7 +1485,7 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         resource_group: super::juice_waf::RG,
         tier: super::juice_waf::tier_name(journal.output(lab_id, super::juice_waf::TIER_KEY).ok().flatten().is_some_and(|t| t == "premium")).to_owned(),
     });
-    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries, waf })
+    Ok(ScenarioView { chosen, resource_group: rg, resources, defender_plans: plans, signal_kinds, signals_at, signals, signal_problems, playbooks: list, findings, queries, waf, identity: ad })
 }
 
 /// The scenario's lines for the command line.
@@ -1440,6 +1500,9 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     }
     if let Some(waf) = &view.waf {
         lines.push(format!("WAF      https://{} through Azure Front Door {}, WAF policy {} in {} | reset: e7lab waf-reset", waf.host, waf.tier, waf.policy, waf.resource_group));
+    }
+    if let Some(identity) = &view.identity {
+        lines.extend(super::identity::view_lines(identity));
     }
     for r in &view.resources {
         let address = if r.address.is_empty() { String::new() } else { format!(" {}", r.address) };

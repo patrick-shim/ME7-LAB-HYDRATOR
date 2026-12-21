@@ -77,6 +77,13 @@ function Chips({ names, view, onPlaybook }: { names: string[]; view: ScenarioVie
   })}</span>;
 }
 
+/** The lab's Active Directory, as the tree names it. */
+function identityLine(view: ScenarioView): string {
+  return view.identity
+    ? t("Active Directory domain {domain}, watched by Defender for Identity.", { domain: view.identity.domain })
+    : t("An Active Directory domain watched by Defender for Identity, once you turn it on in Lab options.");
+}
+
 function named(view: ScenarioView, source: Playbook["source"]): string[] {
   return view.playbooks.filter(item => item.source === source).map(item => item.name);
 }
@@ -141,6 +148,7 @@ function ByResource({ view, onPlaybook }: { view: ScenarioView; onPlaybook?: Sho
         <li><Line icon="people" chips={chips(named(view, "personas"))}><span>{t("The lab's admin personas, who have no phishing-resistant sign-in.")}</span></Line></li>
         <li><Line icon="globe" chips={chips(named(view, "juice"))}><span>{juice ? t("Juice Shop at {host}.", { host: juice.value }) : t("Juice Shop, once its host name is set up.")}</span></Line></li>
         <li><Line icon="search" chips={chips(named(view, "threat-intelligence"))}><span>{t("Microsoft's threat intelligence articles: nothing to build.")}</span></Line></li>
+        <li><Line icon="people" chips={chips(named(view, "identity"))}><span>{identityLine(view)}</span></Line></li>
       </ul>
     </li>
     {off.length > 0 && <li className="tree-off">
@@ -173,6 +181,7 @@ export function ByPlaybook({ view, onPlaybook }: { view: ScenarioView; onPlayboo
       case "personas": return <li><Line icon="people"><span>{t("The lab's admin personas, who have no phishing-resistant sign-in.")}</span></Line></li>;
       case "juice": return <li><Line icon="globe"><span>{item.value ? t("Juice Shop at {host}.", { host: item.value }) : t("Juice Shop, once its host name is set up.")}</span></Line></li>;
       case "threat-intelligence": return <li><Line icon="search"><span>{t("Microsoft's threat intelligence articles: nothing to build.")}</span></Line></li>;
+      case "identity": return <li><Line icon="people"><span>{identityLine(view)}</span></Line></li>;
       default: return <li><p className="tree-note">{tx(item.how)}</p></li>;
     }
   }

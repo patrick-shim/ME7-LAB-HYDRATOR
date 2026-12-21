@@ -4,10 +4,10 @@
 use super::errors::cleanup_reason;
 use super::journal::{Change, Journal, StepState};
 use super::plan::built_steps;
-use super::teardown::{check_agent_identity_gone, dehydrate_preview, halt_reason, not_tried, DehydrateReport, Residual};
+use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone, halt_reason, not_tried, DehydrateReport, Residual};
 use super::tenant_wide::still_used_by;
 use super::undo::{device_delete_refused, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
-use super::{juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
+use super::{identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
 
@@ -20,7 +20,7 @@ pub const BILLABLE_STEPS: &[&str] = &[
     "session-host", "intune-enrollment", "sentinel", "entra-diagnostics", "log-analytics", "budget",
     "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop", "juice-waf-home", "juice-waf",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
-    "scenario-cloud", "scenario-defender",
+    "scenario-cloud", "scenario-defender", "identity-servers",
 ];
 
 #[derive(Clone, Debug, Serialize)]
@@ -46,8 +46,11 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
     let mut counted: Vec<String> = vec![];
     // The Perception scenario's price follows the server size it was built as.
     let scenario_size = journal.output(lab_id, scenarios::SIZE_KEY)?;
+    // The Active Directory servers' price follows the sizes they were built as.
+    let identity_usd = identity::recorded_usd(journal, lab_id)?;
     let estimate = |info: StepInfo| match (&scenario_size, info.id) {
         (Some(size), scenarios::CLOUD_STEP) => scenarios::monthly_usd(size),
+        (_, identity::SERVERS_STEP) => identity_usd,
         // Front Door is counted on its own line (the WAF home's).
         (_, juice_waf::STEP) => juice::MONTHLY_USD,
         _ => info.est_monthly_usd,
@@ -257,6 +260,7 @@ where
         }
     }
     scenarios::forget_signals(journal, &lab.lab_id)?;
+    identity::forget(journal, &lab.lab_id)?;
     // Perception may have billed the lab subscription: read it again on the
     // next hydrate instead of trusting an earlier confirmation.
     journal.delete_output(&lab.lab_id, &secops::attested_key("perception"))?;
@@ -266,5 +270,6 @@ where
     if halted.is_none() {
         check_agent_identity_gone(lab, api, journal, &mut report).await;
     }
+    identity_gone(lab, api, journal, &mut report).await?;
     Ok(report)
 }

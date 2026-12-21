@@ -79,6 +79,12 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         // Last: it waits for you to run an agent on the VM.
         Box::new(super::vm_agents::VmAgents),
         Box::new(super::ai_agents::LocalAgents),
+        // After everything else: Microsoft takes up to an hour to switch on
+        // the sensor, and these steps wait for it without holding others up.
+        Box::new(super::identity::IdentityServers),
+        Box::new(super::identity::IdentityDomain),
+        Box::new(super::identity::IdentitySensor),
+        Box::new(super::identity::IdentitySignals),
     ]
 }
 

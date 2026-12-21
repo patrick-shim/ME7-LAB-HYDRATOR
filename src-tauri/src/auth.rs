@@ -77,6 +77,10 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     // Perception scenarios mail the signed-in admin one harmless test phish
     // to report in Outlook (engine/scenario_phish.rs); nothing else is sent.
     "Mail.Send",
+    // Active Directory and Defender for Identity (engine/identity.rs):
+    // activate the lab domain controller's sensor, read its health, and
+    // delete its record on Dehydrate.
+    "SecurityIdentitiesSensors.ReadWrite.All",
 ];
 
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
@@ -607,6 +611,7 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
     ("Directory.AccessAsUser.All", "Dehydrate needs it to delete the lab desktop's Entra device (added in 1.0.8)", "dehydrate"),
     ("Mail.Send", "Perception scenarios need it to mail you the harmless test phish (added in 1.0.29)", "scenarios"),
     ("AppCatalog.ReadWrite.All", "Hydrate and Dehydrate need it to delete the Teams copies the lab's sample agent leaves behind (added in 1.0.31)", "dehydrate"),
+    ("SecurityIdentitiesSensors.ReadWrite.All", "Active Directory and Defender for Identity need it to activate and check the domain controller's sensor, and Dehydrate to delete its record (added in 1.0.34)", "scenarios"),
 ];
 
 async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
@@ -1198,11 +1203,11 @@ mod tests {
         use base64::Engine;
         let token = |claims: serde_json::Value| format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
         let wanted: Vec<&'static str> = LATER_WRITE_SCOPES.iter().map(|(s, _, _)| *s).collect();
-        let later = ["AppCatalog.ReadWrite.All"];
+        let later = ["AppCatalog.ReadWrite.All", "SecurityIdentitiesSensors.ReadWrite.All"];
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Device.ReadWrite.All" })), &wanted), [&["Directory.AccessAsUser.All", "Mail.Send"][..], &later].concat());
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All" })), &wanted), [&["Mail.Send"][..], &later].concat());
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send" })), &wanted), later);
-        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send AppCatalog.ReadWrite.All" })), &wanted).is_empty());
+        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send AppCatalog.ReadWrite.All SecurityIdentitiesSensors.ReadWrite.All" })), &wanted).is_empty());
         assert!(later.contains(&crate::engine::published::TEAMS_DELETE_SCOPE));
         assert!(LATER_WRITE_SCOPES.iter().all(|(_, _, page)| ["dehydrate", "scenarios"].contains(page)));
         assert!(missing_scopes("opaque-token", &wanted).is_empty());

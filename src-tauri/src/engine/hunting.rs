@@ -224,6 +224,44 @@ pub fn first_heard_query(vms: &LabVms) -> String {
     )
 }
 
+/// The lab's Active Directory (Lab option Active Directory and Defender for
+/// Identity): what Defender for Identity saw from the member server's
+/// signals, and the alerts it raised about the domain. `dc` and `member` are
+/// the servers' computer names, `netbios` the domain's NetBIOS name.
+pub fn identity_queries(dc: &str, member: &str, netbios: &str) -> Vec<HuntingQuery> {
+    let (dc, member, netbios) = (safe(dc), safe(member), safe(netbios));
+    vec![
+        HuntingQuery {
+            title: "Alerts Defender for Identity raised about the lab's domain".into(),
+            purpose: "Defender for Identity's alerts of the last 7 days that name the lab's servers or an account of its domain, newest first. With Recommended test mode on, they come within minutes of the Active Directory signals; otherwise many wait for a learning period.".into(),
+            text: format!(
+                "// Defender for Identity's alerts about the lab's domain, last 7 days
+let LabDomain = AlertEvidence
+    | where Timestamp > ago(7d)
+    | where DeviceName startswith \"{dc}\" or DeviceName startswith \"{member}\" or AccountDomain =~ \"{netbios}\"
+    | distinct AlertId;
+AlertInfo
+| where Timestamp > ago(7d)
+| where ServiceSource == \"Microsoft Defender for Identity\" and AlertId in (LabDomain)
+| project Timestamp, Title, Severity, Category
+| sort by Timestamp desc"
+            ),
+        },
+        HuntingQuery {
+            title: "What Defender for Identity sees on the lab's domain controller".into(),
+            purpose: "The LDAP, SAMR, DNS and sign-in activity Defender for Identity recorded on the domain controller in the last day, by kind. Rows from the member server after Send the signals again show that the sensor sees the signals; none an hour after the sensor runs: check its health in the Defender portal (Settings > Identities > Sensors).".into(),
+            text: format!(
+                "// Activity Defender for Identity recorded on the lab's domain controller, last day
+union IdentityQueryEvents, IdentityLogonEvents, IdentityDirectoryEvents
+| where Timestamp > ago(1d)
+| where DestinationDeviceName startswith \"{dc}\" or DeviceName startswith \"{member}\" or DeviceName startswith \"{dc}\"
+| summarize Count = count(), Last = max(Timestamp) by ActionType, Protocol
+| sort by Last desc"
+            ),
+        },
+    ]
+}
+
 /// The queries for a step. `vms` is None when the lab has no VM: both
 /// steps are then skipped, so they offer none.
 pub fn for_step(step_id: &str, vms: Option<&LabVms>) -> Vec<HuntingQuery> {

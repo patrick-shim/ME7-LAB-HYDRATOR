@@ -6,6 +6,7 @@ import { Icon, desktop, errorText, openLink } from "../ui";
 import type { CommandResult } from "../lab-view";
 import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
 import { ScenarioTree } from "./ScenarioTree";
+import { IdentityPanel } from "./IdentityPanel";
 import { ALERT_KINDS, STATES, playbookId, sortedPlaybooks } from "./scenario-states";
 
 export { ALERT_KINDS, FINDING_STATES, STATES, playbookId, sortedFindings, sortedPlaybooks } from "./scenario-states";
@@ -74,6 +75,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   </div></div>;
 
   const waf = view?.waf && <WafPanel lab={lab} waf={view.waf} locked={locked} why={why} runOperation={runOperation} onDone={read} onError={onError} />;
+  const identity = view?.identity && <IdentityPanel lab={lab} identity={view.identity} locked={locked} why={why} groupUrl={group => groupUrl(lab, group)} runOperation={runOperation} onDone={read} onError={onError} />;
 
   if (!chosen) return <>
     {heading}
@@ -81,6 +83,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
       {t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")}
       {" "}<button className="button small" onClick={onOptions}>{t("Open Lab options")}</button>
     </div></div>
+    {identity}
     {waf}
     {view && <PlaybookList view={view} shown={shown} onError={onError} />}
   </>;
@@ -117,6 +120,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
       {view && view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
     </section>
 
+    {identity}
     {waf}
     {view && view.resources.length > 0 && <section className="panel form-panel"><ScenarioTree view={view} heading="h2" onPlaybook={show} /></section>}
     {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}

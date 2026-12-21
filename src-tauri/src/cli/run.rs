@@ -57,10 +57,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
         }
         // Perception scenarios: that one step again, as the window's buttons do.
-        "scenario-signals" | "scenario-reset" | "waf-reset" => {
+        "scenario-signals" | "scenario-reset" | "waf-reset" | "identity-signals" | "identity-reset" => {
             let action = match args.command.as_str() {
                 "scenario-reset" => "reset",
                 "waf-reset" => "waf-reset",
+                "identity-signals" => "identity-signals",
+                "identity-reset" => "identity-reset",
                 _ => "signals",
             };
             scenario = Some(action);
@@ -88,6 +90,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         if crate::scenario_allowed(options.as_ref(), action).is_err() {
             return Err(if action == "waf-reset" {
                 "Turn on Juice Shop behind Azure WAF first: options --juice-waf on, then hydrate.".into()
+            } else if action.starts_with("identity") {
+                "Turn on Active Directory and Defender for Identity first: options --identity on, then hydrate.".into()
             } else {
                 "Turn on Perception scenarios first: options --scenarios on, then hydrate.".into()
             });
@@ -326,6 +330,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 Some("on") => options.perception_scenarios = true,
                 Some("off") => options.perception_scenarios = false,
                 Some(_) => return Err("--scenarios must be on or off.".into()),
+                None => {}
+            }
+            match args.value("identity") {
+                Some("on") => options.identity = true,
+                Some("off") => options.identity = false,
+                Some(_) => return Err("--identity must be on or off.".into()),
                 None => {}
             }
             match args.value("juice") {
@@ -770,6 +780,29 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 println!("{line}");
             }
         }
+        "identity" => {
+            // The lab's Active Directory and Defender for Identity, as the
+            // Perception scenarios page shows it: 0 when the sensor watches
+            // the domain, 3 while it waits, 1 when a step failed or it is off.
+            let id = lab_id()?;
+            let options = state.profiles.get(&id)?.options;
+            if !options.as_ref().is_some_and(|o| o.identity) {
+                return Err("Active Directory and Defender for Identity is off in Lab options. Turn it on: options --identity on, then hydrate.".into());
+            }
+            let view = engine::identity::view(&state.journal, &id)?;
+            print(&serde_json::to_value(&view).unwrap_or_default());
+            for line in engine::identity::view_lines(&view) {
+                println!("{line}");
+            }
+            let steps = state.journal.steps(&id)?;
+            if let Some(failed) = steps.iter().find(|r| engine::identity::STEPS.contains(&r.step_id.as_str()) && r.state == engine::journal::StepState::Failed) {
+                return Err(format!("Failed: {}: {}", failed.step_id, failed.message));
+            }
+            if !view.watched {
+                let next = engine::identity::STEPS.iter().find(|s| !steps.iter().any(|r| r.step_id == **s && r.state == engine::journal::StepState::Done)).copied().unwrap_or(engine::identity::SENSOR_STEP);
+                return Err(format!("Waiting for you on: {next} (choose hydrate --yes; Microsoft can take up to an hour to switch the sensor on)"));
+            }
+        }
         "scenario-alerts" => {
             let id = lab_id()?;
             let alerts = crate::scenario_alerts_for(&state, &id).await;
@@ -984,7 +1017,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
-    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset",
+    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];
@@ -993,7 +1026,7 @@ pub(crate) const COMMANDS: &[&str] = &[
 pub(super) fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios"
+        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios" | "identity"
     )
 }
 

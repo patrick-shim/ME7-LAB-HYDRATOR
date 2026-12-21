@@ -254,6 +254,16 @@ impl VmCheck {
 
 pub struct VmAgents;
 
+/// What a managed Run Command gets besides its script.
+#[derive(Default)]
+pub(super) struct RunInput<'a> {
+    pub parameters: &'a [(&'a str, &'a str)],
+    /// Passwords and the like: sent as protected parameters, never shown back.
+    pub secrets: &'a [(&'a str, &'a str)],
+    /// Run as this account (user, password) instead of SYSTEM.
+    pub run_as: Option<(&'a str, &'a str)>,
+}
+
 /// What to do when a Run Command for the AI agents fails.
 const AGAIN: &str = "The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the script only adds what is missing.";
 
@@ -299,12 +309,17 @@ impl VmAgents {
     /// Restarts the running VM and waits until its Azure agent can take a
     /// Run Command again.
     pub(super) async fn restart(ctx: &StepCtx<'_>, vm: &str, why: String) -> Result<(), String> {
-        let url = Self::vm_url(ctx, vm);
+        Self::restart_at(ctx, &Self::vm_url(ctx, vm), vm, why).await
+    }
+
+    /// As [`Self::restart`], for the VM at `vm_url` (its ARM address
+    /// without api-version), which may be in another resource group.
+    pub(super) async fn restart_at(ctx: &StepCtx<'_>, url: &str, vm: &str, why: String) -> Result<(), String> {
         ctx.note(&why);
         ctx.api.call(Method::Post, &format!("{url}/restart?api-version=2024-03-01"), None).await?;
         // It reads as running for a moment after the restart is asked: let it go down first.
         super::stop::pause(&ctx.lab.lab_id, timing::VM_POLL * 6).await?;
-        Self::ensure_running(ctx, vm, format!("Starting {vm} again after the restart…")).await
+        Self::ensure_running_at(ctx, url, vm, format!("Starting {vm} again after the restart…")).await
     }
 
     /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
@@ -316,19 +331,38 @@ impl VmAgents {
     /// As [`Self::run_on_vm`], for the VM at `vm_url` (its ARM address
     /// without api-version), which may be in another resource group.
     pub(super) async fn run_at(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
+        Self::run_with(ctx, vm_url, vm, what, script, &RunInput::default(), timeout, again).await
+    }
+
+    /// As [`Self::run_at`], with the script's parameters, its secret ones
+    /// (Azure never shows them back, and the command is deleted afterwards)
+    /// and, when given, the account it runs as instead of SYSTEM.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_with(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, input: &RunInput<'_>, timeout: Duration, again: &str) -> Result<String, String> {
         let name = format!("e7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S"));
         let url = format!("{vm_url}/runCommands/{name}?api-version=2024-07-01");
-        ctx.api
-            .call(Method::Put, &url, Some(json!({
-                "location": ctx.lab.options.region,
-                "properties": {
-                    "source": { "script": script },
-                    "asyncExecution": false,
-                    "timeoutInSeconds": timeout.as_secs(),
-                    "treatFailureAsDeploymentFailure": false
-                }
-            })))
-            .await?;
+        let pairs = |list: &[(&str, &str)]| list.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
+        let mut properties = json!({
+            "source": { "script": script },
+            "asyncExecution": false,
+            "timeoutInSeconds": timeout.as_secs(),
+            "treatFailureAsDeploymentFailure": false
+        });
+        if !input.parameters.is_empty() {
+            properties["parameters"] = json!(pairs(input.parameters));
+        }
+        if !input.secrets.is_empty() {
+            for (_, value) in input.secrets {
+                crate::activitylog::hide(value);
+            }
+            properties["protectedParameters"] = json!(pairs(input.secrets));
+        }
+        if let Some((user, password)) = input.run_as {
+            crate::activitylog::hide(password);
+            properties["runAsUser"] = json!(user);
+            properties["runAsPassword"] = json!(password);
+        }
+        ctx.api.call(Method::Put, &url, Some(json!({ "location": ctx.lab.options.region, "properties": properties }))).await?;
         let view = url.replace("?api-version", "?$expand=instanceView&api-version");
         let started = tokio::time::Instant::now();
         let deadline = started + timeout + Duration::from_secs(5 * 60);

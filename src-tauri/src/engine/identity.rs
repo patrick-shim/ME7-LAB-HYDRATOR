@@ -1,0 +1,1320 @@
+//! Active Directory and Defender for Identity (lab option, 1.0.34): a small
+//! on-premises style domain in Azure, watched by Defender for Identity, so
+//! Perception's playbooks get identity alerts, identity posture findings and
+//! identity attack paths to work on.
+//!
+//! Four steps, all behind the Lab options choice "Active Directory and
+//! Defender for Identity", last in the catalog so their long waits hold up
+//! nothing else:
+//! - `identity-servers`: resource group rg-e7lab-<id>-identity with a private
+//!   network (10.80.0.0/24, nothing reaches it from the internet), a domain
+//!   controller and a member server, both Windows Server 2025. Defender for
+//!   Servers Plan 1 on the two servers when the subscription has no plan.
+//!   Dehydrate and Save cost delete the group.
+//! - `identity-domain`: the forest e7lab-<id>.internal, the lab's users, the
+//!   auditing Defender for Identity reads, the member server joined, and a
+//!   few weak spots set up wrong on purpose (Reset the scenario sets them up
+//!   again).
+//! - `identity-sensor`: both servers onboarded to Defender for Endpoint, and
+//!   Defender for Identity's sensor v3 running on the domain controller.
+//! - `identity-signals`: identity reconnaissance and sign-in attempts from the
+//!   member server as the lab employee. Send the signals again sends a new set.
+//!
+//! Everything on the servers runs through managed Run Command. Every password
+//! is random and used once: the servers' admin password, the join account's
+//! and the employee's are made by the app, sent as protected values and
+//! forgotten; the others are made on the domain controller and kept nowhere.
+
+use super::journal::{Change, Journal, StepState};
+use super::steps::{random_password, usable_size, VmSize};
+use super::vm_agents::{RunInput, VmAgents};
+use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
+use crate::api::{ApiError, Method, ARM, GRAPH};
+use async_trait::async_trait;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+pub const TEMPLATE: &str = include_str!("../../templates/identity-lab.json");
+
+/// The PowerShell the app runs on the servers.
+pub mod scripts {
+    pub const PROMOTE: &str = include_str!("../../templates/identity/promote.ps1");
+    pub const READY: &str = include_str!("../../templates/identity/ready.ps1");
+    pub const DIRECTORY: &str = include_str!("../../templates/identity/directory.ps1");
+    pub const WEAKNESSES: &str = include_str!("../../templates/identity/weaknesses.ps1");
+    pub const JOIN: &str = include_str!("../../templates/identity/join.ps1");
+    pub const PASSWORD: &str = include_str!("../../templates/identity/password.ps1");
+    pub const MDE_STATE: &str = include_str!("../../templates/identity/mde-state.ps1");
+    pub const MDE_ONBOARD: &str = include_str!("../../templates/identity/mde-onboard.ps1");
+    pub const SIGNALS: &str = include_str!("../../templates/identity/signals.ps1");
+}
+
+pub const SERVERS_STEP: &str = "identity-servers";
+pub const DOMAIN_STEP: &str = "identity-domain";
+pub const SENSOR_STEP: &str = "identity-sensor";
+pub const SIGNALS_STEP: &str = "identity-signals";
+pub const STEPS: [&str; 4] = [SERVERS_STEP, DOMAIN_STEP, SENSOR_STEP, SIGNALS_STEP];
+const STAGE: &str = "Defender for Identity";
+
+/// The size each server was built as.
+pub const DC_SIZE_KEY: &str = "identityDcSize";
+pub const WS_SIZE_KEY: &str = "identityWsSize";
+/// The two servers' VM ids when the domain was made on them: a server built
+/// again needs the domain step again.
+pub const DOMAIN_FOR_KEY: &str = "identityDomainFor";
+/// The weak spots the last run set up, comma-separated.
+pub const WEAKNESSES_KEY: &str = "identityWeaknesses";
+/// Defender for Identity's sensor on the domain controller.
+pub const SENSOR_ID_KEY: &str = "identitySensorId";
+/// How Defender for Endpoint reaches the servers: "subscription:<plan>",
+/// "servers" (Plan 1 on each) or "onboarded" (the app onboards them).
+pub const MDE_KEY: &str = "identityMde";
+/// Set by Reset the scenario: the domain step sets the weak spots up again.
+pub const RESET: &str = "identityReset";
+/// When the identity signals were last sent, what went and what did not.
+pub const SIGNALS_AT: &str = "identitySignalsAt";
+pub const SIGNALS_SENT: &str = "identitySignals";
+pub const SIGNALS_PROBLEMS: &str = "identitySignalProblems";
+/// Set by Send the signals again.
+pub const SEND_AGAIN: &str = "identitySendAgain";
+
+const DEPLOY_API: &str = "api-version=2021-04-01";
+const VM_API: &str = "api-version=2024-03-01";
+const NET_API: &str = "api-version=2023-09-01";
+const PRICING_API: &str = "api-version=2024-01-01";
+pub const DC_IP: &str = "10.80.0.4";
+pub const WS_IP: &str = "10.80.0.5";
+/// The decoy account and the lab users the signals try one wrong password for.
+pub const HONEYTOKEN: &str = "e7lab-honeytoken";
+pub const EMPLOYEE: &str = "e7lab-employee";
+const SPRAY_USERS: usize = 10;
+
+pub const LEARN_SENSOR: &str = "https://learn.microsoft.com/en-us/defender-for-identity/deploy/activate-sensor";
+pub const LEARN_TESTING: &str = "https://learn.microsoft.com/en-us/defender-for-identity/security-testing-best-practices";
+/// Defender portal: Settings > Identities (sensors, alert thresholds, entity tags).
+pub const SENSORS_PORTAL: &str = "https://security.microsoft.com/settings/identities?tabid=sensor";
+pub const THRESHOLDS_PORTAL: &str = "https://security.microsoft.com/settings/identities?tabid=alertThresholds";
+pub const TAGS_PORTAL: &str = "https://security.microsoft.com/settings/identities?tabid=entityTags";
+
+/// Each size the servers may take: Windows Server, pay-as-you-go, eastus2,
+/// 730 hours (Azure retail 2026-12-18: the Linux price plus US$67.16 for
+/// Windows on 2 vCPUs), and whether it takes NVMe disks only.
+pub const SIZES: &[(&str, f64, bool)] = &[
+    ("Standard_D2als_v6", 125.85, true),
+    ("Standard_D2als_v7", 125.85, true),
+    ("Standard_D2ls_v6", 132.35, true),
+    ("Standard_D2as_v6", 133.44, true),
+    ("Standard_D2as_v7", 133.44, true),
+    ("Standard_D2s_v3", 137.24, false),
+    ("Standard_D2s_v5", 137.24, false),
+    ("Standard_D2s_v6", 140.89, true),
+    ("Standard_D2ads_v6", 150.38, true),
+];
+/// The domain controller's sizes in order: 8 GiB first (the sensor may use
+/// up to 1.5 GB), then the 4 GiB ones.
+const DC_SIZES: &[&str] = &["Standard_D2as_v6", "Standard_D2as_v7", "Standard_D2s_v3", "Standard_D2s_v5", "Standard_D2s_v6", "Standard_D2ads_v6", "Standard_D2als_v6", "Standard_D2als_v7", "Standard_D2ls_v6"];
+/// The member server's sizes in order: 4 GiB first.
+const WS_SIZES: &[&str] = &["Standard_D2als_v6", "Standard_D2als_v7", "Standard_D2ls_v6", "Standard_D2as_v6", "Standard_D2s_v3", "Standard_D2s_v5"];
+/// Two Standard SSD disks of 128 GiB (E10, US$9.60 each).
+const DISKS_USD: f64 = 19.20;
+/// Defender for Servers on one server a month: Plan 1 (put on each server
+/// when the subscription has no plan, or the subscription's Plan 1), and
+/// the subscription's Plan 2.
+const PLAN_1_USD: f64 = 5.0;
+const PLAN_2_USD: f64 = 15.0;
+/// With each server's first size and Plan 1 on both: US$288.
+pub const MONTHLY_USD: u32 = 288;
+/// With each server's dearest size and the subscription's Plan 2: US$337.
+pub const MOST_USD: u32 = 337;
+
+/// Azure's answers that mean no room for a size: another may still fit.
+const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The domain controller.
+    Dc,
+    /// The member server.
+    Ws,
+}
+
+impl Role {
+    pub fn word(self) -> &'static str {
+        match self {
+            Role::Dc => "dc",
+            Role::Ws => "ws",
+        }
+    }
+    pub fn ip(self) -> &'static str {
+        match self {
+            Role::Dc => DC_IP,
+            Role::Ws => WS_IP,
+        }
+    }
+    fn sizes(self) -> &'static [&'static str] {
+        match self {
+            Role::Dc => DC_SIZES,
+            Role::Ws => WS_SIZES,
+        }
+    }
+    pub fn size_key(self) -> &'static str {
+        match self {
+            Role::Dc => DC_SIZE_KEY,
+            Role::Ws => WS_SIZE_KEY,
+        }
+    }
+}
+
+pub fn chosen(options: &LabOptions) -> bool {
+    options.identity
+}
+
+pub fn rg_name(lab_id: &str) -> String {
+    format!("rg-e7lab-{lab_id}-identity")
+}
+
+/// The Azure name of a server.
+pub fn vm_name(lab_id: &str, role: Role) -> String {
+    format!("vm-e7lab-{lab_id}-{}", role.word())
+}
+
+/// The Windows name of a server: e7dc-<id> or e7ws-<id>, at most 15
+/// characters. Not e7lab-<id>..., which names the lab's desktop: Defender's
+/// queries for the desktop match that start.
+pub fn computer_name(lab_id: &str, role: Role) -> String {
+    let id: String = lab_id.chars().filter(char::is_ascii_alphanumeric).take(10).collect();
+    format!("e7{}-{}", role.word(), id).to_ascii_lowercase()
+}
+
+/// The lab's own domain, under .internal (kept for private networks: never on the internet).
+pub fn domain_name(lab_id: &str) -> String {
+    format!("e7lab-{}.internal", lab_id.to_ascii_lowercase())
+}
+
+/// The domain's NetBIOS name: E7LAB and the id, at most 15 characters.
+pub fn netbios_name(lab_id: &str) -> String {
+    format!(r"E7LAB{}", lab_id.to_ascii_uppercase()).chars().filter(char::is_ascii_alphanumeric).take(15).collect()
+}
+
+/// The OU the lab's users and the member server go in.
+pub fn ou_path(lab_id: &str) -> String {
+    let dcs: Vec<String> = domain_name(lab_id).split('.').map(|part| format!("DC={part}")).collect();
+    format!(r"OU=E7 Lab,{}", dcs.join(","))
+}
+
+fn spray_users() -> String {
+    (1..=SPRAY_USERS).map(|n| format!("e7lab-user{n:02}")).collect::<Vec<_>>().join(",")
+}
+
+fn rg_path(ctx: &StepCtx<'_>) -> String {
+    format!("{ARM}/subscriptions/{}/resourceGroups/{}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id))
+}
+
+fn rg_url(ctx: &StepCtx<'_>) -> String {
+    format!("{}?{DEPLOY_API}", rg_path(ctx))
+}
+
+/// A server's ARM address without api-version.
+fn vm_url(ctx: &StepCtx<'_>, role: Role) -> String {
+    format!("{}/providers/Microsoft.Compute/virtualMachines/{}", rg_path(ctx), vm_name(&ctx.lab.lab_id, role))
+}
+
+fn vnet_url(ctx: &StepCtx<'_>) -> String {
+    format!("{}/providers/Microsoft.Network/virtualNetworks/vnet-e7lab-{}-identity?{NET_API}", rg_path(ctx), ctx.lab.lab_id)
+}
+
+fn deployment_url(ctx: &StepCtx<'_>, role: Role) -> String {
+    format!("{}/providers/Microsoft.Resources/deployments/e7lab-identity-{}?{DEPLOY_API}", rg_path(ctx), role.word())
+}
+
+fn text(value: &Value, pointer: &str) -> String {
+    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+fn deleting(group: &Value) -> bool {
+    text(group, "/properties/provisioningState").eq_ignore_ascii_case("Deleting")
+}
+
+/// What a server costs a month as this size.
+pub fn server_usd(size: &str) -> f64 {
+    SIZES.iter().find(|(name, ..)| name.eq_ignore_ascii_case(size)).map_or(SIZES[3].1, |s| s.1)
+}
+
+/// Defender for Servers on one server a month: the subscription's plan
+/// ("Plan 1", "Plan 2") when it has one, else Plan 1 on the server.
+pub fn plan_usd(subscription_plan: Option<&str>) -> f64 {
+    if subscription_plan == Some("Plan 2") { PLAN_2_USD } else { PLAN_1_USD }
+}
+
+/// What the option costs a month with the servers as these sizes, and
+/// Defender for Servers at `plan_each` on each.
+pub fn monthly_usd(dc_size: &str, ws_size: &str, plan_each: f64) -> u32 {
+    (server_usd(dc_size) + server_usd(ws_size) + DISKS_USD + 2.0 * plan_each).round() as u32
+}
+
+/// What it costs with the sizes on record (each server's first size where none is).
+pub fn recorded_usd(journal: &Journal, lab_id: &str) -> Result<u32, String> {
+    let dc = journal.output(lab_id, DC_SIZE_KEY)?.unwrap_or_else(|| DC_SIZES[0].into());
+    let ws = journal.output(lab_id, WS_SIZE_KEY)?.unwrap_or_else(|| WS_SIZES[0].into());
+    // "subscription:Plan 2": the subscription's plan covers the servers.
+    let plan = journal.output(lab_id, MDE_KEY)?.and_then(|how| how.strip_prefix("subscription:").map(str::to_owned));
+    Ok(monthly_usd(&dc, &ws, plan_usd(plan.as_deref())))
+}
+
+pub fn no_room(answer: &str) -> bool {
+    NO_ROOM.iter().any(|code| answer.contains(code))
+}
+
+/// Azure Policy refused this size (not the image or anything else): the next size may pass.
+pub fn size_refused(answer: &str, size: &str) -> bool {
+    let lower = answer.to_ascii_lowercase();
+    lower.contains("requestdisallowedbypolicy") && (lower.contains(&size.to_ascii_lowercase()) || lower.contains("vmsize") || lower.contains("virtual machine size") || lower.contains("sku"))
+}
+
+/// The sizes to try for a server, in order: its own when built already,
+/// then its list without the sizes the region does not offer, those closed
+/// to the subscription and those the free cores do not hold. Every size of
+/// the list when the region's sizes could not be read.
+pub fn sizes_to_try(role: Role, existing: Option<VmSize>, skus: Option<&[Value]>, usages: &[Value]) -> Vec<VmSize> {
+    let mut sizes: Vec<VmSize> = existing.into_iter().collect();
+    for name in role.sizes() {
+        if sizes.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        let nvme = SIZES.iter().find(|(n, ..)| n == name).is_some_and(|s| s.2);
+        sizes.extend(match skus {
+            Some(skus) => usable_size(name, skus, usages),
+            None => Some(VmSize { name: (*name).to_owned(), disk_controller: if nvme { "NVMe" } else { "SCSI" } }),
+        });
+    }
+    sizes
+}
+
+/// The template's parameters for one server.
+pub fn parameters(lab_id: &str, region: &str, role: Role, size: &VmSize, password: &str, dns: &[String]) -> Value {
+    json!({
+        "location": { "value": region },
+        "labId": { "value": lab_id },
+        "vmName": { "value": vm_name(lab_id, role) },
+        "computerName": { "value": computer_name(lab_id, role) },
+        "role": { "value": role.word() },
+        "privateIp": { "value": role.ip() },
+        "vmSize": { "value": size.name },
+        "diskControllerType": { "value": size.disk_controller },
+        "adminPassword": { "value": password },
+        "dnsServers": { "value": dns },
+    })
+}
+
+/// A server as Azure has it, or None.
+async fn server(ctx: &StepCtx<'_>, role: Role) -> Result<Option<Value>, String> {
+    ctx.api.get_opt(&format!("{}?{VM_API}", vm_url(ctx, role))).await.map_err(|e| e.to_string())
+}
+
+fn size_of(vm: &Value) -> Option<VmSize> {
+    let name = text(vm, "/properties/hardwareProfile/vmSize");
+    let nvme = text(vm, "/properties/storageProfile/diskControllerType").eq_ignore_ascii_case("NVMe");
+    (!name.is_empty()).then_some(VmSize { name, disk_controller: if nvme { "NVMe" } else { "SCSI" } })
+}
+
+/// The two servers' VM ids, when both are built.
+async fn server_ids(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    let (dc, ws) = (server(ctx, Role::Dc).await?, server(ctx, Role::Ws).await?);
+    Ok(match (dc, ws) {
+        (Some(dc), Some(ws)) if built(&dc) && built(&ws) => Some(format!("{}|{}", text(&dc, "/properties/vmId"), text(&ws, "/properties/vmId"))),
+        _ => None,
+    })
+}
+
+fn built(vm: &Value) -> bool {
+    text(vm, "/properties/provisioningState") == "Succeeded" && !text(vm, "/properties/vmId").is_empty()
+}
+
+/// Both servers running with their Azure agent ready.
+async fn both_running(ctx: &StepCtx<'_>) -> Result<(), String> {
+    for role in [Role::Dc, Role::Ws] {
+        let vm = vm_name(&ctx.lab.lab_id, role);
+        VmAgents::ensure_running_at(ctx, &vm_url(ctx, role), &vm, format!("{vm} is stopped. Starting it.")).await?;
+    }
+    Ok(())
+}
+
+/// Runs a script on a server.
+async fn run(ctx: &StepCtx<'_>, role: Role, what: &str, script: &str, input: &RunInput<'_>, minutes: u64) -> Result<String, String> {
+    let vm = vm_name(&ctx.lab.lab_id, role);
+    VmAgents::run_with(ctx, &vm_url(ctx, role), &vm, what, script, input, Duration::from_secs(minutes * 60), "Choose Continue hydrating: the app picks up what is already done.").await
+}
+
+/// The value of a NAME=value line the scripts print.
+pub fn said(output: &str, name: &str) -> Option<String> {
+    output.lines().filter_map(|line| line.trim().strip_prefix(name)?.strip_prefix('=')).map(|v| v.trim().to_owned()).next_back()
+}
+
+fn said_all(output: &str, name: &str) -> Vec<String> {
+    output.lines().filter_map(|line| line.trim().strip_prefix(name)?.strip_prefix('=')).map(|v| v.trim().to_owned()).collect()
+}
+
+/// Waits, shorter under test.
+mod timing {
+    use std::time::Duration;
+    #[cfg(not(test))]
+    pub const POLL: Duration = Duration::from_secs(20);
+    #[cfg(test)]
+    pub const POLL: Duration = Duration::from_millis(1);
+    /// Between two looks at Defender for Endpoint or Defender for Identity.
+    #[cfg(not(test))]
+    pub const WATCH: Duration = Duration::from_secs(60);
+    #[cfg(test)]
+    pub const WATCH: Duration = Duration::from_millis(1);
+}
+
+// ---------------------------------------------------------------- servers
+
+pub struct IdentityServers;
+
+impl IdentityServers {
+    fn lines(ctx: &StepCtx<'_>, first: Option<(&str, &str)>, plan: Option<&str>) -> Vec<String> {
+        let id = &ctx.lab.lab_id;
+        let region = &ctx.lab.options.region;
+        let cost = match first {
+            None => format!("Azure has none of the server sizes the lab's domain uses open to this subscription in {region}, so the build would fail: choose another region in Lab options, or turn Active Directory and Defender for Identity off"),
+            Some((dc, ws)) => format!("Cost: about US${} a month while the lab runs (both servers run around the clock, with Defender for Servers on each); Save cost and Dehydrate remove them", monthly_usd(dc, ws, plan_usd(plan))),
+        };
+        vec![
+            format!("Make resource group {} in {region} with a private network (10.80.0.0/24) that nothing on the internet reaches; Dehydrate deletes it with everything in it", rg_name(id)),
+            format!(
+                "Build domain controller {} ({}, {DC_IP}) and member server {} ({}, {WS_IP}), both Windows Server 2025 Datacenter: Azure Edition, with no public address: the app works on them through Azure Run Command",
+                vm_name(id, Role::Dc),
+                computer_name(id, Role::Dc),
+                vm_name(id, Role::Ws),
+                computer_name(id, Role::Ws)
+            ),
+            if let Some(plan) = plan {
+                format!("Defender for Servers {plan} is on for the subscription already: Defender for Endpoint covers both servers through it")
+            } else {
+                "Turn on Defender for Servers Plan 1 on the two servers only (not on the subscription), so Defender for Endpoint covers them".into()
+            },
+            cost,
+        ]
+    }
+
+    /// The region's sizes and the free cores, for the plan and the build.
+    async fn region_sizes(ctx: &StepCtx<'_>, role: Role, vm: Option<&Value>) -> Vec<VmSize> {
+        let (subscription, region) = (&ctx.lab.subscription_id, &ctx.lab.options.region);
+        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.ok().filter(|s| !s.is_empty());
+        let usages = match skus {
+            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        sizes_to_try(role, vm.and_then(size_of), skus.as_deref(), &usages)
+    }
+
+    async fn plan_lines(ctx: &StepCtx<'_>) -> Vec<String> {
+        let dc = Self::region_sizes(ctx, Role::Dc, None).await;
+        let ws = Self::region_sizes(ctx, Role::Ws, None).await;
+        let first = match (dc.first(), ws.first()) {
+            (Some(dc), Some(ws)) => Some((dc.name.clone(), ws.name.clone())),
+            _ => None,
+        };
+        let plan = subscription_plan(ctx).await.ok().flatten();
+        Self::lines(ctx, first.as_ref().map(|(d, w)| (d.as_str(), w.as_str())), plan.as_deref())
+    }
+
+    /// How a deployment ended: Ok when built, else Azure's code and message.
+    async fn finish(ctx: &StepCtx<'_>, url: &str, vm: &str) -> Result<Result<Value, (String, String)>, String> {
+        let started = tokio::time::Instant::now();
+        loop {
+            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
+            let deployment = ctx.api.get(url).await?;
+            match text(&deployment, "/properties/provisioningState").as_str() {
+                "Succeeded" => return Ok(Ok(deployment)),
+                "Failed" | "Canceled" => {
+                    let errors = deployment.pointer("/properties/error").map(super::steps::deployment_errors).unwrap_or_default();
+                    let code = errors.first().map(|(c, _)| c.clone()).unwrap_or_default();
+                    let message = errors.iter().map(|(c, m)| if c.is_empty() { m.clone() } else { format!("{c}: {m}") }).collect::<Vec<_>>().join(" Also ");
+                    return Ok(Err((code, message)));
+                }
+                _ if started.elapsed() > Duration::from_secs(30 * 60) => {
+                    return Err(format!("Azure is still building {vm} after 30 minutes. Choose Continue hydrating later to check again."));
+                }
+                _ => ctx.note(format!("Azure is building {vm} ({} min so far)…", started.elapsed().as_secs() / 60)),
+            }
+        }
+    }
+
+    /// Builds one server unless Azure has it built: each size in turn until
+    /// Azure has room for one and its policy allows it.
+    async fn build(ctx: &StepCtx<'_>, role: Role, dns: &[String]) -> Result<String, String> {
+        let id = &ctx.lab.lab_id;
+        let region = &ctx.lab.options.region;
+        let vm = vm_name(id, role);
+        let existing = server(ctx, role).await?;
+        if let Some(found) = existing.as_ref().filter(|v| built(v)) {
+            if let Some(size) = size_of(found) {
+                ctx.set_output(role.size_key(), &size.name)?;
+            }
+            return Ok(format!("{vm} is built."));
+        }
+        let url = deployment_url(ctx, role);
+        if ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating")) {
+            if let Ok(done) = Self::finish(ctx, &url, &vm).await? {
+                let _ = done;
+                if let Some(found) = server(ctx, role).await?.filter(built) {
+                    ctx.set_output(role.size_key(), &size_of(&found).map(|s| s.name).unwrap_or_default())?;
+                    return Ok(format!("{vm} is built."));
+                }
+            }
+        }
+        let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let sizes = Self::region_sizes(ctx, role, existing.as_ref()).await;
+        if sizes.is_empty() {
+            return Err(format!("Azure has none of the server sizes the lab's domain uses open to this subscription in {region}. Choose another region in Lab options, or turn Active Directory and Defender for Identity off."));
+        }
+        let mut last = String::new();
+        for (n, size) in sizes.iter().enumerate() {
+            ctx.note(format!("Starting the Azure deployment of {vm} ({}).", size.name));
+            // Random, for this deployment only: nothing signs in with it.
+            let password = random_password();
+            crate::activitylog::hide(&password);
+            let body = json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters(id, region, role, size, &password, dns) } });
+            let ended = match ctx.api.call(Method::Put, &url, Some(body)).await {
+                // Azure checks the size and the policy before it builds anything: a 400 names them.
+                Err(e) => Err((String::new(), e.to_string())),
+                Ok(_) => Self::finish(ctx, &url, &vm).await?,
+            };
+            match ended {
+                Ok(_) => {
+                    ctx.set_output(role.size_key(), &size.name)?;
+                    return Ok(format!("Built {vm} as {}.", size.name));
+                }
+                Err((code, message)) => {
+                    let answer = format!("{code} {message}");
+                    if !no_room(&answer) && !size_refused(&answer, &size.name) {
+                        if answer.contains("RequestDisallowedByPolicy") {
+                            return Err(format!("An Azure Policy on this subscription refuses a resource of the lab's domain ({message}). Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options."));
+                        }
+                        return Err(format!("The deployment of {vm} failed: {} Choose Continue hydrating to try again.", message.trim()));
+                    }
+                    last = message;
+                    if let Some(next) = sizes.get(n + 1) {
+                        ctx.note(format!("Azure has no room for {} or its policy refuses it for this subscription in {region}; trying {}.", size.name, next.name));
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "Azure had no room for, or its policy refused, each of the {} sizes {vm} tries in {region}. It said last: {last} Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.",
+            sizes.len()
+        ))
+    }
+
+    /// Defender for Servers for the two servers: the subscription's plan when
+    /// it is on, else Plan 1 on each server (it goes with the server).
+    async fn servers_plan(ctx: &StepCtx<'_>) -> Result<String, String> {
+        if let Some(plan) = subscription_plan(ctx).await? {
+            ctx.set_output(MDE_KEY, &format!("subscription:{plan}"))?;
+            return Ok(format!("Defender for Servers {plan} is on for the subscription: Defender for Endpoint covers both servers through it."));
+        }
+        for role in [Role::Dc, Role::Ws] {
+            let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
+            let on = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+            if !on {
+                if let Err(e) = ctx.api.call(Method::Put, &url, Some(json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } }))).await {
+                    ctx.set_output(MDE_KEY, "onboarded")?;
+                    crate::activitylog::write(&ctx.lab.lab_id, "error", SERVERS_STEP, &format!("Defender for Servers Plan 1 on {}: {e}", vm_name(&ctx.lab.lab_id, role)));
+                    return Ok("Defender for Servers Plan 1 could not be turned on for the servers, so the app onboards them to Defender for Endpoint itself (step 'Watch the domain with Defender for Identity').".into());
+                }
+            }
+        }
+        ctx.set_output(MDE_KEY, "servers")?;
+        Ok("Turned on Defender for Servers Plan 1 on the two servers: Defender for Endpoint covers them.".into())
+    }
+}
+
+/// Defender for Servers on the subscription: its plan (P1 or P2), or None when off.
+async fn subscription_plan(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    let url = super::scenarios::plan_url(&ctx.lab.subscription_id, "VirtualMachines");
+    let pricing = ctx.api.get_opt(&url).await?;
+    Ok(pricing.filter(|p| text(p, "/properties/pricingTier") == "Standard").map(|p| match text(&p, "/properties/subPlan").as_str() {
+        "" => "Plan 2".to_owned(),
+        "P1" => "Plan 1".to_owned(),
+        "P2" => "Plan 2".to_owned(),
+        other => other.to_owned(),
+    }))
+}
+
+#[async_trait]
+impl Step for IdentityServers {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: SERVERS_STEP, stage: STAGE, title: "Build the domain controller and the member server",
+            why: "Defender for Identity watches Active Directory domain controllers, which an Entra-only tenant does not have. This builds a small domain of its own for the lab, in its own resource group: a domain controller and a member server, both Windows Server 2025, on a private network nothing on the internet reaches. Defender for Servers covers both, so Defender for Endpoint sees what runs on them.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/defender-for-identity/deploy/deploy-sensor-v3",
+            portal_url: None,
+            depends_on: &["resource-group"], est_monthly_usd: MONTHLY_USD,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(&ctx.lab.options) {
+            return super::mcp::not_chosen(ctx, &rg_url(ctx), "The lab's Active Directory");
+        }
+        let id = &ctx.lab.lab_id;
+        match ctx.api.get_opt(&rg_url(ctx)).await? {
+            None => return Ok(Inspection::Needed { changes: Self::plan_lines(ctx).await }),
+            Some(group) if deleting(&group) => {
+                return Ok(Inspection::Needed { changes: vec![format!("Wait for Azure to finish deleting resource group {}, then build the servers again", rg_name(id))] });
+            }
+            Some(_) => {}
+        }
+        let (dc, ws) = (server(ctx, Role::Dc).await?, server(ctx, Role::Ws).await?);
+        let (Some(dc), Some(ws)) = (dc.filter(built), ws.filter(built)) else {
+            return Ok(Inspection::Needed { changes: Self::plan_lines(ctx).await });
+        };
+        let plan_on = subscription_plan(ctx).await?.is_some();
+        if !plan_on {
+            for role in [Role::Dc, Role::Ws] {
+                let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
+                let on = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+                if !on && ctx.output(MDE_KEY)?.as_deref() != Some("onboarded") {
+                    return Ok(Inspection::Needed { changes: vec!["Turn on Defender for Servers Plan 1 on the two servers only (not on the subscription), so Defender for Endpoint covers them".into()] });
+                }
+            }
+        }
+        let size = |vm: &Value| size_of(vm).map(|s| s.name).unwrap_or_default();
+        Ok(Inspection::Done {
+            evidence: format!(
+                "Domain controller {} ({}, {DC_IP}) and member server {} ({}, {WS_IP}) run in {}.",
+                vm_name(id, Role::Dc),
+                size(&dc),
+                vm_name(id, Role::Ws),
+                size(&ws),
+                rg_name(id)
+            ),
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let id = ctx.lab.lab_id.clone();
+        for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Security"] {
+            super::secops::register_provider(ctx, namespace).await?;
+        }
+        let rg = rg_url(ctx);
+        let label = format!("Active Directory resource group {}", rg_name(&id));
+        let existing = ctx.api.get_opt(&rg).await?;
+        match &existing {
+            Some(group) if deleting(group) => {
+                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the servers are then built again.", rg_name(&id)));
+            }
+            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != id => {
+                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id)));
+            }
+            Some(_) => ctx.adopt(&label, &rg, None)?,
+            None => {
+                // A new group: nothing of the servers before it is kept.
+                for key in [DOMAIN_FOR_KEY, DC_SIZE_KEY, WS_SIZE_KEY, WEAKNESSES_KEY, MDE_KEY] {
+                    ctx.journal.delete_output(&id, key)?;
+                }
+                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
+                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-identity": "lab", "managed-by": "E7 Lab Hydrator" } }))).await {
+                    if let Some(entry) = entry {
+                        ctx.abandon(entry, &e)?;
+                    }
+                    return Err(e.to_string());
+                }
+            }
+        }
+        // The network's DNS servers as they are now, so a server built again
+        // does not take the domain controller's address away from it.
+        let dns: Vec<String> = match ctx.api.get_opt(&vnet_url(ctx)).await? {
+            Some(vnet) => vnet.pointer("/properties/dhcpOptions/dnsServers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut said = vec![Self::build(ctx, Role::Dc, &dns).await?, Self::build(ctx, Role::Ws, &dns).await?];
+        said.push(Self::servers_plan(ctx).await?);
+        both_running(ctx).await?;
+        Ok(said.join(" "))
+    }
+
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        for role in [Role::Dc, Role::Ws] {
+            if let Some(size) = server(ctx, role).await?.as_ref().and_then(size_of) {
+                ctx.set_output(role.size_key(), &size.name)?;
+            }
+        }
+        if ctx.output(MDE_KEY)?.is_none() {
+            let how = subscription_plan(ctx).await?.map_or_else(|| "servers".to_owned(), |plan| format!("subscription:{plan}"));
+            ctx.set_output(MDE_KEY, &how)?;
+        }
+        Ok(())
+    }
+
+    fn inspect_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+// ---------------------------------------------------------------- domain
+
+pub struct IdentityDomain;
+
+impl IdentityDomain {
+    /// Makes the forest on the domain controller (restarting it once), and
+    /// waits until Active Directory answers.
+    async fn forest(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let id = &ctx.lab.lab_id;
+        let (domain, netbios) = (domain_name(id), netbios_name(id));
+        let input = RunInput { parameters: &[("DomainName", &domain), ("NetbiosName", &netbios)], ..Default::default() };
+        let promoted = run(ctx, Role::Dc, "Making the domain", scripts::PROMOTE, &input, 30).await?;
+        if said(&promoted, "STATE").as_deref() == Some("RESTART") {
+            let dc = vm_name(id, Role::Dc);
+            VmAgents::restart_at(ctx, &vm_url(ctx, Role::Dc), &dc, format!("Restarting {dc}: it starts again as the domain controller of {domain}.")).await?;
+        }
+        let ready = RunInput { parameters: &[("DomainName", &domain)], ..Default::default() };
+        run(ctx, Role::Dc, "Waiting for Active Directory", scripts::READY, &ready, 20).await?;
+        Ok(())
+    }
+
+    /// Points the network's DNS at the domain controller.
+    async fn dns(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let url = vnet_url(ctx);
+        let mut vnet = ctx.api.get(&url).await?;
+        let now: Vec<String> = vnet.pointer("/properties/dhcpOptions/dnsServers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+        if now == [DC_IP] {
+            return Ok(());
+        }
+        vnet["properties"]["dhcpOptions"] = json!({ "dnsServers": [DC_IP] });
+        if let Some(object) = vnet.as_object_mut() {
+            object.remove("etag");
+        }
+        ctx.api.call(Method::Put, &url, Some(vnet)).await?;
+        for _ in 0..30 {
+            if text(&ctx.api.get(&url).await?, "/properties/provisioningState") == "Succeeded" {
+                return Ok(());
+            }
+            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
+        }
+        Err("Azure did not finish pointing the lab domain's network at the domain controller. Choose Continue hydrating.".into())
+    }
+
+    /// Joins the member server with a join password made for this join.
+    async fn join(ctx: &StepCtx<'_>, password: &str) -> Result<(), String> {
+        let id = &ctx.lab.lab_id;
+        let (domain, netbios, ou) = (domain_name(id), netbios_name(id), ou_path(id));
+        let parameters = [("DomainName", domain.as_str()), ("NetbiosName", netbios.as_str()), ("OuPath", ou.as_str())];
+        let input = RunInput { parameters: &parameters, secrets: &[("JoinPassword", password)], ..Default::default() };
+        let joined = run(ctx, Role::Ws, "Joining the domain", scripts::JOIN, &input, 10).await?;
+        if said(&joined, "JOINED").as_deref() == Some("RESTART") {
+            let ws = vm_name(id, Role::Ws);
+            VmAgents::restart_at(ctx, &vm_url(ctx, Role::Ws), &ws, format!("Restarting {ws}: it starts again as a member of {domain}.")).await?;
+            let again = run(ctx, Role::Ws, "Checking the join", scripts::JOIN, &input, 10).await?;
+            if !said(&again, "JOINED").is_some_and(|d| d.eq_ignore_ascii_case(&domain)) {
+                return Err(format!("{ws} did not come back as a member of {domain}. Choose Continue hydrating to try again."));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets up the weak spots (again), and keeps which ones the run set up.
+    async fn weaknesses(ctx: &StepCtx<'_>) -> Result<Vec<String>, String> {
+        let id = &ctx.lab.lab_id;
+        let (domain, member) = (domain_name(id), computer_name(id, Role::Ws));
+        let input = RunInput { parameters: &[("DomainName", &domain), ("MemberComputer", &member)], ..Default::default() };
+        let output = run(ctx, Role::Dc, "Setting up the weak spots", scripts::WEAKNESSES, &input, 10).await?;
+        let found = said_all(&output, "WEAKNESS");
+        ctx.set_output(WEAKNESSES_KEY, &found.join(","))?;
+        Ok(found)
+    }
+}
+
+#[async_trait]
+impl Step for IdentityDomain {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: DOMAIN_STEP, stage: STAGE, title: "Make the lab's domain and join the member server",
+            why: "Makes the domain controller the first of a new forest for the lab, with its own users, the Windows auditing Defender for Identity reads, and the member server joined. It also sets up a few weak spots on purpose, as a careless team might: an admin whose password never expires, an admin nobody uses, an admin service account with a service principal name, and unconstrained delegation on the member server. Defender for Identity's posture assessments find them. Every password is random and used once.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: "https://learn.microsoft.com/en-us/defender-for-identity/deploy/configure-windows-event-collection",
+            portal_url: None,
+            depends_on: &[SERVERS_STEP], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(&ctx.lab.options) {
+            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+        }
+        let id = &ctx.lab.lab_id;
+        let (domain, dc, ws) = (domain_name(id), computer_name(id, Role::Dc), computer_name(id, Role::Ws));
+        let ids = server_ids(ctx).await?;
+        if ids.is_some() && ids == ctx.output(DOMAIN_FOR_KEY)? {
+            if ctx.output(RESET)?.is_some() {
+                return Ok(Inspection::Needed { changes: vec![format!("Set the weak spots of {domain} up wrong again, as they were at first (Reset the scenario)")] });
+            }
+            let weak = ctx.output(WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).count()).unwrap_or(0);
+            return Ok(Inspection::Done { evidence: format!("Domain {domain} runs on {dc}, and {ws} is a member. {weak} weak spots are set up for Defender for Identity to find.") });
+        }
+        Ok(Inspection::Needed {
+            changes: vec![
+                format!("Make {dc} the domain controller of a new forest, {domain} (NetBIOS {}), and restart it once (about 15 minutes)", netbios_name(id)),
+                "Add the lab's users and groups in OU E7 Lab, and turn on the Windows auditing Defender for Identity reads".into(),
+                format!("Join {ws} to the domain with a join account whose password is new for this join, and restart it once"),
+                "Set up the weak spots on purpose: an admin whose password never expires, an admin nobody uses, an admin service account with a service principal name, and unconstrained delegation on the member server".into(),
+            ],
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let id = ctx.lab.lab_id.clone();
+        both_running(ctx).await?;
+        Self::forest(ctx).await?;
+        // The join account's password: made here for this join, kept nowhere.
+        let password = random_password();
+        crate::activitylog::hide(&password);
+        let domain = domain_name(&id);
+        let input = RunInput { parameters: &[("DomainName", &domain)], secrets: &[("JoinPassword", &password)], ..Default::default() };
+        run(ctx, Role::Dc, "Adding the lab's users", scripts::DIRECTORY, &input, 15).await?;
+        Self::dns(ctx).await?;
+        Self::join(ctx, &password).await?;
+        let weak = Self::weaknesses(ctx).await?;
+        if let Some(ids) = server_ids(ctx).await? {
+            ctx.set_output(DOMAIN_FOR_KEY, &ids)?;
+        }
+        let reset = ctx.output(RESET)?.is_some();
+        ctx.journal.delete_output(&id, RESET)?;
+        Ok(if reset {
+            format!("The weak spots of {domain} are set up wrong again, as at first: {}. Defender for Identity shows them again within a day.", weak.len())
+        } else {
+            format!(
+                "Made domain {domain} on {}, added the lab's users and auditing, and joined {}. Set up {} weak spots for Defender for Identity to find.",
+                computer_name(&id, Role::Dc),
+                computer_name(&id, Role::Ws),
+                weak.len()
+            )
+        })
+    }
+
+    fn inspect_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+// ---------------------------------------------------------------- sensor
+
+/// Defender for Identity's sensor on the lab's domain controller, as Graph lists it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorState {
+    pub id: String,
+    /// running, starting, onboarding, stopped...
+    pub service: String,
+    /// healthy, notHealthyLow, notHealthyMedium, notHealthyHigh.
+    pub health: String,
+    pub open_issues: i64,
+}
+
+/// Whether a sensor Graph lists is the lab domain controller's: its name,
+/// and its domain when Graph gives one. Never another domain's.
+fn lab_sensor(sensor: &Value, lab_id: &str) -> bool {
+    let name = text(sensor, "/displayName").to_ascii_lowercase();
+    let computer = computer_name(lab_id, Role::Dc);
+    let domain = text(sensor, "/domainName");
+    (name == computer || name.starts_with(&format!("{computer}."))) && (domain.is_empty() || domain.eq_ignore_ascii_case(&domain_name(lab_id)))
+}
+
+/// The lab domain controller's sensor among those Graph lists: the running
+/// one first, else the newest (a domain controller built again may leave
+/// its old sensor behind under the same name).
+pub fn find_sensor(sensors: &[Value], lab_id: &str) -> Option<SensorState> {
+    let mut found: Vec<&Value> = sensors.iter().filter(|s| lab_sensor(s, lab_id)).collect();
+    found.sort_by_key(|s| (text(s, "/serviceStatus") == "running", text(s, "/createdDateTime")));
+    found.last().map(|s| SensorState {
+        id: text(s, "/id"),
+        service: text(s, "/serviceStatus"),
+        health: text(s, "/healthStatus"),
+        open_issues: s.get("openHealthIssuesCount").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+/// The ids of the lab domain controller's other sensors, which are not running: left by an earlier build.
+pub fn stale_sensors(sensors: &[Value], lab_id: &str, current: &str) -> Vec<String> {
+    sensors
+        .iter()
+        .filter(|s| lab_sensor(s, lab_id) && text(s, "/id") != current && text(s, "/serviceStatus") != "running")
+        .map(|s| text(s, "/id"))
+        .collect()
+}
+
+const SENSORS_URL: &str = "/v1.0/security/identities/sensors";
+const CANDIDATES_URL: &str = "/v1.0/security/identities/sensorCandidates";
+const SENSOR_SCOPE: &str = "SecurityIdentitiesSensors.ReadWrite.All";
+
+/// What the app asks you to do when it may not activate or read the sensor.
+fn sensor_guide(computer: &str) -> String {
+    format!(
+        "{NEEDS_PORTAL} The app may not read or activate Defender for Identity's sensors in this tenant yet. Choose Set up this tenant again on Connect (it adds the permission SecurityIdentitiesSensors.ReadWrite.All), then choose Continue hydrating: the app activates the sensor on {computer} and waits until it runs. Or activate it yourself in the Defender portal (Settings > Identities > Sensors, select {computer}, Activate); the app still needs the permission to see that it runs."
+    )
+}
+
+pub struct IdentitySensor;
+
+/// How long the step waits for Defender for Endpoint on the servers before
+/// it onboards them itself, and in all.
+const MDE_OWN_AFTER: u32 = 20;
+const MDE_WAIT: u32 = 40;
+/// How long it waits for the sensor to run: the first activation in a
+/// tenant can take up to an hour.
+const SENSOR_WAIT: u32 = 75;
+
+impl IdentitySensor {
+    async fn sensors(ctx: &StepCtx<'_>) -> Result<Vec<Value>, ApiError> {
+        ctx.api.list(&format!("{GRAPH}{SENSORS_URL}")).await
+    }
+
+    /// Whether each server is onboarded to Defender for Endpoint, from the server itself.
+    async fn onboarded(ctx: &StepCtx<'_>, role: Role) -> Result<bool, String> {
+        let output = run(ctx, role, "Checking Defender for Endpoint", scripts::MDE_STATE, &RunInput::default(), 5).await?;
+        Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
+    }
+
+    /// Onboards a server with the package Defender for Cloud keeps for the subscription.
+    async fn onboard(ctx: &StepCtx<'_>, role: Role) -> Result<bool, String> {
+        let url = format!("{ARM}/subscriptions/{}/providers/Microsoft.Security/mdeOnboardings/default?api-version=2021-10-01-preview", ctx.lab.subscription_id);
+        let package = ctx.api.get(&url).await.map(|v| text(&v, "/properties/onboardingPackageWindows")).unwrap_or_default();
+        if package.is_empty() {
+            return Ok(false);
+        }
+        let vm = vm_name(&ctx.lab.lab_id, role);
+        ctx.note(format!("Defender for Servers has not onboarded {vm} yet: onboarding it to Defender for Endpoint with the subscription's onboarding package."));
+        let output = run(ctx, role, "Onboarding to Defender for Endpoint", scripts::MDE_ONBOARD, &RunInput { parameters: &[("Package", &package)], ..Default::default() }, 10).await?;
+        Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
+    }
+
+    /// Waits until both servers are onboarded to Defender for Endpoint.
+    async fn endpoint(ctx: &StepCtx<'_>) -> Result<(), String> {
+        let mut own_tried = false;
+        for minute in 0..=MDE_WAIT {
+            let mut left = Vec::new();
+            for role in [Role::Dc, Role::Ws] {
+                if !Self::onboarded(ctx, role).await? {
+                    left.push(role);
+                }
+            }
+            if left.is_empty() {
+                return Ok(());
+            }
+            let ours = ctx.output(MDE_KEY)?.as_deref() == Some("onboarded");
+            if !own_tried && (ours || minute >= MDE_OWN_AFTER) {
+                own_tried = true;
+                for role in &left {
+                    Self::onboard(ctx, *role).await?;
+                }
+                continue;
+            }
+            let names: Vec<String> = left.iter().map(|r| vm_name(&ctx.lab.lab_id, *r)).collect();
+            ctx.note(format!("Waiting for Defender for Endpoint on {} ({minute} min so far)…", names.join(" and ")));
+            // Each look takes a Run Command (about half a minute): look every two minutes.
+            super::stop::pause(&ctx.lab.lab_id, timing::WATCH * 2).await?;
+        }
+        Err(format!(
+            "The lab's servers are not onboarded to Defender for Endpoint after {MDE_WAIT} minutes, so Defender for Identity cannot use its sensor on {} yet. Choose Continue hydrating later: the app picks up where it left off.",
+            computer_name(&ctx.lab.lab_id, Role::Dc)
+        ))
+    }
+
+    /// Activates the sensor, if it is not, and waits until it runs.
+    async fn sensor(ctx: &StepCtx<'_>) -> Result<SensorState, String> {
+        let computer = computer_name(&ctx.lab.lab_id, Role::Dc);
+        if ctx.api.has_scope(SENSOR_SCOPE).await == Some(false) {
+            return Err(sensor_guide(&computer));
+        }
+        let mut asked = false;
+        for minute in 0..=SENSOR_WAIT {
+            let sensors = match Self::sensors(ctx).await {
+                Ok(list) => list,
+                Err(ApiError::Permission(_)) => return Err(sensor_guide(&computer)),
+                Err(e) => return Err(e.to_string()),
+            };
+            if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
+                ctx.set_output(SENSOR_ID_KEY, &state.id)?;
+                if state.service == "running" {
+                    for stale in stale_sensors(&sensors, &ctx.lab.lab_id, &state.id) {
+                        // An earlier build's sensor: tidy only.
+                        let _ = ctx.api.delete(&format!("{GRAPH}{SENSORS_URL}/{stale}")).await;
+                    }
+                    return Ok(state);
+                }
+            } else if !asked {
+                let candidates = ctx.api.list(&format!("{GRAPH}{CANDIDATES_URL}")).await.unwrap_or_default();
+                let candidate = candidates.iter().find(|c| {
+                    let name = text(c, "/computerDnsName").to_ascii_lowercase();
+                    name == computer || name.starts_with(&format!("{computer}."))
+                });
+                if let Some(candidate) = candidate {
+                    match ctx.api.call(Method::Post, &format!("{GRAPH}{CANDIDATES_URL}/activate"), Some(json!({ "serverIds": [text(candidate, "/id")] }))).await {
+                        Ok(_) => {
+                            asked = true;
+                            ctx.note(format!("Activated Defender for Identity's sensor on {computer}. The first activation in a tenant can take up to an hour to show as running."));
+                        }
+                        Err(ApiError::Permission(_)) => return Err(sensor_guide(&computer)),
+                        Err(e) => return Err(e.to_string()),
+                    }
+                }
+            }
+            if minute > 0 && minute % 5 == 0 {
+                ctx.note(format!("Waiting for Defender for Identity's sensor on {computer} to run ({minute} min so far)…"));
+            }
+            super::stop::pause(&ctx.lab.lab_id, timing::WATCH).await?;
+        }
+        Err(format!(
+            "Defender for Identity's sensor on {computer} is not running after {SENSOR_WAIT} minutes. Check it in the Defender portal (Settings > Identities > Sensors), then choose Continue hydrating: the app picks up where it left off."
+        ))
+    }
+}
+
+/// One sentence on the sensor's health.
+pub fn health_sentence(computer: &str, state: &SensorState) -> String {
+    match (state.health.as_str(), state.open_issues) {
+        ("healthy", _) | (_, 0) => format!("Defender for Identity's sensor runs on {computer} and is healthy."),
+        (_, n) => format!("Defender for Identity's sensor runs on {computer} with {n} open health issues: see Settings > Identities > Health issues in the Defender portal."),
+    }
+}
+
+#[async_trait]
+impl Step for IdentitySensor {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: SENSOR_STEP, stage: STAGE, title: "Watch the domain with Defender for Identity",
+            why: "Defender for Identity's sensor v3 runs inside Defender for Endpoint on the domain controller: no separate install. This waits until Defender for Endpoint covers both servers (the app onboards them itself if Defender for Servers is slow), then activates the sensor on the domain controller, unless Defender for Identity has activated it by itself, and waits until it runs. The first activation in a tenant can take up to an hour.",
+            mode: StepMode::Wait, reversibility: Reversibility::Reversible,
+            learn_url: LEARN_SENSOR,
+            portal_url: Some(SENSORS_PORTAL),
+            depends_on: &[DOMAIN_STEP], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(&ctx.lab.options) {
+            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+        }
+        let computer = computer_name(&ctx.lab.lab_id, Role::Dc);
+        let waiting = vec![
+            format!("Wait until Defender for Endpoint covers {computer} and {} (the app onboards them itself after {MDE_OWN_AFTER} minutes)", computer_name(&ctx.lab.lab_id, Role::Ws)),
+            format!("Activate Defender for Identity's sensor on {computer} and wait until it runs (the first activation in a tenant can take up to an hour)"),
+        ];
+        // Not on a domain controller the domain step has not finished with.
+        if ctx.journal.step_state(&ctx.lab.lab_id, DOMAIN_STEP)? != StepState::Done {
+            return Ok(Inspection::Needed { changes: waiting });
+        }
+        match Self::sensors(ctx).await {
+            Ok(sensors) => match find_sensor(&sensors, &ctx.lab.lab_id) {
+                Some(state) if state.service == "running" => Ok(Inspection::Done { evidence: health_sentence(&computer, &state) }),
+                _ => Ok(Inspection::Needed { changes: waiting }),
+            },
+            Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: waiting }),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        both_running(ctx).await?;
+        Self::endpoint(ctx).await?;
+        let state = Self::sensor(ctx).await?;
+        let id = &ctx.lab.lab_id;
+        Ok(format!(
+            "Defender for Endpoint covers {} and {}. {}",
+            computer_name(id, Role::Dc),
+            computer_name(id, Role::Ws),
+            health_sentence(&computer_name(id, Role::Dc), &state)
+        ))
+    }
+
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        if let Ok(sensors) = Self::sensors(ctx).await {
+            if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
+                ctx.set_output(SENSOR_ID_KEY, &state.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_timeout(&self) -> Duration {
+        Duration::from_secs(60)
+    }
+}
+
+// ---------------------------------------------------------------- signals
+
+/// What each activity of the signals script did, as whole sentences.
+pub fn activity_sentence(activity: &str) -> Option<&'static str> {
+    Some(match activity {
+        "account-enumeration" => "Tried Kerberos sign-ins with 20 account names that do not exist (account enumeration).",
+        "samr" => "Listed the domain's users and its Domain Admins over SAMR (net user, net group).",
+        "ldap" => "Searched LDAP for every user, the accounts with a service principal name, the admins and the delegation settings.",
+        "smb-session-enumeration" => "Asked the domain controller for its SMB sessions (NetSessionEnum).",
+        "dns-zone-transfer" => "Asked the domain controller for a DNS zone transfer of the domain.",
+        "password-spray" => "Tried one wrong password for each of 10 lab users (a password spray that locks nobody out).",
+        "honeytoken-sign-in" => "Tried to sign in with the decoy account e7lab-honeytoken.",
+        _ => return None,
+    })
+}
+
+/// What a skipped activity means, as whole sentences.
+pub fn skipped_sentence(activity: &str) -> &'static str {
+    match activity {
+        "ldap" => "The LDAP queries did not run: the activity log says why.",
+        "smb-session-enumeration" => "The SMB session query did not run: the activity log says why.",
+        "password-spray" => "The password spray was skipped: the domain's account lockout threshold could not be read as safe.",
+        _ => "One identity signal did not run: the activity log says which and why.",
+    }
+}
+
+/// The script's DONE= and SKIPPED= lines as sentences: what went, and what did not.
+pub fn signal_sentences(output: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    let went = said_all(output, "DONE").iter().filter_map(|d| activity_sentence(d.split_whitespace().next().unwrap_or_default())).collect();
+    let skipped = said_all(output, "SKIPPED").iter().map(|s| skipped_sentence(s.split(':').next().unwrap_or_default().trim())).collect();
+    (went, skipped)
+}
+
+pub struct IdentitySignals;
+
+impl IdentitySignals {
+    /// Gives the employee a new password on the domain controller.
+    async fn new_password(ctx: &StepCtx<'_>) -> Result<String, String> {
+        let password = random_password();
+        crate::activitylog::hide(&password);
+        let input = RunInput { parameters: &[("Account", EMPLOYEE)], secrets: &[("NewPassword", &password)], ..Default::default() };
+        run(ctx, Role::Dc, "Preparing the employee account", scripts::PASSWORD, &input, 5).await?;
+        Ok(password)
+    }
+
+    async fn send(ctx: &StepCtx<'_>, password: &str) -> Result<String, String> {
+        let id = &ctx.lab.lab_id;
+        let (domain, dc) = (domain_name(id), computer_name(id, Role::Dc));
+        let dc_fqdn = format!("{dc}.{domain}");
+        let spray = spray_users();
+        let account = format!("{}\\{EMPLOYEE}", netbios_name(id));
+        let parameters = [("DomainName", domain.as_str()), ("DcName", dc_fqdn.as_str()), ("DcIp", DC_IP), ("Honeytoken", HONEYTOKEN), ("Spray", spray.as_str())];
+        // As the employee, the way an attacker on that account would.
+        let as_employee = RunInput { parameters: &parameters, run_as: Some((&account, password)), ..Default::default() };
+        match run(ctx, Role::Ws, "Sending the identity signals", scripts::SIGNALS, &as_employee, 10).await {
+            Ok(output) => Ok(output),
+            Err(e) if super::stop::is_stopped(&e) => Err(e),
+            Err(e) => {
+                // Azure could not run it as the employee: as SYSTEM, with the
+                // employee's password for the LDAP queries.
+                crate::activitylog::write(id, "info", SIGNALS_STEP, &format!("Running the identity signals as the employee failed ({e}); running them as SYSTEM with the employee's account for LDAP."));
+                let mut with_account = parameters.to_vec();
+                with_account.push(("Employee", &account));
+                let input = RunInput { parameters: &with_account, secrets: &[("EmployeePassword", password)], ..Default::default() };
+                run(ctx, Role::Ws, "Sending the identity signals", scripts::SIGNALS, &input, 10).await
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Step for IdentitySignals {
+    fn info(&self) -> StepInfo {
+        StepInfo {
+            id: SIGNALS_STEP, stage: STAGE, title: "Send identity signals for Perception",
+            why: "Perception's triage and investigation playbooks start from an alert. From the member server, as the lab employee's account, this does what an attacker who took that account over would do first, only inside the lab's domain and with Windows' own commands: account enumeration, SAMR, LDAP and SMB reconnaissance, a DNS zone transfer attempt, one wrong password per lab user, and a sign-in attempt with a decoy account. Defender for Identity raises most of these alerts only after it has learned the domain for one to four weeks, or at once in its Recommended test mode.",
+            mode: StepMode::Auto, reversibility: Reversibility::Reversible,
+            learn_url: LEARN_TESTING,
+            portal_url: Some("https://security.microsoft.com/alerts"),
+            depends_on: &[SENSOR_STEP], est_monthly_usd: 0,
+        }
+    }
+
+    async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
+        if !chosen(&ctx.lab.options) {
+            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+        }
+        if let Some(at) = ctx.output(SIGNALS_AT)?.filter(|_| ctx.output(SEND_AGAIN).ok().flatten().is_none()) {
+            let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
+            let mut evidence = vec![format!("Identity signals last sent on {at}.")];
+            if partly {
+                evidence.push("Part of that set did not go out: Perception scenarios says what and why.".into());
+            }
+            evidence.push("To send a new set for a demo, choose Send the signals again on Perception scenarios.".into());
+            return Ok(Inspection::Done { evidence: evidence.join(" ") });
+        }
+        Ok(Inspection::Needed {
+            changes: vec![format!(
+                "From {} as {EMPLOYEE}: account enumeration, SAMR, LDAP and SMB reconnaissance, a DNS zone transfer attempt, one wrong password for each of 10 lab users, and a sign-in attempt with the decoy account {HONEYTOKEN}",
+                computer_name(&ctx.lab.lab_id, Role::Ws)
+            )],
+        })
+    }
+
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        let id = ctx.lab.lab_id.clone();
+        both_running(ctx).await?;
+        let password = Self::new_password(ctx).await?;
+        let sent = Self::send(ctx, &password).await;
+        // A new password again, so the one used is good for nothing.
+        if let Err(e) = Self::new_password(ctx).await {
+            crate::activitylog::write(&id, "error", SIGNALS_STEP, &format!("Could not change the employee's password again after the signals: {e}"));
+        }
+        let output = sent?;
+        crate::activitylog::write(&id, "info", SIGNALS_STEP, &format!("Identity signals: {}", output.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" | ")));
+        let (went, skipped) = signal_sentences(&output);
+        if went.is_empty() {
+            return Err("None of the identity signals ran on the member server. The activity log says why. Choose Continue hydrating to try again.".into());
+        }
+        let went = went.join(" ");
+        let problems = skipped.join(" ");
+        ctx.set_output(SIGNALS_SENT, &went)?;
+        if problems.is_empty() {
+            ctx.journal.delete_output(&id, SIGNALS_PROBLEMS)?;
+        } else {
+            ctx.set_output(SIGNALS_PROBLEMS, &problems)?;
+        }
+        ctx.set_output(SIGNALS_AT, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        ctx.journal.delete_output(&id, SEND_AGAIN)?;
+        let learning = "Defender for Identity raises most identity alerts only after it has learned the domain for one to four weeks, or at once in Recommended test mode (Settings > Identities > Adjust alert thresholds).";
+        Ok([went.as_str(), problems.as_str(), learning].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" "))
+    }
+
+    fn inspect_timeout(&self) -> Duration {
+        Duration::from_secs(10)
+    }
+}
+
+// ---------------------------------------------------------------- after a removal
+
+/// Once Save cost or Dehydrate removed the servers, what was built on them
+/// is history: the domain, the sensor and the signals are done again on the
+/// next Hydrate.
+pub fn forget(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    if journal.step_state(lab_id, SERVERS_STEP)? == StepState::Done {
+        return Ok(());
+    }
+    for step in [DOMAIN_STEP, SENSOR_STEP, SIGNALS_STEP] {
+        if journal.step_state(lab_id, step)? == StepState::Done {
+            journal.set_step(lab_id, step, StepState::Pending, "Done again once the servers are built again.")?;
+        }
+    }
+    for key in [DOMAIN_FOR_KEY, WEAKNESSES_KEY, SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SEND_AGAIN, RESET] {
+        journal.delete_output(lab_id, key)?;
+    }
+    Ok(())
+}
+
+/// Whether the lab's Active Directory group is still on the lab's record.
+fn group_open(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+    Ok(journal.open_entries(lab_id)?.iter().any(|e| e.step_id == SERVERS_STEP))
+}
+
+/// After Dehydrate removed the servers: Defender for Identity's record of
+/// the domain controller's sensor is deleted, and the device records
+/// Defender for Endpoint keeps are named. Returns (removed, residuals as
+/// label, reason, portal).
+pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_id: &str) -> Result<(Vec<String>, Vec<(String, String, Option<String>)>), String> {
+    let mut removed = Vec::new();
+    let mut left = Vec::new();
+    let Some(sensor) = journal.output(lab_id, SENSOR_ID_KEY)? else {
+        return Ok((removed, left));
+    };
+    if group_open(journal, lab_id)? {
+        // The domain controller is still there: its sensor stays with it.
+        return Ok((removed, left));
+    }
+    let dc = computer_name(lab_id, Role::Dc);
+    let label = format!("Defender for Identity sensor record of {dc}");
+    match api.delete(&format!("{GRAPH}{SENSORS_URL}/{sensor}")).await {
+        Ok(_) | Err(ApiError::NotFound(_)) => {
+            journal.delete_output(lab_id, SENSOR_ID_KEY)?;
+            removed.push(label);
+        }
+        Err(e) => {
+            crate::activitylog::write(lab_id, "error", SENSOR_STEP, &format!("Dehydrate: could not delete {label}: {e}"));
+            journal.delete_output(lab_id, SENSOR_ID_KEY)?;
+            left.push((label, format!("Delete it in the Defender portal: Settings > Identities > Sensors, select {dc} and choose Delete. It costs nothing; it shows as disconnected until then."), Some(SENSORS_PORTAL.to_owned())));
+        }
+    }
+    left.push((
+        format!("Defender for Endpoint device records of {dc} and {}", computer_name(lab_id, Role::Ws)),
+        "Left as is: Defender for Endpoint keeps a removed server's record, shows it as inactive after 7 days, and offers no way to delete it. It costs nothing.".into(),
+        None,
+    ));
+    Ok((removed, left))
+}
+
+// ---------------------------------------------------------------- the scenarios page
+
+/// The lab's Active Directory as the scenarios page and the command line show it.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityView {
+    pub domain: String,
+    pub netbios: String,
+    pub resource_group: String,
+    pub domain_controller: String,
+    pub member_server: String,
+    /// The servers are built, the domain is made, the sensor runs.
+    pub built: bool,
+    pub domain_ready: bool,
+    pub watched: bool,
+    /// The sensor step's last word.
+    pub sensor: String,
+    pub weaknesses: Vec<String>,
+    pub signals_at: Option<String>,
+    pub signals: Option<String>,
+    pub signal_problems: Option<String>,
+    pub monthly_usd: u32,
+    pub thresholds_url: &'static str,
+    pub tags_url: &'static str,
+    pub honeytoken: &'static str,
+    /// Queries to paste into Defender advanced hunting to see the signals arrive.
+    pub queries: Vec<super::hunting::HuntingQuery>,
+}
+
+/// Reads only what the app recorded, so it needs no sign-in.
+pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
+    let done = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? == StepState::Done) };
+    let sensor = journal.steps(lab_id)?.into_iter().find(|r| r.step_id == SENSOR_STEP).map(|r| r.message).unwrap_or_default();
+    let signals_at = journal.output(lab_id, SIGNALS_AT)?;
+    let (signals, signal_problems) = if signals_at.is_some() { (journal.output(lab_id, SIGNALS_SENT)?, journal.output(lab_id, SIGNALS_PROBLEMS)?) } else { (None, None) };
+    Ok(IdentityView {
+        domain: domain_name(lab_id),
+        netbios: netbios_name(lab_id),
+        resource_group: rg_name(lab_id),
+        domain_controller: computer_name(lab_id, Role::Dc),
+        member_server: computer_name(lab_id, Role::Ws),
+        built: done(SERVERS_STEP)?,
+        domain_ready: done(DOMAIN_STEP)?,
+        watched: done(SENSOR_STEP)?,
+        sensor,
+        weaknesses: journal.output(lab_id, WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
+        signals_at,
+        signals,
+        signal_problems,
+        monthly_usd: recorded_usd(journal, lab_id)?,
+        thresholds_url: THRESHOLDS_PORTAL,
+        tags_url: TAGS_PORTAL,
+        honeytoken: HONEYTOKEN,
+        queries: super::hunting::identity_queries(&computer_name(lab_id, Role::Dc), &computer_name(lab_id, Role::Ws), &netbios_name(lab_id)),
+    })
+}
+
+/// The view's lines for the command line.
+pub fn view_lines(view: &IdentityView) -> Vec<String> {
+    let mut lines = vec![format!(
+        "IDENTITY domain {} ({}) in {} | domain controller {} {DC_IP} | member server {} {WS_IP} | about US${} a month",
+        view.domain, view.netbios, view.resource_group, view.domain_controller, view.member_server, view.monthly_usd
+    )];
+    let state = |ok: bool| if ok { "DONE" } else { "WAITING" };
+    lines.push(format!("SERVERS  {}", state(view.built)));
+    lines.push(format!("DOMAIN   {}", state(view.domain_ready)));
+    lines.push(format!("SENSOR   {} | {}", state(view.watched), view.sensor));
+    if !view.weaknesses.is_empty() {
+        lines.push(format!("WEAK     {}", view.weaknesses.join(", ")));
+    }
+    lines.push(format!("SIGNALS  last sent {}{}", view.signals_at.as_deref().unwrap_or("never"), view.signal_problems.as_deref().map(|p| format!(" | NOT ALL SENT: {p}")).unwrap_or_default()));
+    lines.push(format!("HINT     Alerts at once: Recommended test mode, {}", view.thresholds_url));
+    lines.push(format!("HINT     Honeytoken alert: tag {} as a honeytoken, {}", view.honeytoken, view.tags_url));
+    lines
+}

@@ -150,8 +150,10 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     let mut unchecked: Vec<String> = Vec::new();
     let id = &lab.lab_id;
     let rg = lab.resource_group();
-    // The lab's own groups: the lab's, and the Perception scenario's.
+    // The lab's own groups: the lab's, the Perception scenario's and the
+    // Active Directory's.
     let scenario_rg = super::scenarios::rg_name(id);
+    let identity_rg = super::identity::rg_name(id);
     let mut add = |item: Leftover| {
         let is_known = item.delete_url.as_deref().is_some_and(|u| known.urls.contains(&key(u))) || known.names.contains(&item.name);
         if !is_known && !found.contains(&item) {
@@ -182,7 +184,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                     if is_group(row) {
                         // Deleted only when both the name and the tag say it is this lab's.
                         let name = s(row, "name");
-                        let ours = (name.eq_ignore_ascii_case(&rg) || name.eq_ignore_ascii_case(&scenario_rg)) && s(row, "lab").eq_ignore_ascii_case(id);
+                        let ours = [&rg, &scenario_rg, &identity_rg].iter().any(|g| name.eq_ignore_ascii_case(g)) && s(row, "lab").eq_ignore_ascii_case(id);
                         add(Leftover {
                             kind: if deleting {
                                 "Azure resource group (being deleted)".into()

@@ -28,6 +28,8 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "scenario-signals" => "scenario-signals",
         "scenario-reset" => "scenario-reset",
         "waf-reset" => "waf-reset",
+        "identity-signals" => "identity-signals",
+        "identity-reset" => "identity-reset",
         "dehydrate" => "dehydrate",
         "dehydrate-preview" => "dehydrate-preview",
         "tenant-wide" => "tenant-wide",

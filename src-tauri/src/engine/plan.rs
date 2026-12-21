@@ -5,7 +5,7 @@ use super::errors::{readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
-use super::{guides, hunting, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use super::{guides, hunting, identity, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
 use crate::api::Api;
 use serde::Serialize;
 
@@ -63,6 +63,7 @@ pub const AZURE_STEPS: &[&str] = &[
     "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent",
     "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain",
     "scenario-cloud", "scenario-defender", "scenario-signals",
+    "identity-servers", "identity-domain", "identity-sensor", "identity-signals",
 ];
 
 /// Evidence of a step that Lab options turned off.
@@ -245,6 +246,8 @@ where
             if let Some(tier) = journal.output(&lab.lab_id, juice_waf::TIER_KEY)? {
                 info.est_monthly_usd = juice_waf::front_door_usd(&tier) + juice::MONTHLY_USD;
             }
+        } else if info.id == identity::SERVERS_STEP {
+            info.est_monthly_usd = identity::recorded_usd(journal, &lab.lab_id)?;
         }
         planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records });
     }

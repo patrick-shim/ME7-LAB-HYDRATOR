@@ -73,6 +73,15 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 4. シグナルを送信するたびに、アプリはご自身のメールボックスに無害なテスト用フィッシング メール ("Action needed: confirm your payroll details before Friday") も送信します。Outlook でこのメールを開いて **報告 > フィッシングの報告 (Report > Report phishing)** を選択すると、10 ～ 30 分以内に Defender がアラート "Email reported by user as malware or phish" を作成し、**Triage alert** プレイブックで使えます。Defender の組み込みのアラート チューニングが、このアラートをすぐに閉じることがあります (**Resolved**、割り当て先 **Suppression rule**)。その場合は、アラートを開いて **Manage alert** で状態を **New** に戻してから、プレイブックを実行してください。判定は **False Positive** になるのが正常です。メールにラボのメッセージであることが書かれていて、リンクも無害だからです。エージェントの根拠で、何を確認して判断したかを確認できます。[Perception シナリオ] ページの **アラートを確認 (Check the alerts)** を選ぶと、前回のシグナルのセットで発生したアラート (エンドポイントのテスト、サンプル アラート、報告したフィッシング メール) をポータルに移動せずに確認できます。[Perception シナリオ] ページにメール送信の権限がないという案内が表示されたら、案内どおり、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** をグローバル管理者として 1 回実行してください (メール送信の権限 `Mail.Send`)。
 5. デモの前には **シグナルを再送信 (Send the signals again)** で新しいアラートを送信し、誰かがリソースを修正した場合は **シナリオをリセット (Reset the scenario)** で誤った状態に戻してください。**コスト節約 (Save cost)** と **撤去 (Dehydrate)** は、シナリオのリソースを削除し、2 つのプランを元に戻します。
 
+## Active Directory と Defender for Identity (オプション)
+
+クラウドのみのテナントには、Defender for Identity が監視するドメイン コントローラーがありません。このオプションは、ラボ専用の小さな Active Directory ドメインを Azure に作成して Defender for Identity に監視させ、Perception の ID プレイブック (**Close identity attack paths used in your environment** など) が扱う対象を用意します。
+
+1. **ラボのオプション (Lab options)** で **Active Directory と Defender for Identity** をオンにして保存し、**構築 (Hydrate)** で **構築を続ける (Continue hydrating)** を選択します。アプリは、パブリック アドレスのない Windows Server 2025 サーバー 2 台 (ドメイン コントローラー `e7dc-<id>`、メンバー サーバー `e7ws-<id>`) を専用のリソース グループ `rg-e7lab-<id>-identity` に作成し、ドメイン `e7lab-<id>.internal` を構成して、意図的な弱点を 4 つ (パスワードが無期限の管理者、誰も使わない管理者、サービス プリンシパル名を持つ管理者のサービス アカウント、制約のない委任が設定されたメンバー サーバー) 設定します。コストは月約 US$288 で、サブスクリプションに小さいサイズが空いていない場合やサブスクリプションで Defender for Servers Plan 2 がオンの場合は最大で月約 US$337 です。アプリは作成前にコストを表示します。
+2. Defender for Identity のセンサーは、ドメイン コントローラーの Defender for Endpoint の中で動作します。アプリがセンサーを有効化し、動作するまで待ちます。テナントで初めて有効化するときは最大 1 時間かかることがあります。センサーの権限がないという案内が表示された場合は、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** を全体管理者として一度実行してください。
+3. センサーが動作すると、アプリはメンバー サーバーからラボの従業員アカウントで ID シグナル (アカウント列挙、SAMR、LDAP 検索、パスワード スプレー、おとりアカウントでのサインイン試行など) を送信します。Defender for Identity はほとんどのアラートを、ドメインを 1~4 週間学習した後に生成します。すぐに確認するには、Defender ポータルの **Settings > Identities > Adjust alert thresholds** で **Recommended test mode** をオンにし、おとりアカウント `e7lab-honeytoken` を **Entity tags** で honeytoken に指定してください。[Perception シナリオ] ページに、2 つの設定を開くボタンがあります。
+4. デモの前には [Perception シナリオ] ページの **シグナルを再送信 (Send the signals again)** で新しいシグナルを送信し、誰かが弱点を修正した場合は **弱点を再設定 (Set up the weak spots again)** を選択してください。**コスト節約 (Save cost)** と **撤去 (Dehydrate)** は、2 台のサーバーを含むリソース グループを削除します。
+
 ## 言語
 
 - ウィンドウは英語、韓国語、日本語で表示できます。サイドバーの下部、テーマの切り替えボタンの隣にある言語の一覧で変更します。

@@ -37,6 +37,7 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 - **MCP server behind Azure AI Gateway**: a weather tool the agent calls through the gateway, governed in Agent 365 (about US$6 a month).
 - **OWASP Juice Shop** on your own host name, a target for Perception's Web App Pen Test Agent (about US$12 a month), and optionally a second one behind Azure Front Door's WAF, whose policy Perception's Web App Risk Reduction Agent may change (about US$47 a month more).
 - **Perception scenarios**: Azure resources set up wrong on purpose, Defender for Cloud plans and test alerts, so Perception's playbooks have work to do (about US$39 a month plus the plans).
+- **Active Directory and Defender for Identity**: a small domain of the lab's own, watched by Defender for Identity, with weak spots and identity signals for Perception's identity playbooks (about US$288 a month).
 - **Share the sample agent** with everyone in the organization, not just you.
 
 ## Get started
@@ -96,7 +97,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.33.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.34.md) | What changed in this version |
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 

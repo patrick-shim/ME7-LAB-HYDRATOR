@@ -31,6 +31,8 @@ pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::App
     let label = match action.as_str() {
         "reset" => format!("Resetting the Perception scenario of lab {lab_id}"),
         "waf-reset" => format!("Putting the WAF policy of lab {lab_id} back as it started"),
+        "identity-signals" => format!("Sending Active Directory signals for lab {lab_id}"),
+        "identity-reset" => format!("Setting up the weak spots of the Active Directory of lab {lab_id} again"),
         _ => format!("Sending Perception signals for lab {lab_id}"),
     };
     let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
@@ -46,18 +48,27 @@ pub(crate) fn scenario_step(action: &str) -> Result<&'static str, String> {
         "reset" => Ok(engine::scenarios::CLOUD_STEP),
         // Reset WAF: Juice Shop behind WAF's step puts the policy back.
         "waf-reset" => Ok(engine::juice_waf::STEP),
-        _ => Err("The action must be signals, reset or waf-reset.".into()),
+        // Active Directory and Defender for Identity: its signals, or its
+        // weak spots set up again (the domain step does that).
+        "identity-signals" => Ok(engine::identity::SIGNALS_STEP),
+        "identity-reset" => Ok(engine::identity::DOMAIN_STEP),
+        _ => Err("The action must be signals, reset, waf-reset, identity-signals or identity-reset.".into()),
     }
 }
 
 /// Whether the lab's options let the action run: the signals and the reset
-/// need Perception scenarios, Reset WAF needs Juice Shop behind WAF.
+/// need Perception scenarios, Reset WAF needs Juice Shop behind WAF, the
+/// Active Directory's need Active Directory and Defender for Identity.
 pub(crate) fn scenario_allowed(options: Option<&engine::LabOptions>, action: &str) -> Result<(), String> {
     match action {
         "waf-reset" if !options.is_some_and(|o| o.juice_waf && o.juice_shop) => {
             Err("Turn on Juice Shop behind Azure WAF in Lab options first, then choose Continue hydrating.".into())
         }
         "waf-reset" => Ok(()),
+        "identity-signals" | "identity-reset" if !options.is_some_and(|o| o.identity) => {
+            Err("Turn on Active Directory and Defender for Identity in Lab options first, then choose Continue hydrating.".into())
+        }
+        "identity-signals" | "identity-reset" => Ok(()),
         _ if !options.is_some_and(|o| o.perception_scenarios) => Err("Turn on Perception scenarios in Lab options first, then choose Continue hydrating.".into()),
         _ => Ok(()),
     }
@@ -69,6 +80,8 @@ pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str,
     match action {
         "signals" => journal.set_output(lab_id, engine::scenarios::SEND_AGAIN, "1"),
         "waf-reset" => journal.set_output(lab_id, engine::juice_waf::RESET_KEY, "1"),
+        "identity-signals" => journal.set_output(lab_id, engine::identity::SEND_AGAIN, "1"),
+        "identity-reset" => journal.set_output(lab_id, engine::identity::RESET, "1"),
         _ => journal.set_output(lab_id, engine::scenarios::RESET, "1"),
     }
 }

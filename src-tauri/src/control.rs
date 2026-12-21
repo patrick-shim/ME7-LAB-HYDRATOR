@@ -49,6 +49,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("scenario-signals", "Perception scenarios > Send the signals again"),
     ("scenario-reset", "Perception scenarios > Reset the scenario"),
     ("waf-reset", "Perception scenarios > Reset WAF"),
+    ("identity-signals", "Perception scenarios > Active Directory > Send the signals again"),
+    ("identity-reset", "Perception scenarios > Active Directory > Set up the weak spots again"),
     ("dehydrate-preview", "What Dehydrate would remove"),
     ("dehydrate", "Dehydrate"),
     ("diagnostics", "Save diagnostics"),

@@ -250,6 +250,7 @@ pub(crate) fn initial_options() -> LabOptions {
         license_lenders: vec![],
         agent_org_share: false,
         perception_scenarios: false,
+        identity: false,
     }
 }
 

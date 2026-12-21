@@ -1,0 +1,657 @@
+//! Active Directory and Defender for Identity (1.0.34): names, sizes and
+//! cost, building the servers, the domain, the sensor, the signals, the
+//! scenarios page, Save cost and Dehydrate.
+
+use super::*;
+use crate::engine::identity::{self, IdentityDomain, IdentitySensor, IdentityServers, IdentitySignals, Role};
+use crate::engine::steps::VmSize;
+use crate::engine::{juice, scenarios};
+use serde_json::Value;
+
+fn ad_lab() -> LabContext {
+    let mut lab = lab();
+    lab.options.identity = true;
+    lab
+}
+
+const RG: &str = "resourceGroups/rg-e7lab-abc123-identity?";
+const SENSORS: &str = "identities/sensors";
+const CANDIDATES: &str = "identities/sensorCandidates";
+
+fn running_view() -> Value {
+    json!({ "statuses": [{ "code": "PowerState/running" }], "vmAgent": { "statuses": [{ "displayStatus": "Ready" }] } })
+}
+
+/// Both servers running with their Azure agent ready, `times` looks each.
+fn expect_running(api: &FakeApi, times: usize) {
+    for _ in 0..times {
+        for role in ["dc", "ws"] {
+            api.expect(Method::Get, &format!("vm-e7lab-abc123-{role}/instanceView?"), 200, running_view());
+        }
+    }
+}
+
+fn built_vm(id: &str, size: &str) -> Value {
+    json!({ "properties": { "provisioningState": "Succeeded", "vmId": id, "hardwareProfile": { "vmSize": size }, "storageProfile": { "diskControllerType": "NVMe" } } })
+}
+
+fn expect_built(api: &FakeApi, times: usize) {
+    for _ in 0..times {
+        api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, built_vm("vm-dc-id", "Standard_D2as_v6"))
+            .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-ws?", 200, built_vm("vm-ws-id", "Standard_D2als_v6"));
+    }
+}
+
+/// The run command bodies the app sent for `what` (its name's first word), in order.
+fn run_bodies(api: &FakeApi, what: &str) -> Vec<Value> {
+    api.calls_matching(Method::Put, &format!("runCommands/e7lab-{what}")).into_iter().flatten().collect()
+}
+
+fn named<'a>(list: &'a Value, name: &str) -> Option<&'a str> {
+    list.as_array()?.iter().find(|p| p["name"] == name).and_then(|p| p["value"].as_str())
+}
+
+fn sensor(id: &str, name: &str, domain: &str, service: &str, created: &str) -> Value {
+    json!({ "id": id, "displayName": name, "domainName": domain, "serviceStatus": service, "healthStatus": "healthy", "createdDateTime": created, "openHealthIssuesCount": 0 })
+}
+
+// ---------------------------------------------------------------- names, sizes, cost
+
+/// Windows takes 15 characters for a computer and a NetBIOS name, and the
+/// lab desktop's queries match names that start with e7lab-<id>.
+#[test]
+fn the_domain_and_its_servers_have_names_windows_takes() {
+    assert_eq!(identity::computer_name("abc123", Role::Dc), "e7dc-abc123");
+    assert_eq!(identity::computer_name("abc123", Role::Ws), "e7ws-abc123");
+    assert_eq!(identity::vm_name("abc123", Role::Dc), "vm-e7lab-abc123-dc");
+    assert_eq!(identity::rg_name("abc123"), "rg-e7lab-abc123-identity");
+    assert_eq!(identity::domain_name("ABC123"), "e7lab-abc123.internal");
+    assert_eq!(identity::netbios_name("abc123"), "E7LABABC123");
+    assert_eq!(identity::ou_path("abc123"), "OU=E7 Lab,DC=e7lab-abc123,DC=internal");
+    for id in ["abc123", "LONGLABID1234567", "a-b_c"] {
+        for role in [Role::Dc, Role::Ws] {
+            let name = identity::computer_name(id, role);
+            assert!(name.len() <= 15 && !name.starts_with("e7lab-"), "{name}");
+            assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{name}");
+        }
+        let netbios = identity::netbios_name(id);
+        assert!(netbios.len() <= 15 && netbios.chars().all(|c| c.is_ascii_alphanumeric()), "{netbios}");
+    }
+}
+
+/// The window and the plan say about US$288 a month, up to US$337: the
+/// numbers follow the servers' sizes and the Defender for Servers plan.
+#[test]
+fn the_cost_follows_the_sizes_built_and_the_defender_plan() {
+    assert_eq!(identity::monthly_usd("Standard_D2as_v6", "Standard_D2als_v6", identity::plan_usd(None)), identity::MONTHLY_USD);
+    assert_eq!(identity::monthly_usd("Standard_D2ads_v6", "Standard_D2s_v5", identity::plan_usd(Some("Plan 2"))), identity::MOST_USD);
+    assert_eq!(identity::plan_usd(Some("Plan 1")), identity::plan_usd(None));
+    assert!(identity::plan_usd(Some("Plan 2")) > identity::plan_usd(Some("Plan 1")));
+    let journal = Journal::in_memory().unwrap();
+    assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MONTHLY_USD, "before a build: each server's first size");
+    journal.set_output("abc123", identity::DC_SIZE_KEY, "Standard_D2ads_v6").unwrap();
+    journal.set_output("abc123", identity::WS_SIZE_KEY, "Standard_D2s_v5").unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "subscription:Plan 2").unwrap();
+    assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD);
+    journal.set_output("abc123", identity::MDE_KEY, "servers").unwrap();
+    assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD - 20);
+    // The window shows the same numbers.
+    let app = include_str!("../../../../src/App.tsx");
+    assert!(app.contains(&format!("IDENTITY_MONTHLY_USD = {};", identity::MONTHLY_USD)) && app.contains(&format!("IDENTITY_MOST_USD = {};", identity::MOST_USD)));
+
+    // Save cost prices the servers as they were built.
+    journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/{RG}api-version=2021-04-01"), purge_url: None }).unwrap();
+    let preview = billable_preview(&journal, "abc123", &steps::catalog(), 0).unwrap();
+    let item = preview.items.iter().find(|i| i.step_id == identity::SERVERS_STEP).expect("Save cost offers the servers");
+    assert_eq!(item.monthly_usd, identity::MOST_USD - 20);
+}
+
+#[test]
+fn each_server_tries_its_sizes_in_order_and_keeps_the_one_it_was_built_as() {
+    let dc = identity::sizes_to_try(Role::Dc, None, None, &[]);
+    assert_eq!(dc.len(), 9);
+    assert_eq!((dc[0].name.as_str(), dc[0].disk_controller), ("Standard_D2as_v6", "NVMe"), "8 GiB first for the sensor");
+    assert_eq!(dc.iter().find(|s| s.name == "Standard_D2s_v3").unwrap().disk_controller, "SCSI");
+    let ws = identity::sizes_to_try(Role::Ws, Some(VmSize { name: "Standard_D2s_v5".into(), disk_controller: "SCSI" }), None, &[]);
+    assert_eq!(ws[0].name, "Standard_D2s_v5", "a server built already keeps its size");
+    assert_eq!(ws.iter().filter(|s| s.name == "Standard_D2s_v5").count(), 1);
+    assert_eq!(ws[1].name, "Standard_D2als_v6");
+    assert!(identity::SIZES.iter().all(|(name, ..)| dc.iter().any(|s| s.name == *name)), "every priced size is one the domain controller may take");
+
+    assert!(identity::no_room("SkuNotAvailable: The requested size is not available"));
+    assert!(!identity::no_room("InvalidTemplate"));
+    let refused = "RequestDisallowedByPolicy: Resource 'vm-e7lab-abc123-dc' was disallowed by policy. Reasons: 'The vmSize Standard_D2as_v6 is not allowed'.";
+    assert!(identity::size_refused(refused, "Standard_D2as_v6"));
+    assert!(!identity::size_refused("RequestDisallowedByPolicy: Resource 'nsg-e7lab-abc123-identity' was disallowed by policy 'Deny NSG rules'.", "Standard_D2as_v6"), "not about the size: another size will not help");
+}
+
+// ---------------------------------------------------------------- the servers
+
+fn expect_build_world(api: &FakeApi) {
+    for provider in ["Microsoft.Compute?", "Microsoft.Network?", "Microsoft.Security?"] {
+        api.expect(Method::Get, &format!("providers/{provider}"), 200, json!({ "registrationState": "Registered" }));
+    }
+    api.expect(Method::Put, RG, 201, json!({}));
+}
+
+/// Azure Policy may refuse a size: the server moves on to the next one
+/// instead of stopping, and the plan's price follows the size built.
+#[tokio::test]
+async fn a_size_azure_policy_refuses_moves_on_to_the_next_size() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_build_world(&api);
+    let refused = json!({ "error": { "code": "RequestDisallowedByPolicy", "message": "Resource 'vm-e7lab-abc123-dc' was disallowed by policy. Reasons: 'The vmSize Standard_D2as_v6 is not allowed'." } });
+    // Each deployment: not there, then written, then read until it ends.
+    api.expect(Method::Get, "deployments/e7lab-identity-dc?", 404, json!(null))
+        .expect(Method::Put, "deployments/e7lab-identity-dc?", 400, refused)
+        .expect(Method::Put, "deployments/e7lab-identity-dc?", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-identity-dc?", 200, json!({ "properties": { "provisioningState": "Succeeded" } }))
+        .expect(Method::Get, "deployments/e7lab-identity-ws?", 404, json!(null))
+        .expect(Method::Put, "deployments/e7lab-identity-ws?", 201, json!({}))
+        .expect(Method::Get, "deployments/e7lab-identity-ws?", 200, json!({ "properties": { "provisioningState": "Succeeded" } }));
+    // No Defender for Servers on the subscription: Plan 1 on each server.
+    api.expect(Method::Put, "pricings/virtualMachines?", 200, json!({})).expect(Method::Put, "pricings/virtualMachines?", 200, json!({}));
+    expect_running(&api, 1);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+    let message = IdentityServers.apply(&ctx).await.unwrap();
+    assert!(message.contains("Built vm-e7lab-abc123-dc as Standard_D2as_v7"), "{message}");
+    assert!(message.contains("Built vm-e7lab-abc123-ws as Standard_D2als_v6"), "{message}");
+
+    let tries: Vec<Value> = api.calls_matching(Method::Put, "deployments/e7lab-identity-dc?").into_iter().flatten().collect();
+    let parameter = |body: &Value, name: &str| body["properties"]["parameters"][name]["value"].clone();
+    assert_eq!(tries.len(), 2);
+    assert_eq!((parameter(&tries[0], "vmSize"), parameter(&tries[1], "vmSize")), (json!("Standard_D2as_v6"), json!("Standard_D2as_v7")));
+    assert_eq!(parameter(&tries[1], "computerName"), "e7dc-abc123");
+    assert_eq!(parameter(&tries[1], "privateIp"), identity::DC_IP);
+    assert_eq!(parameter(&tries[1], "diskControllerType"), "NVMe");
+    let (first, second) = (parameter(&tries[0], "adminPassword"), parameter(&tries[1], "adminPassword"));
+    assert!(first.as_str().is_some_and(|p| p.len() >= 16) && first != second, "a new random password for each deployment");
+
+    let group = api.calls_matching(Method::Put, RG)[0].clone().unwrap();
+    assert_eq!(group["tags"]["e7lab"], "abc123");
+    let plans: Vec<Value> = api.calls_matching(Method::Put, "pricings/virtualMachines?").into_iter().flatten().collect();
+    assert_eq!(plans.len(), 2);
+    assert!(plans.iter().all(|p| p["properties"]["subPlan"] == "P1"), "only Plan 1 is allowed on one server");
+    assert!(api.calls_matching(Method::Put, "pricings/VirtualMachines?").is_empty(), "the subscription's plan is not touched");
+
+    assert_eq!(journal.output("abc123", identity::DC_SIZE_KEY).unwrap().as_deref(), Some("Standard_D2as_v7"));
+    assert_eq!(journal.output("abc123", identity::WS_SIZE_KEY).unwrap().as_deref(), Some("Standard_D2als_v6"));
+    assert_eq!(journal.output("abc123", identity::MDE_KEY).unwrap().as_deref(), Some("servers"));
+    assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::monthly_usd("Standard_D2as_v7", "Standard_D2als_v6", 5.0));
+    let entries = journal.open_entries("abc123").unwrap();
+    assert!(
+        entries.iter().any(|e| e.step_id == identity::SERVERS_STEP && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains("rg-e7lab-abc123-identity"))),
+        "Save cost and Dehydrate remove the group"
+    );
+}
+
+/// A policy that refuses something other than the size stops at once and
+/// says so: another size would not help.
+#[tokio::test]
+async fn a_policy_refusing_something_else_stops_with_what_it_said() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_build_world(&api);
+    api.expect(Method::Put, "deployments/e7lab-identity-dc?", 400, json!({ "error": { "code": "RequestDisallowedByPolicy", "message": "Resource 'nsg-e7lab-abc123-identity' was disallowed by policy 'Deny NSG rules'." } }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+    let error = IdentityServers.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with("An Azure Policy on this subscription refuses a resource of the lab's domain"), "{error}");
+    assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-identity-dc?").len(), 1);
+}
+
+#[tokio::test]
+async fn the_servers_change_nothing_when_the_option_is_off() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    for step in steps::catalog().iter().filter(|s| identity::STEPS.contains(&s.info().id)) {
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: step.info().id };
+        match step.inspect(&ctx).await.unwrap() {
+            Inspection::Done { evidence } => assert!(evidence.starts_with("Not chosen in Lab options."), "{evidence}"),
+            other => panic!("{} wants changes: {other:?}", step.info().id),
+        }
+    }
+    assert!(api.calls.lock().unwrap().iter().all(|(m, ..)| *m == Method::Get), "only reads");
+    // The four steps come last: their waits hold nothing else up.
+    let ids: Vec<&str> = steps::catalog().iter().map(|s| s.info().id).collect();
+    assert_eq!(&ids[ids.len() - 4..], &identity::STEPS);
+}
+
+// ---------------------------------------------------------------- the domain
+
+/// The domain: the forest (with its restart), the users, the network's DNS,
+/// the join (with its restart) and the weak spots. The join account's
+/// password goes only as a protected parameter, the same one to both servers.
+#[tokio::test]
+async fn the_domain_is_made_the_member_joins_and_the_weak_spots_are_set_up() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_running(&api, 2);
+    expect_run(&api, "making", "STATE=RESTART");
+    api.expect(Method::Post, "vm-e7lab-abc123-dc/restart?", 200, json!({}));
+    expect_run(&api, "waiting", "READY=1");
+    expect_run(&api, "adding", "USERS=14");
+    api.expect(Method::Get, "virtualNetworks/vnet-e7lab-abc123-identity?", 200, json!({ "etag": "W/\"1\"", "properties": { "provisioningState": "Succeeded", "dhcpOptions": { "dnsServers": [] } } }))
+        .expect(Method::Put, "virtualNetworks/vnet-e7lab-abc123-identity?", 200, json!({}))
+        .expect(Method::Get, "virtualNetworks/vnet-e7lab-abc123-identity?", 200, json!({ "properties": { "provisioningState": "Succeeded", "dhcpOptions": { "dnsServers": [identity::DC_IP] } } }));
+    expect_run(&api, "joining", "JOINED=RESTART");
+    api.expect(Method::Post, "vm-e7lab-abc123-ws/restart?", 200, json!({}));
+    expect_run(&api, "checking", "JOINED=e7lab-abc123.internal");
+    expect_run(&api, "setting", "WEAKNESS=admin-password-never-expires\nWEAKNESS=unused-admin\nWEAKNESS=admin-service-account-spn\nWEAKNESS=unconstrained-delegation");
+    // Read once by the step, then by each of the two looks below.
+    expect_built(&api, 3);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::DOMAIN_STEP };
+    let message = IdentityDomain.apply(&ctx).await.unwrap();
+    assert!(message.contains("Made domain e7lab-abc123.internal on e7dc-abc123") && message.contains("Set up 4 weak spots"), "{message}");
+
+    let making = &run_bodies(&api, "making")[0]["properties"]["parameters"];
+    assert_eq!((named(making, "DomainName"), named(making, "NetbiosName")), (Some("e7lab-abc123.internal"), Some("E7LABABC123")));
+    let vnet = api.calls_matching(Method::Put, "virtualNetworks/")[0].clone().unwrap();
+    assert_eq!(vnet["properties"]["dhcpOptions"]["dnsServers"], json!([identity::DC_IP]));
+    assert!(vnet.get("etag").is_none());
+    let users = &run_bodies(&api, "adding")[0]["properties"];
+    let joins = run_bodies(&api, "joining");
+    let password = named(&users["protectedParameters"], "JoinPassword").expect("protected").to_owned();
+    assert_eq!(named(&joins[0]["properties"]["protectedParameters"], "JoinPassword"), Some(password.as_str()), "the same join password on both servers");
+    assert_eq!(named(&joins[0]["properties"]["parameters"], "OuPath"), Some("OU=E7 Lab,DC=e7lab-abc123,DC=internal"));
+    let everything = api.calls.lock().unwrap().iter().filter_map(|(_, _, b)| b.as_ref()).map(|b| b["properties"]["parameters"].to_string()).collect::<String>();
+    assert!(!everything.contains(&password), "never a plain parameter Azure shows back");
+    assert_eq!(api.calls_matching(Method::Post, "/restart?").len(), 2);
+    assert_eq!(journal.output("abc123", identity::WEAKNESSES_KEY).unwrap().as_deref(), Some("admin-password-never-expires,unused-admin,admin-service-account-spn,unconstrained-delegation"));
+    assert_eq!(journal.output("abc123", identity::DOMAIN_FOR_KEY).unwrap().as_deref(), Some("vm-dc-id|vm-ws-id"));
+
+    // Found made on the same servers; Reset the scenario sets the weak spots up again.
+    match IdentityDomain.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("4 weak spots"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+    crate::scenario_prepare(&journal, "abc123", "identity-reset").unwrap();
+    match IdentityDomain.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert!(changes[0].contains("up wrong again"), "{changes:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Servers built again (new VM ids) need the domain made again.
+#[tokio::test]
+async fn servers_built_again_need_the_domain_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::DOMAIN_FOR_KEY, "old-dc|old-ws").unwrap();
+    expect_built(&api, 1);
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::DOMAIN_STEP };
+    assert!(matches!(IdentityDomain.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+}
+
+// ---------------------------------------------------------------- the sensor
+
+#[test]
+fn only_the_lab_domain_controllers_sensor_is_its_own() {
+    let list = vec![
+        sensor("s-old", "e7dc-abc123", "", "stopped", "2026-12-01T00:00:00Z"),
+        sensor("s-new", "e7dc-abc123.e7lab-abc123.internal", "e7lab-abc123.internal", "running", "2026-12-20T00:00:00Z"),
+        sensor("s-later", "E7DC-ABC123", "e7lab-abc123.internal", "starting", "2026-12-21T00:00:00Z"),
+        sensor("s-other", "e7dc-abc123", "corp.contoso.com", "stopped", "2026-12-22T00:00:00Z"),
+        sensor("s-near", "e7dc-abc1234", "", "running", "2026-12-22T00:00:00Z"),
+    ];
+    let found = identity::find_sensor(&list, "abc123").unwrap();
+    assert_eq!(found.id, "s-new", "the running one before a newer one that is not");
+    assert_eq!(identity::stale_sensors(&list, "abc123", "s-new"), vec!["s-old".to_owned(), "s-later".to_owned()], "never another domain's, nor another computer's");
+    assert!(identity::find_sensor(&list[3..], "abc123").is_none());
+}
+
+fn expect_endpoint_ready(api: &FakeApi) {
+    expect_running(api, 1);
+    expect_run(api, "checking", "ONBOARDED=1");
+    expect_run(api, "checking", "ONBOARDED=1");
+}
+
+/// No sensor yet: the app activates the lab domain controller's candidate,
+/// waits until it runs, and tidies its own earlier sensor away.
+#[tokio::test]
+async fn the_sensor_is_activated_on_the_domain_controller_and_waited_for() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [] }))
+        .expect(Method::Get, CANDIDATES, 200, json!({ "value": [
+            { "id": "cand-other", "computerDnsName": "dc01.corp.contoso.com" },
+            { "id": "cand-1", "computerDnsName": "E7DC-ABC123.e7lab-abc123.internal" }
+        ] }))
+        .expect(Method::Post, "sensorCandidates/activate", 200, json!({}))
+        .expect(Method::Get, SENSORS, 200, json!({ "value": [
+            sensor("s-old", "e7dc-abc123", "e7lab-abc123.internal", "stopped", "2026-12-01T00:00:00Z"),
+            sensor("s-new", "e7dc-abc123.e7lab-abc123.internal", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z"),
+            sensor("s-other", "dc01", "corp.contoso.com", "stopped", "2026-12-01T00:00:00Z")
+        ] }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let message = IdentitySensor.apply(&ctx).await.unwrap();
+    assert!(message.contains("Defender for Endpoint covers e7dc-abc123 and e7ws-abc123") && message.contains("runs on e7dc-abc123 and is healthy"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, "sensorCandidates/activate")[0], Some(json!({ "serverIds": ["cand-1"] })));
+    let deleted: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, ..)| *m == Method::Delete).map(|(_, u, _)| u.clone()).filter(|u| u.contains(SENSORS)).collect();
+    assert!(deleted.len() == 1 && deleted[0].ends_with("/sensors/s-old"), "{deleted:?}");
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("s-new"));
+}
+
+/// Without the sensor permission, the step asks for Set up this tenant again
+/// (or the portal) instead of failing.
+#[tokio::test]
+async fn without_the_sensor_permission_the_step_says_how_to_add_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    api.expect(Method::Get, SENSORS, 403, json!({ "error": { "code": "Forbidden", "message": "Missing scope" } }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(NEEDS_PORTAL) && error.contains("Set up this tenant again") && error.contains("e7dc-abc123"), "{error}");
+    assert!(api.calls_matching(Method::Post, "activate").is_empty());
+
+    // Before the domain is made, or without the permission, it waits rather than fails.
+    let api = FakeApi::lenient();
+    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
+    journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Done, "").unwrap();
+    api.expect(Method::Get, SENSORS, 403, json!({ "error": { "code": "Forbidden", "message": "Missing scope" } }));
+    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+    match IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap() {
+        Inspection::Done { evidence } => assert_eq!(evidence, "Defender for Identity's sensor runs on e7dc-abc123 and is healthy."),
+        other => panic!("{other:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- the signals
+
+const SIGNALS_OUTPUT: &str = "DONE=account-enumeration 20\nDONE=samr\nDONE=ldap 4\nSKIPPED=password-spray: lockout threshold 3\nDONE=honeytoken-sign-in";
+
+#[test]
+fn the_signals_scripts_lines_become_whole_sentences() {
+    let (went, skipped) = identity::signal_sentences(SIGNALS_OUTPUT);
+    assert_eq!(went.len(), 4);
+    assert!(went.iter().all(|s| s.ends_with('.')));
+    assert_eq!(skipped, vec!["The password spray was skipped: the domain's account lockout threshold could not be read as safe."]);
+    assert_eq!(identity::signal_sentences("DONE=something-new\nSKIPPED=other: why").1, vec!["One identity signal did not run: the activity log says which and why."]);
+}
+
+/// The signals run on the member server as the lab employee, with a
+/// password made for that run and changed again right after.
+#[tokio::test]
+async fn the_signals_run_as_the_employee_with_a_password_used_once() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    crate::scenario_prepare(&journal, "abc123", "identity-signals").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "preparing", "");
+    expect_run(&api, "sending", SIGNALS_OUTPUT);
+    expect_run(&api, "preparing", "");
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SIGNALS_STEP };
+    let message = IdentitySignals.apply(&ctx).await.unwrap();
+    assert!(message.contains("SAMR") && message.contains("Recommended test mode"), "{message}");
+
+    let passwords: Vec<String> = run_bodies(&api, "preparing").iter().map(|b| named(&b["properties"]["protectedParameters"], "NewPassword").unwrap().to_owned()).collect();
+    assert!(passwords.len() == 2 && passwords[0] != passwords[1], "changed again after the run");
+    let sending = &run_bodies(&api, "sending")[0]["properties"];
+    assert_eq!(sending["runAsUser"], r"E7LABABC123\e7lab-employee");
+    assert_eq!(sending["runAsPassword"], passwords[0].as_str());
+    assert_eq!(named(&sending["parameters"], "DcName"), Some("e7dc-abc123.e7lab-abc123.internal"));
+    assert_eq!(named(&sending["parameters"], "Spray").map(|s| s.split(',').count()), Some(10));
+    assert!(!sending["parameters"].to_string().contains(&passwords[0]));
+
+    let output = |key: &str| journal.output("abc123", key).unwrap();
+    assert!(output(identity::SIGNALS_SENT).is_some_and(|s| s.contains("decoy account e7lab-honeytoken")));
+    assert_eq!(output(identity::SIGNALS_PROBLEMS).as_deref(), Some("The password spray was skipped: the domain's account lockout threshold could not be read as safe."));
+    assert!(output(identity::SIGNALS_AT).is_some() && output(identity::SEND_AGAIN).is_none());
+    for key in [identity::SIGNALS_SENT, identity::SIGNALS_PROBLEMS] {
+        assert!(passwords.iter().all(|p| !output(key).unwrap_or_default().contains(p.as_str())));
+    }
+    match IdentitySignals.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("Part of that set did not go out"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Azure could not run the script as the employee: it runs as SYSTEM, with
+/// the employee's account given to the LDAP queries as a protected parameter.
+#[tokio::test]
+async fn signals_azure_cannot_run_as_the_employee_run_as_system() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "preparing", "");
+    api.expect(Method::Put, "runCommands/e7lab-sending", 201, json!({}))
+        .expect(Method::Get, "runCommands/e7lab-sending", 200, json!({ "properties": { "instanceView": { "executionState": "Failed", "exitCode": 1, "output": "", "error": "The user name or password is incorrect." } } }))
+        .expect(Method::Put, "runCommands/e7lab-sending", 201, json!({}))
+        .expect(Method::Get, "runCommands/e7lab-sending", 200, run_result("DONE=samr"));
+    expect_run(&api, "preparing", "");
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SIGNALS_STEP };
+    IdentitySignals.apply(&ctx).await.unwrap();
+    let tries = run_bodies(&api, "sending");
+    assert_eq!(tries.len(), 2);
+    let second = &tries[1]["properties"];
+    assert!(second.get("runAsUser").is_none());
+    assert_eq!(named(&second["parameters"], "Employee"), Some(r"E7LABABC123\e7lab-employee"));
+    assert_eq!(named(&second["protectedParameters"], "EmployeePassword"), tries[0]["properties"]["runAsPassword"].as_str());
+    assert!(journal.output("abc123", identity::SIGNALS_PROBLEMS).unwrap().is_none());
+}
+
+// ---------------------------------------------------------------- the scenarios page
+
+fn watched(journal: &Journal) {
+    for step in ["perception-ready", identity::SERVERS_STEP, identity::DOMAIN_STEP, identity::SENSOR_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+}
+
+/// With the lab's Active Directory on, the alert, posture and identity
+/// playbooks take what it gives, with or without the cloud scenario.
+#[test]
+fn the_playbooks_take_what_the_lab_domain_gives() {
+    let journal = Journal::in_memory().unwrap();
+    let options = ad_lab().options;
+    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
+    journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let paths = get(&view, scenarios::IDENTITY_PATHS);
+    assert_eq!(paths.state, "waiting");
+    assert!(paths.how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"), "{}", paths.how);
+    assert!(get(&view, scenarios::TRIAGE).how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"));
+    assert!(view.identity.as_ref().is_some_and(|i| !i.watched && i.domain == "e7lab-abc123.internal"));
+
+    watched(&journal);
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert_eq!(get(&view, scenarios::IDENTITY_PATHS).state, "ready");
+    assert!(get(&view, scenarios::IDENTITY_PATHS).how.contains("member server e7ws-abc123 trusted for unconstrained delegation"));
+    assert_eq!(get(&view, scenarios::POSTURE).state, "ready");
+    assert!(get(&view, scenarios::EXPOSURES).how.starts_with("Choose recommendations about domain e7lab-abc123.internal"));
+    assert_eq!(get(&view, scenarios::TRIAGE).state, "waiting", "no alert before the signals");
+
+    journal.set_output("abc123", identity::SIGNALS_AT, "2026-12-21 13:00").unwrap();
+    journal.set_output("abc123", identity::SIGNALS_SENT, "Listed the domain's users.").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let triage = get(&view, scenarios::TRIAGE);
+    assert_eq!(triage.state, "ready");
+    assert!(triage.how.starts_with("Choose an alert Defender for Identity raised about domain e7lab-abc123.internal"), "{}", triage.how);
+    assert!(get(&view, scenarios::INVESTIGATE).how.starts_with("Choose the incident Defender made from an alert Defender for Identity raised"));
+    assert!(view.playbooks.iter().all(|p| p.how.ends_with('.')), "whole sentences the window translates");
+    let lines = scenarios::view_lines(&view);
+    assert!(lines.iter().any(|l| l.starts_with("IDENTITY domain e7lab-abc123.internal (E7LABABC123)")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("SENSOR   DONE")));
+    assert!(view.identity.as_ref().unwrap().queries.iter().any(|q| q.text.contains("Microsoft Defender for Identity")));
+
+    // With the cloud scenario's alerts too, both are offered.
+    let mut both = options.clone();
+    both.perception_scenarios = true;
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-21 12:00").unwrap();
+    let view = scenarios::view(&journal, "abc123", "sub-1", &both).unwrap();
+    assert!(get(&view, scenarios::TRIAGE).how.contains("Or choose an alert Defender for Identity raised about domain e7lab-abc123.internal"));
+
+    // Off: the page has no Active Directory part, and the playbook says how to get one.
+    let view = scenarios::view(&journal, "abc123", "sub-1", &lab().options).unwrap();
+    assert!(view.identity.is_none());
+    assert!(get(&view, scenarios::IDENTITY_PATHS).how.starts_with("Turn on Active Directory and Defender for Identity in Lab options"));
+}
+
+#[test]
+fn the_domain_actions_need_the_option_and_run_their_own_steps() {
+    assert!(crate::scenario_allowed(Some(&lab().options), "identity-signals").is_err());
+    assert!(crate::scenario_allowed(Some(&lab().options), "identity-reset").is_err());
+    assert!(crate::scenario_allowed(Some(&ad_lab().options), "identity-signals").is_ok());
+    assert!(crate::scenario_allowed(Some(&ad_lab().options), "signals").is_err(), "the cloud scenario's still need Perception scenarios");
+    assert_eq!(crate::scenario_step("identity-signals").unwrap(), identity::SIGNALS_STEP);
+    assert_eq!(crate::scenario_step("identity-reset").unwrap(), identity::DOMAIN_STEP);
+    let journal = Journal::in_memory().unwrap();
+    crate::scenario_prepare(&journal, "abc123", "identity-signals").unwrap();
+    crate::scenario_prepare(&journal, "abc123", "identity-reset").unwrap();
+    assert!(journal.output("abc123", identity::SEND_AGAIN).unwrap().is_some() && journal.output("abc123", identity::RESET).unwrap().is_some());
+    assert!(journal.output("abc123", scenarios::SEND_AGAIN).unwrap().is_none(), "not the cloud scenario's");
+}
+
+// ---------------------------------------------------------------- Save cost and Dehydrate
+
+fn record_built(journal: &Journal) {
+    let url = format!("https://management.azure.com/subscriptions/{SUB}/{RG}api-version=2021-04-01");
+    journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), delete_url: url, purge_url: None }).unwrap();
+    for step in identity::STEPS {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, "sensor-1").unwrap();
+    journal.set_output("abc123", identity::DOMAIN_FOR_KEY, "vm-dc-id|vm-ws-id").unwrap();
+    journal.set_output("abc123", identity::SIGNALS_AT, "2026-12-21 13:00").unwrap();
+    journal.set_output("abc123", identity::WEAKNESSES_KEY, "unused-admin").unwrap();
+}
+
+/// Dehydrate deletes the group with both servers, then Defender for
+/// Identity's record of the sensor, and names the device records Defender
+/// for Endpoint keeps.
+#[tokio::test]
+async fn dehydrate_removes_the_domain_and_the_sensor_record() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1);
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
+    let devices = report.residuals.iter().find(|r| r.label.starts_with("Defender for Endpoint device records of e7dc-abc123")).expect("named");
+    assert_eq!(devices.kind(), teardown::ResidualKind::Note, "costs nothing, not a failure");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
+}
+
+/// A sensor record Graph would not delete is a portal to-do, not a failure.
+#[tokio::test]
+async fn a_sensor_record_graph_keeps_is_left_to_the_portal() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    api.expect(Method::Delete, "identities/sensors/sensor-1", 400, json!({ "error": { "code": "BadRequest", "message": "Sensor is busy" } }));
+    let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
+    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert_eq!(left.portal_url.as_deref(), Some(identity::SENSORS_PORTAL));
+}
+
+/// While the servers stay (Dehydrate stopped before them), their sensor stays too.
+#[tokio::test]
+async fn the_sensor_record_stays_while_the_servers_do() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    let (removed, left) = identity::after_dehydrate(&api, &journal, "abc123").await.unwrap();
+    assert!(removed.is_empty() && left.is_empty());
+    assert!(api.calls.lock().unwrap().is_empty());
+}
+
+/// Save cost removes the servers; the domain, the sensor and the signals are
+/// done again on the next Hydrate.
+#[tokio::test]
+async fn save_cost_removes_the_servers_and_the_domain_is_made_again_later() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_built(&journal);
+    let report = remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
+    for step in identity::STEPS {
+        assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Pending, "{step}");
+    }
+    for key in [identity::DOMAIN_FOR_KEY, identity::SIGNALS_AT, identity::WEAKNESSES_KEY, identity::SENSOR_ID_KEY] {
+        assert!(journal.output("abc123", key).unwrap().is_none(), "{key}");
+    }
+}
+
+/// Built on another computer: the sweep finds the domain's group by its
+/// name and the lab's tag, and deletes the group rather than each server.
+#[tokio::test]
+async fn the_sweep_deletes_the_lab_domains_group_built_elsewhere() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": [
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123-identity", "name": "rg-e7lab-abc123-identity", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123-identity", "lab": "abc123"},
+        {"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123-identity/providers/Microsoft.Compute/virtualMachines/vm-e7lab-abc123-dc", "name": "vm-e7lab-abc123-dc", "type": "microsoft.compute/virtualmachines", "resourceGroup": "rg-e7lab-abc123-identity", "lab": "abc123"}
+    ]}));
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap();
+    assert_eq!(found.leftovers.len(), 1, "{:?}", found.leftovers);
+    assert!(found.leftovers[0].delete_url.as_deref().is_some_and(|u| u.contains("/resourceGroups/rg-e7lab-abc123-identity?")), "{:?}", found.leftovers);
+}
+
+// ---------------------------------------------------------------- the Juice home's empty group
+
+fn record_home(journal: &Journal) {
+    let base = format!("https://management.azure.com/subscriptions/{SUB}/");
+    journal
+        .record("abc123", juice::HOME_STEP, &Change::Created { label: juice::home_label(), delete_url: format!("{base}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home?api-version=2024-03-01"), purge_url: None })
+        .unwrap();
+}
+
+const SHARED: &str = "resourceGroups/rg-e7lab-shared?";
+
+/// Removing Juice Shop's home leaves its group empty: Dehydrate deletes the
+/// group too, but only when the app made it and nothing else is in it.
+#[tokio::test]
+async fn removing_the_juice_home_deletes_its_empty_group() {
+    let ours = json!({ "tags": { "e7lab-home": "juice-shop" }, "properties": { "provisioningState": "Succeeded" } });
+    // Empty but for the home Azure still lists for a moment: deleted.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_home(&journal);
+    api.expect(Method::Get, SHARED, 200, ours.clone())
+        .expect(Method::Get, "rg-e7lab-shared/resources?", 200, json!({ "value": [{ "id": "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home" }] }));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, SHARED).len(), 1);
+    assert!(report.removed.iter().any(|r| r == "Resource group rg-e7lab-shared"), "{:?}", report.removed);
+
+    // Something else in it: left as is, said so.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_home(&journal);
+    api.expect(Method::Get, SHARED, 200, ours.clone())
+        .expect(Method::Get, "rg-e7lab-shared/resources?", 200, json!({ "value": [{ "id": "/subscriptions/s/resourceGroups/rg-e7lab-shared/providers/Microsoft.Storage/storageAccounts/mine" }] }));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, SHARED).is_empty());
+    let left = report.residuals.iter().find(|r| r.label == "Resource group rg-e7lab-shared").expect("named");
+    assert_eq!(left.kind(), teardown::ResidualKind::Note);
+
+    // A group the app did not make: never deleted.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_home(&journal);
+    api.expect(Method::Get, SHARED, 200, json!({ "tags": {}, "properties": { "provisioningState": "Succeeded" } }));
+    dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, SHARED).is_empty());
+
+    // The home kept: its group is not even looked at.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    record_home(&journal);
+    dehydrate(&lab(), &api, &journal, &[juice::HOME_STEP.to_owned()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Get, SHARED).is_empty() && api.calls_matching(Method::Delete, SHARED).is_empty());
+}

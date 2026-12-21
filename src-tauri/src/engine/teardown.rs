@@ -524,6 +524,8 @@ impl Teardown {
         let touched = std::mem::take(&mut self.touched);
         let mut report = self.report;
         check_agent_identity_gone(lab, api, journal, &mut report).await;
+        identity_gone(lab, api, journal, &mut report).await?;
+        home_group_gone(lab, api, &mut report).await;
         if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
             journal.reset_lab(&lab.lab_id)?;
             // The lab's VM is gone: its Defender records, kept for 30 days
@@ -556,9 +558,37 @@ impl Teardown {
                 journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             }
             super::scenarios::forget_signals(journal, &lab.lab_id)?;
+            super::identity::forget(journal, &lab.lab_id)?;
         }
         Ok(report)
     }
+}
+
+/// Once Dehydrate removed the Juice Shop home, its empty resource group
+/// goes too; if it cannot, it is named (it costs nothing).
+async fn home_group_gone(lab: &LabContext, api: &dyn Api, report: &mut DehydrateReport) {
+    if !report.removed.iter().any(|r| *r == juice::home_label()) || lab.subscription_id.is_empty() {
+        return;
+    }
+    let label = format!("Resource group {}", juice::HOME_RG);
+    match juice::remove_empty_home_group(api, &lab.subscription_id).await {
+        Ok(true) => report.removed.push(label),
+        Ok(false) => report.residuals.push(Residual { label, reason: "Left as is: it holds something other than Juice Shop's home, or the app did not make it. It costs nothing while empty.".into(), portal_url: None }),
+        Err(e) => {
+            crate::activitylog::write(&lab.lab_id, "error", juice::HOME_STEP, &format!("Dehydrate: could not delete {label}: {e}"));
+            report.residuals.push(Residual { label, reason: "Left as is: it is empty and costs nothing. Delete it in the Azure portal when you like.".into(), portal_url: None });
+        }
+    }
+}
+
+/// Once the lab's Active Directory servers are gone, Defender for
+/// Identity's record of the domain controller's sensor is deleted too, and
+/// the records Defender for Endpoint keeps are named.
+pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) -> Result<(), String> {
+    let (removed, left) = super::identity::after_dehydrate(api, journal, &lab.lab_id).await?;
+    report.removed.extend(removed);
+    report.residuals.extend(left.into_iter().map(|(label, reason, portal_url)| Residual { label, reason, portal_url }));
+    Ok(())
 }
 
 /// Once the lab's agent is deleted (with its Foundry resource or resource

@@ -45,6 +45,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | OWASP Juice Shop for Perception's pen test | Off | A deliberately vulnerable web app, optionally on your own host name, for Perception's Web App Pen Test Agent (about US$12 a month; [details](perception.md#owasp-juice-shop-for-perceptions-pen-test-lab-option)) |
 | Juice Shop behind Azure WAF | Off | A second Juice Shop behind Azure Front Door's web application firewall, at its own host name, so Perception's Protect web app can change WAF rules and you can compare it with the first (needs Juice Shop and your domain; about US$47 a month with Front Door Standard; [details](perception.md#juice-shop-behind-azure-waf-lab-option)) |
 | Perception scenarios | Off | Azure resources set up wrong on purpose, two Defender for Cloud plans and test alerts, so Perception's playbooks have something to work on (about US$39 a month plus the plans; [details](perception.md#perception-scenarios-lab-option)) |
+| Active Directory and Defender for Identity | Off | A small Active Directory domain of the lab's own (a domain controller and a member server) watched by Defender for Identity, with weak spots set up on purpose and identity signals, so Perception's identity playbooks have work to do (about US$288 a month; [details](perception.md#active-directory-and-defender-for-identity-lab-option)) |
 
 Choose **Save and review the plan**. Each option also has a command-line form ([command line](cli.md)).
 
