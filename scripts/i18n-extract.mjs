@@ -32,7 +32,9 @@ const VALUES = new Set(["for you", "another computer", "the computer {0}", "incl
   // The names of what a lab changed, as Dehydrate lists them and its log says "Removing ...".
   // "User {0}", "Group {0}", "{0} for {1}" and "{0} in {1}" match only around a user, a lab group or a VM (src/i18n/index.ts, GUARDED).
   "you", "you (operator)", "your organization", "{0} for you (operator)", "{0} for {1} (the admin who ran the lab)", "AI Gateway Tools User for {0}", "AI Gateway Tools User for agent {0}",
-  "Removing {0}…", "{0} (deleted with the resource group)", "{0} for Perception's {1}", "User {0}", "Group {0}", "{0} for {1}", "{0} in {1}"]);
+  "Removing {0}…", "{0} (deleted with the resource group)", "{0} for Perception's {1}", "User {0}", "Group {0}", "{0} for {1}", "{0} in {1}",
+  // A run that holds the window back, as the window's buttons are refused.
+  "{0} is still running. Wait for it to finish, then try again.", "{0} is still running ({1} min so far). It continues on its own; this page shows its progress."]);
 /**
  * Text earlier versions wrote that a lab still shows: a change's undo hint and
  * a step's result are kept as they were written, so their old wording stays

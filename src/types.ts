@@ -510,6 +510,8 @@ export interface Operation {
   kind: "hydrate" | "dehydrate" | "remove-billable" | "portal" | "sweep" | "update";
   label: string;
   startedAt: string;
+  /** "here": this window runs it; "elsewhere": another app window or the command line. */
+  where?: "here" | "elsewhere";
 }
 
 export interface PlanProgress {
