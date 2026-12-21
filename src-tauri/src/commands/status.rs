@@ -53,7 +53,7 @@ pub(crate) fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<L
         steps: state.journal.steps(id)?,
         personas,
         resource_group: format!("rg-e7lab-{id}"),
-        vm_name: state.journal.output(id, "vmName")?.unwrap_or_else(|| format!("e7lab-{id}").chars().take(15).collect()),
+        vm_name: state.journal.output(id, "vmName")?.unwrap_or_else(|| crate::engine::default_vm_name(id)),
         agent_name: engine::foundry::lab_agent_name(&state.journal, id)?,
         open_changes: state.journal.open_entries(id)?.len(),
     })

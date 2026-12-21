@@ -12,7 +12,7 @@ mod azure;
 mod intune;
 mod personas;
 mod roles;
-mod session_host;
+pub(crate) mod session_host;
 
 pub use azure::*;
 pub use intune::*;

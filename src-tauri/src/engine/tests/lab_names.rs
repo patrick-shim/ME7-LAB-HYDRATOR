@@ -68,8 +68,7 @@ fn global_names_of_a_dated_lab_fit_azure_and_differ_between_tenants() {
     assert!(account.len() <= 64 && account.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
     assert_ne!(account, foundry::account_name(DATED, "0a1b2c3d-0000-4000-8000-000000000002"), "another tenant, same minute");
     let gateway = mcp::gateway_name(DATED, TENANT);
-    assert_eq!(gateway, "aigw-e7lab-20261221-1930-ff8b");
-    assert!(gateway.len() <= 50);
+    assert_eq!(gateway, "aigw-e7-1221-1930-ff8b");
     assert_eq!(agentchat::project_endpoint(DATED, TENANT), "https://aif-e7lab-20261221-1930-ff8b.services.ai.azure.com/api/projects/lab-20261221-1930");
     assert_eq!(foundry::account_body(DATED, TENANT, "eastus2")["properties"]["customSubDomainName"], "aif-e7lab-20261221-1930-ff8b");
     assert_eq!(lab.tenant_id, TENANT);

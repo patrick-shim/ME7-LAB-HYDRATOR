@@ -136,7 +136,7 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents** > **Settings** > **Gateways**. Sign in as a Global Administrator; an AI Administrator cannot do this.
 2. Turn on **Microsoft Azure** and accept the permissions. This is a one-time consent for the tenant.
 
-**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**E7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-e7lab-\<lab id\>-\<first 4 characters of your tenant id\>, or aigw-e7lab-\<lab id\> for a lab made before 1.0.40) as publisher. Refresh the page if it is not there yet.
+**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**E7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-e7-\<month, day, hour and minute of the lab id, as 1221-2100\>-\<first 4 characters of your tenant id\>, or aigw-e7lab-\<lab id\> for a lab made before 1.0.40) as publisher. Refresh the page if it is not there yet.
 
 ## The sample agent: where to chat with it
 

@@ -110,10 +110,15 @@ pub fn app_name(lab_id: &str) -> String {
     format!("e7lab-{lab_id}-weather")
 }
 
-/// The AI gateway: its name is unique in all of Azure, so a dated lab's
-/// name ends with the start of its tenant's id (`global_tail`).
+/// The AI gateway: its name is unique in all of Azure, and Azure allows it
+/// 24 characters at most. A dated lab's name says its date and time in the
+/// short form (`aigw-e7-1221-1930`) and ends with the start of its tenant's
+/// id (`global_tail`).
 pub fn gateway_name(lab_id: &str, tenant_id: &str) -> String {
-    format!("aigw-e7lab-{lab_id}{}", super::global_tail(lab_id, tenant_id))
+    if super::dated(lab_id) {
+        return format!("aigw-e7-{}{}", super::short_id(lab_id), super::global_tail(lab_id, tenant_id));
+    }
+    format!("aigw-e7lab-{lab_id}")
 }
 
 pub fn connection_name(lab_id: &str) -> String {
