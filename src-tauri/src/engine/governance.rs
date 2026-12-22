@@ -136,7 +136,8 @@ impl Step for Agent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
-            format!("If the lab's Foundry agent is built, check that Agents > All agents lists it: as {name}, and under its name in Teams and Copilot, '{published}'"),
+            // One entry under either name: that is what the check above counts as done.
+            format!("If the lab's Foundry agent is built, check that Agents > All agents lists it, as {name} or under its name in Teams and Copilot, '{published}'"),
         ])
     }
 

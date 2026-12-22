@@ -134,6 +134,16 @@ async fn a_step_whose_prerequisite_is_still_to_do_is_never_your_turn() {
     }
 }
 
+/// A portal step whose change the tenant never shows.
+struct NeverVisible;
+
+#[async_trait::async_trait]
+impl Step for NeverVisible {
+    fn info(&self) -> StepInfo { secops::DefenderUrbac.info() }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> { Ok(Inspection::Needed { changes: vec![] }) }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> { Ok(String::new()) }
+}
+
 #[tokio::test]
 async fn verify_keeps_the_steps_own_instruction() {
     let api = FakeApi::new();
@@ -142,16 +152,23 @@ async fn verify_keeps_the_steps_own_instruction() {
     for _ in 0..4 {
         api.expect(Method::Get, "roleManagement/defender", 403, json!({"error": {"code": "Forbidden"}}));
     }
-    struct NeverVisible;
-    #[async_trait::async_trait]
-    impl Step for NeverVisible {
-        fn info(&self) -> StepInfo { secops::DefenderUrbac.info() }
-        async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> { Ok(Inspection::Needed { changes: vec![] }) }
-        async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> { Ok(String::new()) }
-    }
     assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible, false).await.unwrap());
     let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
     assert_eq!(row.message, "Ask a subscription Owner to grant you Owner.");
+}
+
+/// A waiting step with no words of its own gets them from a check that saw
+/// nothing yet. They give no interval: how often the app checks again
+/// depends on whether a run is going. Check now is the one button they name.
+#[tokio::test]
+async fn a_check_that_sees_nothing_yet_says_so_on_a_step_with_no_words_of_its_own() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "defender-urbac", StepState::WaitingForUser, "").unwrap();
+    assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible, false).await.unwrap());
+    let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
+    assert_eq!(row.state, StepState::WaitingForUser);
+    assert_eq!(row.message, "Not visible yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.");
 }
 
 #[tokio::test]
@@ -238,7 +255,8 @@ async fn a_step_microsoft_still_settles_is_asked_again_after_the_others() {
     assert!(error.contains("does not answer yet") && !error.contains("SETTLING"), "{error}");
     let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "settles").unwrap();
     assert_eq!(row.state, StepState::Failed);
-    assert_eq!(row.message, "The new deployment does not answer yet.");
+    assert_eq!(row.message, "The new deployment does not answer yet. Choose Continue hydrating in a few minutes to ask again.", "the button is named only once the run has given up");
+    assert!(error.ends_with("Choose Continue hydrating in a few minutes to ask again."), "{error}");
 }
 
 /// A guided step you confirm (I've done it) while the run is looking at it.
@@ -335,6 +353,9 @@ impl Step for Works {
         }
         if self.stops {
             super::stop::request(&ctx.lab.lab_id)?;
+            // The step does not notice the stop at once: the run looks back
+            // several times while the stop is asked for.
+            tokio::time::sleep(Duration::from_millis(60)).await;
         }
         super::stop::pause(&ctx.lab.lab_id, self.takes).await?;
         Ok("Applied.".into())
@@ -426,6 +447,143 @@ async fn a_short_run_does_not_ask_about_your_step_again() {
     assert_eq!(journal.step_state("abc123", "other").unwrap(), StepState::Done);
 }
 
+/// A portal step the app can check says who checks it and when. While a run
+/// is going only the run looks, between two of its steps: it looks into few
+/// of them (those whose mode is Wait, and not when one is built after a step
+/// you finished), so the step promises no more than that and says a long
+/// step can delay it. The Hydrate page's own check, every 20 seconds, starts
+/// when the run has ended.
+#[tokio::test]
+async fn a_step_left_to_you_says_how_often_it_is_checked_during_a_run_and_after() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, _, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(yours)];
+    hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
+    let asked = journal.steps("abc123").unwrap().into_iter().find(|s| s.step_id == "yours").unwrap();
+    assert_eq!(asked.state, StepState::WaitingForUser);
+    assert_eq!(
+        asked.message,
+        "Do this in the portal (the steps are below). The app checks it by itself and marks it done: a run that is still going looks at it between its steps, so a long step can delay that, and the Hydrate page checks every 20 seconds once the run has ended. A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating. Check now checks at once."
+    );
+    // No interval is promised inside a step: the run looks into few of them.
+    assert!(!asked.message.contains("once a minute") && !asked.message.contains("waits on Microsoft"), "{}", asked.message);
+}
+
+/// What a step left to you says about its own check is true while a run is
+/// going and after it. The Hydrate page's 20 seconds hold only once the run
+/// has ended, and Continue hydrating is off while one is going, when the
+/// run builds what waited itself. So the step's own words, its reason and
+/// the last click of its guide name neither as the only way.
+#[test]
+fn what_a_checked_step_says_about_its_check_is_true_during_a_run_and_after() {
+    use crate::engine::{guides, juice, juice_waf};
+    let waiting = [juice::DNS_WAITING, juice_waf::DNS_WAITING];
+    let reasons = [juice::JuiceDns.info().why, juice_waf::JuiceWafDns.info().why];
+    // The portal steps that are done once the tenant shows your change: the app sees that by itself.
+    let seen_done = ["defender-portal", "perception-readiness", "perception-ready", "operator-roles", "gsa-tenant"];
+    let back: Vec<&str> = seen_done.iter().chain(&["juice-dns", "juice-waf-dns"]).map(|step| guides::for_step(step).last().unwrap().action).collect();
+    for text in waiting.iter().chain(&reasons).chain(&back) {
+        assert!(text.contains("by itself"), "{text}");
+        assert!(!text.contains("20 seconds") && !text.contains("once a minute"), "{text}");
+        // The button is named only with what a run that is still going does instead.
+        assert!(!text.contains("Continue hydrating") || text.to_lowercase().contains("a run that is still going"), "{text}");
+    }
+    for text in waiting {
+        assert!(text.contains(" A run that is still going then goes on with the next step; once it has ended, choose Continue hydrating. "), "{text}");
+        assert!(text.ends_with(" Check now checks at once."), "{text}");
+    }
+    for step in seen_done {
+        assert_eq!(guides::for_step(step).last().unwrap().action, "Come back here. The app checks it by itself.", "{step}");
+    }
+}
+
+/// While a step's change is checked, its result is followed by one word. The
+/// word stands after the result's last sentence, so the window can show it
+/// in the user's language whatever the result says.
+#[tokio::test]
+async fn a_step_being_verified_shows_its_result_and_then_the_word_for_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Probe { id: "built", deps: &[], mode: StepMode::Auto, done: false, verify_error: false })];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.state, u.message))).await.unwrap();
+    assert_eq!(
+        seen,
+        vec![
+            (StepState::Running, "Checking current state…".to_owned()),
+            (StepState::Running, "Applying…".to_owned()),
+            (StepState::Running, "Applied. Verifying…".to_owned()),
+            (StepState::Done, "Applied.".to_owned()),
+        ]
+    );
+}
+
+/// A step that builds nothing and gives `result` as what it did.
+struct Says {
+    id: &'static str,
+    result: &'static str,
+}
+
+#[async_trait::async_trait]
+impl Step for Says {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok(self.result.into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// A result that is a list with no full stop of its own (the admin roles
+/// step's) is closed before the word, so the word is a sentence of its own
+/// and not the end of the list's last item. The result itself stays as written.
+#[tokio::test]
+async fn a_list_result_is_closed_before_the_word_for_checking_it() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Says { id: "lists", result: "Security Administrator: already held; Owner on the subscription: assigned" })];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.state, u.message))).await.unwrap();
+    assert_eq!(
+        seen[2..],
+        [
+            (StepState::Running, "Security Administrator: already held; Owner on the subscription: assigned. Verifying…".to_owned()),
+            (StepState::Done, "Security Administrator: already held; Owner on the subscription: assigned".to_owned()),
+        ]
+    );
+}
+
+/// A result that ends in a closing quote (the weather check's ends with the
+/// agent's answer in quotes) gets no full stop before the word. The window
+/// ends a sentence at the quote, and finds the result's text only when
+/// nothing stands between the quote and the word.
+#[tokio::test]
+async fn a_result_that_ends_in_a_quote_gets_no_full_stop_before_the_word_for_checking_it() {
+    const STOP_INSIDE: &str = "Agent e7lab-abc123-helpdesk calls weather_get_current_weather through the gateway with its own Entra agent identity. Weather check passed: asked about the weather in Seattle, the agent called weather_get_current_weather through the gateway and answered \"It is 8 degrees.\"";
+    const NO_STOP: &str = "Weather check passed: asked about the weather in Seattle, the agent called weather_get_current_weather through the gateway and answered \"8 degrees, light rain\"";
+    const CURLY: &str = "The agent answered “It is 8 degrees.”";
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(Says { id: "stop-inside", result: STOP_INSIDE }),
+        Box::new(Says { id: "no-stop", result: NO_STOP }),
+        Box::new(Says { id: "curly", result: CURLY }),
+    ];
+    let mut seen = Vec::new();
+    hydrate(&lab(), &api, &journal, &steps, &[], |u| seen.push((u.step_id, u.message))).await.unwrap();
+    for (id, result) in [("stop-inside", STOP_INSIDE), ("no-stop", NO_STOP), ("curly", CURLY)] {
+        let shown: Vec<&str> = seen.iter().filter(|(step, _)| step == id).map(|(_, message)| message.as_str()).collect();
+        assert_eq!(shown[2..], [format!("{result} Verifying…").as_str(), result], "{id}");
+    }
+}
+
 #[tokio::test]
 async fn a_stop_while_a_step_waits_builds_nothing_more() {
     super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
@@ -433,7 +591,7 @@ async fn a_stop_while_a_step_waits_builds_nothing_more() {
     let journal = Journal::in_memory().unwrap();
     let mut lab = lab();
     lab.lab_id = format!("stoplook{}", std::process::id());
-    let (yours, done, _) = your_turn();
+    let (yours, done, checks) = your_turn();
     let steps: Vec<Box<dyn Step>> = vec![
         Box::new(yours),
         Box::new(Probe { id: "after-yours", deps: &["yours"], mode: StepMode::Auto, done: false, verify_error: false }),
@@ -444,8 +602,95 @@ async fn a_stop_while_a_step_waits_builds_nothing_more() {
     let err = hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
     assert!(super::stop::is_stopped(&err), "{err}");
     assert!(started.elapsed() < Duration::from_secs(10), "the wait ends at the stop");
+    // The run looked back while the stop was asked for (every 5 ms for 60 ms):
+    // it asked nothing of the tenant and started nothing, though your step was done.
+    assert_eq!(checks.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing is asked after a stop");
+    assert_eq!(journal.step_state(&lab.lab_id, "yours").unwrap(), StepState::WaitingForUser);
     assert_eq!(journal.step_state(&lab.lab_id, "after-yours").unwrap(), StepState::Pending, "nothing new is started after a stop");
     assert_eq!(journal.step_state(&lab.lab_id, "waits").unwrap(), StepState::Pending, "the step under way is to build again, not failed");
+}
+
+/// Another computer takes the lab over while a step waits: the run ends with
+/// where it was (the window's end notice reads that), and the step's row
+/// keeps the reason alone, which the window has a text for.
+#[tokio::test]
+async fn a_take_over_met_in_a_step_s_wait_leaves_the_reason_on_its_row() {
+    struct TakenOver;
+    #[async_trait::async_trait]
+    impl Step for TakenOver {
+        fn info(&self) -> StepInfo {
+            StepInfo { id: "taken", mode: StepMode::Wait, depends_on: &[], ..secops::DefenderUrbac.info() }
+        }
+        async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+            Ok(Inspection::Needed { changes: vec![] })
+        }
+        async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+            super::stop::request_because(&ctx.lab.lab_id, "Lab abc123 was run on DESKTOP-B while this computer was asleep or offline. Choose Continue hydrating here once DESKTOP-B is done.")?;
+            super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(30)).await?;
+            Ok("Applied.".into())
+        }
+        async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = format!("takenwait{}", std::process::id());
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(TakenOver)];
+    let mut seen = Vec::new();
+    let err = hydrate(&lab, &api, &journal, &steps, &[], |u| seen.push((u.state, u.message))).await.unwrap_err();
+    super::stop::clear(&lab.lab_id);
+    let why = "Lab abc123 was run on DESKTOP-B while this computer was asleep or offline. Choose Continue hydrating here once DESKTOP-B is done.";
+    assert_eq!(err, format!("{} before the next check: {why}", super::stop::TAKEN));
+    assert_eq!(seen.last().unwrap(), &(StepState::Pending, why.to_owned()), "{seen:?}");
+    let kept = journal.steps(&lab.lab_id).unwrap().into_iter().find(|step| step.step_id == "taken").unwrap();
+    assert_eq!((kept.state, kept.message.as_str()), (StepState::Pending, why));
+}
+
+/// A step whose block ends the run, as a persona of another lab does.
+struct EndsRun;
+
+#[async_trait::async_trait]
+impl Step for EndsRun {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "ends-run", mode: StepMode::Auto, depends_on: &["yours"], ..secops::DefenderUrbac.info() }
+    }
+    fn block_ends_run(&self, _: &str) -> bool {
+        true
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Blocked { reason: "Only you can decide this, so this run built nothing more.".into() })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// What ends a run is met while a waiting step looks back (you finished
+/// your step, and the step that waited for it finds a block that ends the
+/// run): the step in hand is let finish, then the run ends with that
+/// reason. It is not filed as one failure among others while the run
+/// builds everything after it.
+#[tokio::test]
+async fn what_ends_a_run_during_a_look_back_ends_it_when_the_step_in_hand_has_ended() {
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let (yours, done, _) = your_turn();
+    let steps: Vec<Box<dyn Step>> = vec![
+        Box::new(yours),
+        Box::new(EndsRun),
+        Box::new(Works { id: "waits", mode: StepMode::Wait, takes: Duration::from_millis(80), finishes: Some(done), stops: false }),
+        Box::new(Probe { id: "after", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ];
+    let err = hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    assert_eq!(err, "Only you can decide this, so this run built nothing more.");
+    assert_eq!(journal.step_state("abc123", "waits").unwrap(), StepState::Done, "the step in hand finished");
+    assert!(journal.steps("abc123").unwrap().iter().all(|s| s.step_id != "after" || s.state != StepState::Done), "nothing after it was built");
 }
 
 #[tokio::test]
@@ -858,7 +1103,7 @@ impl Step for StoppedInCheck {
     }
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         super::stop::request(&ctx.lab.lab_id)?;
-        super::stop::check(&ctx.lab.lab_id, "'built'")?;
+        super::stop::check(&ctx.lab.lab_id, super::stop::Before::Step("built"))?;
         Ok(Inspection::Needed { changes: vec![] })
     }
     async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {

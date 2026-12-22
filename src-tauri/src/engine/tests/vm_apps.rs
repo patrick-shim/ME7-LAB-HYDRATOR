@@ -89,8 +89,10 @@ async fn a_failed_install_says_what_is_missing_and_where_the_log_is() {
     // The option off, or no VM: nothing to do.
     let mut off = agents_lab();
     off.options.vm_agents = false;
+    // The run above made and recorded the script, so Intune is asked whether it is still there (here: gone).
     let api = FakeApi::new();
-    assert!(matches!(super::vm_agents::VmAgents.inspect(&StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" }).await.unwrap(), Inspection::Done { .. }));
+    api.expect(Method::Get, "deviceManagementScripts", 200, json!({"value": []}));
+    assert!(matches!(super::vm_agents::VmAgents.inspect(&StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" }).await.unwrap(), Inspection::Done { evidence } if evidence.ends_with("on the VM is off.")));
 }
 
 const OLD_PLATFORM: &str = "4.18.25080.5";
@@ -307,13 +309,32 @@ async fn an_option_turned_off_says_when_its_intune_script_is_still_assigned() {
     // Never built: only that it is not chosen.
     assert_eq!(evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap()), "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.");
     assert_eq!(evidence(super::gsa::GsaClient.inspect(&client).await.unwrap()), super::gsa::MULTI_SESSION_REASON);
-    // Built by an earlier run: still assigned, and said.
-    for name in [super::vm_agents::script_name("abc123"), super::gsa::script_name("abc123")] {
+    assert!(api.calls.lock().unwrap().is_empty(), "nothing recorded: Intune is not asked");
+    // Built by an earlier run: Intune is read, and it is said only while the script is still assigned there.
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let names = [super::vm_agents::script_name("abc123"), super::gsa::script_name("abc123")];
+    for name in &names {
         agents.record(Change::Created { label: format!("Intune script {name}"), delete_url: format!("https://graph.microsoft.com/beta/deviceManagement/deviceManagementScripts/{}", name.len()), purge_url: None }).unwrap();
     }
+    let listed = json!({"value": names.iter().map(|name| json!({"id": "s", "displayName": name, "assignments": [{"target": {"groupId": "g1"}}]})).collect::<Vec<_>>()});
+    api.expect(Method::Get, "deviceManagementScripts", 200, listed.clone()).expect(Method::Get, "deviceManagementScripts", 200, listed);
     let said = evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap());
     assert!(said.starts_with("Not chosen") && said.contains("from an earlier run is still assigned to LAB-E7-abc123") && said.contains("Platform scripts"), "{said}");
     let said = evidence(super::gsa::GsaClient.inspect(&client).await.unwrap());
     assert!(said.starts_with("Not chosen") && said.contains("Global Secure Access client' from an earlier run is still assigned") && said.contains("Dehydrate removes it too"), "{said}");
-    assert!(api.calls.lock().unwrap().is_empty(), "read from the lab's record, no call");
+
+    // Deleted in the Intune admin center, as those words say to (or no longer assigned to the lab group):
+    // the record still holds it until Dehydrate, and the step no longer says it is assigned.
+    let elsewhere = json!({"value": names.iter().map(|name| json!({"id": "s", "displayName": name, "assignments": [{"target": {"groupId": "another-group"}}]})).collect::<Vec<_>>()});
+    api.expect(Method::Get, "deviceManagementScripts", 200, json!({"value": []})).expect(Method::Get, "deviceManagementScripts", 200, elsewhere);
+    assert_eq!(evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap()), "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.");
+    assert_eq!(evidence(super::gsa::GsaClient.inspect(&client).await.unwrap()), super::gsa::MULTI_SESSION_REASON);
+
+    // Intune cannot be read: the step stays done and says what the record holds, not what Intune holds.
+    api.expect(Method::Get, "deviceManagementScripts", 503, json!({})).expect(Method::Get, "deviceManagementScripts", 403, json!({}));
+    let said = evidence(super::vm_agents::VmAgents.inspect(&agents).await.unwrap());
+    assert!(said.contains("An earlier run assigned the Intune script") && said.contains("could not be read just now") && !said.contains("is still assigned") && said.contains("Platform scripts"), "{said}");
+    let said = evidence(super::gsa::GsaClient.inspect(&client).await.unwrap());
+    assert!(said.contains("An earlier run assigned the Intune script") && said.contains("could not be read just now") && !said.contains("is still assigned") && said.contains("Dehydrate removes it too"), "{said}");
+    assert_eq!(api.remaining(), 0);
 }

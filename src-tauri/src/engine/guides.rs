@@ -84,7 +84,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Security Administrator: finish the step that gives your admin account the lab's roles, or activate the role in Entra ID > Roles and administrators"),
             GuideItem { control: Some("Workload settings"), expect: Some("Every workload shows Active."), ..item("Unified RBAC: in Permissions > Microsoft Defender XDR > Roles, open") },
             item("Azure roles for the agents: ask for Role Based Access Control Administrator on the lab subscription"),
-            item("Come back here and choose Continue hydrating: the app reads every item again."),
+            item("Come back here. The app checks it by itself."),
         ],
         "perception" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Set up Perception"), ..item("Open the Defender portal home, then click") },
@@ -104,7 +104,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         "perception-ready" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each line says what is missing and where. Open the Defender portal for Perception items") },
             GuideItem { url: Some("https://entra.microsoft.com/"), ..item("Agent identities and Conditional Access are in the Entra admin center") },
-            item("Come back here and choose Continue hydrating: the app checks everything again."),
+            item("Come back here. The app checks it by itself."),
         ],
         "agent365" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
@@ -145,7 +145,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Copy the token and paste it in the Perception token box below, so the app can check its TXT record"),
             item("Sign in where your domain's DNS is kept (Cloudflare, GoDaddy, Azure DNS, or ask your company's DNS team) and add the three records below, with names and values exactly as shown. Most providers add the domain to the name themselves"),
             GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
-            item("Wait here: the app reads public DNS every 20 seconds and marks this step done once the required records are there. Then choose Continue hydrating to connect your host name; after that, use the Verify button on the target in Perception"),
+            item("Wait here: the app reads public DNS by itself and marks this step done once the required records are there. The next step then connects your host name; after that, use the Verify button on the target in Perception"),
         ],
         "juice-waf-dns" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents > Web App Pen Test Agent > Set up"), expect: Some("The agent's setup opens."), ..item("Sign in to the Defender portal as a Security Administrator and open") },
@@ -153,7 +153,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Copy the token and paste it in the Perception token box below, so the app can check its TXT record"),
             item("Where your domain's DNS is kept, add the records below, or replace the values of records you added earlier, with names and values exactly as shown. Most providers add the domain to the name themselves"),
             GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
-            item("Wait here: the app reads public DNS every 20 seconds and marks this step done once the required records are there. Then choose Continue hydrating: Front Door checks the _dnsauth record and issues its certificate, from a few minutes up to an hour; after that, use the Verify button on the target in Perception"),
+            item("Wait here: the app reads public DNS by itself and marks this step done once the required records are there. Front Door then checks the _dnsauth record and issues its certificate, from a few minutes up to an hour; after that, use the Verify button on the target in Perception"),
         ],
         "purview-dspm" => vec![
             GuideItem { url: Some(super::governance::DSPM_TASKS_URL), control: Some("DSPM > Tasks and actions > Setup tasks"), ..item("Open the Purview portal at") },
@@ -172,7 +172,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Access control (IAM) > Add > Add role assignment"), ..item("Click") },
             GuideItem { control: Some("Privileged administrator roles > Owner"), ..item("Pick the role, then Next") },
             GuideItem { control: Some("Select members"), value: Some("{you}"), ..item("Add your admin account, then Review + assign") },
-            item("Come back here. The app checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
+            item("Come back here. The app checks it by itself."),
         ],
         "gsa-tenant" => vec![
             GuideItem {
@@ -181,7 +181,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Open Entra admin center > Global Secure Access > Get started")
             },
             GuideItem { control: Some("Activate"), expect: Some("The page says Global Secure Access is activated."), ..item("Click (needs Global Secure Access Administrator or Security Administrator)") },
-            item("Come back here. The app checks it every 20 seconds; once it shows done, choose Continue hydrating to build the rest."),
+            item("Come back here. The app checks it by itself."),
         ],
         "local-agents" => vec![
             GuideItem {

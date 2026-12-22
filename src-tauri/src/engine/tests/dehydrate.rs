@@ -451,6 +451,42 @@ async fn your_admin_roles_waiting_for_azure_are_not_a_failure() {
     assert_eq!(journal.open_entries("abc123").unwrap().len(), 2, "the next Dehydrate removes the roles");
 }
 
+/// A group Azure is still deleting and a place that could not be searched,
+/// together: still nothing failed, so the roles line is a note that names
+/// both, and Remove tenant setup does not speak of an item that could not
+/// be removed. With an item that did fail, the count names that item alone.
+#[tokio::test]
+async fn roles_waiting_for_a_delete_and_an_unsearched_place_name_no_failed_item() {
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "r1".into() }).unwrap();
+    let deleting = Residual { label: "Resource group rg-e7lab-abc123".into(), reason: format!("{} Azure is still at it.", super::STILL_DELETING), portal_url: None };
+    let unsearched = Residual { label: format!("{}Entra groups", super::UNCHECKED), reason: "Not searched (timed out).".into(), portal_url: None };
+    let failed = Residual { label: "Key vault kv-e7lab".into(), reason: "Azure refused the delete.".into(), portal_url: None };
+    assert_eq!((deleting.kind(), unsearched.kind(), failed.kind()), (super::ResidualKind::Pending, super::ResidualKind::Unknown, super::ResidualKind::Failed));
+
+    let api = FakeApi::new();
+    let mut teardown = super::Teardown::start(&journal, "abc123").unwrap();
+    teardown.report.residuals.extend([deleting.clone(), unsearched.clone()]);
+    teardown.undo(&lab(), &api, &journal, &[], &mut |_| {}, super::Pass::Operator).await.unwrap();
+    let held = teardown.report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
+    assert_eq!(held.kind(), super::ResidualKind::Note, "{held:?}");
+    assert!(held.reason.contains("still deleting 1 item(s) above and 1 place(s) could not be searched") && held.reason.contains("in 15 minutes") && !held.reason.contains("fix those items"), "{held:?}");
+    super::record_not_removed(&journal, "abc123", &teardown.report).unwrap();
+    let count = |key: &str| journal.output("abc123", key).unwrap().unwrap();
+    assert_eq!((count(super::NOT_REMOVED_KEY), count(super::STILL_DELETING_KEY), count(super::NOT_SEARCHED_KEY)), ("2".to_owned(), "1".to_owned(), "1".to_owned()));
+    let why = super::not_clean(&journal, "abc123").unwrap().unwrap();
+    assert!(!why.contains("could not be removed"), "nothing failed: {why}");
+
+    // One item did fail: the roles are kept as a failure, and the count is of what failed.
+    let mut teardown = super::Teardown::start(&journal, "abc123").unwrap();
+    teardown.report.residuals.extend([deleting, unsearched, failed]);
+    teardown.undo(&lab(), &api, &journal, &[], &mut |_| {}, super::Pass::Operator).await.unwrap();
+    let held = teardown.report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
+    assert_eq!(held.kind(), super::ResidualKind::Failed, "{held:?}");
+    assert!(held.reason.starts_with("Kept for now: removing the 1 item(s) above may still need them, and 1 place(s) could not be searched."), "{held:?}");
+    assert!(api.calls.lock().unwrap().is_empty(), "the roles are not touched");
+}
+
 #[test]
 fn the_tenant_setup_waits_for_perceptions_reminder_with_its_own_reason() {
     let journal = Journal::in_memory().unwrap();

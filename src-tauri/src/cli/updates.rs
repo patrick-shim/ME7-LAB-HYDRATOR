@@ -90,7 +90,8 @@ pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
         return Err(refusal);
     }
     if args.flag("skip-powershell") {
-        let result = crate::prereqs::run(args.flag("check-only"), true, |line| eprintln!("PREREQS: {line}")).await.map_err(|e| said_here(&e))?;
+        let mut result = crate::prereqs::run(args.flag("check-only"), true, |line| eprintln!("PREREQS: {}", said_here(&line))).await.map_err(|e| said_here(&e))?;
+        details_said_here(&mut result);
         print(&result);
         let (ready, line) = crate::prereqs::summary(&result, cfg!(windows));
         let line = said_here(&line);
@@ -126,4 +127,14 @@ pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
 /// A computer check's words name the window's buttons; here they name the command.
 fn said_here(text: &str) -> String {
     super::output::for_command_line(text, None)
+}
+
+/// The module script's own words about each item (its result's `details`),
+/// said for the command line like the rows of the full check.
+pub(super) fn details_said_here(result: &mut Value) {
+    for detail in result.get_mut("details").and_then(Value::as_object_mut).into_iter().flat_map(|details| details.values_mut()) {
+        if let Some(said) = detail.as_str().map(said_here) {
+            *detail = Value::String(said);
+        }
+    }
 }

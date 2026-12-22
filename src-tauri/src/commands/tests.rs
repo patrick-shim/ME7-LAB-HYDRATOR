@@ -36,6 +36,40 @@ fn a_portal_step_still_waiting_is_not_reported_as_done() {
     assert!(portal_result(&journal, "l1", "defender-intune", "on".into()).is_ok());
 }
 
+/// A check, or your word, on a step while something runs. Beside a Hydrate
+/// of the lab that left the step to you it goes in, and a Hydrate that has
+/// not left it to you yet says so. A scenario action runs as a Hydrate of
+/// one step of its own and never comes to this one: it is refused with what
+/// is true of it, to wait for its end, not for a Your turn it never shows.
+#[test]
+fn a_check_beside_a_scenario_action_waits_for_its_end_not_for_your_turn() {
+    use super::runs::beside_running;
+    let running = |kind: &str, lab: &str, label: &str| crate::state::Operation { lab_id: lab.into(), kind: kind.into(), label: label.into(), started_at: chrono::Utc::now(), place: "here" };
+    let hydrate = running("hydrate", "abc123", "Hydrating lab abc123");
+    assert_eq!(beside_running(&hydrate, "abc123", true), Ok(()));
+    assert_eq!(beside_running(&hydrate, "abc123", false).unwrap_err(), "Hydrating lab abc123 is running and has not left this step to you yet. When it shows Your turn, try again.");
+    // Every label a scenario action runs under, as the action words it.
+    let actions = include_str!("scenarios.rs");
+    for label in [
+        "Sending Perception signals for lab abc123",
+        "Resetting the Perception scenario of lab abc123",
+        "Putting the WAF policy of lab abc123 back as it started",
+        "Sending Active Directory signals for lab abc123",
+        "Setting up the weak spots of the Active Directory of lab abc123 again",
+    ] {
+        assert!(actions.contains(&format!("format!(\"{}\")", label.replace("abc123", "{lab_id}"))), "scenarios.rs no longer runs under: {label}");
+        let action = running("hydrate", "abc123", label);
+        assert_eq!(beside_running(&action, "abc123", false).unwrap_err(), format!("{label} is running. Try this again when it ends."));
+        // The one step the action runs, once it left that to you, still takes a check.
+        assert_eq!(beside_running(&action, "abc123", true), Ok(()));
+    }
+    // A Hydrate is told by how its label starts: both commands that start one still word it so.
+    assert_eq!(include_str!("runs.rs").matches("take_busy(&state, &app, &lab_id, \"hydrate\", format!(\"Hydrating lab {lab_id}\"))").count(), 2);
+    // Another lab's Hydrate, or any other operation, holds the app: wait for its end.
+    assert_eq!(beside_running(&running("hydrate", "xyz789", "Hydrating lab xyz789"), "abc123", true).unwrap_err(), "Hydrating lab xyz789 is running. Try this again when it ends.");
+    assert_eq!(beside_running(&running("dehydrate", "abc123", "Dehydrating lab abc123"), "abc123", true).unwrap_err(), "Dehydrating lab abc123 is running. Try this again when it ends.");
+}
+
 fn test_state() -> (AppState, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
     let state = AppState {
@@ -132,6 +166,43 @@ async fn perception_kept_on_purpose_is_said_once_as_kept_and_still_billing() {
     assert!(report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad && r.label.contains("Microsoft Perception pay-as-you-go")), "{:?}", report.residuals);
 }
 
+/// A persona on the lab's record that holds a license only because a group
+/// of the tenant gives it: the billing check does not call it the lab's
+/// license or send the user to a Save cost that cannot take it back. It is
+/// said once, as Save cost says it, and the result stays clean.
+#[tokio::test]
+async fn a_persona_licensed_by_a_group_is_not_said_as_the_labs_license_still_billing() {
+    use crate::api::FakeApi;
+    let lab = contoso_lab();
+    let persona = |states: serde_json::Value| json!({"id": "u1", "userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "employeeType": "E7 Lab abc123", "assignedLicenses": [{"skuId": "sku-a"}], "licenseAssignmentStates": states});
+    let by_group = json!([{"skuId": "sku-a", "assignedByGroup": "group-1"}]);
+    let check = |states: serde_json::Value, said: Vec<engine::Residual>| {
+        let lab = lab.clone();
+        async move {
+            let journal = Journal::in_memory().unwrap();
+            journal.set_output("abc123", "user:lab-user1", "u1").unwrap();
+            let api = FakeApi::lenient();
+            api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []})).expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []})).expect(Method::Get, "/users/lab-user1@", 200, persona(states));
+            let mut report = DehydrateReport { removed: vec![], residuals: said };
+            super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+            report
+        }
+    };
+    let report = check(by_group.clone(), vec![]).await;
+    let lines: Vec<&engine::Residual> = report.residuals.iter().filter(|r| r.label.contains("lab-user1@")).collect();
+    assert_eq!(lines.len(), 1, "{:?}", report.residuals);
+    assert_eq!((lines[0].label.as_str(), lines[0].reason.as_str(), lines[0].kind()), ("License of lab-user1@contoso.onmicrosoft.com", engine::licenses::FROM_GROUP, engine::ResidualKind::Note), "{:?}", lines[0]);
+    assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
+    // Save cost said it already: not a second time.
+    let said = engine::Residual { label: "License of lab-user1@contoso.onmicrosoft.com".into(), reason: engine::licenses::FROM_GROUP.into(), portal_url: None };
+    let report = check(by_group, vec![said]).await;
+    assert_eq!(report.residuals.iter().filter(|r| r.reason == engine::licenses::FROM_GROUP).count(), 1, "{:?}", report.residuals);
+    // A license given to the user itself is still the lab's to take back.
+    let report = check(json!([{"skuId": "sku-a", "assignedByGroup": null}]), vec![]).await;
+    let line = report.residuals.iter().find(|r| r.label.contains("lab-user1@")).expect("the licensed persona is named");
+    assert!(line.kind() == engine::ResidualKind::Bad && line.reason.contains("Also take the license back"), "{line:?}");
+}
+
 /// A Defender plan Save cost kept because another lab in the subscription
 /// still uses it is still on, for that lab: its line stays as Save cost
 /// wrote it (a whole text the window has in every language). Nobody chose
@@ -164,6 +235,96 @@ async fn a_plan_kept_for_another_lab_is_not_said_as_kept_by_choice() {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![engine::Residual { label, reason: chosen.into(), portal_url: None }] };
     super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
     assert!(report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::KeptBilling && r.reason.starts_with(engine::KEPT_BILLING)), "{:?}", report.residuals);
+}
+
+/// Front Door kept by choice and still there, through the billing check
+/// itself: of the two lines Dehydrate wrote with the same words (Front
+/// Door's own and the agent's access to its WAF policy), only Front Door's
+/// own says that it still costs money, and no second line is added for it.
+#[tokio::test]
+async fn the_billing_check_rewrites_only_front_doors_own_kept_line() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    use engine::juice_waf;
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let mut lab = contoso_lab();
+    lab.subscription_id = sub.into();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
+    let own = engine::Residual { label: juice_waf::home_label(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
+    let access = engine::Residual { label: "Network Contributor on WAF policy wafe7labjuice for Perception's Threat Hunting Agent".into(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![access.clone(), own] };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    assert_eq!(report.residuals.len(), 2, "no second line for Front Door: {:?}", report.residuals);
+    assert_eq!(report.residuals[0], access, "the access line costs nothing and stays as written");
+    assert_eq!((report.residuals[1].label.as_str(), report.residuals[1].reason.as_str(), report.residuals[1].kind()), (juice_waf::home_label().as_str(), juice_waf::HOME_KEPT_BILLING, engine::ResidualKind::KeptBilling));
+    assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
+}
+
+/// Front Door whose delete failed: the billing check names it once, under
+/// the label its own line has, and says what removes it. The portal and
+/// Remove leftovers are not the way: its record would stay open, and the
+/// leftover search does not list it.
+#[tokio::test]
+async fn front_door_still_there_is_named_once_and_sent_to_what_removes_it() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    use engine::juice_waf;
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let mut lab = contoso_lab();
+    lab.subscription_id = sub.into();
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
+    let failed = engine::Residual { label: juice_waf::home_label(), reason: "Not removed: Azure answered 409. Choose Dehydrate lab again.".into(), portal_url: None };
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![failed.clone()] };
+    super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
+    assert_eq!(report.residuals.len(), 2, "{:?}", report.residuals);
+    assert_eq!(report.residuals[0], failed);
+    let bill = &report.residuals[1];
+    assert_eq!((bill.label.as_str(), bill.reason.as_str(), bill.kind()), (juice_waf::home_label().as_str(), super::dehydrate::FRONT_DOOR_BILLS, engine::ResidualKind::Bad));
+    assert!(!bill.label.contains("Azure Front Door Azure Front Door"), "{}", bill.label);
+    assert!(!bill.reason.contains("portal") && bill.reason.contains("Save cost") && bill.reason.contains("Dehydrate lab") && bill.reason.contains("Remove leftovers does not list it"), "{}", bill.reason);
+}
+
+/// Before the tenant setup goes: each thing that still costs money comes
+/// with what removes it. Front Door has a sentence of its own, since Remove
+/// leftovers does not list it.
+#[test]
+fn the_refusal_before_removing_the_setup_says_what_removes_front_door() {
+    use engine::sweep::{Leftover, FRONT_DOOR};
+    let item = |kind: &str, name: &str, delete: bool| Leftover { kind: kind.into(), name: name.into(), delete_url: delete.then(|| "https://management.azure.com/x".to_owned()), purge_url: None, billable: true, held: false };
+    let front_door = item(FRONT_DOOR, &engine::juice_waf::home_label(), false);
+    let only = super::runs::billing_refusal(std::slice::from_ref(&front_door));
+    assert_eq!(
+        only,
+        format!(
+            "Not done: still costs money: {}. Remove Front Door with Save cost, or with Dehydrate lab and Front Door set to Remove (command line: save-cost --yes, or dehydrate --yes --undo-tenant-wide juice-waf-home), before removing the tenant setup.",
+            engine::juice_waf::home_label()
+        )
+    );
+    assert!(!only.contains("Azure Front Door Azure Front Door") && !only.contains("Remove leftovers"), "{only}");
+    let all = super::runs::billing_refusal(&[
+        item("Azure resource group", "rg-e7lab-abc123", true),
+        front_door,
+        item("Microsoft Perception pay-as-you-go (enabled; charges while agents run)", "subscription s, resource group g", false),
+    ]);
+    assert!(all.starts_with("Not done: still costs money: Azure resource group rg-e7lab-abc123; Azure Front Door afd-"), "{all}");
+    assert!(
+        all.ends_with(
+            "Remove it with Dehydrate lab or Remove leftovers (command line: dehydrate, or sweep --remove --yes) before removing the tenant setup. Remove Front Door with Save cost, or with Dehydrate lab and Front Door set to Remove (command line: save-cost --yes, or dehydrate --yes --undo-tenant-wide juice-waf-home), before removing the tenant setup. Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings) before removing the tenant setup."
+        ),
+        "{all}"
+    );
 }
 
 /// Front Door kept by choice and still there: its line says first that it
@@ -333,6 +494,27 @@ async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_
     }
 }
 
+/// A device record Microsoft refused to delete is a removal that failed
+/// however its advice is worded: removing another lab's objects names its
+/// own retry in it, and the line is told by how it starts, as the window
+/// tells it. It is never taken for a change only a portal can undo, for
+/// the link it carries.
+#[test]
+fn a_refused_device_delete_worded_for_other_labs_is_still_not_removed() {
+    // The rewording it meets when another lab's objects are removed.
+    assert!(include_str!("leftovers.rs").contains(".replace(\"Dehydrate again\", &again)"));
+    let reworded = engine::DEVICE_DELETE_REFUSED.replace("Dehydrate again", "Remove lab gone77's objects again");
+    assert_ne!(reworded, engine::DEVICE_DELETE_REFUSED);
+    for reason in [engine::DEVICE_DELETE_REFUSED.to_owned(), reworded] {
+        let device = engine::Residual { label: "Entra device vm-e7lab".into(), reason, portal_url: Some(engine::ENTRA_DEVICES.into()) };
+        assert_eq!(device.kind(), engine::ResidualKind::Failed, "{}", device.reason);
+        assert_eq!(engine::not_removed(&DehydrateReport { removed: vec![], residuals: vec![device] }), 1);
+    }
+    // Any other line with a link is a reminder for a portal.
+    let portal = engine::Residual { label: "Unified RBAC".into(), reason: "Turn it off in the Defender portal if you no longer need it.".into(), portal_url: Some("https://security.microsoft.com/".into()) };
+    assert_eq!(portal.kind(), engine::ResidualKind::Portal);
+}
+
 #[test]
 fn find_leftovers_never_deletes_a_continued_labs_live_objects() {
     let (state, dir) = test_state();
@@ -439,4 +621,51 @@ fn an_update_sees_a_setup_until_it_ends_even_when_it_fails() {
         drop(second);
     }
     assert!(!setting_up(), "an ended or failed setup no longer holds an update back");
+}
+
+/// "Cannot tell" is not "nothing is missing": a read of the lab app's
+/// permissions that could not renew its token is an error, so the window
+/// keeps the notices it shows and the command line does not print OK.
+#[tokio::test]
+async fn unread_lab_app_permissions_are_an_error_not_an_empty_list() {
+    use super::session::{gaps_unread, lab_app_gaps, lab_app_gaps_of};
+    let unread = gaps_unread("Microsoft sign-in could not be reached to renew access (network, proxy or timeout)");
+    assert_eq!(unread, "The lab app's permissions could not be read just now, so the app cannot tell whether one is missing. Microsoft sign-in could not be reached to renew access (network, proxy or timeout).");
+    assert!(!gaps_unread("This session cannot refresh access. Sign in again to continue.").ends_with(".."));
+    // A lost network, and a proxy that answered for Microsoft: the mark that
+    // stops a run for them is no part of what a person reads.
+    use crate::auth::{user_message, RefreshError, Resource, NETWORK_PREFIX};
+    let proxy = RefreshError::Refused(" Microsoft's token endpoint returned an HTML page (field 'access_token').".into());
+    for (why, said) in [(RefreshError::Network, "cannot tell whether one is missing. Microsoft sign-in could not be reached"), (proxy, "cannot tell whether one is missing. A proxy or firewall answered")] {
+        assert!(why.message(Resource::GraphWrite).starts_with(NETWORK_PREFIX), "the renewal marks it for a run");
+        let lost = gaps_unread(&user_message(&why, Resource::GraphWrite));
+        assert!(!lost.contains(NETWORK_PREFIX) && lost.contains(said), "{lost}");
+    }
+    // The read passes a refusal on instead of answering with an empty list, worded for a person.
+    let source = include_str!("session.rs");
+    assert!(source.contains("Err(why) => return Err(gaps_unread(&auth::user_message(&why, Resource::GraphWrite)))"));
+    assert!(!source.contains("gaps_unread(&why.message("), "the renewal's own message carries the mark");
+    assert!(source.contains("session.auth.refresher().map_err(|why| gaps_unread(&why))?"));
+    assert!(source.contains("lab_app_gaps(&state, page.as_deref()).await\n"), "the window's command passes the error on");
+    // The command line's permissions command stops at it, before LAB APP
+    // PERMISSIONS OK, and says its advice as commands: no Connect page is there.
+    let cli = include_str!("../cli/run.rs");
+    let at = cli.find("\"permissions\" =>").unwrap();
+    let arm = &cli[at..at + cli[at..].find("LAB APP PERMISSIONS OK").unwrap()];
+    assert!(arm.contains("crate::lab_app_gaps(&state, None).await.map_err(|e| super::output::for_command_line(&e, Some(&id)))?;"), "{arm}");
+    // No session: nothing to read and nothing to say.
+    let (state, dir) = test_state();
+    assert_eq!(lab_app_gaps(&state, None).await, Ok(vec![]));
+    let _ = std::fs::remove_dir_all(dir);
+    // A token that says what it holds: each permission it lacks, for the page asked.
+    use base64::Engine;
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::json!({ "scp": "User.ReadWrite.All" }).to_string());
+    let token = format!("e30.{claims}.sig");
+    let all = lab_app_gaps_of(&token, None);
+    assert_eq!(all.len(), crate::auth::LATER_WRITE_SCOPES.len());
+    assert!(all.iter().all(|gap| gap.starts_with("The lab app in this tenant lacks ")));
+    // Each ends with the window's way on, in the words the command line knows and says as commands.
+    assert!(all.iter().all(|gap| gap.ends_with(" On Connect, choose Set up this tenant again and sign in as a Global Administrator; then choose Sign in again if the app asks.")), "{all:?}");
+    let dehydrate = lab_app_gaps_of(&token, Some("dehydrate"));
+    assert!(!dehydrate.is_empty() && dehydrate.len() < all.len(), "{dehydrate:?}");
 }

@@ -67,10 +67,22 @@ describe("what the lab made, by name", () => {
     expect(ko[1]).toMatch(/: 30일 동안 할당됨$/);
     expect(ko[2]).toMatch(/: 이 테넌트에서 제공되지 않음$/);
     expect(ko[3]).toBe("구독의 소유자 역할: 이미 보유 중");
-    const held = txIn("ja", "You hold every role the lab needs: Security Administrator (already held), AI Administrator (not offered in this tenant, skipped); Owner on the subscription.");
-    expect(held).toMatch(/\(すでに保持\)/);
-    expect(held).toMatch(/\(このテナントでは提供されていないためスキップ\)/);
-    expect(held).not.toMatch(/already held|skipped/);
+    // The roles in the engine's order: the one this tenant does not offer is never the last.
+    const roles = "You hold every role the lab needs: Billing Administrator (already held), Security Administrator (already held), AI Administrator (not offered in this tenant, skipped), Agent ID Administrator (already held); Owner on the subscription.";
+    const held = txIn("ja", roles);
+    expect(held.match(/\(すでに保持\)/g)).toHaveLength(3);
+    expect(held).toMatch(/AI Administrator \(このテナントでは提供されていないためスキップ\), [^,]+ \(すでに保持\)/);
+    expect(held).not.toMatch(/already held|not offered|skipped/);
+    const heldKo = txIn("ko", roles);
+    expect(heldKo.match(/\(이미 보유 중\)/g)).toHaveLength(3);
+    expect(heldKo).not.toMatch(/already held|not offered|skipped/);
+  });
+
+  it("cuts a list at its separators, not inside an item's brackets", () => {
+    // The comma inside the brackets belongs to the item's note.
+    expect(txIn("ko", "AI Administrator (not offered in this tenant, skipped), Security Administrator (already held)")).not.toMatch(/not offered|skipped|already held/);
+    // A bracket that never closes (Microsoft's words, cut short) does not hold the rest of the list together.
+    expect(txIn("ko", "Billing Administrator: Forbidden (the request was…; Security Administrator: already held")).toBe("Billing Administrator: Forbidden (the request was…; 보안 관리자: 이미 보유 중");
   });
 
   it("leaves English that only looks like such a message alone", () => {

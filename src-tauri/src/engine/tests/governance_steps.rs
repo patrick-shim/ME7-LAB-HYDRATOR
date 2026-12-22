@@ -34,9 +34,13 @@ async fn agent365_is_verified_when_the_catalog_lists_the_lab_agent() {
         Inspection::Done { evidence } => assert!(evidence.contains("E7 Lab helpdesk abc123"), "{evidence}"),
         other => panic!("{other:?}"),
     }
-    // Not listed yet: your confirmation is still asked for.
+    // Not listed yet: your confirmation is still asked for. The instruction
+    // asks for what the check takes: the agent under either name, not both.
     api.expect(Method::Get, "copilot/admin/catalog/packages", 200, json!({"value": []}));
-    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    match governance::Agent365.inspect(&ctx).await.unwrap() {
+        Inspection::Needed { changes } => assert_eq!(changes[1], "If the lab's Foundry agent is built, check that Agents > All agents lists it, as e7lab-abc123-helpdesk or under its name in Teams and Copilot, 'E7 Lab helpdesk abc123'"),
+        other => panic!("{other:?}"),
+    }
     // Refused (permission not consented yet): fall back to your confirmation.
     api.expect(Method::Get, "copilot/admin/catalog/packages", 403, json!({}));
     journal.set_output("abc123", "attested:agent365", "2026-12-13").unwrap();

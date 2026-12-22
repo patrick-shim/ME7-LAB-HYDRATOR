@@ -84,6 +84,9 @@ pub const MDE_KEY: &str = "identityMde";
 pub const PLAN_REMINDER: &str = "Defender for Servers turned on for the subscription";
 /// What to do about it, on Dehydrate, Save cost and Remove Active Directory.
 pub const PLAN_REMINDER_HINT: &str = "You turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.";
+/// A cleanup's line for it once the lab's servers are gone, while the plan
+/// is on: it costs money, so no result says that nothing billable is left.
+pub const PLAN_LEFT_ON: &str = "Left on: you turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.";
 const PLAN_REMINDER_PORTAL: &str = "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings";
 /// Set by Reset the scenario: the domain step sets the weak spots up again.
 pub const RESET: &str = "identityReset";
@@ -637,7 +640,21 @@ impl IdentityServers {
     }
 }
 
+/// Server names as one value of a note: a plain list. The window shows a
+/// note in the user's language around its values, where an "and" between
+/// two names would stay in English.
+pub(crate) fn listed(names: &[String]) -> String {
+    names.join(", ")
+}
+
 /// Defender for Servers on the subscription: its plan (P1 or P2), or None when off.
+/// Whether Defender for Cloud's answer means that there is no onboarding
+/// package to use: it is not there (404), or Microsoft refused to give it
+/// (a 4xx that is not a sign-in that ran out, a timeout or throttling).
+fn no_package(error: &ApiError) -> bool {
+    matches!(error, ApiError::NotFound(_)) || error.status().is_some_and(|status| (400..500).contains(&status) && ![401, 408, 429].contains(&status))
+}
+
 async fn subscription_plan(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
     let url = super::scenarios::plan_url(&ctx.lab.subscription_id, "VirtualMachines");
     let pricing = ctx.api.get_opt(&url).await?;
@@ -1100,21 +1117,25 @@ impl IdentitySensor {
         Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
     }
 
-    /// The onboarding package Defender for Cloud keeps for the subscription,
-    /// or why there is none to use.
-    async fn package(ctx: &StepCtx<'_>) -> Result<String, String> {
+    /// The onboarding package Defender for Cloud keeps for the subscription
+    /// (Ok), or why there is none to use (the inner Err): it keeps none, or
+    /// refuses to give it. A read that only failed (throttled, timed out, a
+    /// server error, a sign-in that ran out) is the outer Err: nothing says
+    /// that there is no package, so nothing is asked of the user for it.
+    async fn package(ctx: &StepCtx<'_>) -> Result<Result<String, String>, String> {
         let url = format!("{ARM}/subscriptions/{}/providers/Microsoft.Security/mdeOnboardings/default?api-version=2021-10-01-preview", ctx.lab.subscription_id);
         match ctx.api.get(&url).await {
-            Ok(found) => match text(&found, "/properties/onboardingPackageWindows") {
+            Ok(found) => Ok(match text(&found, "/properties/onboardingPackageWindows") {
                 package if package.is_empty() => Err("Defender for Cloud keeps no Defender for Endpoint onboarding package for this subscription".into()),
                 package => Ok(package),
-            },
+            }),
             // Microsoft's own answer goes to the log: inside the request below it
             // would be cut where the window shows it, and the request with it.
-            Err(e) => {
+            Err(e) if no_package(&e) => {
                 crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &format!("Reading the subscription's Defender for Endpoint onboarding package: {e}"));
-                Err("Defender for Cloud did not give the subscription's Defender for Endpoint onboarding package".into())
+                Ok(Err("Defender for Cloud did not give the subscription's Defender for Endpoint onboarding package".into()))
             }
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -1160,14 +1181,28 @@ impl IdentitySensor {
             let ours = ctx.output(MDE_KEY)?.as_deref() == Some("onboarded");
             if !own_tried && (ours || minute >= MDE_OWN_AFTER) {
                 own_tried = true;
-                match Self::package(ctx).await {
+                let package = match Self::package(ctx).await {
+                    Ok(package) => package,
+                    // The servers are the app's to onboard and the package could
+                    // not be read just now: an ordinary failure, tried again by
+                    // Continue hydrating. Never a request to turn on a paid plan.
+                    Err(failed) if ours => return Err(failed),
+                    // A plan covers the servers: its own onboarding is still awaited.
+                    Err(failed) => {
+                        crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &format!("Reading the subscription's Defender for Endpoint onboarding package: {failed}"));
+                        Err("The subscription's Defender for Endpoint onboarding package could not be read just now".to_owned())
+                    }
+                };
+                match package {
                     Ok(package) => {
                         for role in &left {
                             Self::onboard(ctx, *role, &package).await?;
                         }
                         continue;
                     }
-                    Err(why) if ours => match subscription_plan(ctx).await.ok().flatten() {
+                    // Whether a plan is on by now must be known before a paid one
+                    // is asked for: a failed read ends the step as a failure.
+                    Err(why) if ours => match subscription_plan(ctx).await? {
                         // The plan is on for the subscription by now, as the app
                         // asked: Defender for Servers onboards them, and the app waits.
                         Some(plan) => {
@@ -1175,7 +1210,10 @@ impl IdentitySensor {
                             // It was off when the servers were built and bills every
                             // server in the subscription: a reminder for the day the
                             // lab goes, since nothing of the lab's turns it off.
-                            ctx.record(Change::Manual { label: PLAN_REMINDER.into(), undo_hint: PLAN_REMINDER_HINT.into(), portal_url: PLAN_REMINDER_PORTAL.into() })?;
+                            // (One from before Remove Active Directory is still the reminder.)
+                            if plan_reminders(ctx.journal, &ctx.lab.lab_id)?.is_empty() {
+                                ctx.record(Change::Manual { label: PLAN_REMINDER.into(), undo_hint: PLAN_REMINDER_HINT.into(), portal_url: PLAN_REMINDER_PORTAL.into() })?;
+                            }
                             ctx.note(format!("Defender for Servers {plan} is on for the subscription now: waiting for it to onboard the servers."));
                         }
                         // Nothing else will onboard them: waiting longer changes nothing.
@@ -1186,11 +1224,11 @@ impl IdentitySensor {
                     },
                     Err(why) => {
                         crate::activitylog::write(&ctx.lab.lab_id, "error", SENSOR_STEP, &why);
-                        ctx.note(format!("{why}, so the app cannot onboard {} itself: it keeps waiting for Defender for Servers to do it.", names.join(" and ")));
+                        ctx.note(format!("{why}, so the app cannot onboard {} itself: it keeps waiting for Defender for Servers to do it.", listed(&names)));
                     }
                 }
             }
-            ctx.note(format!("Waiting for Defender for Endpoint on {} ({minute} min so far, up to {MDE_WAIT})…", names.join(" and ")));
+            ctx.note(format!("Waiting for Defender for Endpoint on {} ({minute} min so far, up to {MDE_WAIT})…", listed(&names)));
             // Each look takes a Run Command (about half a minute): look every two minutes.
             super::stop::pause(&ctx.lab.lab_id, timing::WATCH * 2).await?;
         }
@@ -1572,6 +1610,42 @@ pub fn removal_lines(removal: &IdentityRemoval) -> Vec<String> {
         format!("WOULD REMOVE Defender for Identity's record of the sensor on {}", removal.domain_controller),
         "WOULD TURN OFF Active Directory and Defender for Identity in Lab options; the rest of the lab stays as it is".into(),
     ]
+}
+
+/// Whether `entry` is the reminder about Defender for Servers.
+pub fn is_plan_reminder(entry: &super::journal::Entry) -> bool {
+    entry.step_id == SENSOR_STEP && matches!(&entry.change, Change::Manual { label, .. } if label == PLAN_REMINDER)
+}
+
+/// The reminders on the lab's record, by entry.
+fn plan_reminders(journal: &Journal, lab_id: &str) -> Result<Vec<i64>, String> {
+    Ok(journal.open_entries(lab_id)?.into_iter().filter(is_plan_reminder).map(|e| e.id).collect())
+}
+
+/// What a cleanup says about Defender for Servers, with the reminder's
+/// entries: nothing while the lab's servers are still on record (they need
+/// the plan) or once the plan is off again (the reminder is then closed);
+/// otherwise the line that it was left on and costs money. A plan that
+/// cannot be read is taken as it was recorded: on.
+pub async fn plan_left_on(api: &dyn crate::api::Api, journal: &Journal, lab_id: &str, subscription_id: &str) -> Result<Option<(super::Residual, Vec<i64>)>, String> {
+    let entries = plan_reminders(journal, lab_id)?;
+    if entries.is_empty() || on_record(journal, lab_id)? {
+        return Ok(None);
+    }
+    if !subscription_id.is_empty() {
+        match api.get_opt(&super::scenarios::plan_url(subscription_id, "VirtualMachines")).await {
+            Ok(pricing) if super::scenarios::tier(&pricing) != "Standard" => {
+                for entry in &entries {
+                    journal.mark_undone(*entry)?;
+                }
+                crate::activitylog::note(lab_id, SENSOR_STEP, "Defender for Servers is no longer on for the subscription: its reminder is closed.");
+                return Ok(None);
+            }
+            Ok(_) => {}
+            Err(e) => crate::activitylog::write(lab_id, "error", SENSOR_STEP, &format!("Could not read whether Defender for Servers is still on for the subscription: {e}")),
+        }
+    }
+    Ok(Some((super::Residual { label: PLAN_REMINDER.into(), reason: PLAN_LEFT_ON.into(), portal_url: Some(PLAN_REMINDER_PORTAL.into()) }, entries)))
 }
 
 /// Whether the lab's Active Directory group is still on the lab's record.

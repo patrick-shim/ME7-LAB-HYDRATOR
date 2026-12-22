@@ -18,7 +18,7 @@
 //! - As for Juice Shop, the app never asks for a DNS login: it shows the
 //!   records to add and reads them back from public DNS.
 
-use super::journal::Change;
+use super::journal::{Change, Journal, StepState};
 use super::juice::{self, DnsRecord, RecordStatus};
 use super::mcp::{finish_or_again, needs_put, not_chosen, state, text, wait_ready};
 use super::secops::register_provider;
@@ -476,6 +476,19 @@ fn record_home(ctx: &StepCtx<'_>, label: &str, url: &str) -> Result<Option<i64>,
     ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: label.to_owned(), delete_url: url.to_owned(), purge_url: None }).map(Some)
 }
 
+/// Once Front Door is gone, the two steps that validated and connected its
+/// host name say nothing true any more (done, waiting for a DNS record of
+/// the old Front Door, or failed on it): they start over. A step that never
+/// ran, or that the lab's options leave out, stays as it is.
+pub fn host_steps_start_over(journal: &Journal, lab_id: &str, dns: &str, domain: &str) -> Result<(), String> {
+    for (step, message) in [(DNS_STEP, dns), (DOMAIN_STEP, domain)] {
+        if matches!(journal.step_state(lab_id, step)?, StepState::Done | StepState::WaitingForUser | StepState::Failed) {
+            journal.set_step(lab_id, step, StepState::Pending, message)?;
+        }
+    }
+    Ok(())
+}
+
 /// Front Door's resource group in subscription `subscription_id`, as the
 /// lab's record names it.
 pub fn home_group_url(subscription_id: &str) -> String {
@@ -819,8 +832,25 @@ fn in_use_by(owner: &str) -> String {
     format!("Juice Shop {APP_NAME} is still used by lab {owner}, and one Juice Shop behind WAF serves one lab. Dehydrate lab {owner} first, or turn Juice Shop behind WAF off in this lab's options.")
 }
 
-/// What the DNS step says while it waits for you.
-pub const DNS_WAITING: &str = "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record), or replace the values of records you added earlier. Make the CNAME DNS only (grey cloud). The app reads public DNS every 20 seconds and marks this step done once the records are there. Then choose Continue hydrating: Front Door checks the _dnsauth record and issues its free certificate, which takes from a few minutes up to an hour. Until then your host name does not open in a browser. Check now checks at once.";
+/// What the DNS step says while it waits for you, each sentence a text of
+/// its own. Like Juice Shop's own DNS step it gives no interval, and it
+/// names Continue hydrating only for after a run: one that is still going
+/// builds the next step itself.
+pub const DNS_WAITING: &str = concat!(
+    "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record), or replace the values of records you added earlier.",
+    " ",
+    "Make the CNAME DNS only (grey cloud).",
+    " ",
+    "The app reads public DNS by itself and marks this step done once the records are there.",
+    " ",
+    "A run that is still going then goes on with the next step; once it has ended, choose Continue hydrating.",
+    " ",
+    "Front Door then checks the _dnsauth record and issues its free certificate, which takes from a few minutes up to an hour.",
+    " ",
+    "Until then your host name does not open in a browser.",
+    " ",
+    "Check now checks at once.",
+);
 
 pub struct JuiceWafDns;
 
@@ -829,7 +859,7 @@ impl Step for JuiceWafDns {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: DNS_STEP, stage: "Security operations", title: "Add the WAF host name's DNS records at your DNS provider",
-            why: "Front Door gives your host name a certificate once a TXT record proves the domain is yours, and the CNAME sends visitors (and Perception's tests) through Front Door's WAF. Perception tests only host names whose owner added its own TXT record. The records go in your domain's DNS; the app never asks for a DNS login. It reads public DNS every 20 seconds and marks this step done when the records are there.",
+            why: "Front Door gives your host name a certificate once a TXT record proves the domain is yours, and the CNAME sends visitors (and Perception's tests) through Front Door's WAF. Perception tests only host names whose owner added its own TXT record. The records go in your domain's DNS; the app never asks for a DNS login. It reads public DNS by itself and marks this step done when the records are there.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: FRONT_DOOR_DOC,
             portal_url: Some("https://security.microsoft.com/"),

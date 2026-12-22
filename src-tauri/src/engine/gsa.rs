@@ -137,6 +137,7 @@ impl Step for GsaProfiles {
         if !absent.is_empty() {
             let done = if enabled.is_empty() { String::new() } else { format!("Enabled {}. ", enabled.join(" and ")) };
             // Expected for a few minutes after activation: the run asks again at its end, and only then is it a failure.
+            // The run says when it asks again and what to choose once it has given up, so these words say neither.
             return Err(format!("{}{done}{}", super::SETTLING, absent.iter().map(|kind| not_listed_yet(kind)).collect::<Vec<_>>().join(" ")));
         }
         Ok(if enabled.is_empty() { "Microsoft and Internet traffic forwarding profiles are enabled.".into() } else { format!("Enabled {}.", enabled.join(" and ")) })
@@ -151,7 +152,7 @@ pub fn absent_lab_profiles(profiles: &[Value]) -> Vec<&'static str> {
 fn not_listed_yet(kind: &str) -> String {
     let name = if kind == "m365" { "Microsoft traffic" } else { "Internet access" };
     format!(
-        "Global Secure Access does not list the {name} profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access). Choose Continue hydrating in a few minutes."
+        "Global Secure Access does not list the {name} profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access)."
     )
 }
 
@@ -180,6 +181,39 @@ if ($p.ExitCode -notin 0, 3010) { throw "Installer exit code $($p.ExitCode)" }
 
 pub fn script_name(lab_id: &str) -> String {
     format!("E7 Lab {lab_id} Global Secure Access client")
+}
+
+/// What Intune holds of a platform script an earlier run made, for a step
+/// whose option is off now.
+pub(super) enum Earlier {
+    /// Never made on this computer, deleted since, or no longer assigned to the lab group: nothing goes on.
+    Nothing,
+    /// Intune lists it, assigned to the lab group.
+    Assigned,
+    /// The lab's record holds it, and Intune could not be read to see whether it is still there.
+    Unread,
+}
+
+/// The lab's record only says a run made the script. The user may have
+/// deleted it since, exactly as the step's words say to, so Intune is read
+/// before the step says the script is still assigned. A read that fails
+/// never fails a step whose option is off.
+pub(super) async fn earlier_script(ctx: &StepCtx<'_>, name: &str) -> Result<Earlier, String> {
+    if !ctx.recorded_as(&format!("Intune script {name}"))? {
+        return Ok(Earlier::Nothing);
+    }
+    let Ok(scripts) = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName&$expand=assignments")).await else {
+        return Ok(Earlier::Unread);
+    };
+    let group_id = ctx.output("groupId")?.unwrap_or_default();
+    let assigned = scripts.iter().filter(|script| s(script, "displayName") == name).any(|script| {
+        script
+            .get("assignments")
+            .and_then(Value::as_array)
+            // The group's id is not on this computer: any assignment counts.
+            .is_some_and(|all| all.iter().any(|one| group_id.is_empty() || one.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id.as_str())))
+    });
+    Ok(if assigned { Earlier::Assigned } else { Earlier::Nothing })
 }
 
 /// Output: the VM build on which the app installed the client itself, with
@@ -218,13 +252,16 @@ impl Step for GsaClient {
             // Not fatal: the run carries on to the AI agent and Foundry steps.
             // The desktop changed to multi-session: say what an earlier run left assigned.
             return Ok(Inspection::Done {
-                evidence: if ctx.recorded_as(&format!("Intune script {name}"))? {
-                    format!(
+                evidence: match earlier_script(ctx, &name).await? {
+                    Earlier::Assigned => format!(
                         "Not chosen: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. The Intune script '{name}' from an earlier run is still assigned to {}, and its install fails on a multi-session desktop. Delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too.",
                         ctx.lab.group_name()
-                    )
-                } else {
-                    MULTI_SESSION_REASON.into()
+                    ),
+                    Earlier::Unread => format!(
+                        "Not chosen: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. An earlier run assigned the Intune script '{name}' to {}, and Intune could not be read just now to see whether it is still there. While it is, its install fails on a multi-session desktop. Delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too.",
+                        ctx.lab.group_name()
+                    ),
+                    Earlier::Nothing => MULTI_SESSION_REASON.into(),
                 },
             });
         }

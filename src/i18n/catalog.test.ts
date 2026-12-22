@@ -45,6 +45,12 @@ describe("translations", () => {
       "AI agents Defender found on the lab VM ({0}…)",
       "E7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag E7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.",
       "VM skipped by choice.",
+      // Shown without an end mark: a readiness row's title and the lines of a step's plan.
+      "GSA TLS inspection and agent traffic",
+      "AI Gateway Tools User on it for {0} and you",
+      "AI Gateway Tools User on '{0}' → {1}",
+      "AI Gateway Tools User on '{0}' → the agent's Entra agent identity, once Foundry has made it",
+      "AI Gateway tool server '{0}'",
     ]) {
       expect(en.engine, text).toContain(text);
     }
@@ -85,6 +91,18 @@ describe("translations", () => {
     {
       text: "Azure had no room for any of the 1 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off.",
       keeps: ["Allocation failed. We do not have sufficient capacity for the requested VM size in this region."],
+      gone: ["It said last"],
+    },
+    // The same message as a lab's record holds it from 1.0.43: in one piece, around what Azure said.
+    {
+      text: "Azure had no room for, or its policy refused, each of the 3 sizes e7dc-abc123 tries in eastus2. It said last: Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.",
+      keeps: ["Allocation failed. We do not have sufficient capacity for the requested VM size in this region."],
+      gone: ["It said last", "Try again later"],
+    },
+    {
+      text: "Azure had no room for any of the 3 server sizes the scenario tries in eastus2 right now. It said last: Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Read more about improving likelihood of allocation success at http://aka.ms/allocation-guidance Try again later with Continue hydrating, choose another region in Lab options, or turn Perception scenarios off.",
+      keeps: ["Allocation failed. We do not have sufficient capacity for the requested VM size in this region. Read more about improving likelihood of allocation success at http://aka.ms/allocation-guidance"],
+      gone: ["It said last", "Try again later"],
     },
     { text: "Kept: you chose to leave it, and it still costs money. Perception pay-as-you-go billing on your Azure subscription: charges for use anywhere in the tenant. Remind me to turn it off: it stays on this list while pay-as-you-go is enabled." },
     { text: "Kept: you chose to leave it, and it still costs money. Front Door, its WAF policy and the agent's access stay, so the WAF host name keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove." },
@@ -93,7 +111,15 @@ describe("translations", () => {
       text: "The sign-in was not finished, so nothing was removed. Microsoft said: AADSTS65004: User declined to consent to access the app. Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant.",
       keeps: ["AADSTS65004: User declined to consent to access the app."],
     },
-    { text: "The sign-in was not finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant." },
+    // Remove tenant setup after a sign-in the network stopped: the network advice and the proxy hint stay.
+    { text: "The sign-in could not be finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then choose Remove tenant setup and forget this lab again.", gone: ["could not be finished", "Could not reach", "Check the network"] },
+    { text: "The sign-in could not be finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then choose Remove tenant setup and forget this lab again. This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app.", gone: ["could not be finished", "Check the network", "This computer gets"] },
+    { text: "The sign-in could not be finished, so nothing was removed. Microsoft's token endpoint returned an HTML page (field 'access_token'). Check the network connection (Wi-Fi, VPN or proxy), then choose Remove tenant setup and forget this lab again.", gone: ["could not be finished", "returned an HTML page", "Check the network"] },
+    // The same removal after a sign-in that stopped on this computer.
+    { text: "The sign-in could not be finished, so nothing was removed. The app could not open the local address the browser sign-in answers to: check the local firewall policy. Choose Remove tenant setup and forget this lab again.", gone: ["could not be finished", "could not open", "Choose Remove"] },
+    { text: "The sign-in could not be finished, so nothing was removed. Microsoft answered the sign-in with a token the app cannot use. Choose Remove tenant setup and forget this lab again.", gone: ["could not be finished", "cannot use", "Choose Remove"] },
+    // Save cost and the billing check on a license a group of the tenant gives a persona.
+    { text: "Left as is: a group in the tenant gives this user the license. The lab did not assign it and Microsoft does not let it be taken from the user alone. It stays until the user leaves the group, or until Dehydrate deletes the user.", gone: ["Left as is", "The lab did not", "It stays until"] },
     { text: "Could not open your default browser, so nothing was removed. Check your default browser settings, then choose Remove tenant setup and forget this lab again." },
     { text: "Removing the tenant setup was cancelled before anything changed." },
     {
@@ -140,6 +166,28 @@ describe("translations", () => {
     { text: "Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app.", gone: ["could not be reached", "Check the network", "gets its proxy"] },
     { text: "Not tried: the network or your sign-in was lost (Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again). They stay on the record: Dehydrate lab again once that is fixed, and it picks up from there.", gone: ["Not tried", "was lost", "could not be reached", "Check the network"] },
     { text: "Not tried: the network or your sign-in was lost (Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again). Remove leftovers again once that is fixed.", gone: ["Not tried", "was lost", "could not be reached"] },
+    // A refused token whose answer had no code: the sentence around it is still the app's.
+    { text: "Not tried: the network or your sign-in was lost (Microsoft refused the sign-in token for https://graph.microsoft.com, also a fresh one. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again). They stay on the record: Dehydrate lab again once that is fixed, and it picks up from there.", gone: ["Not tried", "was lost"] },
+    { text: "Not tried: the network or your sign-in was lost (Permission required: You were signed out. Sign in on Connect, then run it again). They stay on the record: Dehydrate lab again once that is fixed, and it picks up from there.", gone: ["Not tried", "was lost", "Permission required"] },
+    // The log line of a cleanup that stopped for the same reason. The reason's bracket runs over two sentences: the first of them alone is not the whole line.
+    ...["Dehydrate", "Save cost", "Remove Active Directory"].map(cleanup => ({
+      text: `${cleanup} stopped: the network or your sign-in was lost (Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again).`,
+      gone: ["stopped", "was lost", "could not be reached", "could not connect", "Check the network"],
+    })),
+    // The same line around a reason of three sentences: a refused token, and the proxy hint after the network advice.
+    { text: "Dehydrate stopped: the network or your sign-in was lost (Microsoft refused the sign-in token for https://graph.microsoft.com, also a fresh one. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again).", gone: ["stopped", "was lost", "refused the sign-in", "If your sign-in", "Then run"] },
+    { text: "Save cost stopped: the network or your sign-in was lost (Microsoft could not be reached (timed out) at https://management.azure.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app).", gone: ["stopped", "was lost", "could not be reached", "Check the network", "gets its proxy"] },
+    // A lab resource group that could not be read: the app's sentence, then Microsoft's answer as a sentence of its own.
+    ...["Microsoft answered 503: The service is unavailable.", "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Save cost again."].map(why => ({
+      text: `Active Directory resource group rg-e7lab-abc123-identity could not be read, so the app cannot tell whether this lab still has it. ${why}`,
+      gone: ["could not be read", "cannot tell whether", "Microsoft answered", "is throttling"],
+    })),
+    // The billing check's log lines, one for each thing it says: a resource group named with its note, and Defender for Servers left on.
+    { text: "Still costs money: Azure resource group (and everything in it) rg-e7lab-abc123", gone: ["Still costs", "and everything in it"] },
+    {
+      text: "Left on: you turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.",
+      gone: ["Left on", "you turned", "it bills every", "If nothing else"],
+    },
     {
       text: "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again.",
       keeps: ["AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'."],
@@ -238,6 +286,8 @@ describe("translations", () => {
     ]),
     // What still bills after a removal.
     { text: "Still costs money. Delete it with Remove leftovers under Leftovers below (command line: sweep --remove --yes), or Dehydrate again.", gone: ["Still costs money", "Delete it with"] },
+    // Remove Active Directory names its own button in the advice after Microsoft's answer.
+    { text: "Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Remove Active Directory again.", gone: ["is throttling", "Remove Active Directory again", "Continue hydrating"] },
     // The macOS installer's own words, as osascript gives them, with the way by hand after them.
     {
       text: "The macOS installer stopped: 0:146: execution error: installer: Package name is PowerShell - 7.6.2 installer: Installing at base path / installer: The install failed. (The Installer encountered an error that caused the installation to fail. Contact the software manufacturer for assistance. An unknown installation error occurred.) (1). To install it yourself: download the Apple silicon package (powershell-<version>-osx-arm64.pkg) from https://aka.ms/powershell-release?tag=lts and open it, or with Homebrew run: brew install powershell. Then choose Check again.",
@@ -263,6 +313,166 @@ describe("translations", () => {
     { text: "OWASP Juice Shop v17.1.1 answers at https://juice-20261221-2100.kindsea-1a2b3c4d.eastus2.azurecontainerapps.io. Found your Juice Shop home from earlier: Juice Shop is back at the same address, so your DNS records keep working.", gone: ["answers at", "Found your", "is back at"] },
     { text: "E7 Lab helpdesk 20261221-2100 is listed; it can take up to an hour to appear.", gone: ["is listed", "it can take"] },
     { text: "AI agents Defender found on the lab VM (vm-e7lab-2026…)", gone: ["found on the lab"] },
+    // A run you stopped: before a step (its title too), before the first step, before a waiting step's next look.
+    { text: "Stopped at your request before 'Create the lab security group'. Nothing was left half done; Continue hydrating picks up from here.", gone: ["Stopped at your request", "Create the lab security group", "Nothing was left"] },
+    { text: "Stopped at your request before the first step. Nothing was left half done; Continue hydrating picks up from here.", gone: ["Stopped at your request", "the first step", "Nothing was left"] },
+    { text: "Stopped at your request before the next check. Nothing was left half done; Continue hydrating picks up from here.", gone: ["Stopped at your request", "the next check", "Nothing was left"] },
+    // Another computer took the lab over: the reason alone, as a step's row keeps it.
+    {
+      text: "Lab 20261221-2100 was run on the computer DESKTOP-B while this computer was asleep or offline, so this run stopped after the change under way: two computers must not work on the lab at once. Choose Continue hydrating here once the computer DESKTOP-B is done, to check what is there.",
+      gone: ["was run on", "two computers", "Choose Continue", "the computer"],
+    },
+    {
+      text: "Lab 20261221-2100 was run on another computer while this computer was asleep or offline, so this run stopped after the change under way: two computers must not work on the lab at once. Run Dehydrate here again once another computer is done; what was not removed yet stays on this computer's record.",
+      gone: ["was run on", "another computer", "two computers", "Run Dehydrate"],
+    },
+    // Whom to ask for Owner of the subscription, as the readiness check words it.
+    {
+      text: "Ask a subscription Owner to add admin@contoso.com as Owner (Azure portal > Subscriptions > Visual Studio Enterprise > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check.",
+      gone: ["Ask a subscription Owner", "or choose another", "Re-check"],
+    },
+    // A result that is a list, closed before the word for checking it.
+    {
+      text: "Billing Administrator: already held; Security Administrator: assigned for 30 days; AI Administrator: not offered in this tenant; Owner on the subscription: assigned. Verifying…",
+      gone: ["already held", "assigned for", "not offered", "Owner on the subscription", "Verifying"],
+    },
+    { text: "Billing Administrator: already held; Owner on the subscription: already held. Verifying…", gone: ["already held", "Owner on the subscription", "Verifying"] },
+    { text: "Granted 12 role assignment(s) for 30 days. Not available in this tenant: AI Administrator. Verifying…", gone: ["Granted", "Not available", "Verifying"] },
+    {
+      text: "Granted 12 role assignment(s). This tenant's PIM policy allows active assignments of at most 15 days, so some roles end after 15 days: choose Continue hydrating then to renew them. Verifying…",
+      gone: ["Granted", "PIM policy allows", "15 days", "Verifying"],
+    },
+    // Grants a cleanup could not check from another computer: what each is, Microsoft's answer, then the advice.
+    {
+      text: "Could not check the lab subscription's role assignments. Microsoft answered 503: The service is unavailable. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+      keeps: ["The service is unavailable."],
+      gone: ["Could not check", "Microsoft answered", "Look in Entra", "Then choose", "Or Dehydrate"],
+    },
+    {
+      text: "Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again. Could not check a directory role of the admin who ran the lab. Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. Could not check Security Administrator for Megan Bowen: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave. Remove it in Entra if you do not need it. Could not check the permissions of Perception's Recon Agent. Microsoft refused this (403): Insufficient privileges to complete the operation. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Dehydrate lab again. Could not check 3 grant(s) of Perception's agents. Microsoft answered 500. Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+      keeps: ["Insufficient privileges to complete the operation."],
+      gone: ["Could not check", "is throttling", "could not be reached", "Check the network", "no longer keeps", "Remove it in Entra", "lacks a permission", "Microsoft answered", "Every Dehydrate", "Look in Entra"],
+    },
+    {
+      text: "Could not check Defender for Servers on subscription 6f6ae863-0000-4000-8000-000000000000. Microsoft answered 503: The service is unavailable. Could not check a license this lab borrowed from a sample user. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Save cost again. Could not check the Entra roles of Perception's Risk Agent. Microsoft answered 500. Could not check the Microsoft Graph permissions of Perception's agents. Microsoft answered 500. Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again.",
+      keeps: ["The service is unavailable."],
+      gone: ["Could not check", "Microsoft answered", "is throttling", "may still be on", "on subscription"],
+    },
+    { text: "Not every grant this lab made on another computer could be checked. Could not check the lab subscription's role assignments. Microsoft answered 500.", gone: ["Not every grant", "Could not check", "Microsoft answered"] },
+    // An undo that deleted but could not purge, with each cleanup's own button.
+    { text: "Deleted, but it is still in the recycle bin. Choose Save cost again to purge it.", gone: ["Deleted, but", "Choose Save cost"] },
+    { text: "Deleted, but could not purge it (HTTP 400). Choose Remove leftovers again to purge it.", gone: ["Deleted, but", "Choose Remove"] },
+    { text: "No seat is free to give this license back yet: the lab's users still hold them. Choose Dehydrate lab again once the items above are removed.", gone: ["No seat is free", "Choose Dehydrate"] },
+    // A script policy that stops the Purview check: the task it stops is named in the user's language.
+    {
+      text: "Your organisation's PowerShell policy blocks the app's scripts on this PC (AllSigned, or Constrained Language mode from WDAC or AppLocker), so the Purview check cannot run here. Do the Purview step's setup tasks in the Purview portal yourself (the step lists them), then choose I've done it.",
+      gone: ["PowerShell policy blocks", "the Purview check", "cannot run here", "Do the Purview"],
+    },
+    // The lab app's permissions that could not be read: the app cannot tell, and says why.
+    {
+      text: "The lab app's permissions could not be read just now, so the app cannot tell whether one is missing. Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.",
+      gone: ["could not be read", "cannot tell", "could not be reached", "Check the network"],
+    },
+    // A step that waits for you, as a lab's record holds it from 1.0.43 and 1.0.44, and the old Global Secure Access wait.
+    {
+      text: "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself. A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating. Check now checks at once.",
+      gone: ["Do this in the portal", "The app checks", "A run that", "Check now checks"],
+    },
+    {
+      text: "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself; then choose Continue hydrating for the steps that wait for it. Check now checks at once.",
+      gone: ["Do this in the portal", "The app checks", "then choose", "Check now checks"],
+    },
+    {
+      text: "Global Secure Access does not list the Microsoft 365 profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access). Choose Continue hydrating in a few minutes.",
+      gone: ["does not list", "It appears", "may not include", "Choose Continue"],
+    },
+    // A step that waits for you as this version words it, both DNS steps' waiting text, and what the DNS step says once the records are there.
+    {
+      text: "Do this in the portal (the steps are below). The app checks it by itself and marks it done: a run that is still going looks at it between its steps, so a long step can delay that, and the Hydrate page checks every 20 seconds once the run has ended. A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating. Check now checks at once.",
+      gone: ["Do this in the portal", "The app checks", "looks at it between", "a long step", "the Hydrate page checks", "A run that", "Check now checks"],
+    },
+    {
+      text: "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS by itself and marks this step done once the records are there. A run that is still going then goes on with the next step; once it has ended, choose Continue hydrating. The next step connects your host name and gets its certificate, usually 5 to 15 minutes. Until that step is done, your host name does not open in a browser; a connection error there is expected. Check now checks at once.",
+      gone: ["Add the records", "Make the CNAME", "The app reads", "A run that", "The next step", "Until that step", "Check now checks"],
+    },
+    {
+      text: "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record), or replace the values of records you added earlier. Make the CNAME DNS only (grey cloud). The app reads public DNS by itself and marks this step done once the records are there. A run that is still going then goes on with the next step; once it has ended, choose Continue hydrating. Front Door then checks the _dnsauth record and issues its free certificate, which takes from a few minutes up to an hour. Until then your host name does not open in a browser. Check now checks at once.",
+      gone: ["Add the records", "or replace", "Make the CNAME", "The app reads", "A run that", "Front Door then", "Until then", "Check now checks"],
+    },
+    {
+      text: "Public DNS has the records for juice.contoso.com. The next step connects juice.contoso.com and gets its free certificate (usually 5 to 15 minutes); https://juice.contoso.com opens only once that step is done.",
+      gone: ["Public DNS has", "The next step", "opens only"],
+    },
+    {
+      text: "Azure sees the records for juice.contoso.com. The next step connects juice.contoso.com and gets its free certificate (usually 5 to 15 minutes); https://juice.contoso.com opens only once that step is done.",
+      gone: ["Azure sees", "The next step", "opens only"],
+    },
+    {
+      text: "Not visible yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.",
+      gone: ["Not visible", "Finish the steps", "choose Check now"],
+    },
+    // The weather check's result ends in the agent's quoted answer: no full stop is put after the quote before "Verifying…".
+    {
+      text: "Agent e7lab-abc123-helpdesk calls weather_get_current_weather through the gateway with its own Entra agent identity. Weather check passed: asked about the weather in Seattle, the agent called weather_get_current_weather through the gateway and answered \"It is 8 degrees with light rain.\" Verifying…",
+      keeps: ["It is 8 degrees with light rain."],
+      gone: ["Weather check passed", "answered", "Verifying"],
+    },
+    // A cleanup's own button inside Microsoft's answer, the lab group and its list that could not be checked, and a recorded delete that could not be read.
+    {
+      text: "Not read (Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again), so the app cannot tell whether this lab still has it. If it does, it still costs money. Choose Dehydrate lab again.",
+      gone: ["Not read", "is throttling", "cannot tell", "If it does", "Choose Dehydrate", "Continue hydrating"],
+    },
+    {
+      text: "Not read (Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Save cost again), so the app cannot tell whether this lab still has it. If it does, it still costs money. Choose Save cost again.",
+      gone: ["Not read", "is throttling", "cannot tell", "If it does", "Choose Save", "Continue hydrating"],
+    },
+    {
+      text: "Could not check the lab group. Microsoft answered 503: The service is unavailable.",
+      keeps: ["The service is unavailable."],
+      gone: ["Could not check", "the lab group", "Microsoft answered"],
+    },
+    {
+      text: "Could not check the lab's list of grants. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again.",
+      gone: ["Could not check", "list of grants", "is throttling", "Continue hydrating"],
+    },
+    {
+      text: "Azure took the delete, but the network or your sign-in was lost before the app could read whether it is gone. Choose Save cost again once Azure can be read: it looks again.",
+      gone: ["Azure took", "was lost", "Choose Save", "it looks again"],
+    },
+    {
+      text: "Azure took the delete, but the app could not read whether it is gone. Microsoft answered 500. Choose Remove Active Directory again once Azure can be read: it looks again.",
+      gone: ["Azure took", "could not read", "Microsoft answered", "Choose Remove", "it looks again"],
+    },
+    {
+      text: "Azure took the delete of Resource group rg-e7lab-abc123, but the app could not read whether it is gone.",
+      gone: ["Azure took", "could not read"],
+    },
+    // What a lab's record holds from 1.0.44 and earlier: both DNS steps' waiting text, the done DNS step, and a check that saw nothing yet.
+    {
+      text: "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS every 20 seconds and marks this step done once the records are there. Then choose Continue hydrating: the next step connects your host name and gets its certificate, usually 5 to 15 minutes. Until that step is done, your host name does not open in a browser; a connection error there is expected. Check now checks at once.",
+      gone: ["Add the records", "Make the CNAME", "The app reads", "Then choose", "Until that step", "Check now checks"],
+    },
+    {
+      text: "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record), or replace the values of records you added earlier. Make the CNAME DNS only (grey cloud). The app reads public DNS every 20 seconds and marks this step done once the records are there. Then choose Continue hydrating: Front Door checks the _dnsauth record and issues its free certificate, which takes from a few minutes up to an hour. Until then your host name does not open in a browser. Check now checks at once.",
+      gone: ["Add the records", "or replace", "Make the CNAME", "The app reads", "Then choose", "Until then", "Check now checks"],
+    },
+    {
+      text: "Public DNS has the records for juice.contoso.com. Next, Continue hydrating connects juice.contoso.com and gets its free certificate (usually 5 to 15 minutes); https://juice.contoso.com opens only once that step is done.",
+      gone: ["Public DNS has", "Next, Continue", "opens only"],
+    },
+    {
+      text: "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.",
+      gone: ["Not visible", "Finish the steps", "choose Check now"],
+    },
+    // A value that is translated too (a number of days, a profile's name) leaves no English and no stray space.
+    {
+      text: "Granted 12 role assignment(s). This tenant's PIM policy allows active assignments of at most 7 days, so some roles end after 7 days: choose Continue hydrating then to renew them.",
+      gone: ["Granted", "PIM policy allows", "choose Continue"],
+    },
+    {
+      text: "Global Secure Access does not list the Internet access profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access). The app asks again at the end of this run.",
+      gone: ["does not list", "It appears", "may not include", "The app asks"],
+    },
   ];
   // Five English words in a row: a sentence nobody translated, not a product's name.
   const englishLeft = (shown: string) => shown.match(/(?:[A-Za-z][A-Za-z'’-]*[ ,;:]+){4,}[A-Za-z][A-Za-z'’-]*/g) ?? [];
@@ -282,4 +492,244 @@ describe("translations", () => {
       }
     });
   }
+
+  // What an undo says about running the cleanup again is written for Dehydrate
+  // ("Choose Dehydrate lab again to purge it."); each cleanup puts its own
+  // button in before the window sees it. The texts as this version words them,
+  // on top of the catalogs, so the test holds whatever the catalogs hold yet.
+  it("name each cleanup's own button where an undo says to run it again", () => {
+    const added = {
+      ko: {
+        "Deleted, but it is still in the recycle bin.": "삭제했지만 아직 휴지통에 있습니다.",
+        "Deleted, but could not purge it (HTTP {0}).": "삭제했지만 영구 삭제하지 못했습니다(HTTP {0}).",
+        "Choose Dehydrate lab again to purge it.": "[랩 정리]를 다시 선택하여 영구 삭제하세요.",
+        "No seat is free to give this license back yet: the lab's users still hold them.": "이 라이선스를 반환할 수 있는 빈 좌석이 아직 없습니다. 랩 사용자가 아직 보유하고 있습니다.",
+        "Choose Dehydrate lab again once the items above are removed.": "위 항목이 제거된 후 [랩 정리]를 다시 선택하세요.",
+        "Its {0} admin role(s) were taken off; choose Dehydrate lab again in a few minutes.": "이 사용자의 관리자 역할 {0}개를 해제했습니다. 몇 분 후 [랩 정리]를 다시 선택하세요.",
+      },
+      ja: {
+        "Deleted, but it is still in the recycle bin.": "削除しましたが、まだごみ箱に残っています。",
+        "Deleted, but could not purge it (HTTP {0}).": "削除しましたが、完全に削除できませんでした (HTTP {0})。",
+        "Choose Dehydrate lab again to purge it.": "完全に削除するには、[ラボを撤去] をもう一度選択してください。",
+        "No seat is free to give this license back yet: the lab's users still hold them.": "このライセンスを返却できる空きがまだありません。ラボのユーザーがまだ保持しています。",
+        "Choose Dehydrate lab again once the items above are removed.": "上の項目が削除されたら、[ラボを撤去] をもう一度選択してください。",
+        "Its {0} admin role(s) were taken off; choose Dehydrate lab again in a few minutes.": "このユーザーの管理者ロール {0} 件を解除しました。数分後に [ラボを撤去] をもう一度選択してください。",
+      },
+    };
+    setCatalogForTests("ko", { window: ko.window, engine: { ...ko.engine, ...added.ko } } as Catalog);
+    setCatalogForTests("ja", { window: ja.window, engine: { ...ja.engine, ...added.ja } } as Catalog);
+    const buttons = [
+      { again: "Dehydrate lab again", ko: "[랩 정리]", ja: "[ラボを撤去]" },
+      { again: "Save cost again", ko: "[비용 절약]", ja: "[コスト節約]" },
+      { again: "Remove leftovers again", ko: "[남은 항목 제거]", ja: "[残っている項目を削除]" },
+      { again: "Remove lab 20261221-2100's objects again", ko: "[랩 20261221-2100의 개체 제거]", ja: "[ラボ 20261221-2100 のオブジェクトを削除]" },
+      { again: "Remove Active Directory again", ko: "[Active Directory 제거]", ja: "[Active Directory を削除]" },
+    ];
+    const microsoft = "Insufficient privileges to complete the operation";
+    for (const button of buttons) {
+      const { again } = button;
+      const texts = [
+        `Deleted, but it is still in the recycle bin. Choose ${again} to purge it.`,
+        `Deleted, but could not purge it (HTTP 400). Choose ${again} to purge it.`,
+        `No seat is free to give this license back yet: the lab's users still hold them. Choose ${again} once the items above are removed.`,
+        // Written with both of the engine's spellings: the undo's own sentence, then the advice after Microsoft's answer.
+        `Its 2 admin role(s) were taken off; choose ${again} in a few minutes. Microsoft refused this (403): ${microsoft}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then ${again}.`,
+      ];
+      for (const lang of ["ko", "ja"] as const) {
+        for (const text of texts) {
+          const shown = txIn(lang, text);
+          expect(shown, text).toContain(button[lang]);
+          expect(shown, text).not.toContain(again);
+          // No other cleanup's button, nor Hydrate's, and no English but Microsoft's own words.
+          for (const other of buttons) if (other !== button) expect(shown, text).not.toContain(other[lang]);
+          expect(shown, text).not.toContain(lang === "ko" ? "구축 계속" : "構築を続ける");
+          expect(englishLeft(shown.replace(microsoft, "")), shown).toEqual([]);
+        }
+      }
+    }
+    // Whole: the Korean particle follows the button's name, and both sentences of the mixed text name it.
+    expect(txIn("ko", "Deleted, but it is still in the recycle bin. Choose Save cost again to purge it.")).toBe("삭제했지만 아직 휴지통에 있습니다. [비용 절약]을 다시 선택하여 영구 삭제하세요.");
+    expect(txIn("ko", "Deleted, but could not purge it (HTTP 400). Choose Remove lab 20261221-2100's objects again to purge it.")).toBe("삭제했지만 영구 삭제하지 못했습니다(HTTP 400). [랩 20261221-2100의 개체 제거]를 다시 선택하여 영구 삭제하세요.");
+    expect(txIn("ja", "Deleted, but it is still in the recycle bin. Choose Remove leftovers again to purge it.")).toBe("削除しましたが、まだごみ箱に残っています。完全に削除するには、[残っている項目を削除] をもう一度選択してください。");
+    const roles = txIn("ko", `Its 2 admin role(s) were taken off; choose Save cost again in a few minutes. Microsoft refused this (403): ${microsoft}. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Save cost again.`);
+    expect(roles.startsWith("이 사용자의 관리자 역할 2개를 해제했습니다. 몇 분 후 [비용 절약]을 다시 선택하세요. ")).toBe(true);
+    expect(roles.split("[비용 절약]")).toHaveLength(3);
+  });
+
+  // What to do after a report or an error that opens a message ("{error}. Look in Entra …"), as the engine words it.
+  const advice = {
+    owner: "You are not allowed to grant yourself Owner on this subscription. Ask a subscription Owner to add you as Owner (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then choose Continue hydrating.",
+    grants: "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+    billing: "Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again.",
+  };
+
+  it("list the advice after a report or an error that opens a message, as a text of its own", async () => {
+    // The script that writes en.json, loaded without its types (the window's code has none).
+    const { engineTemplates, shownText, template } = await import("../../scripts/i18n-extract.mjs" as string);
+    expect(template(shownText("{NEEDS_PORTAL} {}. You are not allowed to do this. Ask an Owner, then choose Continue hydrating."))).toBe("You are not allowed to do this. Ask an Owner, then choose Continue hydrating.");
+    expect(template(shownText("{e}. The lab journal is {}. Check that the folder can be written to."))).toBe("The lab journal is {0}. Check that the folder can be written to.");
+    // A value that is part of its sentence stays where it is.
+    for (const text of ["{name}.{domain} answers on port {port}.", "{0}. the rest of the sentence", "{label}: {why}. Choose Continue hydrating."]) expect(shownText(text)).toBe(text);
+    const listed: string[] = engineTemplates();
+    for (const text of Object.values(advice)) expect(listed, text).toContain(text);
+  });
+
+  it("list no part of a command-line row and no words the engine only looks for", async () => {
+    const { engineTemplates } = await import("../../scripts/i18n-extract.mjs" as string);
+    const listed: string[] = engineTemplates();
+    // The counts of a CHANGES row ("CHANGES Azure subscription: 2 new for the lab, 0 already there, used as is, …").
+    for (const text of ["{0} new for the lab", "{0} portal task(s) for you", "{0} already there, used as is", "{0} off in Lab options", "{0} of them still in the lab"]) expect(listed, text).not.toContain(text);
+    // What Remove tenant setup looks for in a setup's error, and the button's name it puts into the setup's own sentences.
+    for (const text of ["Tenant setup failed:", "Start setup again", "Remove tenant setup and forget this lab again"]) expect(listed, text).not.toContain(text);
+    // The sentences that say them whole are texts for the window.
+    for (const text of ["Tenant setup failed: {0}", "Sign-in timed out after five minutes. Start setup again.", "Choose Remove tenant setup and forget this lab again."]) expect(listed, text).toContain(text);
+  });
+
+  it("list where a run stopped and whom to ask for Owner as whole texts", async () => {
+    const { engineTemplates } = await import("../../scripts/i18n-extract.mjs" as string);
+    const listed: string[] = engineTemplates();
+    // One text for each place a run can stop at, the step's title its only changing part:
+    // "the first step" or "the next check" passed in as a value would be shown in English.
+    for (const text of [
+      "{0} before '{1}'. Nothing was left half done; Continue hydrating picks up from here.",
+      "{0} before the first step. Nothing was left half done; Continue hydrating picks up from here.",
+      "{0} before the next check. Nothing was left half done; Continue hydrating picks up from here.",
+      "Stopped at your request",
+    ]) expect(listed, text).toContain(text);
+    expect(listed.filter(text => /Nothing was left half done/.test(text)).length).toBe(3);
+    // The sentence as the window shows it, capital and all (a capital put on afterwards has no text),
+    // with the subscription as a value that has a text of its own.
+    expect(listed).toContain("Ask a subscription Owner to add {0} as Owner (Azure portal > Subscriptions > {1} > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check.");
+    expect(listed).toContain("the lab subscription");
+  });
+
+  // The advice on top of the catalogs, so the test holds whatever the catalogs hold yet.
+  it("translate what to do after a report or an error, whatever the error holds", () => {
+    const added = {
+      ko: {
+        [advice.owner]: "이 구독에서 본인에게 소유자 역할을 직접 부여할 권한이 없습니다. 구독 소유자에게 본인 계정을 소유자로 추가해 달라고 요청한 다음(Azure Portal > Subscriptions > 랩 구독 > Access control (IAM) > Add role assignment > Owner) [구축 계속]을 선택하세요.",
+        [advice.grants]: "Entra에서 랩이 부여한 관리자 역할(보안 관리자, AI Administrator 및 그 밖의 랩 역할이며 'E7 lab'이라는 메모와 함께 부여됨)과 Perception 에이전트의 권한을 살펴보고 원하지 않는 것은 제거하세요. 그런 다음 [확인했습니다]를 선택하면 [정리]에서 더 이상 묻지 않습니다. 또는 랩을 실행한 컴퓨터에서 [정리]를 다시 실행하세요.",
+        [advice.billing]: "구독에서 Defender CSPM과 Defender for Key Vault가 아직 켜져 있을 수 있습니다. Defender for Cloud > Environment settings > 해당 구독에서 확인하거나 [비용 절약]을 다시 선택하세요.",
+      },
+      ja: {
+        [advice.owner]: "このサブスクリプションでは、自分自身に所有者ロールを付与することは許可されていません。サブスクリプションの所有者に、お使いのアカウントを所有者として追加するよう依頼し (Azure portal > Subscriptions > ラボのサブスクリプション > Access control (IAM) > Add role assignment > Owner)、[構築を続ける] を選択してください。",
+        [advice.grants]: "Entra で、ラボが付与した管理者ロール (セキュリティ管理者、AI Administrator、その他のラボのロール。メモ「E7 lab」付きで付与されています) と Perception のエージェントのアクセス許可を確認し、不要なものを削除してください。その後、[これらを確認しました] を選択すると、[撤去] で確認を求められなくなります。または、ラボを実行したコンピューターでもう一度 [撤去] を実行してください。",
+        [advice.billing]: "サブスクリプションで Defender CSPM と Defender for Key Vault がまだオンになっている可能性があります。Defender for Cloud > 環境設定 (Environment settings) > 対象のサブスクリプションで確認するか、[コスト節約] をもう一度選択してください。",
+      },
+    };
+    setCatalogForTests("ko", { window: ko.window, engine: { ...ko.engine, ...added.ko } } as Catalog);
+    setCatalogForTests("ja", { window: ja.window, engine: { ...ja.engine, ...added.ja } } as Catalog);
+    // The roles step's report, a list with no full stop of its own, before the advice.
+    const report = "Billing Administrator: already held; Security Administrator: assigned for 30 days; AI Administrator: not offered in this tenant; Agent ID Administrator: already held";
+    const errors = [
+      "Could not check a directory role of the admin who ran the lab: timed out",
+      // Several things that could not be checked, in one sentence.
+      "Could not check a directory role of the admin who ran the lab: timed out; the Microsoft Graph permissions of Perception's agents: timed out",
+      // Microsoft's own words, in several sentences.
+      "Could not check the lab subscription's role assignments: Microsoft answered 403 (AuthorizationFailed): The client 'x' does not have authorization to perform action 'y'. If access was recently granted, please refresh your credentials",
+      // Two sentences of the app's own.
+      "Could not check the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again",
+    ];
+    for (const lang of ["ko", "ja"] as const) {
+      const owner = txIn(lang, `${report}. ${advice.owner}`);
+      expect(owner.endsWith(added[lang][advice.owner]), owner).toBe(true);
+      for (const error of errors) {
+        for (const what of [advice.grants, advice.billing]) {
+          const shown = txIn(lang, `${error}. ${what}`);
+          expect(shown.endsWith(added[lang][what]), shown).toBe(true);
+        }
+      }
+    }
+  });
+
+  // A cleanup result names a leftover by its kind and its name in one label.
+  // "Entra user {0}" took the note of the kind for the start of the name, so
+  // the note stayed in English beside a kind that was translated.
+  it("translate a user's kind with its note where a label joins it to the name", () => {
+    setCatalogForTests("ko", ko as Catalog);
+    setCatalogForTests("ja", ja as Catalog);
+    const upn = "lab-user1@contoso.onmicrosoft.com";
+    for (const [lang, catalog] of [["ko", ko], ["ja", ja]] as ["ko" | "ja", Catalog][]) {
+      for (const kind of ["Entra user (license from a group)", "Entra user (holds a license)"]) {
+        const text = catalog.engine[kind];
+        expect(text, kind).toBeTruthy();
+        expect(text, kind).not.toMatch(/license|group/);
+        expect(txIn(lang, `${kind} ${upn}`)).toBe(`${text} ${upn}`);
+        // Inside another text, as a line of the cleanup log names it.
+        expect(txIn(lang, `Still costs money: ${kind} ${upn}`)).toBe(catalog.engine["Still costs money: {0}"].replace("{0}", `${text} ${upn}`));
+      }
+      // A user with no note keeps the plain text.
+      expect(txIn(lang, `Entra user ${upn}`)).toBe(catalog.engine["Entra user {0}"].replace("{0}", upn));
+    }
+    expect(txIn("ko", `Entra user (license from a group) ${upn}`)).toBe(`Entra 사용자(그룹에서 받은 라이선스) ${upn}`);
+    expect(txIn("ja", `Entra user (license from a group) ${upn}`)).toBe(`Entra ユーザー (グループから付与されたライセンス) ${upn}`);
+  });
+
+  // The same for a resource group: "Azure resource group {0}" took its note
+  // ("and everything in it", "being deleted") for the start of the name.
+  it("translate a resource group's kind with its note where a label joins it to the name", () => {
+    setCatalogForTests("ko", ko as Catalog);
+    setCatalogForTests("ja", ja as Catalog);
+    const name = "rg-e7lab-abc123";
+    const upn = "lab-user1@contoso.onmicrosoft.com";
+    const kinds = ["Azure resource group (and everything in it)", "Azure resource group (being deleted)", "Azure resource group (named or tagged for the lab, not both: check it and delete it in the portal)"];
+    for (const [lang, catalog] of [["ko", ko], ["ja", ja]] as ["ko" | "ja", Catalog][]) {
+      for (const kind of kinds) {
+        const text = catalog.engine[kind];
+        expect(text, kind).toBeTruthy();
+        expect(text, kind).not.toMatch(/everything|deleted|tagged/);
+        expect(txIn(lang, `${kind} ${name}`)).toBe(`${text} ${name}`);
+        // Inside another text, as a line of the cleanup log names it.
+        expect(txIn(lang, `Still costs money: ${kind} ${name}`)).toBe(catalog.engine["Still costs money: {0}"].replace("{0}", `${text} ${name}`));
+        // In a list of what still costs money, first or after another item.
+        for (const separator of ["; ", ", "]) {
+          expect(txIn(lang, `${kind} ${name}${separator}Entra user (holds a license) ${upn}`)).toBe(`${text} ${name}${separator}${catalog.engine["Entra user (holds a license)"]} ${upn}`);
+          expect(txIn(lang, `Entra user (holds a license) ${upn}${separator}${kind} ${name}`)).toBe(`${catalog.engine["Entra user (holds a license)"]} ${upn}${separator}${text} ${name}`);
+          expect(txIn(lang, `${kind} ${name}${separator}${kinds[1]} ${name}-identity`)).toBe(`${text} ${name}${separator}${catalog.engine[kinds[1]]} ${name}-identity`);
+        }
+      }
+      // A resource group with no note keeps the plain text.
+      expect(txIn(lang, `Azure resource group ${name}`)).toBe(catalog.engine["Azure resource group {0}"].replace("{0}", name));
+    }
+    expect(txIn("ko", `Still costs money: ${kinds[0]} ${name}`)).toBe(`아직 비용이 발생합니다: Azure 리소스 그룹(및 그 안의 모든 항목) ${name}`);
+    expect(txIn("ja", `Still costs money: ${kinds[0]} ${name}`)).toBe(`まだコストが発生しています: Azure リソース グループ (およびその中のすべて) ${name}`);
+    // The refusal to remove the tenant setup, with the lab's resource group first in its list.
+    const how = "Remove it with Dehydrate lab or Remove leftovers (command line: dehydrate, or sweep --remove --yes) before removing the tenant setup.";
+    const refusal = `Not done: still costs money: ${kinds[0]} ${name}; Entra user (holds a license) ${upn}. ${how}`;
+    expect(txIn("ko", refusal)).toContain(`Azure 리소스 그룹(및 그 안의 모든 항목) ${name}; Entra 사용자(라이선스 보유) ${upn}. `);
+    expect(txIn("ja", refusal)).toContain(`Azure リソース グループ (およびその中のすべて) ${name}; Entra ユーザー (ライセンスを保持) ${upn}。`);
+  });
+
+  // The refusal to remove the tenant setup names what still costs money in one
+  // list. With such a user first, "Entra user {0}" took its note and the rest
+  // of the list for the name: the first note stayed in English beside the
+  // translated notes of the users after it.
+  it("translate a user's kind with its note at the head of a list", () => {
+    setCatalogForTests("ko", ko as Catalog);
+    setCatalogForTests("ja", ja as Catalog);
+    const upn = "lab-user1@contoso.onmicrosoft.com";
+    const second = "lab-user2@contoso.onmicrosoft.com";
+    const group = "Entra user (license from a group)";
+    const held = "Entra user (holds a license)";
+    const how = "Remove it with Dehydrate lab or Remove leftovers (command line: dehydrate, or sweep --remove --yes) before removing the tenant setup.";
+    const frontDoor = "Azure Front Door afd-e7lab-juice and WAF policy wafe7labjuice (resource group rg-e7lab-juice-waf)";
+    for (const [lang, catalog] of [["ko", ko], ["ja", ja]] as ["ko" | "ja", Catalog][]) {
+      expect(txIn(lang, how)).not.toBe(how);
+      expect(txIn(lang, frontDoor)).not.toBe(frontDoor);
+      for (const [first, next] of [[group, held], [held, group], [held, held]]) {
+        for (const separator of ["; ", ", "]) {
+          expect(txIn(lang, `${first} ${upn}${separator}${next} ${second}`)).toBe(`${catalog.engine[first]} ${upn}${separator}${catalog.engine[next]} ${second}`);
+        }
+        const users = `${catalog.engine[first]} ${upn}; ${catalog.engine[next]} ${second}`;
+        // The refusal as the engine writes it, the sentence after the list included.
+        expect(txIn(lang, `Not done: still costs money: ${first} ${upn}; ${next} ${second}. ${how}`)).toBe(catalog.engine["Not done: still costs money: {0}. {1}"].replace("{0}", users).replace("{1}", txIn(lang, how)));
+        // What follows the users is read as it is on its own, and a user with no note after one keeps the plain text.
+        expect(txIn(lang, `${first} ${upn}; ${next} ${second}; ${frontDoor}`)).toBe(`${users}; ${txIn(lang, frontDoor)}`);
+        expect(txIn(lang, `${first} ${upn}; Entra user ${second}`)).toBe(`${catalog.engine[first]} ${upn}; ${catalog.engine["Entra user {0}"].replace("{0}", second)}`);
+      }
+    }
+    const refusal = `Not done: still costs money: ${group} ${upn}; ${held} ${second}. ${how}`;
+    expect(txIn("ko", refusal)).toContain(`Entra 사용자(그룹에서 받은 라이선스) ${upn}; Entra 사용자(라이선스 보유) ${second}. `);
+    expect(txIn("ja", refusal)).toContain(`Entra ユーザー (グループから付与されたライセンス) ${upn}; Entra ユーザー (ライセンスを保持) ${second}。`);
+  });
 });

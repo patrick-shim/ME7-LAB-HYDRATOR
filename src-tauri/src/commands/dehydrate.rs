@@ -119,9 +119,9 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
     // preview records them too; one that appears only now was never offered,
     // so Dehydrate stops and asks again instead of keeping it unasked.
     let offered = engine::tenant_wide_entries(&state.journal, &lab_id)?;
-    let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
-    if let Some(e) = &unchecked {
-        activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
+    let adopted = engine::adopt_lab_grants(&lab, &api, &state.journal).await;
+    for warning in adopted.warnings("Dehydrate lab again") {
+        activitylog::write(&lab_id, "undo", "", &warning);
     }
     let items = engine::tenant_wide_items(&state.journal, &lab_id, &engine::steps::catalog())?;
     let unasked = engine::unasked(&state.journal, &lab_id, &offered)?;
@@ -143,22 +143,23 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
     };
-    for gap in lab_app_gaps(&state, Some("dehydrate")).await {
+    // Unread permissions hold nothing back: a removal that lacks one says so itself.
+    for gap in lab_app_gaps(&state, Some("dehydrate")).await.unwrap_or_default() {
         progress(gap);
     }
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
     mark.end().await;
     let report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
-    after_dehydrate(&lab, &api, &state.journal, report, unchecked.as_deref()).await
+    after_dehydrate(&lab, &api, &state.journal, report, &adopted).await
 }
 
 /// After a Dehydrate, in the window and on the command line alike: the
 /// grants it could not check, what still costs money, and what it could not
 /// remove, kept for Remove the tenant setup.
-pub(crate) async fn after_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, mut report: DehydrateReport, unchecked: Option<&str>) -> Result<DehydrateReport, String> {
-    if let Some(e) = unchecked {
-        report.residuals.push(engine::unchecked_grants(e));
-    }
+pub(crate) async fn after_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, mut report: DehydrateReport, adopted: &engine::Adoption) -> Result<DehydrateReport, String> {
+    // Grants only you can check in Entra, and lab resource groups that
+    // could not be read (places not searched: the result is not Clean).
+    report.residuals.extend(adopted.residuals(engine::unchecked_grants, "Choose Dehydrate lab again."));
     nothing_billable_left(lab, api, journal, &mut report, false).await;
     engine::record_not_removed(journal, &lab.lab_id, &report)?;
     Ok(report)
@@ -170,15 +171,32 @@ pub(crate) fn refuse_if_not_clean(journal: &Journal, lab_id: &str) -> Result<(),
     engine::not_clean(journal, lab_id)?.map_or(Ok(()), Err)
 }
 
+/// The billing check's line for the lab's Front Door that is still there.
+pub(crate) const FRONT_DOOR_BILLS: &str = "Still costs money: Front Door bills its base fee while it stays. Choose Save cost, or Dehydrate lab with Front Door set to Remove: both delete it. Remove leftovers does not list it.";
+
 /// The last word of a Dehydrate: checked against Azure and Entra, not assumed.
 /// `licenses_kept`: Save cost left the persona licenses by choice, so a
 /// licensed persona user is what you asked for, not a leftover.
 pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, licenses_kept: bool) {
+    // A check that found only what the result already lists has nothing to add.
+    for line in billing_check(lab, api, journal, report, licenses_kept).await {
+        activitylog::write(&lab.lab_id, "undo", "", &line);
+    }
+}
+
+/// The check itself: what still costs money goes on the report, and the
+/// lines for the lab's activity log come back, one for each thing it says:
+/// the window has a text for each, and none for several joined into one.
+pub(crate) async fn billing_check(lab: &engine::LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, licenses_kept: bool) -> Vec<String> {
     let mut lines = vec![];
+    // A setting you turned on for the lab that costs money while it is on
+    // (Defender for Servers): the result has its reminder already. The log
+    // says it too, and never that nothing is left that costs money.
+    let left_on: Vec<String> = report.residuals.iter().filter(|r| r.kind() == engine::ResidualKind::LeftOn).map(|r| r.reason.clone()).collect();
     match engine::sweep::still_billing(lab, api, journal).await {
         Ok(found) => {
             for item in &found.leftovers {
-                let label = format!("{} {}", item.kind, item.name);
+                let label = item.label();
                 // Perception's own line carries the label of the reminder the
                 // lab recorded, not the place it bills. The access its agents
                 // were given is on other lines, which also name Perception:
@@ -200,6 +218,19 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                     }
                     continue;
                 }
+                // A persona on the lab's record whose license a group gives: the
+                // lab neither gave it nor can take it back, so nothing of the
+                // lab's still bills there. Said once, as Save cost says it.
+                let recorded_persona = item.delete_url.as_deref().is_some_and(|url| {
+                    engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
+                });
+                if recorded_persona && item.kind == engine::sweep::LICENSED_BY_GROUP {
+                    let said = format!("License of {}", item.name);
+                    if !report.residuals.iter().any(|r| r.label.eq_ignore_ascii_case(&said) && r.reason == engine::licenses::FROM_GROUP) {
+                        report.residuals.push(engine::Residual { label: said, reason: engine::licenses::FROM_GROUP.into(), portal_url: None });
+                    }
+                    continue;
+                }
                 if licenses_kept && item.kind.contains("holds a license") {
                     report.residuals.push(engine::Residual {
                         label,
@@ -210,14 +241,16 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 }
                 // A persona on the lab's record is not a leftover (Leftovers skips
                 // it): only its license costs money, and Save cost takes it back.
-                let persona = item.kind.contains("holds a license")
-                    && item.delete_url.as_deref().is_some_and(|url| {
-                        engine::steps::PERSONAS.iter().any(|p| journal.output(&lab.lab_id, &format!("user:{}", p.alias)).ok().flatten().is_some_and(|uid| url.ends_with(&format!("/users/{uid}"))))
-                    });
+                let persona = item.kind.contains("holds a license") && recorded_persona;
                 let reason = if persona {
                     "Still costs money: it still holds the lab's license. Choose Save cost with Also take the license back ticked (command line: save-cost without --keep-licenses), or remove the license in the Microsoft 365 admin center.".to_owned()
                 } else if item.kind == "Defender for Cloud plan" {
                     "Still costs money for every resource it covers in the subscription. Choose Save cost or Dehydrate again: they put back the plan the subscription had before the lab.".to_owned()
+                } else if item.kind == engine::sweep::FRONT_DOOR {
+                    // On the lab's record, outside the lab's resource group: the
+                    // leftover search does not list it and the portal is not
+                    // the way (its record would stay open).
+                    FRONT_DOOR_BILLS.to_owned()
                 } else if item.delete_url.is_some() {
                     // The command is a value: the sentence around it is a text the window knows.
                     format!("Still costs money. Delete it with Remove leftovers under Leftovers below (command line: {}), or Dehydrate again.", SWEEP_REMOVE)
@@ -236,7 +269,7 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
                 report.residuals.push(engine::Residual { label: format!("Billing check: could not check ({why})"), reason: "Could not check: the answer is incomplete. Fix the access and check again.".into(), portal_url: None });
                 lines.push(format!("Could not check: {why}"));
             }
-            if found.leftovers.is_empty() && found.unchecked.is_empty() && !report.residuals.iter().any(|r| r.reason.starts_with("Still costs money")) {
+            if found.leftovers.is_empty() && found.unchecked.is_empty() && left_on.is_empty() && !report.residuals.iter().any(|r| r.reason.starts_with("Still costs money")) {
                 lines.push("Checked: nothing of this lab is left that costs money (deletions still in progress aside).".into());
             }
         }
@@ -245,8 +278,8 @@ pub(crate) async fn nothing_billable_left(lab: &engine::LabContext, api: &dyn Ap
             lines.push(format!("Could not check for anything still costing money: {e}"));
         }
     }
-    let line = lines.join(" | ");
-    activitylog::write(&lab.lab_id, "undo", "", &line);
+    lines.extend(left_on);
+    lines
 }
 
 /// The tenant-wide changes Dehydrate asks about (undo or leave each). When
@@ -260,8 +293,8 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
             // reads Perception's agents, as Dehydrate does, so what the
             // preview offers is what Dehydrate finds.
             let api = engine_api(&state, &lab_id, true);
-            if let Err(e) = engine::adopt_lab_grants(&lab, &api, &state.journal).await {
-                activitylog::write(&lab_id, "undo", "", &format!("Not every grant this lab made on another computer could be checked: {e}"));
+            for warning in engine::adopt_lab_grants(&lab, &api, &state.journal).await.warnings("Dehydrate lab again") {
+                activitylog::write(&lab_id, "undo", "", &warning);
             }
         }
     }

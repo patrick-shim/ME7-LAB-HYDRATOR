@@ -2,12 +2,12 @@
 //! the report says what was removed and what stays and why.
 
 use super::billable::BILLABLE_STEPS;
-use super::errors::{access_lost, cleanup_reason, readable_message};
+use super::errors::{access_lost, cleanup_reason, closed, readable_message};
 use super::journal::{self, Change, Journal, StepState};
 use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
-use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
-use super::{foundry, hunting, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
+use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, DEVICE_KEPT_ON_LIST, ENTRA_DEVICES, STILL_DELETING};
+use super::{foundry, hunting, identity, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,11 +39,20 @@ pub enum ResidualKind {
     KeptBilling,
     /// Found, not the lab's to remove: said so the person knows.
     Note,
+    /// A setting you turned on yourself for the lab, which only you can turn
+    /// off and which costs money while it is on: a reminder, not a failure,
+    /// but never "nothing billable is left".
+    LeftOn,
     /// A change only a Microsoft portal can undo: a reminder, not a failure.
     Portal,
     /// Could not be removed.
     Failed,
 }
+
+/// Before the reason of a setting you turned on yourself for the lab and
+/// only you can turn off, which costs money while it is on. A mark, so a
+/// raw string: the whole reason is the text the window knows.
+pub const LEFT_ON: &str = r"Left on:";
 
 /// Before the reason of a kept item that still costs money.
 pub const KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money.";
@@ -96,11 +105,16 @@ impl Residual {
         } else if label.starts_with("Billing check: could not check") || label.starts_with(UNCHECKED) || reason.starts_with(PERCEPTION_OUT_OF_VIEW_START) {
             // Perception may still bill where you cannot read: not known to be fine.
             ResidualKind::Unknown
+        } else if reason.starts_with(LEFT_ON) {
+            ResidualKind::LeftOn
         } else if reason.starts_with("Kept:") {
             if reason.contains("still cost money") || reason.contains("still costs money") { ResidualKind::KeptBilling } else { ResidualKind::Kept }
         } else if reason.starts_with("Left as is") {
             ResidualKind::Note
-        } else if self.portal_url.is_some() && reason != DEVICE_DELETE_REFUSED {
+        } else if self.portal_url.is_some() && !reason.starts_with(DEVICE_KEPT_ON_LIST) {
+            // Not a device record Microsoft refused to delete, which carries
+            // a link too: that line is told by how it starts, since its
+            // advice is worded for the window or for the command line.
             ResidualKind::Portal
         } else {
             ResidualKind::Failed
@@ -303,26 +317,100 @@ where
 /// their lab-made names, and your directory roles and the agents' Graph
 /// permissions and Entra roles, found on the lab's list in the tenant. Read
 /// before the choice is offered.
-/// An error names what could not be checked; what could was recorded.
-pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
-    let mut count = 0;
+/// What could not be checked is named; what could was recorded.
+pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Adoption {
+    let mut found = Adoption::default();
     let mut unchecked = vec![];
     match adopt_azure_grants(lab, api, journal).await {
-        Ok(n) => count += n,
-        Err(e) => unchecked.push(format!("the lab subscription's role assignments: {e}")),
+        Ok(n) => found.grants += n,
+        Err(e) => unchecked.push(ledger::unread("Could not check the lab subscription's role assignments.", &e)),
     }
     match ledger::adopt(lab, api, journal).await {
-        Ok(found) => {
-            count += found.count;
-            unchecked.extend(found.unchecked);
+        Ok(listed) => {
+            found.grants += listed.count;
+            unchecked.extend(listed.unchecked);
         }
         Err(e) => unchecked.push(e),
     }
-    match adopt_own_groups(lab, api, journal).await {
-        Ok(n) => count += n,
-        Err(e) => unchecked.push(e),
+    if !unchecked.is_empty() {
+        // Each is sentences of its own, with their own full stops ("Could
+        // not check the lab subscription's role assignments. Microsoft
+        // answered 503: …"): the window has a text for each, and the advice
+        // that follows is read as the next sentence.
+        found.unchecked = Some(unchecked.iter().map(|one| closed(one)).collect::<Vec<_>>().join(" "));
     }
-    if unchecked.is_empty() { Ok(count) } else { Err(format!("Could not check {}", unchecked.join("; "))) }
+    // A group that could not be read is no grant: it is a place in Azure
+    // that may still hold servers, said under its own name.
+    match adopt_own_groups(lab, api, journal).await {
+        Ok((groups, unread)) => {
+            found.groups = groups;
+            found.unread_groups = unread;
+        }
+        Err(e) => found.unread_groups.push(("the lab's resource groups outside its own".into(), e)),
+    }
+    found
+}
+
+/// What `adopt_lab_grants` put on this computer's record, and what it could not read.
+#[derive(Debug, Default)]
+pub struct Adoption {
+    /// Grants (roles, permissions, settings) now on this computer's record.
+    pub grants: usize,
+    /// The lab's resource groups outside its own (Active Directory, the
+    /// scenario's, Front Door) now on this computer's record.
+    pub groups: usize,
+    /// "Could not check a. Why. Could not check b. Why.": the grants that
+    /// could not be checked, each with what Microsoft answered.
+    pub unchecked: Option<String>,
+    /// A lab resource group that could not be read: its label and what Azure answered.
+    pub unread_groups: Vec<(String, String)>,
+}
+
+impl Adoption {
+    /// The result lines for what could not be read. `grants` words the
+    /// grants line for the running cleanup (Dehydrate's or Save cost's);
+    /// `again` is the cleanup's own advice, a whole sentence.
+    pub fn residuals(&self, grants: fn(&str) -> Residual, again: &str) -> Vec<Residual> {
+        // Microsoft's answer can end in advice that names Continue hydrating
+        // (throttling, a refused sign-in): here the cleanup's own button.
+        let mut lines: Vec<Residual> = self.unchecked.as_deref().map(|unchecked| grants(&cleanup_reason(unchecked, own_button(again)))).into_iter().collect();
+        lines.extend(self.unread_groups.iter().map(|(label, why)| unread_group(label, why, again)));
+        lines
+    }
+
+    /// The same for the activity log and the command line: one line per
+    /// thing not read. `again` is the running cleanup's retry as it reads
+    /// after "choose" ("Dehydrate lab again"), for advice in Microsoft's
+    /// answer, which is said as a person reads it: no request path.
+    pub fn warnings(&self, again: &str) -> Vec<String> {
+        let button = own_button(again);
+        let mut lines: Vec<String> = self.unchecked.iter().map(|e| format!("{} {}", "Not every grant this lab made on another computer could be checked.", cleanup_reason(e, button))).collect();
+        // Microsoft's answer is a sentence of its own after the app's: the window has a text for each.
+        lines.extend(self.unread_groups.iter().map(|(label, why)| format!("{label} could not be read, so the app cannot tell whether this lab still has it. {}", closed(&cleanup_reason(why, button)))));
+        lines
+    }
+}
+
+/// A cleanup's own retry as it reads after "choose" ("Save cost again"),
+/// from the cleanup's advice as a whole sentence ("Choose Save cost
+/// again.") or as it is. Advice that comes with Microsoft's answer
+/// (throttling, a refused request or sign-in) names Continue hydrating,
+/// which would build again what the cleanup removes: `cleanup_reason` puts
+/// this in its place.
+fn own_button(again: &str) -> &str {
+    again.trim_start_matches(r"Choose ").trim_end_matches('.')
+}
+
+/// A lab resource group a cleanup could not read: a place that was not
+/// searched (no portal link), so the result is Not confirmed clean and the
+/// count of places is kept for Remove tenant setup. `again` is the
+/// cleanup's own advice, a whole sentence; advice in Azure's answer names
+/// the same button.
+pub fn unread_group(label: &str, error: &str, again: &str) -> Residual {
+    let why = cleanup_reason(error, own_button(again));
+    let why = why.trim_end_matches('.');
+    let unread = format!("Not read ({why}), so the app cannot tell whether this lab still has it. If it does, it still costs money.");
+    Residual { label: format!("{UNCHECKED}{label}"), reason: format!("{unread} {again}"), portal_url: None }
 }
 
 /// What this lab built outside its own resource group on another computer
@@ -331,9 +419,9 @@ pub async fn adopt_lab_grants(lab: &LabContext, api: &dyn Api, journal: &Journal
 /// like on the computer that built it: the Active Directory group and the
 /// Perception scenario's group, the lab's by name and tag, and Front Door
 /// while the second Juice Shop behind it carries this lab's tag.
-async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<usize, String> {
+async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<(usize, Vec<(String, String)>), String> {
     if lab.subscription_id.is_empty() {
-        return Ok(0);
+        return Ok((0, vec![]));
     }
     let (id, sub) = (&lab.lab_id, &lab.subscription_id);
     let open = journal.open_entries(id)?;
@@ -357,7 +445,7 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
         match api.get_opt(&url).await {
             Ok(Some(group)) if there(&group) && group.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
             Ok(_) => {}
-            Err(e) => unchecked.push(format!("{label}: {e}")),
+            Err(e) => unchecked.push((label, e.to_string())),
         }
     }
     // Front Door is shared by name, not marked as one lab's: it is this
@@ -374,13 +462,13 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
                 Ok(Some(app)) if app.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
                 Ok(None) if lab.options.juice_waf && !others_use_it => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
                 Ok(_) => {}
-                Err(e) => unchecked.push(format!("{}: {e}", juice_waf::home_label())),
+                Err(e) => unchecked.push((juice_waf::home_label(), e.to_string())),
             },
             Ok(_) => {}
-            Err(e) => unchecked.push(format!("{}: {e}", juice_waf::home_label())),
+            Err(e) => unchecked.push((juice_waf::home_label(), e.to_string())),
         }
     }
-    if unchecked.is_empty() { Ok(adopted) } else { Err(unchecked.join("; ")) }
+    Ok((adopted, unchecked))
 }
 
 /// Before the label of an item Dehydrate could not check: the result is
@@ -392,7 +480,11 @@ pub const UNCHECKED: &str = "Could not check: ";
 pub fn unchecked_grants(error: &str) -> Residual {
     Residual {
         label: format!("{UNCHECKED}grants this lab may have made on another computer"),
-        reason: format!("{error}. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."),
+        reason: format!(
+            "{} {}",
+            closed(error),
+            "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."
+        ),
         portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade".into()),
     }
 }
@@ -402,7 +494,7 @@ pub fn unchecked_grants(error: &str) -> Residual {
 pub fn unchecked_billing(error: &str) -> Residual {
     Residual {
         label: format!("{UNCHECKED}settings this lab may have turned on from another computer"),
-        reason: format!("{error}. Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again."),
+        reason: format!("{} {}", closed(error), "Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again."),
         portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings".into()),
     }
 }
@@ -483,7 +575,10 @@ impl Teardown {
         // Borrowed licenses go back in the last pass too: only once the lab's
         // users, also those made on other computers, are gone is a seat free.
         let last = |e: &journal::Entry| e.step_id == "operator-roles" || licenses::is_borrow(&e.change);
-        let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| last(e) == (pass == Pass::Operator)).collect();
+        // The reminder about Defender for Servers is not undone here: the
+        // end says it, once the servers are gone and while the plan is on,
+        // and only a Dehydrate that ends clean closes it.
+        let mut order: Vec<journal::Entry> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| last(e) == (pass == Pass::Operator) && !identity::is_plan_reminder(e)).collect();
         // Perception's billing is checked last of the lab's changes: when it
         // bills to the lab's resource group, deleting that group ends it, so
         // an earlier check would report billing that is about to stop.
@@ -496,23 +591,27 @@ impl Teardown {
             order.retain(|e| keep.iter().any(|s| s == &e.step_id) || licenses::is_borrow(&e.change));
             if order.len() < before {
                 // Only waiting for Azure to finish: the roles wait with it, and
-                // that is no failure of its own. Anything that failed, or a
-                // place not searched, keeps the run not clean, roles included.
+                // that is no failure of its own. The same when a place could
+                // not be searched, or both at once: nothing failed, so the
+                // roles line is a note. Only an item that failed makes it a
+                // failure, and then the count names the failed items alone.
                 let unsearched = not_searched(report);
-                let items = left - unsearched;
-                let waiting = unsearched == 0 && report.residuals.iter().all(|r| r.kind() != ResidualKind::Failed);
+                let failed = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Failed).count();
+                let deleting = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Pending).count();
                 report.residuals.push(Residual {
                     label: "Your admin roles and subscription Owner".into(),
-                    reason: if waiting {
+                    reason: if failed == 0 && unsearched == 0 {
                         format!("Left as is for now: Azure is still deleting the {left} item(s) above, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those are gone and removes these roles last.")
-                    } else if items == 0 {
+                    } else if failed == 0 && deleting == 0 {
                         // Nothing failed to delete: a listing was refused or timed
                         // out. A note, like the wait above, not a failed item.
                         format!("Left as is for now: {unsearched} place(s) above could not be searched, and removing what the lab may still have there needs these roles. Choose Dehydrate lab again once those places can be read: it searches them and removes these roles last.")
+                    } else if failed == 0 {
+                        format!("Left as is for now: Azure is still deleting {deleting} item(s) above and {unsearched} place(s) could not be searched, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those items are gone, searches those places and removes these roles last.")
                     } else if unsearched > 0 {
-                        format!("Kept for now: removing the {items} item(s) above may still need them, and {unsearched} place(s) could not be searched. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
+                        format!("Kept for now: removing the {failed} item(s) above may still need them, and {unsearched} place(s) could not be searched. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
                     } else {
-                        format!("Kept for now: removing the {left} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
+                        format!("Kept for now: removing the {failed} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
                     },
                     portal_url: None,
                 });
@@ -523,6 +622,8 @@ impl Teardown {
         let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
         let waf_dns_on_record = order.iter().any(|e| e.step_id == juice_waf::DNS_STEP);
         let mut pending = vec![];
+        // The pass stopped because a delete lost the network or the sign-in.
+        let mut lost = false;
         for entry in order {
         if let Some(why) = halt_reason(&lab.lab_id, None) {
             report.residuals.push(not_tried(&why, "Dehydrate lab again"));
@@ -649,13 +750,15 @@ impl Teardown {
                     crate::activitylog::note(&lab.lab_id, "", &format!("Dehydrate stopped: {why}."));
                     report.residuals.push(not_tried(&why, "Dehydrate lab again"));
                     self.halted = Some(why);
+                    lost = access_lost(&e);
                     break;
                 }
             }
         }
         }
-        // Slow Azure deletes ran on meanwhile: wait for them together.
-        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, Again { later: "Choose Dehydrate lab again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again." }).await? {
+        // Slow Azure deletes ran on meanwhile: wait for them together, unless
+        // access was lost (then they are said as taken and not read).
+        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, Again { later: "Choose Dehydrate lab again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again.", button: "Dehydrate lab again" }, lost).await? {
             remind_once(report, dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
         }
         Ok(())
@@ -665,9 +768,24 @@ impl Teardown {
         let touched = std::mem::take(&mut self.touched);
         let mut report = self.report;
         check_agent_identity_gone(lab, api, journal, &mut report).await;
-        identity_gone(lab, api, journal, &mut report).await?;
+        identity_gone(lab, api, journal, &mut report, "Choose Dehydrate lab again.").await?;
         home_group_gone(lab, api, &mut report).await;
-        if report.residuals.iter().all(|r| (r.portal_url.is_some() && r.reason != DEVICE_DELETE_REFUSED) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
+        // Defender for Servers, turned on for the whole subscription because
+        // the lab's servers needed it: said once they are gone, while it is on.
+        let reminders = match identity::plan_left_on(api, journal, &lab.lab_id, &lab.subscription_id).await? {
+            Some((line, entries)) => {
+                report.residuals.push(line);
+                entries
+            }
+            None => vec![],
+        };
+        if report.residuals.iter().all(|r| (r.portal_url.is_some() && !r.reason.starts_with(DEVICE_KEPT_ON_LIST)) || r.reason.starts_with("Left as is") || r.reason.starts_with("Kept:")) {
+            // The Dehydrate that ends the lab has said it: the reminder goes
+            // with the lab's record. One that is not clean keeps it, so the
+            // one that is says it again.
+            for entry in reminders {
+                journal.mark_undone(entry)?;
+            }
             journal.reset_lab(&lab.lab_id)?;
             // The lab's VM is gone: its Defender records, kept for 30 days
             // under the same name, no longer count for the next one.
@@ -678,6 +796,11 @@ impl Teardown {
             let open: std::collections::BTreeSet<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
             for step in touched.difference(&open) {
                 journal.set_step(&lab.lab_id, step, StepState::Pending, "Undone by Dehydrate.")?;
+            }
+            // Front Door is gone, so its host name is no longer validated or
+            // connected: those two steps record nothing and would stay Done.
+            if touched.contains(juice_waf::HOME_STEP) && !open.contains(juice_waf::HOME_STEP) {
+                juice_waf::host_steps_start_over(journal, &lab.lab_id, "Undone by Dehydrate.", "Undone by Dehydrate.")?;
             }
             // What you confirmed was about what Dehydrate has now undone:
             // the next Hydrate asks again (Perception set up, agents approved).
@@ -726,7 +849,13 @@ async fn home_group_gone(lab: &LabContext, api: &dyn Api, report: &mut Dehydrate
 /// Once the lab's Active Directory servers are gone, Defender for
 /// Identity's record of the domain controller's sensor is deleted too, and
 /// the records Defender for Endpoint keeps are named.
-pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) -> Result<(), String> {
+///
+/// `again` is the running cleanup's own advice, a whole sentence ("Choose
+/// Save cost again."). When Azure still has the group, or the group cannot
+/// be read, the sensor record stays and the result says so: a place that
+/// was not read never ends as Clean, and the lab's record (with the note of
+/// the sensor) is kept for the next try.
+pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, again: &str) -> Result<(), String> {
     // The record says the servers are gone; Azure has the last word. A group
     // this record does not hold (built from another computer and not read
     // just now) may still run: its sensor stays with its domain controller.
@@ -743,10 +872,21 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
             Ok(Some(group)) if group.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Deleting") => {}
             Ok(Some(_)) => {
                 crate::activitylog::note(id, super::identity::SENSOR_STEP, "The lab's Active Directory servers are still in Azure, so Defender for Identity's record of the sensor stays.");
+                // Said once: a delete of the group that failed has its own line already.
+                if !names_identity_group(report, id) {
+                    report.residuals.push(Residual { label: identity_group_label(id), reason: format!("{IDENTITY_STILL_THERE} {again}"), portal_url: None });
+                }
                 return Ok(());
             }
             Err(e) => {
                 crate::activitylog::write(id, "error", super::identity::SENSOR_STEP, &format!("Could not read the lab's Active Directory resource group ({e}): Defender for Identity's record of the sensor stays until it can be read."));
+                if !names_identity_group(report, id) {
+                    // Advice in Azure's answer names the running cleanup's button, as its last sentence does.
+                    let why = cleanup_reason(&e.to_string(), own_button(again));
+                    let why = why.trim_end_matches('.');
+                    let unread = format!("Not read ({why}), so the app did not delete Defender for Identity's record of the sensor: it stays while the lab's servers may still be in Azure.");
+                    report.residuals.push(Residual { label: format!("{UNCHECKED}{}", identity_group_label(id)), reason: format!("{unread} {again}"), portal_url: None });
+                }
                 return Ok(());
             }
         }
@@ -755,6 +895,20 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
     report.removed.extend(removed);
     report.residuals.extend(left.into_iter().map(|(label, reason, portal_url)| Residual { label, reason, portal_url }));
     Ok(())
+}
+
+/// Said of the lab's Active Directory group when Azure still has it and this
+/// computer's record does not hold it: the cleanup did not remove it.
+const IDENTITY_STILL_THERE: &str = "Not removed: it is still in Azure, and this computer's record does not hold it. Defender for Identity's record of the sensor stays with its domain controller until the servers are gone.";
+
+fn identity_group_label(lab_id: &str) -> String {
+    format!("Active Directory resource group {}", super::identity::rg_name(lab_id))
+}
+
+/// Whether the result already has a line about the lab's Active Directory group.
+fn names_identity_group(report: &DehydrateReport, lab_id: &str) -> bool {
+    let group = super::identity::rg_name(lab_id);
+    report.residuals.iter().any(|r| r.label.contains(&group))
 }
 
 /// Once the lab's agent is deleted (with its Foundry resource or resource

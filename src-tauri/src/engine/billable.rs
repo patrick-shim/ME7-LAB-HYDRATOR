@@ -95,6 +95,8 @@ where
 {
     let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
     let mut halted = None;
+    // The pass stopped because a delete lost the network or the sign-in.
+    let mut lost = false;
     let mut pending = vec![];
     // Settings put back here leave the lab's list in the tenant, which stays
     // with the lab group for the next Hydrate.
@@ -144,12 +146,15 @@ where
                 report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Save cost again"), portal_url: None });
                 if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
                     halted = Some(why);
+                    lost = super::access_lost(&e);
                     break;
                 }
             }
         }
     }
-    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Save cost again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Save cost again." }).await?;
+    // Slow Azure deletes ran on meanwhile: wait for them together, unless
+    // access was lost (then they are said as taken and not read).
+    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Save cost again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Save cost again.", button: "Save cost again" }, lost).await?;
     if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
         crate::activitylog::write(&lab.lab_id, "error", "", &e);
     }
@@ -195,13 +200,19 @@ where
             }
             // Only a persona that holds one gives it back: a second Save
             // cost, or a persona that never got one, has nothing to return.
-            let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses")).await {
+            let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses,licenseAssignmentStates")).await {
                 Ok(Some(user)) => user,
                 Ok(None) => continue,
                 Err(e) => serde_json::json!({ "userPrincipalName": id, "readError": e.to_string() }),
             };
             let name = user.get("userPrincipalName").and_then(serde_json::Value::as_str).unwrap_or(id).to_owned();
             let held: Vec<&String> = if user.get("readError").is_some() { skus.iter().collect() } else { skus.iter().filter(|s| licenses::holds(&user, s)).collect() };
+            // A license a group gives the persona is not the lab's, and
+            // Microsoft refuses to take it from the user: said, never tried.
+            let (inherited, held): (Vec<&String>, Vec<&String>) = held.into_iter().partition(|sku| licenses::only_from_group(&user, sku));
+            if !inherited.is_empty() {
+                report.residuals.push(Residual { label: format!("License of {name}"), reason: licenses::FROM_GROUP.into(), portal_url: None });
+            }
             if held.is_empty() {
                 journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
                 continue;
@@ -267,28 +278,24 @@ where
     }
     // Front Door is gone: its host name is validated and connected anew by
     // the next one (a new _dnsauth value), so those steps are to do again.
-    if built.iter().any(|b| b == juice_waf::HOME_STEP || b == juice_waf::STEP) && !still_open.iter().any(|s| s == juice_waf::HOME_STEP) {
-        for (step, message) in [
-            (juice_waf::DNS_STEP, "Front Door was removed to save cost. Continue hydrating builds a new one and shows the _dnsauth record to replace at your DNS provider."),
-            (juice_waf::DOMAIN_STEP, "Removed to save cost. Continue hydrating builds it again."),
-        ] {
-            if built.iter().any(|b| b == step) {
-                journal.set_step(&lab.lab_id, step, StepState::Pending, message)?;
-            }
-        }
+    // Decided from the record, not from the state of the step that built
+    // it: Front Door was on record when this Save cost started and is not
+    // now, also when an earlier Save cost began the delete and this one saw
+    // it through, or the second Juice Shop's step was not Done.
+    if recorded.iter().any(|r| r == juice_waf::HOME_STEP) && !still_open.iter().any(|s| s == juice_waf::HOME_STEP) {
+        juice_waf::host_steps_start_over(
+            journal,
+            &lab.lab_id,
+            "Front Door was removed to save cost. Continue hydrating builds a new one and shows the _dnsauth record to replace at your DNS provider.",
+            "Removed to save cost. Continue hydrating builds it again.",
+        )?;
     }
     // Defender for Servers, turned on for the whole subscription because
-    // the lab's servers needed it, stays on and bills the other servers
-    // there: said with the servers gone. The reminder stays on the record
-    // for Dehydrate.
-    if recorded.iter().any(|r| r == identity::SERVERS_STEP) && !still_open.iter().any(|s| s == identity::SERVERS_STEP) {
-        for entry in journal.open_entries(&lab.lab_id)?.into_iter().filter(|e| e.step_id == identity::SENSOR_STEP) {
-            if let Change::Manual { label, undo_hint, portal_url } = entry.change {
-                if label == identity::PLAN_REMINDER {
-                    report.residuals.push(Residual { label, reason: undo_hint, portal_url: Some(portal_url) });
-                }
-            }
-        }
+    // the lab's servers needed it, bills the other servers there: said with
+    // the lab's servers gone, while the plan is on. The reminder stays on
+    // the record for Dehydrate.
+    if let Some((line, _)) = identity::plan_left_on(api, journal, &lab.lab_id, &lab.subscription_id).await? {
+        report.residuals.push(line);
     }
     scenarios::forget_signals(journal, &lab.lab_id)?;
     scenarios::forget_resets(journal, &lab.lab_id)?;
@@ -302,7 +309,7 @@ where
     if halted.is_none() {
         check_agent_identity_gone(lab, api, journal, &mut report).await;
     }
-    identity_gone(lab, api, journal, &mut report).await?;
+    identity_gone(lab, api, journal, &mut report, "Choose Save cost again.").await?;
     Ok(report)
 }
 
@@ -334,13 +341,17 @@ where
             Ok(None) => {}
             Err(e) => {
                 crate::activitylog::write(id, "error", identity::SERVERS_STEP, &format!("Remove Active Directory: could not read {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e.to_string(), "Choose Remove Active Directory again"), portal_url: None });
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e.to_string(), "Remove Active Directory again"), portal_url: None });
             }
         }
     }
     let mut halted = None;
+    // The pass stopped because a delete lost the network or the sign-in.
+    let mut lost = false;
     let mut pending = vec![];
-    for entry in dehydrate_preview(journal, id)?.into_iter().filter(|e| identity::STEPS.contains(&e.step_id.as_str())) {
+    // The reminder about Defender for Servers is said at the end and stays
+    // on the record: the Dehydrate that ends the lab says it again.
+    for entry in dehydrate_preview(journal, id)?.into_iter().filter(|e| identity::STEPS.contains(&e.step_id.as_str()) && !identity::is_plan_reminder(e)) {
         if let Some(why) = halt_reason(id, None) {
             halted = Some(why);
             break;
@@ -368,15 +379,17 @@ where
             }
             Err(e) => {
                 crate::activitylog::write(id, "error", &entry.step_id, &format!("Remove Active Directory: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Choose Remove Active Directory again"), portal_url: None });
+                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove Active Directory again"), portal_url: None });
                 if let Some(why) = halt_reason(id, Some(&e)) {
                     halted = Some(why);
+                    lost = super::access_lost(&e);
                     break;
                 }
             }
         }
     }
-    settle_deletes(id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Remove Active Directory again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Remove Active Directory again." }).await?;
+    // As in Save cost: no wait for Azure once access was lost.
+    settle_deletes(id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Remove Active Directory again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Remove Active Directory again.", button: "Remove Active Directory again" }, lost).await?;
     if let Some(why) = &halted {
         crate::activitylog::note(id, "", &format!("Remove Active Directory stopped: {why}."));
         report.residuals.push(not_tried(why, "Choose Remove Active Directory again"));
@@ -386,6 +399,9 @@ where
     if !identity::on_record(journal, id)? {
         identity::start_over(journal, id)?;
     }
-    identity_gone(lab, api, journal, &mut report).await?;
+    identity_gone(lab, api, journal, &mut report, "Choose Remove Active Directory again.").await?;
+    if let Some((line, _)) = identity::plan_left_on(api, journal, id, &lab.subscription_id).await? {
+        report.residuals.push(line);
+    }
     Ok(report)
 }

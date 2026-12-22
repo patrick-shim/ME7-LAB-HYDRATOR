@@ -192,7 +192,9 @@ async fn a_license_without_a_free_seat_is_retried_then_left_with_advice() {
     let api = FakeApi::new();
     script(&api);
     let Err(err) = super::licenses::give_back(&api, url, &prior, false).await else { panic!("kept open") };
-    assert!(err.contains("Dehydrate again"), "{err}");
+    assert!(err.ends_with("Choose Dehydrate lab again once the items above are removed."), "{err}");
+    // Save cost, which gives licenses back too, names itself.
+    assert!(super::cleanup_reason(&err, "Save cost again").ends_with("Choose Save cost again once the items above are removed."), "{err}");
     let api = FakeApi::new();
     script(&api);
     let Ok(UndoOutcome::Drifted(reason)) = super::licenses::give_back(&api, url, &prior, true).await else { panic!("left as is") };
@@ -243,4 +245,20 @@ async fn a_new_license_option_takes_the_earlier_license_back() {
     assert_eq!(posted[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
     assert_eq!(posted[0].as_ref().unwrap()["addLicenses"][0]["skuId"], "sku-b");
     assert_eq!(journal.output("abc123", &super::licenses::assigned_key("u1")).unwrap().as_deref(), Some("sku-b"));
+}
+
+/// Only a license every assignment of which comes from a group is left
+/// alone. Without the assignment states nothing is known, and the license
+/// counts as the user's own.
+#[test]
+fn a_license_counts_as_from_a_group_only_when_no_assignment_is_the_users_own() {
+    use super::licenses::only_from_group;
+    let user = |states: Value| json!({ "assignedLicenses": [{ "skuId": "sku-a" }], "licenseAssignmentStates": states });
+    assert!(only_from_group(&user(json!([{ "skuId": "SKU-A", "assignedByGroup": "g1" }])), "sku-a"));
+    assert!(only_from_group(&user(json!([{ "skuId": "sku-a", "assignedByGroup": "g1" }, { "skuId": "sku-a", "assignedByGroup": "g2" }])), "sku-a"));
+    assert!(!only_from_group(&user(json!([{ "skuId": "sku-a", "assignedByGroup": "g1" }, { "skuId": "sku-a", "assignedByGroup": null }])), "sku-a"));
+    assert!(!only_from_group(&user(json!([{ "skuId": "sku-a" }])), "sku-a"), "no group named: the user's own");
+    assert!(!only_from_group(&user(json!([{ "skuId": "sku-b", "assignedByGroup": "g1" }])), "sku-a"), "another license's state says nothing");
+    assert!(!only_from_group(&user(json!([])), "sku-a"));
+    assert!(!only_from_group(&json!({ "assignedLicenses": [{ "skuId": "sku-a" }] }), "sku-a"), "states not read");
 }

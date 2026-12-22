@@ -1,0 +1,22 @@
+[
+ {
+  "kind": "Azure resource group",
+  "name": "rg-e7lab-abc123",
+  "label": "Azure resource group rg-e7lab-abc123"
+ },
+ {
+  "kind": "Azure resource (Microsoft.Network/virtualNetworks, being deleted)",
+  "name": "vnet-e7lab-abc123",
+  "label": "Azure resource (Microsoft.Network/virtualNetworks, being deleted) vnet-e7lab-abc123"
+ },
+ {
+  "kind": "Entra user (holds a license)",
+  "name": "lab-user1@contoso.onmicrosoft.com",
+  "label": "Entra user (holds a license) lab-user1@contoso.onmicrosoft.com"
+ },
+ {
+  "kind": "Azure Front Door",
+  "name": "Azure Front Door e7lab-juice-fd and WAF policy e7labjuicewaf (resource group rg-e7lab-juice-waf)",
+  "label": "Azure Front Door e7lab-juice-fd and WAF policy e7labjuicewaf (resource group rg-e7lab-juice-waf)"
+ }
+]

@@ -14,6 +14,13 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
+/// A lab user whose licenses all come from a group of the tenant.
+pub const LICENSED_BY_GROUP: &str = "Entra user (license from a group)";
+/// The lab's Front Door in a billing check. Save cost and Dehydrate remove it
+/// (it is on the lab's record); the leftover search does not list it, so
+/// Remove leftovers cannot.
+pub const FRONT_DOOR: &str = "Azure Front Door";
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Leftover {
@@ -37,6 +44,16 @@ impl Leftover {
     /// in the portal.
     pub fn being_deleted(&self) -> bool {
         self.delete_url.is_none() && self.kind.contains("being deleted")
+    }
+
+    /// Kind and name as one label. A name that already opens with its kind
+    /// (Front Door's own label does) is not given it twice.
+    pub fn label(&self) -> String {
+        if self.name.starts_with(&self.kind) {
+            self.name.clone()
+        } else {
+            format!("{} {}", self.kind, self.name)
+        }
     }
 }
 
@@ -290,14 +307,18 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     domains.extend(kept.filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(&lab.default_domain)));
     let upns: Vec<String> = super::steps::PERSONAS.iter().flat_map(|p| domains.iter().map(|d| format!("{}@{d}", p.alias)).collect::<Vec<_>>()).collect();
     for upn in upns {
-        let user = read(api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,userPrincipalName,employeeType,assignedLicenses")).await, &format!("Entra user {upn}"), &mut unchecked);
+        let user = read(api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,userPrincipalName,employeeType,assignedLicenses,licenseAssignmentStates")).await, &format!("Entra user {upn}"), &mut unchecked);
         if let Some(user) = user {
             // Only users this lab marked as its own: never anyone else's account with the same name.
             if s(&user, "employeeType") == user_marker(id) {
                 let uid = s(&user, "id");
-                let licensed = user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| !l.is_empty());
+                let skus: Vec<String> = user.get("assignedLicenses").and_then(Value::as_array).into_iter().flatten().map(|l| s(l, "skuId")).collect();
+                let licensed = !skus.is_empty();
+                // Every license comes from a group: the seat is taken while the
+                // user exists, but no license here is one to take back.
+                let from_group = licensed && skus.iter().all(|sku| super::licenses::only_from_group(&user, sku));
                 add(Leftover {
-                    kind: if licensed { "Entra user (holds a license)".into() } else { "Entra user".into() },
+                    kind: if from_group { LICENSED_BY_GROUP.into() } else if licensed { "Entra user (holds a license)".into() } else { "Entra user".into() },
                     name: upn,
                     delete_url: Some(format!("{GRAPH}/v1.0/users/{uid}")),
                     purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{uid}")),
@@ -475,7 +496,7 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
         };
         match front_door {
             Ok(true) if on_record => leftovers.push(Leftover {
-                kind: "Azure Front Door".into(),
+                kind: FRONT_DOOR.into(),
                 name: label,
                 delete_url: None,
                 purge_url: None,
@@ -518,11 +539,13 @@ pub struct SweepReport {
 pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftovers: &[Leftover], again: &str, mut notify: F) -> SweepReport {
     let mut report = SweepReport::default();
     let mut halted: Option<String> = None;
+    // The network or the sign-in was lost (not a stop the user asked for).
+    let mut lost = false;
     // Long Azure deletes run on while the rest goes; all are waited for
     // together at the end, with a line each minute.
     let mut deleting: Vec<(String, String)> = vec![];
     for item in leftovers {
-        let label = format!("{} {}", item.kind, item.name);
+        let label = item.label();
         if halted.is_none() {
             halted = super::halt_reason(lab_id, None);
         }
@@ -558,14 +581,23 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
                 // Each further delete would wait and fail the same way.
                 if super::access_lost(&e) {
                     halted = Some(format!("the network or your sign-in was lost ({})", super::readable_message(&e).trim_end_matches('.')));
+                    lost = true;
                 }
                 report.left.push((label, super::cleanup_reason(&e, again)));
             }
         }
     }
-    let settled = super::wait_for_leftovers(api, lab_id, deleting, again, &mut notify).await;
+    // With access lost there is nothing to wait for: every read would fail
+    // for 25 minutes. What Azure took is said as not read, not as still
+    // being deleted.
+    let settled = if lost {
+        super::undo::Settled { unread: deleting.into_iter().map(|(label, _)| (label, super::undo::leftover_unread(None, again))).collect(), ..Default::default() }
+    } else {
+        super::wait_for_leftovers(api, lab_id, deleting, again, &mut notify).await
+    };
     report.removed.extend(settled.gone);
     report.left.extend(settled.stopped);
+    report.left.extend(settled.unread);
     report.deleting.extend(settled.deleting);
     report
 }

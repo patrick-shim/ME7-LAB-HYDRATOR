@@ -114,23 +114,25 @@ pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
     let count = |scope: &str, effect: Effect| plan.iter().filter(|p| p.scope == scope && p.effect == effect).count();
     let mut lines = Vec::new();
     for (scope, name) in [("tenant", "Microsoft 365 tenant"), ("azure", "Azure subscription")] {
-        let mut parts = vec![format!("{} new for the lab", count(scope, Effect::Create))];
+        // Raw: the parts that open with their count are said on the command
+        // line only, inside a CHANGES row, so not texts the window lists.
+        let mut parts = vec![format!(r"{} new for the lab", count(scope, Effect::Create))];
         let wide = count(scope, Effect::TenantWide);
         if wide > 0 {
-            parts.push(format!("{wide} tenant-wide setting(s) changed"));
+            parts.push(format!(r"{wide} tenant-wide setting(s) changed"));
         }
         let you = count(scope, Effect::You);
         if you > 0 {
-            parts.push(format!("{you} portal task(s) for you"));
+            parts.push(format!(r"{you} portal task(s) for you"));
         }
-        parts.push(format!("{} already there, used as is", count(scope, Effect::Reused) + count(scope, Effect::Built)));
+        parts.push(format!(r"{} already there, used as is", count(scope, Effect::Reused) + count(scope, Effect::Built)));
         let skipped = count(scope, Effect::Skipped);
         if skipped > 0 {
-            parts.push(format!("{skipped} off in Lab options"));
+            parts.push(format!(r"{skipped} off in Lab options"));
         }
         let left = plan.iter().filter(|p| p.scope == scope && p.left_behind).count();
         if left > 0 {
-            parts.push(format!("{left} of them still in the lab"));
+            parts.push(format!(r"{left} of them still in the lab"));
         }
         if scope == "azure" {
             let usd: u32 = remaining_cost(plan, &[]).iter().map(|(_, usd)| usd).sum();

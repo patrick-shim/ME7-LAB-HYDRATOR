@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { checkNote, clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -66,9 +66,14 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const running = operation && operation.labId === lab.labId ? operation : null;
   const otherLab = operation && operation.labId !== lab.labId ? operation : null;
   const locked = !!operation || !!busy || !!checkingStep || reading;
-  // A Hydrate of this lab leaves portal steps to you and goes on: Check now and I've done it work beside it.
+  // A Hydrate of this lab leaves portal steps to you and goes on: Check now and I've done it work beside it, on the steps it has left to you.
   const hydrating = busy === "hydrate" || running?.kind === "hydrate";
-  const checkLocked = (!!busy && !hydrating) || !!checkingStep || reading || (!!operation && running?.kind !== "hydrate");
+  // Only a Hydrate looks back at the steps left to you. A scenario action runs under the same kind, builds its one step and ends: the note under a waiting step promises no check by the run then.
+  const looksBack = busy === "hydrate" || runLooksBack(running);
+  // Any other operation holds this page back: it does not check a waiting step until that ends, and the engine refuses a check beside an operation this app runs.
+  const held = !!operation && !looksBack;
+  // A Hydrate in another app window or on the command line looks back too, but a check from this window cannot go in beside it.
+  const checkLocked = (!!busy && !hydrating) || !!checkingStep || reading || held || running?.where === "elsewhere";
   // Read when a check ends, not when it was pressed: a run may have ended meanwhile.
   const runningNow = useRef(running);
   runningNow.current = running;
@@ -271,7 +276,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} hydrating={looksBack} held={held} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -545,6 +550,10 @@ export function Timeline(props: {
   rows: MutableRefObject<Record<string, HTMLDivElement | null>>; areas: MutableRefObject<Record<string, HTMLElement | null>>;
   stepStarted: Record<string, number>; now: number; checks: Record<string, number>;
   busy: string | null; locked: boolean; checkLocked: boolean; reading: boolean; journey: ReturnType<typeof areaProgress>;
+  /** A Hydrate of this lab is going: it checks the steps left to you itself. */
+  hydrating?: boolean;
+  /** Another operation holds the lab: no Hydrate looks at the steps left to you, and the page's own check waits until it ends. */
+  held?: boolean;
   /** The step whose Check now or I've done it is in flight. */
   checking: string | null;
   /** Starts a hydrate through the same cost gate as the deck. */
@@ -599,6 +608,9 @@ export function Timeline(props: {
           const message = tx(shownMessage(live[step.info.id]?.message || step.message
             || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
           const seconds = stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
+          // A Hydrate takes a check, or your word, only on a step it has come to in this run and left to you: one that still waits from an earlier run is refused until then.
+          // The run's own updates say which steps it has come to. They are kept from the start of the operation and lost by a window reload: the button then stays off until the run ends.
+          const checkLocked = props.checkLocked || (!!props.hydrating && !stepStarted[step.info.id]);
           return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${left ? " left" : ""}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>
               <span className={`tl-dot ${left ? "left" : shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : left ? <Icon name="warning" size={13} /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
@@ -616,12 +628,13 @@ export function Timeline(props: {
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
               {left && <div className="callout turn"><Icon name="warning" size={16} /><div><strong>{t("Off in Lab options, but still in the lab")}</strong><p>{message}</p>
                 <p>{t("Turning an option off removes nothing that is already built, so a run leaves this as it is.")}</p>
-                <button className="button small" onClick={props.onDehydrate} disabled={locked}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
+                {/* Only opens a page, as the sidebar does: never held back by a run or a plan read. */}
+                <button className="button small" onClick={props.onDehydrate}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
-              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} checkLocked={props.checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
+              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} hydrating={!!props.hydrating} held={!!props.held} checkLocked={checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "juice-waf-dns"
-                ? <DnsRecords frontDoor records={step.records!} host={juiceWafHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceWafToken")} onError={props.onError} />
-                : <DnsRecords records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceToken")} onError={props.onError} />)}
+                ? <DnsRecords frontDoor waiting={shown === "waiting"} records={step.records!} host={juiceWafHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceWafToken")} onError={props.onError} />
+                : <DnsRecords waiting={shown === "waiting"} records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceToken")} onError={props.onError} />)}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
@@ -648,9 +661,13 @@ export function Timeline(props: {
   </div>;
 }
 
-function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, checkLocked, others, onPortal, onVerify, onHydrate, onError }: {
+function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, hydrating, held, checkLocked, others, onPortal, onVerify, onHydrate, onError }: {
   step: PlannedStep; lab: LabProfile; message: string; checkedAt: number; busy: string | null; checking: string | null; locked: boolean;
-  /** Check now and I've done it: also open while this lab's Hydrate runs. */
+  /** A Hydrate of this lab is going: the run checks this step, not the page. */
+  hydrating: boolean;
+  /** Another operation holds the lab: no Hydrate looks at this step, and the page's own check waits until it ends. */
+  held: boolean;
+  /** Check now and I've done it: open beside a Hydrate this window runs once that run has left this step to you, off while anything else holds the lab. */
   checkLocked: boolean;
   /** Other steps can be built while this one waits for you. */
   others: boolean;
@@ -679,7 +696,7 @@ function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, checkL
         {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{fillGuide(item.expect, lab)}</div>}
         {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>{t("Open this page")}<Icon name="external" size={13} /></button>}
       </li>)}</ol>
-      <p className="guide-note">{sentences(step.selfAttested ? t("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.") : appBuilt ? t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest.") : t("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it."), t("Labels are shown in English; the portal follows your display language."))}</p>
+      <p className="guide-note">{sentences(t(checkNote({ selfAttested: step.selfAttested, appBuilt }, hydrating, held)), t("Labels are shown in English; the portal follows your display language."))}</p>
       <div className="turn-actions">
         <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={checking === step.info.id ? "refresh" : "check"} size={13} spin={checking === step.info.id} />{step.selfAttested ? t("I've done it") : t("Check now")}</button>
         {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? t("Checks this step and carries on with the rest") : t("Builds the steps that do not wait for this one")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>}

@@ -71,8 +71,8 @@ use teardown::halt_reason;
 #[cfg(test)]
 pub use teardown::dehydrate;
 pub use teardown::{
-    adopt_lab_grants, dehydrate_preview, not_clean, not_removed, not_searched, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
-    kept_and_billing, kept_by_choice, perception_kept, ResidualKind, Teardown, KEPT_BILLING, NOT_REMOVED_KEY, NOT_SEARCHED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
+    adopt_lab_grants, unread_group, Adoption, dehydrate_preview, not_clean, not_removed, not_searched, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
+    kept_and_billing, kept_by_choice, perception_kept, ResidualKind, Teardown, KEPT_BILLING, LEFT_ON, NOT_REMOVED_KEY, NOT_SEARCHED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
 pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, not_shown, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
 use undo::{leftover_still_deleting, remove_object, wait_for_leftovers, UndoOutcome, POLL};

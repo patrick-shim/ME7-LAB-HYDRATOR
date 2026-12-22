@@ -68,7 +68,10 @@ pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: 
     let mark = mark_run(&state, &lab_id, "Save cost").await?;
     // What this lab turned on from another computer (a subscription's
     // Defender plans): recorded here first, so Save cost turns it off too.
-    let unchecked = engine::adopt_lab_grants(&lab, &api, &state.journal).await.err();
+    let adopted = engine::adopt_lab_grants(&lab, &api, &state.journal).await;
+    for warning in adopted.warnings("Save cost again") {
+        activitylog::write(&lab_id, "undo", "", &warning);
+    }
     let report = engine::remove_billable(&lab, &api, &state.journal, &users, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
@@ -76,9 +79,7 @@ pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: 
     .await;
     mark.end().await;
     let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
-    if let Some(e) = unchecked {
-        report.residuals.push(engine::unchecked_billing(&e));
-    }
+    report.residuals.extend(adopted.residuals(engine::unchecked_billing, "Choose Save cost again."));
     nothing_billable_left(&lab, &api, &state.journal, &mut report, !remove_licenses).await;
     Ok(report)
 }

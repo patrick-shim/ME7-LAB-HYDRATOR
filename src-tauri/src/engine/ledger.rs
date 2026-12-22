@@ -6,6 +6,7 @@
 //! it can offer to undo them too. The list is a pointer, never proof: each
 //! grant is checked before it is recorded.
 
+use super::errors::{closed, readable_message};
 use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
 use super::licenses::{self, Lender};
 use super::perception::{self, Grant, Holder};
@@ -156,8 +157,29 @@ pub async fn forget(lab_id: &str, api: &dyn Api, journal: &Journal, keys: &[Stri
     api.call(Method::Patch, &extension_url(&group), Some(body)).await.map(|_| ()).map_err(|e| format!("Could not update the lab's list of grants in the tenant: {e}"))
 }
 
+/// One thing that could not be checked, as sentences of their own: what it
+/// is (`what`, a whole sentence), then Microsoft's answer as the user should
+/// read it, without the request's path. The window has a text for each.
+pub(super) fn unread(what: &str, error: &impl std::fmt::Display) -> String {
+    format!("{what} {}", closed(&readable_message(&error.to_string())))
+}
+
+/// The lab group's lookup, or the read of its list, that failed, said like
+/// every other thing a cleanup could not check: what it is as a sentence of
+/// its own, then Microsoft's answer. `group` and `read_list` put their own
+/// words and a colon before that answer, as a step's message has it; those
+/// words are only searched for here. Any other failure stays as it is.
+fn list_unread(error: String) -> String {
+    for (said, what) in [(r"Could not find the lab group: ", "Could not check the lab group."), (r"Could not read the lab's list of grants: ", "Could not check the lab's list of grants.")] {
+        if let Some(why) = error.strip_prefix(said) {
+            return unread(what, &why);
+        }
+    }
+    error
+}
+
 /// What reading the list found: how many grants were recorded here, and
-/// those that could not be checked (and why).
+/// those that could not be checked (and why), a sentence or more each.
 #[derive(Debug, Default)]
 pub struct Adopted {
     pub count: usize,
@@ -193,7 +215,7 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
                 keep.push(LIST_UNREAD.into());
             }
             journal.set_output(&lab.lab_id, GRANTS_TO_CHECK, &keep.join(" "))?;
-            return Err(e);
+            return Err(list_unread(e));
         }
     };
     let mut found = Adopted::default();
@@ -202,7 +224,7 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
     // it never can be: say so each time, until a new build of the lab makes
     // the group again and its list is read.
     if unread && !group_found {
-        found.unchecked.push("the lab's list of grants, which could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again".into());
+        found.unchecked.push(format!("{} {}", "Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group.", "Every Dehydrate on this computer says so until you build this lab again."));
         retry.push(LIST_UNREAD.into());
     }
     let known: Vec<String> = journal.open_entries(&lab.lab_id)?.iter().filter_map(key_of).collect();
@@ -243,7 +265,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             Ok(Check::NotLab) => {}
             Ok(Check::CannotTell(why)) => found.unchecked.push(why),
             Err(e) => {
-                found.unchecked.push(format!("a directory role of the admin who ran the lab: {e}"));
+                found.unchecked.push(unread("Could not check a directory role of the admin who ran the lab.", &e));
                 retry.push(key.clone());
             }
         }
@@ -267,7 +289,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             // Given back already, or the user is gone.
             Ok(_) => {}
             Err(e) => {
-                found.unchecked.push(format!("a license this lab borrowed from a sample user: {e}"));
+                found.unchecked.push(unread("Could not check a license this lab borrowed from a sample user.", &e));
                 retry.push(key.clone());
             }
         }
@@ -294,7 +316,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
             // Back to its tier already.
             Ok(_) => {}
             Err(e) => {
-                found.unchecked.push(format!("{}: {e}", change.label()));
+                found.unchecked.push(unread(&format!("Could not check {}.", change.label()), &e));
                 retry.push(key.clone());
             }
         }
@@ -307,7 +329,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
     let agents = match perception::agents(api).await {
         Ok(agents) => agents,
         Err(e) => {
-            found.unchecked.push(format!("{} grant(s) of Perception's agents: {e}", agent_keys.len()));
+            found.unchecked.push(unread(&format!("Could not check {} grant(s) of Perception's agents.", agent_keys.len()), &e));
             retry.extend(agent_keys.into_iter().cloned());
             return Ok(());
         }
@@ -317,7 +339,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
         match perception::graph_app(api).await {
             Ok(graph) => Some(graph),
             Err(e) => {
-                found.unchecked.push(format!("the Microsoft Graph permissions of Perception's agents: {e}"));
+                found.unchecked.push(unread("Could not check the Microsoft Graph permissions of Perception's agents.", &e));
                 failed_kinds.push("a:");
                 None
             }
@@ -352,8 +374,9 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
                     Ok(list) => Some(list),
                     Err(ApiError::NotFound(_)) => Some(vec![]),
                     Err(e) => {
-                        let what = if kind == "a:" { "permissions" } else { "Entra roles" };
-                        found.unchecked.push(format!("the {what} of Perception's {}: {e}", agent.agent));
+                        // Each kind as a whole text: the window has one for each.
+                        let what = if kind == "a:" { format!("Could not check the permissions of Perception's {}.", agent.agent) } else { format!("Could not check the Entra roles of Perception's {}.", agent.agent) };
+                        found.unchecked.push(unread(&what, &e));
                         failed_kinds.push(kind);
                         None
                     }
@@ -418,7 +441,11 @@ async fn operator_role(lab: &LabContext, api: &dyn Api, role: &str, principal: &
         }
     }
     Ok(if unknown {
-        Check::CannotTell(format!("{name} for {}: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave. Remove it in Entra if you do not need it.", display_name(api, principal).await))
+        Check::CannotTell(format!(
+            "{} {}",
+            format_args!("Could not check {name} for {}: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave.", display_name(api, principal).await),
+            "Remove it in Entra if you do not need it."
+        ))
     } else {
         Check::NotLab
     })

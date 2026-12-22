@@ -27,6 +27,33 @@ fn engine_strings_name_real_buttons() {
     }
 }
 
+/// A few texts the engine writes are too short to read as text on their
+/// own: what a script policy stops and a subscription without a name, both
+/// put into a sentence as a value, and the word a step shows while it is
+/// checked. The window shows them in the user's language only when the list
+/// of the engine's texts names them.
+#[test]
+fn the_short_texts_the_engine_writes_are_listed_for_translation() {
+    let listed = include_str!("../../../../scripts/i18n-extract.mjs");
+    for (source, text) in [(include_str!("../../purview.rs"), "the Purview check"), (include_str!("../preflight.rs"), "the lab subscription"), (include_str!("../runner.rs"), "Verifying…")] {
+        let literal = format!("\"{text}\"");
+        assert!(source.contains(&literal), "the engine no longer writes {literal}: take it off the list");
+        assert!(listed.contains(&literal), "scripts/i18n-extract.mjs must name {literal} in VALUES");
+    }
+}
+
+/// The notes of the wait for Defender for Endpoint name the servers still
+/// to onboard through `identity::listed`: an "and" put between two names
+/// would stay English in a note the window otherwise shows in the user's
+/// language.
+#[test]
+fn the_notes_of_the_wait_for_defender_for_endpoint_name_the_servers_as_a_plain_list() {
+    let source = include_str!("../identity.rs");
+    for note in ["itself: it keeps waiting for Defender for Servers to do it.\", listed(&names)", "min so far, up to {MDE_WAIT})…\", listed(&names)"] {
+        assert!(source.contains(note), "the note must name its servers with listed(&names): {note}");
+    }
+}
+
 #[test]
 fn uninstalling_with_delete_app_data_removes_the_labs_folder() {
     let nsi = include_str!("../../../installer/installer.nsi");

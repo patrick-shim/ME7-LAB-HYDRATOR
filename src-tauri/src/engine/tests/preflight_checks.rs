@@ -140,6 +140,31 @@ async fn without_owner_rights_a_global_administrator_is_shown_how_to_allow_it() 
 }
 
 #[tokio::test]
+async fn without_owner_rights_anyone_else_is_told_to_ask_an_owner_in_one_sentence() {
+    // Not a Global Administrator, and no right to give roles on the subscription.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "microsoft.graph.directoryRole", 200, json!({"value": []}))
+        .expect(Method::Get, SUB_READ, 200, json!({"displayName": "Lab sub", "state": "Enabled"}))
+        .expect(Method::Get, "Microsoft.Authorization/permissions", 200, json!({"value": [{"actions": ["*/read"]}]}));
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: preflight::STEP_ID };
+    let Inspection::Blocked { reason } = preflight::Preflight.inspect(&ctx).await.unwrap() else { panic!("not blocked") };
+    // The whole sentence, as the window's text for it reads.
+    assert!(
+        reason.contains("(for Perception and the lab's own roles). Ask a subscription Owner to add admin@contoso.onmicrosoft.com as Owner (Azure portal > Subscriptions > \"Lab sub\" > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check."),
+        "{reason}"
+    );
+    assert!(!reason.contains("Access management for Azure resources"), "only a Global Administrator can allow it alone: {reason}");
+    // A subscription the account cannot even read has no name to show.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "microsoft.graph.directoryRole", 200, json!({"value": []}))
+        .expect(Method::Get, SUB_READ, 403, json!({"error": {"code": "AuthorizationFailed", "message": "no access"}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: preflight::STEP_ID };
+    let Inspection::Blocked { reason } = preflight::Preflight.inspect(&ctx).await.unwrap() else { panic!("not blocked") };
+    assert!(reason.contains("Ask a subscription Owner to add admin@contoso.onmicrosoft.com as Owner (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check."), "{reason}");
+}
+
+#[tokio::test]
 async fn a_failed_read_is_a_note_and_hydrate_goes_on() {
     let api = FakeApi::lenient();
     // Graph throttles the role read; the subscription is fine.

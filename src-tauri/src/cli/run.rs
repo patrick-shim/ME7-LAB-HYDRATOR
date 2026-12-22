@@ -1,7 +1,7 @@
 //! The commands, run on this computer without the window.
 
 use super::args::{step_list, Args};
-use super::output::{agent_lines, borrow_lines, headlines, juice_lines, print, print_queries, steps_json, tenant_wide_line, turns};
+use super::output::{adopted_lines, agent_lines, borrow_lines, headlines, juice_lines, print, print_queries, steps_json, tenant_wide_line, turns};
 use super::sign_in::{auth_config, connect, forget_refresh, load_refresh, resume, save_rotated};
 use super::through_app::{app_command, tenant_choice, through_app, APP_ONLY};
 use super::until_ready::{summary_line, until_ready, SUMMARY_LATER};
@@ -203,13 +203,26 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                     println!("NOTE {error}");
                 }
             }
+            // One tenant, one lab: this computer may continue the lab another one
+            // made, under that lab's id. First, so that the lines below name the
+            // id the lab has from now on: a command with the old one would fail.
+            let notice = crate::continue_tenant_lab(&state, &id).await?;
+            let now = notice.as_ref().filter(|notice| notice.continued).map_or_else(|| id.clone(), |notice| notice.tenant_lab.clone());
+            // After the lab was continued: the kept sign-in has moved to that id,
+            // and the line this prints when the store refuses names a command.
             if remember {
-                save_rotated(&state, &id).await?;
+                save_rotated(&state, &now).await?;
             }
-            if kept {
-                println!("NOTE The sign-in kept on this computer for lab {id} was replaced with this one (cli forget-sign-in removes it).");
-            } else if !remember {
-                println!("NOTE This sign-in was not kept: it ends with this command. For other commands with the app closed, run cli sign-in --lab {id} --remember (the app window keeps its own sign-in).");
+            if let Some(notice) = &notice {
+                println!("{} {}", if notice.continued { "CONTINUED" } else { "NOTE" }, notice.message);
+                if notice.continued {
+                    println!("LAB {now} (use --lab {now} from now on)");
+                }
+                summary["labId"] = json!(now);
+                summary["notice"] = serde_json::to_value(notice).unwrap_or_default();
+            }
+            if let Some(note) = kept_sign_in_note(&now, kept, remember) {
+                println!("NOTE {note}");
             }
             // As in the window: say so when the account is not an active Global Administrator.
             let warning = {
@@ -224,19 +237,9 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             };
             if let Some(warning) = warning {
                 // The window's buttons are not here: name the command.
-                let warning = super::output::for_command_line(&warning, Some(&id));
+                let warning = super::output::for_command_line(&warning, Some(&now));
                 println!("NOTE {warning}");
                 summary["roleWarning"] = json!(warning);
-            }
-            // One tenant, one lab: this computer may continue the lab another one made.
-            if let Some(notice) = crate::continue_tenant_lab(&state, &id).await? {
-                let now = if notice.continued { notice.tenant_lab.clone() } else { id.clone() };
-                println!("{} {}", if notice.continued { "CONTINUED" } else { "NOTE" }, notice.message);
-                if notice.continued {
-                    println!("LAB {now} (use --lab {now} from now on)");
-                }
-                summary["labId"] = json!(now);
-                summary["notice"] = serde_json::to_value(&notice).unwrap_or_default();
             }
             print(&summary);
         }
@@ -558,11 +561,19 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(&state, &id, true));
                 let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
                 let forgotten = state.profiles.forgotten_lab(other).map(|p| p.tenant_id);
-                let report = crate::remove_other(&ctx, api, &state.journal, &saved, forgotten.as_deref(), other, |m| {
+                // Other labs words the way on for its button ("Remove lab <id>'s
+                // objects again"): here it is this command, in the lines as it
+                // works and in the result. The activity log keeps the window's words.
+                // The removal words every reason with the id trimmed and in lower case.
+                let again = format!("Remove lab {}'s objects again", other.trim().to_ascii_lowercase());
+                let mut report = crate::remove_other(&ctx, api, &state.journal, &saved, forgotten.as_deref(), other, |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
-                    println!("SWEEP {m}")
+                    println!("SWEEP {}", super::output::reason_here(&m, &again, &id))
                 })
                 .await?;
+                for residual in &mut report.residuals {
+                    residual.reason = super::output::reason_here(&residual.reason, &again, &id);
+                }
                 if crate::engine::not_removed(&report) == 0 && state.journal.open_entries(&other.to_ascii_lowercase())?.is_empty() {
                     state.profiles.drop_forgotten(other)?;
                 }
@@ -592,7 +603,10 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             // Permissions added in later versions that this tenant's lab app lacks.
             let id = lab_id()?;
             crate::signed_in(&state, &id).await?;
-            let gaps = crate::lab_app_gaps(&state, None).await;
+            // An error when they could not be read: that is not "OK". Its advice names commands here.
+            let gaps = crate::lab_app_gaps(&state, None).await.map_err(|e| super::output::for_command_line(&e, Some(&id)))?;
+            // So does each gap's, in its line and in the JSON after the lines.
+            let gaps: Vec<String> = gaps.iter().map(|gap| super::output::for_command_line(gap, Some(&id))).collect();
             for gap in &gaps {
                 println!("MISSING {gap}");
             }
@@ -637,11 +651,16 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             crate::activitylog::write(&id, "sweep", "", &format!("Found {} leftover(s)", findings.leftovers.len()));
             let mut value = json!({ "leftovers": findings.leftovers, "unchecked": findings.unchecked });
             if remove && !findings.leftovers.is_empty() {
-                let report = crate::engine::sweep::remove(&api, &id, &findings.leftovers, "the same command again", |m| {
+                let again = "the same command again";
+                let mut report = crate::engine::sweep::remove(&api, &id, &findings.leftovers, again, |m| {
                     crate::activitylog::write(&id, "sweep", "", &m);
                     println!("UNDO {m}");
                 })
                 .await;
+                // The engine words why something stayed for a button: here the way on is a command.
+                for (_, reason) in report.left.iter_mut().chain(report.deleting.iter_mut()) {
+                    *reason = super::output::reason_here(reason, again, &id);
+                }
                 value["report"] = serde_json::to_value(&report).unwrap_or_default();
             }
             if let Some(mark) = mark {
@@ -717,10 +736,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                     match crate::lab_context(&state, &id).await {
                         Ok(ctx) => {
                             let api = crate::engine_api(&state, &id, true);
-                            match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
-                                Ok(0) => {}
-                                Ok(n) => println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record."),
-                                Err(e) => println!("WARN Not every grant this lab made on another computer could be checked: {e}"),
+                            for line in adopted_lines(&engine::adopt_lab_grants(&ctx, &api, &state.journal).await, &id) {
+                                println!("{line}");
                             }
                         }
                         Err(e) => println!("NOTE {e} Grants this lab made on another computer may be missing from this list."),
@@ -902,17 +919,10 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             // Roles this lab gave on another computer are recorded here before
             // the tenant-wide choice, so they are listed and chosen like the rest.
             let offered = engine::tenant_wide_entries(&state.journal, &id)?;
-            let unchecked = match engine::adopt_lab_grants(&ctx, &api, &state.journal).await {
-                Ok(0) => None,
-                Ok(n) => {
-                    println!("NOTE {n} grant(s) this lab made on another computer are now on this computer's record.");
-                    None
-                }
-                Err(e) => {
-                    println!("WARN Not every grant this lab made on another computer could be checked: {e}");
-                    Some(e)
-                }
-            };
+            let adopted = engine::adopt_lab_grants(&ctx, &api, &state.journal).await;
+            for line in adopted_lines(&adopted, &id) {
+                println!("{line}");
+            }
             let items = engine::tenant_wide_items(&state.journal, &id, &engine::steps::catalog())?;
             // Found only now, so never listed: a choice made before cannot cover it.
             let unasked = engine::unasked(&state.journal, &id, &offered)?;
@@ -924,9 +934,11 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
             let keep = engine::kept_steps(&items, Some(&tenant_choice(&args, &items)?));
             let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
-            for gap in crate::lab_app_gaps(&state, Some("dehydrate")).await {
+            // Unread permissions hold nothing back: a removal that lacks one says so itself.
+            for gap in crate::lab_app_gaps(&state, Some("dehydrate")).await.unwrap_or_default() {
+                // The activity log keeps the window's words; the line here names the commands.
                 crate::activitylog::write(&id, "undo", "", &gap);
-                println!("WARN {gap}");
+                println!("WARN {}", super::output::for_command_line(&gap, Some(&id)));
             }
             let mark = crate::mark_run(&state, &id, "Dehydrate").await?;
             let progress = |m: String| {
@@ -937,7 +949,9 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
-            let report = crate::after_dehydrate(&ctx, &api, &state.journal, report, unchecked.as_deref()).await?;
+            let mut report = crate::after_dehydrate(&ctx, &api, &state.journal, report, &adopted).await?;
+            // The engine words each reason for the window: here the way on is a command, in the result and in the closing lines.
+            super::output::cleanup_said_here(&mut report, "dehydrate", &id);
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             headlines("dehydrate", &value)?;
@@ -969,7 +983,10 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             };
             let mark = crate::mark_run(&state, &id, "Save cost").await?;
             // What this lab turned on from another computer: recorded here first.
-            let unchecked = engine::adopt_lab_grants(&ctx, &api, &state.journal).await.err();
+            let adopted = engine::adopt_lab_grants(&ctx, &api, &state.journal).await;
+            for line in adopted_lines(&adopted, &id) {
+                println!("{line}");
+            }
             let report = engine::remove_billable(&ctx, &api, &state.journal, &users, |m| {
                 crate::activitylog::write(&id, "undo", "", &m);
                 println!("UNDO {m}")
@@ -977,10 +994,10 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             mark.end().await;
             save_rotated(&state, &id).await?;
             let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
-            if let Some(e) = unchecked {
-                report.residuals.push(engine::unchecked_billing(&e));
-            }
+            report.residuals.extend(adopted.residuals(engine::unchecked_billing, "Choose Save cost again."));
             crate::nothing_billable_left(&ctx, &api, &state.journal, &mut report, args.flag("keep-licenses")).await;
+            // The engine words each reason for the window: here the way on is a command, in the result and in the closing lines.
+            super::output::cleanup_said_here(&mut report, "remove-billable", &id);
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             headlines("remove-billable", &value)?;
@@ -1008,7 +1025,9 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             .await;
             mark.end().await;
             save_rotated(&state, &id).await?;
-            let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            let mut report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
+            // The engine words each reason for the window: here the way on is a command, in the result and in the closing lines.
+            super::output::cleanup_said_here(&mut report, "identity-remove", &id);
             let value = serde_json::to_value(report).unwrap_or_default();
             print(&value);
             println!("NOTE Active Directory and Defender for Identity is off in Lab options: options --identity on, then hydrate, builds a new domain.");
@@ -1073,6 +1092,20 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         other => return Err(format!("Unknown command {other}.")),
     }
     Ok(())
+}
+
+/// What `sign-in` says about keeping the sign-in on this computer. `lab`
+/// is the id the lab has once the sign-in is done: another one when this
+/// computer went on with the tenant's lab, and the only one the command
+/// named here works with.
+pub(super) fn kept_sign_in_note(lab: &str, kept: bool, remember: bool) -> Option<String> {
+    if kept {
+        Some(format!("The sign-in kept on this computer for lab {lab} was replaced with this one (cli forget-sign-in removes it)."))
+    } else if !remember {
+        Some(format!("This sign-in was not kept: it ends with this command. For other commands with the app closed, run cli sign-in --lab {lab} --remember (the app window keeps its own sign-in)."))
+    } else {
+        None
+    }
 }
 
 /// After `setup` stored another app registration: a sign-in kept for the

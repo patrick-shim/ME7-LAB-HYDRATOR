@@ -527,11 +527,18 @@ impl Api for HttpApi {
             if status == 401 {
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
                 let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
-                let message = format!(
-                    "Microsoft refused the sign-in token for {}, also a fresh one{}. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again.",
-                    origin_of(url),
-                    if detail.is_empty() { String::new() } else { format!(" ({detail})") }
-                );
+                // Each sentence is a text of its own, so the window knows them with and without Microsoft's detail.
+                let refused = if detail.is_empty() {
+                    format!("Microsoft refused the sign-in token for {}, also a fresh one.", origin_of(url))
+                } else {
+                    format!("Microsoft refused the sign-in token for {}, also a fresh one ({detail}).", origin_of(url))
+                };
+                let message = [
+                    refused.as_str(),
+                    "If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there.",
+                    "Then run it again.",
+                ]
+                .join(" ");
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }), follow: None });
             }
             // A token minted before a permission was granted lacks it (Set up

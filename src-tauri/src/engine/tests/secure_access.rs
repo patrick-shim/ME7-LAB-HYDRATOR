@@ -104,3 +104,20 @@ async fn a_failed_gsa_script_is_installed_with_run_command_instead_of_blocking()
     assert!(matches!(super::gsa::GsaClient.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
     assert_eq!(api.remaining(), 0);
 }
+
+#[tokio::test]
+async fn a_profile_not_listed_yet_is_left_to_the_end_of_the_run_and_names_no_button() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "gsa-profiles" };
+    // Minutes after activation: the Microsoft traffic profile is listed (still off), the Internet one is not yet.
+    api.expect(Method::Get, "forwardingProfiles", 200, json!({"value": [{"id": "p1", "name": "Microsoft traffic forwarding profile", "state": "disabled", "trafficForwardingType": "m365"}]}))
+        .expect(Method::Patch, "forwardingProfiles/p1", 204, json!({}));
+    let error = super::gsa::GsaProfiles.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(super::SETTLING), "expected for a few minutes: the run asks again at its end: {error}");
+    assert!(error.contains("Enabled Microsoft traffic forwarding profile.") && error.contains("does not list the Internet access profile yet"), "{error}");
+    // The run adds when it asks again, and the button only once it has given up.
+    assert!(!error.contains("Continue hydrating"), "the button is locked while the run is going: {error}");
+    assert_eq!(api.calls_matching(Method::Patch, "forwardingProfiles/p1").len(), 1, "what is listed is still enabled");
+}

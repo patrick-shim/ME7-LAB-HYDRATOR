@@ -327,22 +327,31 @@ pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionI
 /// What the tenant's lab app lacks of the permissions added in later
 /// versions, each with what it is for: those one page warns about
 /// (dehydrate or scenarios), or all of them. Read from a Graph write token
-/// got silently (never a browser sign-in); empty when it cannot tell.
-pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Vec<String> {
+/// got silently (never a browser sign-in). An error when it cannot tell
+/// (the token could not be renewed): that is not "nothing is missing", so
+/// a notice that is showing stays and the command line does not say OK.
+/// Without a session there is nothing to read and nothing to say.
+pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Result<Vec<String>, String> {
     let mut guard = state.session.lock().await;
-    let Some(session) = guard.as_mut() else { return vec![] };
+    let Some(session) = guard.as_mut() else { return Ok(vec![]) };
     let token = match session.auth.cached(Resource::GraphWrite) {
         Some(token) => token,
-        None => match session.auth.refresher() {
-            Ok(refresher) => match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
+        None => {
+            let refresher = session.auth.refresher().map_err(|why| gaps_unread(&why))?;
+            match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
                 Ok(refreshed) => session.store(Resource::GraphWrite, refreshed),
-                Err(_) => return vec![],
-            },
-            Err(_) => return vec![],
-        },
+                // As a person reads it: without the mark a run uses to stop for a lost network.
+                Err(why) => return Err(gaps_unread(&auth::user_message(&why, Resource::GraphWrite))),
+            }
+        }
     };
+    Ok(lab_app_gaps_of(&token, page))
+}
+
+/// The same from a Graph write token in hand.
+pub(super) fn lab_app_gaps_of(token: &str, page: Option<&str>) -> Vec<String> {
     let wanted: Vec<&'static str> = auth::LATER_WRITE_SCOPES.iter().filter(|(_, _, p)| page.is_none_or(|page| page == *p)).map(|(scope, _, _)| *scope).collect();
-    auth::missing_scopes(&token, &wanted)
+    auth::missing_scopes(token, &wanted)
         .into_iter()
         .map(|scope| {
             let why = auth::LATER_WRITE_SCOPES.iter().find(|(s, _, _)| *s == scope).map(|(_, why, _)| *why).unwrap_or_default();
@@ -351,12 +360,18 @@ pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Vec<St
         .collect()
 }
 
+/// Why the lab app's permissions could not be read, a sentence before the reason's own.
+pub(super) fn gaps_unread(why: &str) -> String {
+    format!("{} {}", "The lab app's permissions could not be read just now, so the app cannot tell whether one is missing.", engine::closed(why))
+}
+
 #[tauri::command]
 pub(crate) async fn lab_app_permission_gaps(lab_id: String, page: Option<String>, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    // A session of another lab says nothing about this one.
     if signed_in(&state, &lab_id).await.is_err() {
         return Ok(vec![]);
     }
-    Ok(lab_app_gaps(&state, page.as_deref()).await)
+    lab_app_gaps(&state, page.as_deref()).await
 }
 
 /// Before an operation you started in the window: access to what it uses,
@@ -508,7 +523,7 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     };
     state.ensure_current(generation)?;
     let mut guard = state.session.lock().await;
-    let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or("You were signed out. Sign in on Connect, then run it again.")?;
+    let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or_else(crate::state::signed_out_message)?;
     session.store(resource, refreshed);
     Ok(())
 }

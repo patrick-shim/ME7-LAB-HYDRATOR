@@ -1058,14 +1058,26 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
             super::stop::pause(lab, super::POLL * 6).await?;
         }
     }
-    let failed = format!(
-        "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview.",
-        check_hint(&last)
-    );
-    // A role or model deployment still settling: the run asks again at its end.
-    // Anything else (a weather server that fails, an agent that never calls
-    // the tool) fails the step now: waiting longer would not change it.
-    Err(if settling { format!("{}{failed}", super::SETTLING) } else { failed })
+    // A role or model deployment still settling: the run asks again at its end,
+    // and says so itself (and what to choose once it has given up), so these
+    // words name no button. Anything else (a weather server that fails, an
+    // agent that never calls the tool) fails the step now: waiting longer
+    // would not change it.
+    Err(if settling {
+        format!("{}{} {} {ASK_IT_YOURSELF}", super::SETTLING, not_passed(&last), check_hint(&last))
+    } else {
+        format!(
+            "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview.",
+            check_hint(&last)
+        )
+    })
+}
+
+/// Said after a check that Microsoft may still settle: the user can try the agent meanwhile.
+const ASK_IT_YOURSELF: &str = "You can also ask the agent about the weather yourself on Lab overview.";
+
+fn not_passed(last: &str) -> String {
+    format!("The weather tool is set up, but the weather check has not passed yet: {last}.")
 }
 
 /// Whether a weather check that did not pass may pass once Microsoft settles

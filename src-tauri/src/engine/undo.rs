@@ -76,8 +76,21 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
     Ok(None)
 }
 
+/// How the line of a device record Microsoft refused to delete starts. With
+/// it the line stays a removal that failed, though it carries a portal link,
+/// whatever its advice reads after it (the window's buttons, or the commands
+/// that do the same). The window tells the line by the same start
+/// (src/cleanup.ts). A mark, so a raw string: the whole line is the text the
+/// window knows.
+pub const DEVICE_KEPT_ON_LIST: &str = r"Costs nothing, but kept on the list";
+
 /// Why Microsoft refused to delete the lab desktop's Entra device, and the fix.
 pub const DEVICE_DELETE_REFUSED: &str = "Costs nothing, but kept on the list: Microsoft refused to delete the device record. Deleting a device needs the lab app's Directory.AccessAsUser.All permission, added in 1.0.8, and a device admin role (Global Administrator, Intune Administrator, Cloud Device Administrator or Windows 365 Administrator). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then Dehydrate again. Or delete it yourself in Entra > Devices.";
+
+/// The way on after a delete that left a copy in the recycle bin. A text of
+/// its own, worded like Dehydrate's other retries ("Choose Dehydrate lab
+/// again …"), so every cleanup shows it with its own button.
+const PURGE_AGAIN: &str = "Choose Dehydrate lab again to purge it.";
 
 pub const ENTRA_DEVICES: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices";
 
@@ -199,6 +212,9 @@ pub(super) struct Again<'a> {
     pub(super) later: &'a str,
     /// Azure stopped deleting it.
     pub(super) stopped: &'a str,
+    /// The cleanup's own retry as it reads after "choose" ("Save cost
+    /// again"), for a delete Azure took and that could then not be read.
+    pub(super) button: &'a str,
 }
 
 /// Up to 25 minutes, for all the deletes still running together.
@@ -210,8 +226,14 @@ const STOPPED_AFTER: u32 = 3;
 /// Waits for the Azure deletes still running, all together. Each one gone is
 /// removed; each one still there stays on the record, reported as still being
 /// deleted (not a failure: costs stop as Azure goes). One Azure stopped
-/// deleting is a failure: it still exists and still bills. `say` holds what
-/// to do in either case. Returns the ones gone.
+/// deleting is a failure: it still exists and still bills. One that could
+/// not be read (for a minute, or at all once the network or the sign-in is
+/// lost) is a failure too: nothing says whether it is gone, so it stays on
+/// the record and is said as not read. `say` holds what to do in each case.
+/// `lost`: the pass before this wait stopped because the network or the
+/// sign-in was lost, so nothing is read and nothing is waited for.
+/// Returns the ones gone.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn settle_deletes<F>(
     lab_id: &str,
     api: &dyn Api,
@@ -220,20 +242,41 @@ pub(super) async fn settle_deletes<F>(
     report: &mut DehydrateReport,
     notify: &mut F,
     say: Again<'_>,
+    mut lost: bool,
 ) -> Result<Vec<PendingDelete>, String>
 where
     F: FnMut(String) + Send,
 {
     let mut gone = vec![];
     let mut stopped = vec![];
+    // Each with what Microsoft answered, or nothing when the network or the sign-in was lost.
+    let mut unread: Vec<(PendingDelete, Option<String>)> = vec![];
     let mut idle: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
+    let mut failed: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
+    // The pass lost access: there is nothing to wait for, as for the
+    // leftovers. A read would not end the wait at once either: it asks
+    // Azure, and Azure's address not answering is not taken as access lost,
+    // so each item would be read for a minute, the first time after the
+    // client's own waits.
+    if lost {
+        unread.extend(pending.drain(..).map(|item| (item, None)));
+    }
     for poll in 0..PENDING_POLLS {
         if pending.is_empty() || halt_reason(lab_id, None).is_some() {
             break;
         }
         let mut still = vec![];
         for item in pending {
-            match api.get_opt(&item.url).await {
+            // A read just said that the network or the sign-in is gone: every further read fails the same way.
+            if lost {
+                still.push(item);
+                continue;
+            }
+            let read = api.get_opt(&item.url).await;
+            if read.is_ok() {
+                failed.remove(&item.entry_id);
+            }
+            match read {
                 Ok(None) => {
                     journal.mark_undone(item.entry_id)?;
                     report.removed.push(item.label.clone());
@@ -249,11 +292,27 @@ where
                     *seen += 1;
                     if *seen >= STOPPED_AFTER { stopped.push(item) } else { still.push(item) }
                 }
-                // A read that failed: asked again next time.
-                Err(_) => still.push(item),
+                // A read that failed is asked again next time, for a minute. Then,
+                // or at once when access is lost, the wait for it ends, as for a
+                // leftover: 25 minutes of failing reads would only end in "still
+                // being deleted", which no read confirmed.
+                Err(e) => {
+                    let e = e.to_string();
+                    if super::access_lost(&e) {
+                        lost = true;
+                        still.push(item);
+                        continue;
+                    }
+                    let seen = failed.entry(item.entry_id).or_default();
+                    *seen += 1;
+                    if *seen >= UNREAD_AFTER { unread.push((item, Some(e))) } else { still.push(item) }
+                }
             }
         }
         pending = still;
+        if lost {
+            unread.extend(pending.drain(..).map(|item| (item, None)));
+        }
         if pending.is_empty() {
             break;
         }
@@ -271,6 +330,14 @@ where
             reason: format!("{} {}", "Azure stopped deleting it, so it still exists and still costs what it cost before.", say.stopped),
             portal_url: None,
         });
+    }
+    // Not known to be gone: it stays on the record, the same cleanup looks
+    // again, and until then the leftover search looks for it instead of
+    // trusting the record.
+    for (item, why) in unread {
+        crate::activitylog::write(lab_id, "error", &item.step_id, &format!("Azure took the delete of {}, but the app could not read whether it is gone.", item.label));
+        note_undo(journal, lab_id, item.entry_id, true)?;
+        report.residuals.push(Residual { label: item.label, reason: leftover_unread(why.as_deref(), say.button), portal_url: None });
     }
     for item in pending {
         crate::activitylog::write(lab_id, "warn", &item.step_id, &format!("{} is still being deleted by Azure.", item.label));
@@ -379,6 +446,28 @@ pub(crate) struct Settled {
     pub(crate) deleting: Vec<(String, String)>,
     /// Label and why: Azure stopped, so it still exists.
     pub(crate) stopped: Vec<(String, String)>,
+    /// Label and why: Azure took the delete, and then could not be read, so
+    /// nothing says whether it is gone.
+    pub(crate) unread: Vec<(String, String)>,
+}
+
+/// Failed reads in a row (a minute) after which a delete Azure took is no
+/// longer waited for: it is said as not read, never as still being deleted.
+pub(super) const UNREAD_AFTER: u32 = 6;
+
+/// Said of a leftover, or of a change on the lab's record, whose delete
+/// Azure took, when Azure could then not be read: not "still being
+/// deleted", which no read confirmed. `why`: what Microsoft said, or nothing
+/// when the network or the sign-in was lost (the item that lost it says
+/// what happened). Each sentence is its own text, with what Microsoft said
+/// closed as a sentence between them.
+pub(crate) fn leftover_unread(why: Option<&str>, again: &str) -> String {
+    let look = named("Choose Dehydrate lab again once Azure can be read: it looks again.", again);
+    match why {
+        None => format!("{} {look}", "Azure took the delete, but the network or your sign-in was lost before the app could read whether it is gone."),
+        // Advice that comes with Microsoft's answer names this cleanup's retry too, not Hydrate's.
+        Some(why) => format!("{} {} {look}", "Azure took the delete, but the app could not read whether it is gone.", super::closed(&crate::api::clip(&super::cleanup_reason(why, again), 300))),
+    }
 }
 
 /// Waits for the leftovers Azure is still deleting (label and address), all
@@ -386,13 +475,24 @@ pub(crate) struct Settled {
 pub(crate) async fn wait_for_leftovers<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, mut pending: Vec<(String, String)>, again: &str, notify: &mut F) -> Settled {
     let mut settled = Settled::default();
     let mut idle: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut unread: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     for poll in 0..PENDING_POLLS {
         if pending.is_empty() || halt_reason(lab_id, None).is_some() {
             break;
         }
         let mut still = vec![];
+        // The network or the sign-in is gone: every further read fails the same way.
+        let mut lost = false;
         for (label, url) in pending {
-            match api.get_opt(&url).await {
+            if lost {
+                still.push((label, url));
+                continue;
+            }
+            let read = api.get_opt(&url).await;
+            if read.is_ok() {
+                unread.remove(&url);
+            }
+            match read {
                 Ok(None) => settled.gone.push(label),
                 Ok(Some(body)) if is_deleting(&body) => {
                     idle.remove(&url);
@@ -409,11 +509,31 @@ pub(crate) async fn wait_for_leftovers<F: FnMut(String) + Send>(api: &dyn Api, l
                         still.push((label, url));
                     }
                 }
-                // A read that failed: asked again next time.
-                Err(_) => still.push((label, url)),
+                // A read that failed is asked again next time, for a minute. Then,
+                // or at once when access is lost, the wait for it ends: 25
+                // minutes of failing reads would only end in "still being
+                // deleted", which no read confirmed.
+                Err(e) => {
+                    let e = e.to_string();
+                    if super::access_lost(&e) {
+                        lost = true;
+                        still.push((label, url));
+                        continue;
+                    }
+                    let seen = unread.entry(url.clone()).or_default();
+                    *seen += 1;
+                    if *seen >= UNREAD_AFTER {
+                        settled.unread.push((label, leftover_unread(Some(&e), again)));
+                    } else {
+                        still.push((label, url));
+                    }
+                }
             }
         }
         pending = still;
+        if lost {
+            settled.unread.extend(pending.drain(..).map(|(label, _)| (label, leftover_unread(None, again))));
+        }
         if pending.is_empty() {
             break;
         }
@@ -490,10 +610,14 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
                     // lab's marker is never stripped of its roles.
                     if let Some(lab_id) = owner {
                         if let Some(other) = persona_marker(api, user).await?.filter(|m| !m.is_empty() && *m != sweep::user_marker(lab_id)) {
-                            return Err(format!("{m} The user carries another marker ({other}), so its roles were left as they are."));
+                            // The app's own sentence first, as below: after Microsoft's
+                            // answer it would be cut with it where that is summarised.
+                            return Err(format!("{} {}", format_args!("The user carries another lab's marker ({other}), so its admin roles were left as they are."), ApiError::Permission(m)));
                         }
                     }
-                    let released = release_directory_roles(api, user).await.map_err(|e| format!("{m} Taking the persona's admin roles off first also failed: {e}"))?;
+                    let released = release_directory_roles(api, user)
+                        .await
+                        .map_err(|e| format!("{} {}", format_args!("Taking the persona's admin roles off first failed too ({}).", crate::api::clip(super::readable_message(&e).trim_end_matches('.'), 200)), ApiError::Permission(m.clone())))?;
                     if released == 0 {
                         return Err(ApiError::Permission(m).to_string());
                     }
@@ -510,7 +634,10 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
                         }
                     }
                     if !deleted {
-                        return Err(format!("{last} Its {released} admin role(s) were taken off; Dehydrate again in a few minutes."));
+                        // What the app did and the way on come before Microsoft's
+                        // answer: after it they would read as the end of that
+                        // answer, and be cut with it where it is summarised.
+                        return Err(format!("{} {last}", format_args!("Its {released} admin role(s) were taken off; choose Dehydrate lab again in a few minutes.")));
                     }
                 }
                 // The delete failed, but the object may already be gone (an
@@ -556,7 +683,7 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
                         // (a few minutes): try it twice more, not 19 times.
                         Ok(r) if r.status == 429 && attempt < 2 => tokio::time::sleep(PURGE_WAIT).await,
                         Ok(r) if r.status >= 500 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
-                        Ok(r) => return Err(format!("Deleted, but could not purge it (HTTP {}). Dehydrate again to purge it.", r.status)),
+                        Ok(r) => return Err(format!("{} {PURGE_AGAIN}", format_args!("Deleted, but could not purge it (HTTP {}).", r.status))),
                         Err(_) if attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
                         Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
                     }
@@ -564,7 +691,7 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
                 // Two minutes of 404s: nothing left to purge (already purged
                 // by an earlier run, or Azure purged it itself).
                 if !purged && api.get_opt(purge).await?.is_some() {
-                    return Err("Deleted, but it is still in the recycle bin. Dehydrate again to purge it.".into());
+                    return Err(format!("{} {PURGE_AGAIN}", "Deleted, but it is still in the recycle bin."));
                 }
             }
             Ok(UndoOutcome::Removed)

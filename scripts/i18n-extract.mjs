@@ -35,14 +35,25 @@ const VALUES = new Set(["{0} (started {1})", "for you", "another computer", "the
   "Removing {0}…", "{0} (deleted with the resource group)", "{0} for Perception's {1}", "User {0}", "Group {0}", "{0} for {1}", "{0} in {1}",
   // A run that holds the window back, as the window's buttons are refused.
   "{0} is still running. Wait for it to finish, then try again.", "{0} is still running ({1} min so far). It continues on its own; this page shows its progress.",
-  // What a running step says while the run changes and then checks it.
-  "Applying…", "{0} Verifying…",
+  // What a running step says while the run changes it, and after its result while the run checks it.
+  "Applying…", "Verifying…",
+  // What a sentence names where it holds a value: the task a script policy stops ("…, so {1} cannot
+  // run here."), and a subscription the account cannot read by name ("… > Subscriptions > {1} > …").
+  "the Purview check", "the lab subscription",
   // One role in the list of roles the operator holds.
   "{0}: already held", "{0} (already held)",
   // What an Entra PIM role setting asks for on an active assignment.
   "a ticket number", "multifactor authentication", "an approval", "a justification",
   // How a request to Microsoft got no answer ("Microsoft could not be reached ({0}) at {1}. …").
-  "timed out", "could not connect", "network error"]);
+  "timed out", "could not connect", "network error",
+  // The longest active assignment a tenant's PIM policy allows ("… of at most {1}, so some roles end after {2}: …").
+  "15 days", "7 days", "1 day",
+  // A readiness row's title and the lines of a step's plan that open with capitals and end
+  // without a mark: nothing in their form tells them from a name the app gives in the tenant.
+  "GSA TLS inspection and agent traffic", "AI Gateway Tools User on it for {0} and you", "AI Gateway Tools User on '{0}' → {1}",
+  "AI Gateway Tools User on '{0}' → the agent's Entra agent identity", "AI Gateway Tools User on '{0}' → the agent's Entra agent identity, once Foundry has made it",
+  // More names of what a lab changed. "{0} on subscription {1}" matches only around a Defender plan (GUARDED).
+  "AI Gateway tool server '{0}'", "{0} on subscription {1}"]);
 /**
  * Text earlier versions wrote that a lab still shows: a change's undo hint and
  * a step's result are kept as they were written, so their old wording stays
@@ -185,6 +196,16 @@ export function isProse(text) {
   return /[A-Za-z]/.test(plain) && (/^[A-Z{"'(]/.test(text) || /\s[a-z]+\s[a-z]+/.test(plain));
 }
 
+/**
+ * The part of a literal the window matches. A step's portal or settling marker never
+ * reaches the window: the text after it does. A message that opens with a report or an
+ * error and its full stop ("{error}. Look in Entra for …") is read sentence by sentence,
+ * whatever the error holds, so the advice after the stop is a text of its own.
+ */
+export function shownText(text) {
+  return text.trim().replace(/^\{(NEEDS_PORTAL|SETTLING)\}\s*/, "").replace(/^\{[A-Za-z0-9_.]*(:[^}]*)?\}\. (?=[A-Z])/, "");
+}
+
 export function engineTemplates() {
   const found = new Set();
   const rustRoot = join(root, "src-tauri", "src");
@@ -196,8 +217,7 @@ export function engineTemplates() {
     const tests = source.search(/#\[cfg\(test\)\]\s*\n\s*(pub(\(crate\))? )?mod (?!timing\b)/);
     if (tests >= 0) source = source.slice(0, tests);
     for (const { text } of rustStrings(source)) {
-      // A step's portal or settling marker never reaches the window: the text after it does.
-      const t = template(text.trim().replace(/^\{(NEEDS_PORTAL|SETTLING)\}\s*/, ""));
+      const t = template(shownText(text));
       if (t && t.length > 2 && (isProse(t) || VALUES.has(t))) found.add(t);
     }
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanupVerdict, isCleanup, residualKind } from "./cleanup";
+import { cleanupVerdict, isCleanup, keptForAnotherLab, leftoverByLabel, leftoverParts, residualKind, stillDeletingNote } from "./cleanup";
 
 const report = (residuals: { label: string; reason: string; portalUrl?: string | null }[], removed = 3) => ({ removed: Array(removed).fill("x"), residuals: residuals.map(r => ({ portalUrl: null, ...r })) });
 
@@ -109,6 +109,31 @@ describe("the cleanup result", () => {
     expect(isCleanup("identity-remove") && isCleanup("remove-billable") && !isCleanup("sweep")).toBe(true);
   });
 
+  it("does not say you chose to keep what another lab still uses", async () => {
+    const other = { label: "Defender for Cloud plan Servers", reason: "Kept: lab 20261221-2100 still uses it. Save cost or Dehydrate of lab 20261221-2100 turns it off." };
+    const chosen = { label: "Entra user (holds a license) lab-user1@contoso.onmicrosoft.com", reason: "Kept: you chose to keep the persona licenses, and they still cost money." };
+    expect(cleanupVerdict(report([other]), "remove-billable")).toMatchObject({ tone: "ok", headline: "Billable resources removed, apart from what another lab still uses (listed below). The tenant setup stays for the next Hydrate." });
+    expect(cleanupVerdict(report([other, chosen]), "remove-billable").headline).toBe("Billable resources removed, apart from what you chose to keep (listed below, with what it costs) and what another lab still uses. The tenant setup stays for the next Hydrate.");
+    expect(cleanupVerdict(report([chosen]), "remove-billable").headline).toMatch(/^Billable resources removed, apart from what you chose to keep \(listed below, with what it costs\)\. /);
+    // The persona licenses another lab shares: you asked for them back, and the app kept them.
+    const licenses = { label: "Persona licenses", reason: "Kept: another lab in this tenant still uses these personas." };
+    expect(residualKind(licenses)).toBe("kept");
+    expect(cleanupVerdict(report([licenses]), "remove-billable")).toMatchObject({ tone: "ok", headline: "Billable resources removed, apart from what another lab still uses (listed below). The tenant setup stays for the next Hydrate." });
+    expect(cleanupVerdict(report([other, licenses]), "remove-billable").headline).toBe("Billable resources removed, apart from what another lab still uses (listed below). The tenant setup stays for the next Hydrate.");
+    // Every wording the engine writes for such a line is known. They are found here by what
+    // they say, not by the pattern itself: a new one fails this list until the pattern knows it.
+    const texts: string[] = (await import("./i18n/en.json")).default.engine;
+    const kept = texts.filter(text => text.startsWith("Kept:"));
+    const forOther = kept.filter(text => /\b(another lab|lab \{\d\})/.test(text)).sort();
+    expect(forOther).toEqual([
+      "Kept: another lab in this tenant still uses these personas.",
+      "Kept: lab {0} still uses it. Save cost or Dehydrate of lab {1} turns it off.",
+      "Kept: still used by lab {0}. It is removed when you dehydrate {1}.",
+    ]);
+    // Each of them is taken for one, and no other kept line is.
+    expect(kept.filter(text => keptForAnotherLab(text.replace(/\{\d\}/g, "abc123"))).sort()).toEqual(forOther);
+  });
+
   it("does not call kept persona licenses nothing billable", () => {
     const kept = { label: "Entra user (holds a license) lab-user1@contoso.onmicrosoft.com", reason: "Kept: you chose to keep the persona licenses, and they still cost money." };
     const v = cleanupVerdict(report([kept]), "remove-billable");
@@ -123,11 +148,73 @@ describe("the kind of each leftover", () => {
     for (const row of rows) expect(`${row.label}: ${residualKind(row)}`).toBe(`${row.label}: ${row.kind}`);
   });
 
+  it("never says nothing billable is left above a setting you turned on that still costs money", () => {
+    const plan = {
+      label: "Defender for Servers turned on for the subscription",
+      reason: "Left on: you turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.",
+      portalUrl: "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings",
+    };
+    const on = "A setting you turned on yourself for the lab is still on and costs money while it is (listed below): turn it off in its portal if nothing else needs it.";
+    expect(residualKind(plan)).toBe("left-on");
+    const dehydrate = cleanupVerdict(report([plan]), "dehydrate");
+    expect(dehydrate).toMatchObject({ tone: "unknown", headline: `Clean: everything the lab made is removed. ${on}` });
+    const portal = { label: "Defender portal workspace", reason: "Disconnect it in the Defender portal.", portalUrl: "https://security.microsoft.com/" };
+    expect(cleanupVerdict(report([portal, plan]), "dehydrate").headline).toBe(`Clean, apart from 1 change(s) only you can undo in a Microsoft portal (listed below). ${on}`);
+    const saved = cleanupVerdict(report([plan]), "remove-billable");
+    expect(saved).toMatchObject({ tone: "unknown", headline: `Billable resources removed. The tenant setup stays for the next Hydrate. ${on}` });
+    // Active Directory is removed whole: the plan is an Azure setting, not something left in the Defender portal.
+    const removed = cleanupVerdict(report([plan]), "identity-remove");
+    expect(removed).toMatchObject({ tone: "unknown", headline: `Active Directory removed. The rest of the lab is as it was. ${on}` });
+    for (const v of [dehydrate, saved, removed]) expect(v.headline).not.toMatch(/[Nn]othing billable|Defender portal/);
+    // It never hides a worse result.
+    const failed = { label: "Resource group rg-e7lab-abc123", reason: "HTTP 500" };
+    expect(cleanupVerdict(report([failed, plan]), "dehydrate").headline).toMatch(/^Not clean: 1 item/);
+  });
+
   it("never says nothing billable is left while something kept still bills", () => {
     const kept = { label: "Defender CSPM", reason: "Kept: you chose to leave it, and it still costs money. It bills every server." };
     const v = cleanupVerdict(report([kept]), "dehydrate");
     expect(v.tone).toBe("unknown");
     expect(v.headline).toMatch(/still costs money/);
     expect(v.headline).not.toMatch(/Nothing billable/);
+  });
+});
+
+describe("what Remove leftovers says of the items Azure is still deleting", () => {
+  it("says nothing failed only when nothing did", () => {
+    expect(stillDeletingNote(2, 0)).toBe("Azure is still deleting 2 item(s). Nothing failed: choose Look again in 15 minutes to confirm they are gone.");
+  });
+
+  // The note stands right under the red list of removals that failed.
+  it("says it of these items alone under a list of removals that failed", () => {
+    const note = stillDeletingNote(1, 3);
+    expect(note).toBe("Azure is still deleting 1 item(s). These did not fail: choose Look again in 15 minutes to confirm they are gone.");
+    expect(note).not.toContain("Nothing failed");
+  });
+});
+
+describe("the leftovers a removal's result names", () => {
+  // The engine joins kind and name into one label (Leftover::label); the same table checks both sides.
+  it("are found again by the engine's label, kind and name apart (the shared table)", async () => {
+    const rows: { kind: string; name: string; label: string }[] = (await import("../src-tauri/src/testdata/leftover-labels.json")).default;
+    for (const row of rows) {
+      const found = leftoverByLabel(row.label, rows);
+      expect(found, row.label).not.toBeNull();
+      expect(found!.name).toBe(row.name);
+      expect(found).toEqual(leftoverParts(row));
+    }
+  });
+
+  it("show the kind beside the name, and no kind where the name says it", () => {
+    expect(leftoverParts({ kind: "Azure resource group", name: "rg-e7lab-abc123" })).toEqual({ kind: "Azure resource group", name: "rg-e7lab-abc123" });
+    // Front Door's own label opens with its kind: it is not given it twice.
+    const frontDoor = { kind: "Azure Front Door", name: "Azure Front Door e7lab-juice-fd and WAF policy e7labjuicewaf (resource group rg-e7lab-juice-waf)" };
+    expect(leftoverParts(frontDoor)).toEqual({ kind: null, name: frontDoor.name });
+    expect(leftoverByLabel(frontDoor.name, [frontDoor])).toEqual({ kind: null, name: frontDoor.name });
+  });
+
+  it("leave a label no listed item has as it is", () => {
+    expect(leftoverByLabel("Azure resource group rg-other", [{ kind: "Azure resource group", name: "rg-e7lab-abc123" }])).toBeNull();
+    expect(leftoverByLabel("Azure resource group rg-e7lab-abc123", [])).toBeNull();
   });
 });

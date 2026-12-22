@@ -124,6 +124,12 @@ fn resource_audience(resource: Resource) -> Option<Audience> {
     })
 }
 
+/// What a call says when the sign-in it ran under is gone. Each sentence is a
+/// text of its own, so the window knows them inside any message that carries them.
+pub(crate) fn signed_out_message() -> String {
+    ["You were signed out.", "Sign in on Connect, then run it again."].join(" ")
+}
+
 #[async_trait]
 impl TokenSource for SessionTokens {
     async fn token(&self, audience: Audience) -> Result<String, ApiError> {
@@ -135,7 +141,7 @@ impl TokenSource for SessionTokens {
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
-        let signed_out = || ApiError::Permission("You were signed out. Sign in on Connect, then run it again.".into());
+        let signed_out = || ApiError::Permission(signed_out_message());
         // The lock is held only to read or store: a refresh (and its retries)
         // runs without it, so the window and other calls are never blocked.
         let refresher = {

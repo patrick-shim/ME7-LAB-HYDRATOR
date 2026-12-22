@@ -6,10 +6,14 @@ use crate::{activitylog, api, engine, lablock, portal, tenantlab};
 use crate::api::Api;
 use crate::engine::{LabContext, PlannedStep, StepInfo, StepUpdate};
 use crate::engine::journal::StepRecord;
-use crate::state::{engine_api, running_operation, take_busy, AppState};
+use crate::state::{engine_api, running_operation, take_busy, AppState, Operation};
 use serde_json::json;
 use std::sync::Arc;
 use tauri::{Emitter, State};
+
+/// The commands that remove the lab's Front Door (a value: the sentence
+/// around it is a text the window knows).
+const FRONT_DOOR_COMMANDS: &str = "save-cost --yes, or dehydrate --yes --undo-tenant-wide juice-waf-home";
 
 /// Before removing the tenant setup: reads the tenant once more, and refuses
 /// while anything of the lab still costs money or a place could not be read,
@@ -21,22 +25,35 @@ pub(crate) async fn refuse_if_billing(state: &AppState, lab_id: &str) -> Result<
     let findings = engine::sweep::still_billing(&lab, &api, &state.journal).await?;
     activitylog::write(lab_id, "check", "", &format!("Billing check before removing the tenant setup: {} billing, {} not checked", findings.leftovers.len(), findings.unchecked.len()));
     if !findings.leftovers.is_empty() {
-        let names: Vec<String> = findings.leftovers.iter().map(|l| format!("{} {}", l.kind, l.name)).collect();
-        let (perception, rest): (Vec<_>, Vec<_>) = findings.leftovers.iter().partition(|l| l.kind.contains("Perception"));
-        // Whole sentences, so the window can translate them.
-        let mut how = vec![];
-        if !rest.is_empty() {
-            how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {}) before removing the tenant setup.", "dehydrate, or sweep --remove --yes"));
-        }
-        if !perception.is_empty() {
-            how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings) before removing the tenant setup.".to_owned());
-        }
-        return Err(format!("Not done: still costs money: {}. {}", names.join("; "), how.join(" ")));
+        return Err(billing_refusal(&findings.leftovers));
     }
     if !findings.unchecked.is_empty() {
         return Err(format!("Not done: could not check {}. Try again when it can be read, before removing the tenant setup.", findings.unchecked.join("; ")));
     }
     Ok(())
+}
+
+/// Why the tenant setup is not removed yet, and what removes each thing that
+/// still costs money: the lab's own cleanups, never one that cannot reach it.
+pub(crate) fn billing_refusal(leftovers: &[engine::sweep::Leftover]) -> String {
+    let names: Vec<String> = leftovers.iter().map(|l| l.label()).collect();
+    let perception = leftovers.iter().any(|l| l.kind.contains("Perception"));
+    let front_door = leftovers.iter().any(|l| l.kind == engine::sweep::FRONT_DOOR);
+    let rest = leftovers.iter().any(|l| !l.kind.contains("Perception") && l.kind != engine::sweep::FRONT_DOOR);
+    // Whole sentences, so the window can translate them.
+    let mut how = vec![];
+    if rest {
+        how.push(format!("Remove it with Dehydrate lab or Remove leftovers (command line: {}) before removing the tenant setup.", "dehydrate, or sweep --remove --yes"));
+    }
+    if front_door {
+        // Remove leftovers does not list Front Door: it is on the lab's
+        // record, outside the lab's resource group.
+        how.push(format!("Remove Front Door with Save cost, or with Dehydrate lab and Front Door set to Remove (command line: {}), before removing the tenant setup.", FRONT_DOOR_COMMANDS));
+    }
+    if perception {
+        how.push("Turn Perception pay-as-you-go off in the Defender portal (Perception > Settings) before removing the tenant setup.".to_owned());
+    }
+    format!("Not done: still costs money: {}. {}", names.join("; "), how.join(" "))
 }
 
 pub(crate) async fn lab_context(state: &AppState, lab_id: &str) -> Result<LabContext, String> {
@@ -136,7 +153,7 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
     let lab = lab_context(state, &lab_id).await?;
     ensure_write_access(state, &app, &lab_id, Purpose::Hydrate).await?;
     let mark = mark_run(state, &lab_id, "Hydrate").await?;
-    if let Err(stopped) = engine::stop::check(&lab_id, "the first step") {
+    if let Err(stopped) = engine::stop::check(&lab_id, engine::stop::Before::FirstStep) {
         engine::stop::clear(&lab_id);
         mark.end().await;
         return Err(stopped);
@@ -183,19 +200,36 @@ fn left_to_you(lab_id: &str, step_id: &str) -> bool {
     LEFT_TO_YOU.lock().is_ok_and(|left| left.iter().any(|(lab, step)| lab == lab_id && step == step_id))
 }
 
+/// Whether a check, or your word, on a step of lab `lab_id` goes in beside
+/// the operation that is running, and why not when it does not. `left`: the
+/// step waits for you and the running Hydrate left it to you.
+pub(super) fn beside_running(running: &Operation, lab_id: &str, left: bool) -> Result<(), String> {
+    let this_lab = running.kind == "hydrate" && running.lab_id == lab_id;
+    // A Hydrate of this lab passed this step, left it to you and does not come
+    // back to it: your word (or a check) goes in beside the run, which holds
+    // the lab, and the steps after it in the run can use it.
+    if this_lab && left {
+        return Ok(());
+    }
+    // Only a Hydrate of the lab's plan may still reach the step and leave it
+    // to you. A scenario action runs one step of its own as a Hydrate, under
+    // a label of its own: it never comes to this step, so "not yet" would not
+    // be true of it. How a Hydrate's label starts is a mark, so a raw string.
+    if this_lab && running.label.starts_with(r"Hydrating lab ") {
+        return Err(format!("{} is running and has not left this step to you yet. When it shows Your turn, try again.", running.label));
+    }
+    Err(format!("{} is running. Try this again when it ends.", running.label))
+}
+
 #[tauri::command]
 pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     let waits = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::WaitingForUser;
     let _lock = match running_operation(&state) {
         None => Some(lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?),
-        // A Hydrate of this lab passed this step, left it to you and does not come
-        // back to it: your word (or a check) goes in beside the run, which holds
-        // the lab, and the steps after it in the run can use it.
-        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id && waits && left_to_you(&lab_id, &step_id) => None,
-        Some(running) if running.kind == "hydrate" && running.lab_id == lab_id => {
-            return Err(format!("{} is running and has not left this step to you yet. When it shows Your turn, try again.", running.label))
+        Some(running) => {
+            beside_running(&running, &lab_id, waits && left_to_you(&lab_id, &step_id))?;
+            None
         }
-        Some(running) => return Err(format!("{} is running. Try this again when it ends.", running.label)),
     };
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);

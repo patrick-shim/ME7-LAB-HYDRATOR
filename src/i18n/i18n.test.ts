@@ -119,6 +119,28 @@ describe("translation", () => {
     );
   });
 
+  it("does not take the first half of a bracket that runs over two sentences for a whole message", () => {
+    setCatalogForTests("ko", {
+      window: {},
+      engine: {
+        "Dehydrate stopped: {0}.": "정리가 중단되었습니다: {0}.",
+        "the network was lost ({0})": "네트워크 연결이 끊김({0})",
+        "Microsoft could not be reached at {0}. Check the network, then run it again.": "Microsoft({0})에 연결할 수 없습니다. 네트워크를 확인한 후 다시 실행하세요.",
+        "Choose Dehydrate lab again.": "[랩 정리]를 다시 선택하세요.",
+        "Could not delete {0}.": "{0}을(를) 삭제하지 못했습니다.",
+      },
+    });
+    const stopped = "Dehydrate stopped: the network was lost (Microsoft could not be reached at https://graph.microsoft.com. Check the network, then run it again).";
+    const shown = "정리가 중단되었습니다: 네트워크 연결이 끊김(Microsoft(https://graph.microsoft.com)에 연결할 수 없습니다. 네트워크를 확인한 후 다시 실행하세요).";
+    // "Dehydrate stopped: {0}." fits the line up to the full stop inside the bracket: the reason is read whole, not cut there.
+    expect(txIn("ko", stopped)).toBe(shown);
+    // The same after a sentence of its own.
+    expect(txIn("ko", `Choose Dehydrate lab again. ${stopped}`)).toBe(`[랩 정리]를 다시 선택하세요. ${shown}`);
+    // A bracket that Microsoft's words left open, and nothing after it closes, is still read sentence by sentence.
+    expect(txIn("ko", "Dehydrate stopped: Microsoft said (code 5. Choose Dehydrate lab again.")).toBe("정리가 중단되었습니다: Microsoft said (code 5. [랩 정리]를 다시 선택하세요.");
+    expect(txIn("ko", "Could not delete vm-1 (the lab VM. Choose Dehydrate lab again.")).toBe("vm-1 (the lab VM을(를) 삭제하지 못했습니다. [랩 정리]를 다시 선택하세요.");
+  });
+
   it("translates whole sentences that stand after a sentence of the same text", () => {
     setCatalogForTests("ko", {
       window: {},

@@ -2,11 +2,22 @@
 //! failures (network or sign-in lost) that end a whole run.
 
 /// A cleanup failure as the user should read it: Microsoft's answer in one
-/// sentence, naming the button that runs the cleanup again.
+/// sentence, naming the button that runs the cleanup again. `again` is that
+/// button with "again" ("Save cost again"), as it reads after "choose".
 pub fn cleanup_reason(error: &str, again: &str) -> String {
-    // "Dehydrate again" too: Save cost and Remove leftovers name their own retry.
-    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace("Dehydrate again", again)
+    // The advice after Microsoft's answer names Continue hydrating, and an
+    // undo's own sentences name Dehydrate lab again. The window knows these
+    // two spellings and no other: it puts them back to find the sentence's
+    // translation, then names the cleanup's own button in it.
+    // The sign-in advice lists the window's buttons that start a run: a list,
+    // not a retry, so it stays as written (and keeps its translation).
+    readable_message(error).replace(BUTTON_LIST, "\u{1}").replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace('\u{1}', BUTTON_LIST)
 }
+
+/// The window's buttons that start a run, as the sign-in advice lists them
+/// ("In the window, start the run again (…): the app opens the browser for
+/// it first.").
+const BUTTON_LIST: &str = r"(Continue hydrating, Dehydrate or Save cost)";
 
 /// What Microsoft said, closed as a sentence. Its messages often end in a
 /// link, or are cut, with no full stop: the app's next sentence would run on
@@ -214,6 +225,6 @@ pub(crate) fn access_lost(error: &str) -> bool {
     unreachable
         || error.starts_with(crate::auth::NETWORK_PREFIX)
         || error.contains("You were signed out")
-        || error.contains("Microsoft refused the sign-in token for https://graph.microsoft.com")
+        || error.contains(r"Microsoft refused the sign-in token for https://graph.microsoft.com")
         || error.contains(&format!("{} for Microsoft Graph", crate::auth::SIGN_IN_AGAIN))
 }

@@ -923,7 +923,7 @@ impl Step for JuiceDns {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "juice-dns", stage: "Security operations", title: "Add Juice Shop's DNS records at your DNS provider",
-            why: "Your host name must point at Juice Shop before Azure can give it a certificate, and Perception tests only host names whose owner added its TXT record. The records go in your own domain's DNS (Cloudflare, GoDaddy, Azure DNS or your company's DNS team); the app never asks for a DNS login. It reads public DNS every 20 seconds and marks this step done when the records are there; Continue hydrating then connects your host name.",
+            why: "Your host name must point at Juice Shop before Azure can give it a certificate, and Perception tests only host names whose owner added its TXT record. The records go in your own domain's DNS (Cloudflare, GoDaddy, Azure DNS or your company's DNS team); the app never asks for a DNS login. It reads public DNS by itself and marks this step done when the records are there; a run that is still going then connects your host name, and after the run has ended Continue hydrating does.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: CUSTOM_DOMAINS_DOC,
             portal_url: Some("https://security.microsoft.com/"),
@@ -1163,15 +1163,33 @@ pub fn still_issuing_note(host: &str, minutes: u32) -> String {
     format!("Azure is still issuing the certificate for {host}: {minutes} min so far, usually 5 to 15, at most about 20. https://{host} opens once this step is done.")
 }
 
-/// What the DNS step says while it waits for you.
-pub const DNS_WAITING: &str = "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS every 20 seconds and marks this step done once the records are there. Then choose Continue hydrating: the next step connects your host name and gets its certificate, usually 5 to 15 minutes. Until that step is done, your host name does not open in a browser; a connection error there is expected. Check now checks at once.";
+/// What the DNS step says while it waits for you, each sentence a text of
+/// its own. It gives no interval, because how often public DNS is read
+/// depends on whether a run is going (the note under the step's clicks
+/// says which), and it names Continue hydrating only for after a run: one
+/// that is still going builds the next step itself.
+pub const DNS_WAITING: &str = concat!(
+    "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record).",
+    " ",
+    "Make the CNAME DNS only (grey cloud).",
+    " ",
+    "The app reads public DNS by itself and marks this step done once the records are there.",
+    " ",
+    "A run that is still going then goes on with the next step; once it has ended, choose Continue hydrating.",
+    " ",
+    "The next step connects your host name and gets its certificate, usually 5 to 15 minutes.",
+    " ",
+    "Until that step is done, your host name does not open in a browser; a connection error there is expected.",
+    " ",
+    "Check now checks at once.",
+);
 
 /// What happens after the DNS records are there, when the host name is not
 /// connected yet (empty once it is).
 async fn what_next(ctx: &StepCtx<'_>, host: &str) -> String {
     match ctx.api.get_opt(&app_url(ctx)).await {
         Ok(Some(app)) if host_bound(&app, host) => String::new(),
-        _ => format!(" Next, Continue hydrating connects {host} and gets its free certificate (usually 5 to 15 minutes); https://{host} opens only once that step is done."),
+        _ => format!(" The next step connects {host} and gets its free certificate (usually 5 to 15 minutes); https://{host} opens only once that step is done."),
     }
 }
 
@@ -1326,10 +1344,51 @@ mod tests {
         for needed in ["Add record", "DNS only", "Continue hydrating", "5 to 15 minutes", "connection error"] {
             assert!(DNS_WAITING.contains(needed), "{needed}");
         }
+        // The sentences stand one after another, a space between them.
+        assert!(DNS_WAITING.starts_with("Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS by itself"), "{DNS_WAITING}");
         let mut row = expected_records(&options("contoso.com", "juice", ""), "app.azurecontainerapps.io", "ABC").remove(0);
         row.status = RecordStatus::Wrong;
         row.seen = vec!["old.azurecontainerapps.io".into()];
         assert!(note(&row).contains("Points at old.azurecontainerapps.io now") && note(&row).contains("replace its value"), "{}", note(&row));
+    }
+
+    /// The DNS step seen done says what the next step does for as long as
+    /// the host name is not connected, and names no button for it: a run
+    /// that is still going builds that step itself, and Continue hydrating
+    /// does only after a run. Once the host name is connected it says only
+    /// that the records are there. No public DNS is asked under test, so
+    /// Azure's own check of the host name decides.
+    #[tokio::test]
+    async fn the_dns_step_seen_done_says_what_the_next_step_does_until_the_host_is_connected() {
+        use super::super::journal::Journal;
+        use super::super::LabContext;
+        use crate::api::FakeApi;
+        let lab = LabContext {
+            lab_id: "abc123".into(),
+            tenant_id: "11111111-1111-1111-1111-111111111111".into(),
+            default_domain: "contoso.onmicrosoft.com".into(),
+            operator_id: "op".into(),
+            operator_upn: "admin@contoso.onmicrosoft.com".into(),
+            subscription_id: "22222222-2222-2222-2222-222222222222".into(),
+            options: options("contoso.com", "juice", ""),
+            other_labs: vec![],
+        };
+        let app = |domains: Value| json!({ "properties": { "provisioningState": "Succeeded", "customDomainVerificationId": "ABC", "configuration": { "ingress": { "fqdn": "e7lab-juice-shop.happy-sky.koreacentral.azurecontainerapps.io", "customDomains": domains } } } });
+        for (domains, evidence) in [
+            (json!([]), "Azure sees the records for juice.contoso.com. The next step connects juice.contoso.com and gets its free certificate (usually 5 to 15 minutes); https://juice.contoso.com opens only once that step is done."),
+            (json!([{ "name": "juice.contoso.com", "bindingType": "SniEnabled", "certificateId": "/cert" }]), "Azure sees the records for juice.contoso.com."),
+        ] {
+            let api = FakeApi::new();
+            let journal = Journal::in_memory().unwrap();
+            // Juice Shop is read for its records, before Azure is asked, and for what comes next.
+            api.expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, app(domains.clone()))
+                .expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, app(domains.clone()))
+                .expect(Method::Post, "e7lab-juice-shop/listCustomHostNameAnalysis?customHostname=juice.contoso.com", 200, json!({ "customDomainVerificationTest": "Passed" }))
+                .expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, app(domains));
+            let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-dns" };
+            assert_eq!(JuiceDns.inspect(&ctx).await.unwrap(), Inspection::Done { evidence: evidence.into() });
+            assert_eq!(api.remaining(), 0);
+        }
     }
 
     #[test]

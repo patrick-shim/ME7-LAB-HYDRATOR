@@ -42,7 +42,7 @@ pub(crate) async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bo
     };
     hold_live_lab(&state, &lab_id, &mut findings)?;
     let found = &findings.leftovers;
-    activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| format!("{} {}", l.kind, l.name)).collect::<Vec<_>>().join("; ")));
+    activitylog::write(&lab_id, "sweep", "", &format!("Found {} leftover(s): {}", found.len(), found.iter().map(|l| l.label()).collect::<Vec<_>>().join("; ")));
     for why in &findings.unchecked {
         activitylog::write(&lab_id, "sweep", "", &format!("Could not check {why}"));
     }

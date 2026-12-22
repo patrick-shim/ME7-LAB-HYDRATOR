@@ -208,7 +208,7 @@ impl AuthSession {
                     Some(wait) => tokio::time::sleep(*wait).await,
                     None => return Err(unreachable_message()),
                 },
-                Err(error) => return Err(format!("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line.{}", token_error_reason(&error))),
+                Err(error) => return Err(resume_refused(&token_error_reason(&error))),
             }
         };
         Ok(AuthSession {
@@ -706,7 +706,7 @@ where
 /// Why a browser sign-in did not end in a session, and what to do. Each
 /// sentence is a text of its own, with nothing where there is no reason or
 /// no proxy hint, so the window can show every one in the user's language.
-fn sign_in_failure(remedy: Remedy, reason: &str, proxy_hint: &str) -> String {
+pub(crate) fn sign_in_failure(remedy: Remedy, reason: &str, proxy_hint: &str) -> String {
     let lead = "Microsoft did not finish the sign-in.".to_owned();
     let reason = reason.trim().to_owned();
     match remedy {
@@ -727,6 +727,13 @@ const RESUME_WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs
 
 /// How a kept sign-in that could not be used for want of a network begins.
 pub const UNREACHABLE: &str = "Could not reach login.microsoftonline.com";
+
+/// A kept sign-in that Microsoft no longer takes, with Microsoft's `reason`
+/// after it (nothing, or a sentence after a space). Nobody is signed in
+/// then, so the button to choose on Connect is Sign in with Microsoft.
+fn resume_refused(reason: &str) -> String {
+    format!("The stored sign-in could not be resumed. Sign in again: choose Sign in with Microsoft on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line.{reason}")
+}
 
 fn unreachable_message() -> String {
     format!(
@@ -862,7 +869,7 @@ enum Callback {
 
 /// What a declined sign-in means and what to do, from the error Microsoft
 /// sent back (error, error_description). No token or code is in it.
-fn denied_reason(error: &str, description: &str) -> String {
+pub(crate) fn denied_reason(error: &str, description: &str) -> String {
     let start = description.find("AADSTS").unwrap_or(0);
     let detail = &description[start..];
     let end = ["Trace ID", "Correlation ID", "Timestamp"].iter().filter_map(|m| detail.find(m)).min().unwrap_or(detail.len());
@@ -1250,6 +1257,15 @@ mod tests {
         assert!(reason.starts_with(" Microsoft said: AADSTS65001"), "{reason}");
         assert!(!reason.contains("Trace ID"));
         assert!(resource_scopes(Resource::GraphWrite) == vec!["https://graph.microsoft.com/.default".to_owned()]);
+    }
+
+    #[test]
+    fn a_kept_sign_in_microsoft_refuses_names_the_button_connect_shows() {
+        // Connect has no session then: its button is Sign in with Microsoft
+        // ("Sign in" alone is only the title of that panel).
+        let message = resume_refused(" Microsoft said: AADSTS700082: The refresh token has expired due to inactivity.");
+        assert!(message.starts_with("The stored sign-in could not be resumed. Sign in again: choose Sign in with Microsoft on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. Microsoft said: AADSTS700082"), "{message}");
+        assert!(resume_refused("").ends_with("on the command line."));
     }
 
     #[test]

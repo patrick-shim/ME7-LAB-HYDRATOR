@@ -38,7 +38,7 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 ## Perception readiness (before the wizard)
 
-The step **Check Perception's prerequisites** reads each item and lists it as **Done**, **Missing**, **Your choice** (it costs money) or **Check yourself**. It changes nothing. Fix what is Missing, then choose **Continue hydrating**:
+The step **Check Perception's prerequisites** reads each item and lists it as **Done**, **Missing**, **Your choice** (it costs money) or **Check yourself**. It changes nothing. Fix what is Missing, as listed below. The app then checks the step by itself: a run that is still going goes on with the steps that waited for it; after the run has ended, choose **Continue hydrating**.
 
 1. **Security Administrator** for your admin account: the step that gives your admin account the lab's roles grants it. Otherwise activate it in Entra admin center > **Roles and administrators**.
 2. **Unified RBAC on every workload:** Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles** > **Workload settings**: every workload shows **Active**.
@@ -80,13 +80,13 @@ To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linke
 
 ## Perception is ready: the final check
 
-In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, the agents are set up and enabled in Entra, the Recon and Attack Investigation agents are set up, every agent has the access above, and no enabled Conditional Access policy blocks agents. Each line that fails says where to fix it. Fix it, then choose **Continue hydrating**.
+In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, the agents are set up and enabled in Entra, the Recon and Attack Investigation agents are set up, every agent has the access above, and no enabled Conditional Access policy blocks agents. Each line that fails says where to fix it. Fix it. A run that is still going checks the step again by itself; after the run has ended, choose **Continue hydrating**.
 
 If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
 
 ## Juice Shop: your DNS records and Perception's pen test
 
-In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS every 20 seconds and marks the step done once the required ones are there; then choose **Continue hydrating** to connect the host name.
+In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS (during a run between its steps, so a long step can delay that; every 20 seconds on the Hydrate page after it) and marks the step done once the required ones are there. A run that is still going then connects the host name; after the run has ended, choose **Continue hydrating**.
 
 1. Defender portal (security.microsoft.com), as a Security Administrator: **Perception** > **Agents** > **Web App Pen Test Agent** > **Set up** > **Approved targets**. Add the host name the step shows, such as `juice.contoso.com`, without `https://` and without a path. Perception shows a token for it.
 2. Paste the token in the step's **Perception token** box and choose **Save token** (or `cli options --lab <lab> --juice-token <token>`).
@@ -94,7 +94,7 @@ In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only
 4. In Cloudflare, set the CNAME to **DNS only** (grey cloud). Proxied, Azure can't issue the certificate and Perception's test goes through Cloudflare's firewall.
 5. If the step lists a **CAA** row, your domain allows only some certificate authorities and DigiCert, which issues Azure's free certificate, is not one of them. Add one more CAA record as the row says (name as shown, flags `0`, tag `issue`, which Cloudflare calls **Only allow specific hostnames**, value `digicert.com`) and keep the ones you have.
 
-**Done when:** each required record shows **Found**. Then choose **Continue hydrating**: the next step connects the host name with Azure's free certificate, usually 5 to 15 minutes, at most about 20. Until that step is done, the host name does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected. Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
+**Done when:** each required record shows **Found**. A run that is still going then goes on by itself; after the run has ended, choose **Continue hydrating**. The next step connects the host name with Azure's free certificate, usually 5 to 15 minutes, at most about 20. Until that step is done, the host name does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected. Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
 
 ## Defender for Identity: activate the lab's sensor (only if Microsoft Graph refuses it)
 
@@ -113,7 +113,7 @@ The app activates Global Secure Access and enables the Microsoft and Internet tr
 1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.
 
-**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within 20 seconds; choose **Check now** to read them again. The client step shows as done without installing anything if the lab has no VM or uses a multi-session desktop.
+**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within about a minute; choose **Check now** to read them at once. The client step shows as done without installing anything if the lab has no VM or uses a multi-session desktop.
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 
@@ -210,7 +210,7 @@ DSPM's **AI observability** page lists the Agent 365 agents automatically. DSPM 
 
 ## AI agents on the lab VM: Defender discovery
 
-The app runs this check itself every 20 seconds while the step waits, and when you choose **Check now**. To watch for it yourself in Defender:
+The app runs this check itself while the step waits (during a run between its steps, so a long step can delay that; every 20 seconds on the Hydrate page after it), and when you choose **Check now**. To watch for it yourself in Defender:
 
 1. Connect to the lab VM (Lab overview > **Open Windows App**) and stay signed in for a few minutes. With the lab option **Install Claude Desktop and OpenClaw on the VM** (on for new labs), both start by themselves when you sign in: Claude Desktop opens its sign-in window, and the OpenClaw gateway runs in the background. Without it, start an AI agent such as OpenClaw yourself and leave it running. Defender lists an agent once it has seen the agent's process running.
 2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).

@@ -256,7 +256,8 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
     let lab = waf_lab();
     journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
     journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
-    for step in [HOME_STEP, juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
+    // Front Door's own id is only the owner of its record: no run writes it as a step.
+    for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
@@ -303,6 +304,65 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
     assert!(crate::scenario_ready(&journal, "abc123", "reset").is_err());
     assert!(crate::scenario_ready(&journal, "abc123", "identity-reset").is_err());
     assert!(crate::scenario_ready(&journal, "abc123", "signals").is_ok());
+}
+
+/// Front Door's removal is seen through only by a second cleanup (the first
+/// one was refused on it, or Azure was still deleting it), when the second
+/// Juice Shop's step is no longer Done. The host-name steps start over all
+/// the same, so a rebuild that is cut off does not count as built.
+#[tokio::test]
+async fn front_door_seen_gone_by_a_second_cleanup_starts_its_host_steps_over() {
+    let lab = waf_lab();
+    let record = |journal: &Journal| {
+        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+        journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
+        for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
+            journal.set_step("abc123", step, StepState::Done, "").unwrap();
+        }
+    };
+    let states = |journal: &Journal| [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP].map(|step| journal.step_state("abc123", step).unwrap());
+    let front_door_on_record = |journal: &Journal| journal.open_entries("abc123").unwrap().iter().any(|e| e.step_id == HOME_STEP);
+    let refused = json!({"error": {"code": "AuthorizationFailed", "message": "The client does not have authorization to perform action 'Microsoft.Resources/subscriptions/resourceGroups/delete'."}});
+    let cut_off_rebuild_is_not_built = |journal: &Journal| {
+        journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
+        journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
+        assert!(crate::engine::scenarios::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none(), "no WAF panel for a Front Door that is gone");
+        assert!(crate::scenario_ready(journal, "abc123", "waf-reset").is_err(), "Reset WAF builds no Front Door without its cost shown");
+    };
+
+    // Save cost, refused on Front Door's group: the second Juice Shop goes,
+    // Front Door stays on record and its host name is still connected.
+    let journal = Journal::in_memory().unwrap();
+    record(&journal);
+    let api = FakeApi::lenient();
+    let group = json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}});
+    api.expect(Method::Delete, RG, 403, refused.clone()).expect(Method::Get, RG, 200, group.clone()).expect(Method::Get, RG, 200, group);
+    crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(front_door_on_record(&journal));
+    assert_eq!(states(&journal), [StepState::Pending, StepState::Done, StepState::Done]);
+    // Save cost again removes it: both host-name steps are to do again.
+    let api = FakeApi::lenient();
+    crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(!front_door_on_record(&journal));
+    assert_eq!(states(&journal), [StepState::Pending, StepState::Pending, StepState::Pending]);
+    assert!(journal.steps("abc123").unwrap().iter().any(|s| s.step_id == juice_waf::DNS_STEP && s.message.contains("shows the _dnsauth record to replace")));
+    cut_off_rebuild_is_not_built(&journal);
+
+    // The same with a Dehydrate that removed Front Door and was refused on
+    // something else: the host-name steps record nothing, and start over.
+    let journal = Journal::in_memory().unwrap();
+    record(&journal);
+    journal.set_step("abc123", juice_waf::DNS_STEP, StepState::WaitingForUser, "Add the _dnsauth record.").unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, APP, 403, refused).expect(Method::Get, APP, 200, running_app()).expect(Method::Get, APP, 200, running_app());
+    let report = dehydrate(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.kind() == ResidualKind::Failed), "{:?}", report.residuals);
+    assert!(!front_door_on_record(&journal));
+    assert_eq!([juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP].map(|step| journal.step_state("abc123", step).unwrap()), [StepState::Pending, StepState::Pending]);
+    // The second Juice Shop is still there, and nothing is behind it.
+    journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
+    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none());
+    assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_err());
 }
 
 /// The option needs Juice Shop and a domain; off, it builds nothing.

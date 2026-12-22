@@ -1,8 +1,8 @@
-import { cleanupVerdict, residualKind, UNCHECKED } from "./cleanup";
+import { cleanupVerdict, leftoverByLabel, leftoverParts, residualKind, stillDeletingNote, UNCHECKED } from "./cleanup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
-import type { CommandResult } from "./lab-view";
+import { gapsUnread, type CommandResult, type LabGaps } from "./lab-view";
 import { Icon, desktop, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
@@ -30,7 +30,8 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [logFrom, setLogFrom] = useState<number | null>(null);
   const [tenantWide, setTenantWide] = useState<TenantWideItem[]>([]);
   const [sweep, setSweep] = useState<SweepResult | null>(null);
-  const [removed, setRemoved] = useState<SweepResult["report"] | null>(null);
+  // A removal's result, with the list it removed from: the result names each item by the engine's joined label.
+  const [removed, setRemoved] = useState<(NonNullable<SweepResult["report"]> & { from: Leftover[] }) | null>(null);
   const [sweeping, setSweeping] = useState<"find" | "remove" | null>(null);
   const [confirmSweep, setConfirmSweep] = useState(false);
   // The Remove leftovers button is replaced by the question: after Cancel, focus goes back to the new one.
@@ -50,7 +51,10 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   async function removeLeftovers() {
     setSweeping("remove"); setConfirmSweep(false); setLogFrom(Date.now());
     const result = await runOperation(lab.labId, "sweep", () => invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: true, confirmed: true }));
-    if (result.ok) setRemoved((result.value as SweepResult).report ?? null);
+    if (result.ok) {
+      const answer = result.value as SweepResult;
+      setRemoved(answer.report ? { ...answer.report, from: answer.leftovers ?? [] } : null);
+    }
     try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
     setSweeping(null);
   }
@@ -72,23 +76,52 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     await findOtherLabs();
   }
   // Permissions added in later versions that this tenant's lab app lacks.
-  const [gaps, setGaps] = useState<string[]>([]);
+  const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   useEffect(() => {
-    if (!signedIn) { setGaps([]); return; }
-    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: "dehydrate" }).then(setGaps).catch(() => setGaps([]));
+    if (!signedIn) { setGapsFor({ labId: "", gaps: [] }); return; }
+    const labId = lab.labId;
+    let current = true;
+    invoke<string[]>("lab_app_permission_gaps", { labId, page: "dehydrate" })
+      .then(found => { if (current) setGapsFor({ labId, gaps: found }); })
+      // A read that could not tell says nothing: the notices that were showing for this lab stay.
+      .catch(() => { if (current) setGapsFor(shown => gapsUnread(shown, labId)); });
+    return () => { current = false; };
   }, [lab.labId, signedIn]);
+  const gaps = gapsFor.labId === lab.labId ? gapsFor.gaps : [];
 
-  const load = useCallback(() => Promise.all([
-    invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(setBillable),
-    invoke<IdentityRemoval | null>("identity_removal", { labId: lab.labId }).then(setIdentity),
-    // The tenant-wide list first records the grants this lab gave on another
-    // computer, so the recorded changes are read after it.
-    invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
-      setTenantWide(items);
-      setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
-    }, onError).then(() => invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId })).then(setEntries),
-    invoke<string | null>("setup_removal_blocker", { labId: lab.labId }).then(setRemovalBlocker),
-  ]).catch(onError), [lab.labId, onError]);
+  // What Save cost and Remove Active Directory would remove is read from
+  // the lab's record. The newest read wins: an earlier one that answers
+  // late does not put an older list back.
+  const recordRead = useRef(0);
+  const load = useCallback(() => {
+    const fromRecord = () => {
+      const mine = ++recordRead.current;
+      const latest = <V,>(set: (value: V) => void) => (value: V) => { if (mine === recordRead.current) set(value); };
+      return Promise.all([
+        invoke<BillablePreview>("billable_preview", { labId: lab.labId }).then(latest(setBillable)),
+        invoke<IdentityRemoval | null>("identity_removal", { labId: lab.labId }).then(latest(setIdentity)),
+      ]);
+    };
+    return Promise.all([
+      // Shown at once from what this computer has on record.
+      fromRecord(),
+      // The tenant-wide list first records what this lab made on another
+      // computer (its grants, its Active Directory and scenario groups,
+      // Front Door), so everything that reads the record is read after it.
+      invoke<TenantWideItem[]>("tenant_wide_preview", { labId: lab.labId }).then(items => {
+        setTenantWide(items);
+        setUndo(previous => Object.fromEntries(items.map(item => [item.stepId, previous[item.stepId] ?? item.defaultUndo])));
+      }, onError).then(() => Promise.all([
+        // What is recorded and whether the tenant setup can be removed are
+        // read from the same record and shown together. Read earlier, an
+        // empty record answers that only kept changes are left, and the page
+        // said so of a lab whose objects were recorded a moment later.
+        Promise.all([invoke<JournalEntry[]>("dehydrate_preview", { labId: lab.labId }), invoke<string | null>("setup_removal_blocker", { labId: lab.labId })])
+          .then(([found, blocker]) => { setEntries(found); setRemovalBlocker(blocker); }),
+        fromRecord(),
+      ])),
+    ]).catch(onError);
+  }, [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
   // When an operation ends (a run started elsewhere, or by the command line),
   // show the lab's record as it is now: what Dehydrate would remove, the
@@ -219,10 +252,10 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Leftovers")}</h2></div>
       <p className="panel-copy">{t("Finds what carries this lab's name or tag but is not in its record, for example from a run that was interrupted: resource groups, Foundry accounts in the recycle bin, the lab group and users, Intune scripts, policies and devices. Nothing is deleted until you confirm.")}</p>
       {sweep && sweep.leftovers.length === 0 && sweep.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("Nothing left over.")}</strong></div></div>}
-      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><span className="kind-tag">{tx(item.kind)}</span><strong>{item.name}</strong>{item.billable && <span className="cost-tag">{t("costs money")}</span>}{!item.deleteUrl && !item.held && <span className="field-hint">{item.kind.includes("being deleted") ? t("Azure is deleting it: nothing to do") : t("remove it in the portal")}</span>}</li>)}</ul>}
+      {sweep && sweep.leftovers.length > 0 && <ul className="change-list">{sweep.leftovers.map((item: Leftover, index) => <li key={index}><LeftoverName parts={leftoverParts(item)} />{item.billable && <span className="cost-tag">{t("costs money")}</span>}{!item.deleteUrl && !item.held && <span className="field-hint">{item.kind.includes("being deleted") ? t("Azure is deleting it: nothing to do") : t("remove it in the portal")}</span>}</li>)}</ul>}
       {sweep && sweep.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>{t("Not checked, so this list may be incomplete:")}</strong><ul>{sweep.unchecked.map((item, index) => <li key={index}>{tx(item)}</li>)}</ul></div></div>}
-      {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{t("{removed} removed, {left} could not be removed:", { removed: removed.removed.length, left: removed.left.length })}</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><strong>{name}</strong>: {tx(reason)}</li>)}</ul></div></div>}
-      {removed && (removed.deleting?.length ?? 0) > 0 && <div className="notice"><Icon name="hourglass" size={17} /><div><strong>{t("Azure is still deleting {count} item(s). Nothing failed: choose Look again in 15 minutes to confirm they are gone.", { count: removed.deleting!.length })}</strong><ul>{removed.deleting!.map(([name], index) => <li key={index}>{name}</li>)}</ul></div></div>}
+      {removed && removed.left.length > 0 && <div className="notice error"><Icon name="warning" size={17} /><div><strong>{t("{removed} removed, {left} could not be removed:", { removed: removed.removed.length, left: removed.left.length })}</strong><ul>{removed.left.map(([name, reason], index) => <li key={index}><LeftoverName parts={leftoverByLabel(name, removed.from)} label={name} />: {tx(reason)}</li>)}</ul></div></div>}
+      {removed && (removed.deleting?.length ?? 0) > 0 && <div className="notice"><Icon name="hourglass" size={17} /><div><strong>{stillDeletingNote(removed.deleting!.length, removed.left.length)}</strong><ul>{removed.deleting!.map(([name], index) => <li key={index}><LeftoverName parts={leftoverByLabel(name, removed.from)} label={name} /></li>)}</ul></div></div>}
       {removed && removed.left.length === 0 && removed.removed.length > 0 && <div className="notice success"><Icon name="check" size={17} /><div>{t("Removed {count} leftover(s).", { count: removed.removed.length })}</div></div>}
       <div className="form-actions">
         <button className="button" onClick={findLeftovers} disabled={!signedIn || !!sweeping || !!busy || !!operation} title={lockReason}><Icon name={sweeping === "find" ? "refresh" : "search"} size={15} spin={sweeping === "find"} />{sweeping === "find" ? t("Looking…") : sweep ? t("Look again") : t("Find leftovers")}</button>
@@ -270,4 +303,14 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button></div>
     </section>}
   </>;
+}
+
+/**
+ * A leftover's kind in the window's language and its name as it is. A name
+ * that says its kind itself (Front Door's label) is a text of the engine's.
+ * Without parts (a label no listed item has), the label as the engine wrote it.
+ */
+export function LeftoverName({ parts, label = "" }: { parts: { kind: string | null; name: string } | null; label?: string }) {
+  if (!parts) return <strong>{label}</strong>;
+  return <>{parts.kind && <span className="kind-tag">{tx(parts.kind)}</span>}<strong>{parts.kind ? parts.name : tx(parts.name)}</strong></>;
 }

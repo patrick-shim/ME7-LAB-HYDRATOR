@@ -1,7 +1,7 @@
 //! Hydrate: the steps run in order, a failed step holds back only the steps
 //! that need it, and a step that needs you waits until you have done it.
 
-use super::errors::{access_lost, readable_message};
+use super::errors::{access_lost, closed, readable_message};
 use super::journal::{Journal, StepState};
 use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL, SETTLING};
 use crate::api::Api;
@@ -79,13 +79,38 @@ const SETTLE_ROUNDS: u32 = 4;
 const ASK_AT_END: &str = "The app asks again at the end of this run.";
 const ASK_IN_A_MINUTE: &str = "Asking again in a minute.";
 const ASK_ON_CONTINUE: &str = "Choose Continue hydrating to ask again.";
+/// Said once the last round still did not work: only then is the button the user's next step.
+const ASK_LATER: &str = "Choose Continue hydrating in a few minutes to ask again.";
+/// Said after a step's result while the run checks the change. A text of its
+/// own: the window shows a result of several sentences one sentence at a
+/// time, and this word is then the last of them. A result that is a list
+/// with no full stop of its own ("A: already held; B: assigned") gets one
+/// before it, so the word never reads as part of the list's last item.
+const VERIFYING: &str = "Verifying…";
 /// Said after a step's own words when Microsoft took the change but does not show it yet.
 const NOT_SHOWN_YET: &str = "Microsoft accepted the change but does not show it yet. Choose Continue hydrating in a few minutes to check again.";
 
+/// A step's result as it stands before [`VERIFYING`]: closed as a sentence,
+/// unless it ends in a closing quote, as the weather check's does (it ends
+/// with the agent's answer in quotes). The window ends a sentence at a
+/// closing quote already, and with a full stop after the quote it would no
+/// longer find that sentence's text.
+fn before_verifying(applied: &str) -> String {
+    let applied = applied.trim();
+    if applied.ends_with(['"', '”']) {
+        applied.to_owned()
+    } else {
+        closed(applied)
+    }
+}
+
 /// Writes a step's state and tells the pages. A stop asked for mid-step leaves
-/// the step to build again, not failed.
+/// the step to build again, not failed; after a take-over its row says why
+/// (the other computer and what to do), not where this run was.
 fn record<F: FnMut(StepUpdate)>(journal: &Journal, lab_id: &str, notify: &mut F, step_id: &str, state: StepState, message: String) -> Result<(), String> {
-    let state = if state == StepState::Failed && stop::is_stopped(&message) { StepState::Pending } else { state };
+    let stopped = state == StepState::Failed && stop::is_stopped(&message);
+    let state = if stopped { StepState::Pending } else { state };
+    let message = if stopped { stop::step_message(&message).to_owned() } else { message };
     journal.set_step(lab_id, step_id, state.clone(), &message)?;
     notify(StepUpdate { step_id: step_id.into(), state, message });
     Ok(())
@@ -94,6 +119,28 @@ fn record<F: FnMut(StepUpdate)>(journal: &Journal, lab_id: &str, notify: &mut F,
 /// How often a run looks back at the steps it left to you: between its
 /// steps, and while a step waits on Microsoft.
 const LOOK_BACK: Duration = Duration::from_secs(60);
+
+/// What a portal step asks when the app can check it, each sentence a text
+/// of its own. Who checks depends on the run. While one is going, only the
+/// run does (the window's own check waits for the run to end): between two
+/// of its steps. Inside a step it looks only every [`LOOK_BACK`] while one
+/// of the few steps whose mode is Wait is in hand, and not even then when
+/// that step is built after a step you finished; every other step, however
+/// long it takes (Front Door's certificate can take an hour), is not
+/// looked into. So the sentence promises the look between steps alone and
+/// says that a long step delays it. After the run, the window's Hydrate
+/// page checks, every 20 seconds.
+const CHECKED_ASK: [&str; 4] = [
+    "Do this in the portal (the steps are below).",
+    "The app checks it by itself and marks it done: a run that is still going looks at it between its steps, so a long step can delay that, and the Hydrate page checks every 20 seconds once the run has ended.",
+    "A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating.",
+    "Check now checks at once.",
+];
+
+/// What a check that saw nothing yet leaves on a waiting step that has no
+/// words of its own, each sentence a text of its own. It gives no interval:
+/// how often the app checks depends on whether a run is going.
+const NOT_VISIBLE_YET: &str = concat!("Not visible yet.", " ", "Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.");
 
 #[cfg(test)]
 thread_local! {
@@ -129,6 +176,10 @@ struct Run<'a, F> {
     /// How often those are checked, and when they last were.
     every: Duration,
     looked: tokio::time::Instant,
+    /// What ends the run, met while a waiting step looked back (lost
+    /// access, a block that ends a run): the step in hand is let finish
+    /// first, then the run ends with it, as it would between two steps.
+    ended: Option<String>,
 }
 
 async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
@@ -148,6 +199,7 @@ where
         asked: Vec::new(),
         every: look_back_every(),
         looked: tokio::time::Instant::now(),
+        ended: None,
     };
     for step in catalog {
         if !run.chosen(step.info().id) {
@@ -157,6 +209,9 @@ where
         // it are built now, not at the next Continue hydrating.
         run.look_back(false).await?;
         run.step(step.as_ref(), true).await?;
+        if let Some(ended) = run.ended.take() {
+            return Err(ended);
+        }
     }
     // Before the run ends: the steps that can be built by now, and what
     // Microsoft was still settling.
@@ -208,7 +263,7 @@ where
     async fn step(&mut self, step: &'a dyn Step, look_back: bool) -> Result<(), String> {
         let (lab, api, journal) = (self.lab, self.api, self.journal);
         let info = step.info();
-        stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
+        stop::check(&lab.lab_id, stop::Before::Step(info.title))?;
         let ctx = StepCtx { lab, api, journal, step_id: info.id };
         if let Some(dep) = self.waits_for(&info)? {
             // Its prerequisite needs the user (or is not built yet): pass it by, go on with the rest.
@@ -289,7 +344,7 @@ where
             } else if step.self_attested() {
                 "Do this in the portal (the steps are below), then choose I've done it: Microsoft offers no way for the app to check it.".to_owned()
             } else {
-                "Do this in the portal (the steps are below). The app checks every 20 seconds and marks it done by itself. A run that is still going then builds the steps that wait for it; once it has ended, choose Continue hydrating. Check now checks at once.".to_owned()
+                CHECKED_ASK.join(" ")
             };
             // Confirmed (I've done it, Check now) while this run looked at it: keep that.
             if let Some(confirmed) = journal.steps(&lab.lab_id)?.into_iter().find(|r| r.step_id == info.id && r.state == StepState::Done) {
@@ -327,7 +382,7 @@ where
                 return Ok(());
             }
         };
-        self.update(info.id, StepState::Running, format!("{applied} Verifying…"))?;
+        self.update(info.id, StepState::Running, format!("{} {VERIFYING}", before_verifying(&applied)))?;
         let verified = match verify_with_retry(step, &ctx).await {
             Ok(v) => v,
             Err(e) => {
@@ -366,11 +421,13 @@ where
                 result = &mut apply => return result,
                 _ = tick.tick(), if looking => {
                     if let Err(e) = self.look_back(true).await {
-                        // A stop or lost access: the step in hand meets it itself and
-                        // ends the run. Anything else stays with the run's failures.
+                        // Looking back fails only with what ends a run. A stop is
+                        // met by the step in hand itself. Anything else is kept:
+                        // the step in hand finishes, then the run ends with it,
+                        // so its words ("nothing after it was tried") stay true.
                         looking = false;
                         if !stop::is_stopped(&e) {
-                            self.failures.push(e);
+                            self.ended = Some(e);
                         }
                     }
                 }
@@ -445,7 +502,7 @@ where
     let info = step.info();
     let ctx = StepCtx { lab, api, journal, step_id: info.id };
     for round in 1..=SETTLE_ROUNDS {
-        stop::check(&lab.lab_id, &format!("'{}'", info.title))?;
+        stop::check(&lab.lab_id, stop::Before::Step(info.title))?;
         record(journal, &lab.lab_id, notify, info.id, StepState::Running, format!("Asking again ({round} of {SETTLE_ROUNDS})…"))?;
         let error = match step.apply(&ctx).await {
             Ok(applied) => {
@@ -477,7 +534,10 @@ where
                 }
             }
             _ => {
-                let message = settling.unwrap_or(error);
+                let message = match settling {
+                    Some(said) => format!("{said} {ASK_LATER}"),
+                    None => error,
+                };
                 record(journal, &lab.lab_id, notify, info.id, StepState::Failed, message.clone())?;
                 if stop::is_stopped(&message) {
                     return Err(message);
@@ -557,7 +617,7 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
         let moved_on = current.as_ref().is_some_and(|r| r.state != StepState::WaitingForUser);
         let keep = moved_on || current.as_ref().is_some_and(|r| !r.message.is_empty());
         if !keep {
-            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.")?;
+            journal.set_step(&lab.lab_id, info.id, StepState::WaitingForUser, NOT_VISIBLE_YET)?;
         }
     }
     Ok(ok)

@@ -17,10 +17,12 @@ export const RECORD_STATUS: Record<DnsRecord["status"], string> = {
  * Juice Shop's DNS records, to add at the person's own DNS provider, each
  * with Copy buttons and what public DNS shows now (engine/juice.rs). With
  * frontDoor, the records of the Juice Shop behind Azure Front Door's WAF
- * (engine/juice_waf.rs).
+ * (engine/juice_waf.rs). With waiting, the step is Your turn: Check now is
+ * on it and the app checks it by itself, so the panel says so. A step that
+ * is to do, blocked or failed shows the panel too, with neither.
  */
-export function DnsRecords({ records, host, domain, token, locked, frontDoor = false, onSaveToken, onError }: {
-  records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean; frontDoor?: boolean;
+export function DnsRecords({ records, host, domain, token, locked, frontDoor = false, waiting = false, onSaveToken, onError }: {
+  records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean; frontDoor?: boolean; waiting?: boolean;
   onSaveToken: (token: string) => Promise<void>; onError: (value: unknown) => void;
 }) {
   const [copied, setCopied] = useState<string | null>(null);
@@ -51,11 +53,14 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
         : t("For each row below, choose its Type, then copy its Name and its Value. Cloudflare calls the value Target for a CNAME and Content for a TXT. Leave TTL at Auto.")}</li>
       <li>{frontDoor ? t("For the CNAME, set Proxy status to DNS only (grey cloud): Front Door can't check your host name through Cloudflare's proxy, and Perception's tests must reach Front Door's WAF, not Cloudflare's.")
         : t("For the CNAME, set Proxy status to DNS only (grey cloud): Azure can't give a certificate through Cloudflare's proxy.")}</li>
-      <li>{t("Save. Each row turns Found here, usually within a minute or two.")}</li>
+      {/* The rows below are those of the last plan read, not live: the plan is read again when a run ends, after Save token and after Check now with no run going. */}
+      {/* Only a step that is Your turn has Check now and is marked done by the app itself. On any other the panel names neither: a run has to come to the step first, and the paragraph below says what a run does. */}
+      <li>{waiting ? t("Save. Public DNS usually has the records within a minute or two, and the app then marks this step done by itself. To see each row's status sooner, choose Check now while no run is going.")
+        : t("Save. Public DNS usually has the records within a minute or two.")}</li>
     </ol>
     <p className="dns-next"><Icon name="info" size={14} /><span>{frontDoor
-      ? t("Then choose Continue hydrating. Front Door checks the _dnsauth record and gives {host} its free certificate, from a few minutes up to an hour. Until that step is done, https://{host} does not open in a browser: a connection or certificate error is expected.", { host })
-      : t("Then choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.", { host })}</span></p>
+      ? t("A run that is still going goes on by itself once the records are found; after it has ended, choose Continue hydrating. Front Door checks the _dnsauth record and gives {host} its free certificate, from a few minutes up to an hour. Until that step is done, https://{host} does not open in a browser: a connection or certificate error is expected.", { host })
+      : t("A run that is still going goes on by itself once the records are found; after it has ended, choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.", { host })}</span></p>
     <div className="dns-rows" role="table" aria-label={t("DNS records")}>
       <div className="dns-row head" role="row"><span role="columnheader">{t("Status")}</span><span role="columnheader">{t("Type")}</span><span role="columnheader">{t("Name")}</span><span role="columnheader">{t("Value")}</span></div>
       {records.map(record => {
@@ -89,7 +94,7 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
       <button className="button small" type="submit" disabled={locked || saving || !!tokenProblem || draft.trim() === token}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{t("Save token")}</button>
     </form>
     {ready && <p className="dns-ready"><Icon name="check" size={14} />{frontDoor
-      ? t("The required records are there. Choose Continue hydrating: the next step waits for Front Door to check {host} and give it its free certificate.", { host })
-      : t("The required records are there. Choose Continue hydrating: the next step connects {host} with Azure's free certificate.", { host })}</p>}
+      ? t("The required records are there. A run that is still going goes on with the next step by itself; once it has ended, choose Continue hydrating. The next step waits for Front Door to check {host} and give it its free certificate.", { host })
+      : t("The required records are there. A run that is still going goes on with the next step by itself; once it has ended, choose Continue hydrating. The next step connects {host} with Azure's free certificate.", { host })}</p>}
   </section>;
 }

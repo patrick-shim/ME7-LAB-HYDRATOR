@@ -304,8 +304,9 @@ async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_re
         api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, refused.clone());
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
-    assert!(error.contains("403 Forbidden") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.contains("403 Forbidden") && error.contains("30 minutes") && error.ends_with("on Lab overview."), "{error}");
     assert!(error.starts_with(super::SETTLING), "a role still settling: the run asks again at its end: {error}");
+    assert!(!error.contains("Continue hydrating"), "the run says when it asks again: these words name no button the run has locked: {error}");
     assert_eq!(api.calls_matching(Method::Post, "/responses").len(), 7, "asked again for a few minutes");
 
     // It passes on a later run, and is not asked again after that.
@@ -411,7 +412,7 @@ async fn a_model_deployment_foundry_does_not_serve_yet_is_waited_for() {
             .expect(Method::Get, "/agents/e7lab-abc123-helpdesk?", 200, json!({"name": "e7lab-abc123-helpdesk"}));
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
-    assert!(error.contains("model deployment") && error.contains("Models + endpoints") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.contains("model deployment") && error.contains("Models + endpoints") && !error.contains("Continue hydrating"), "{error}");
     assert!(error.starts_with(super::SETTLING), "{error}");
     assert!(ctx.output("mcpWeatherCheck").unwrap().is_none(), "not passed");
 }

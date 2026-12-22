@@ -370,3 +370,24 @@ async fn the_kept_juice_shop_homes_certificate_is_not_a_leftover_and_does_not_bi
     let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
     assert!(left.leftovers.iter().all(|l| l.name != "e7lab-juice-contoso-com"), "{:?}", left.leftovers);
 }
+
+/// A removal names what it could not remove by one joined label. The window
+/// finds the leftover again by that label, to show its kind in the user's
+/// language: both sides are checked against testdata/leftover-labels.json.
+#[test]
+fn a_leftover_s_label_is_the_one_the_window_looks_for() {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        kind: String,
+        name: String,
+        label: String,
+    }
+    let rows: Vec<Row> = serde_json::from_str(include_str!("../../testdata/leftover-labels.json")).unwrap();
+    assert!(rows.iter().any(|row| row.name.starts_with(&row.kind)) && rows.iter().any(|row| !row.name.starts_with(&row.kind)), "both shapes of a label");
+    for row in rows {
+        let item = super::sweep::Leftover { kind: row.kind, name: row.name, delete_url: None, purge_url: None, billable: false, held: false };
+        assert_eq!(item.label(), row.label);
+    }
+    // Front Door's own label is the one the fixture's last row is written after.
+    assert!(crate::engine::juice_waf::home_label().starts_with(crate::engine::sweep::FRONT_DOOR));
+}

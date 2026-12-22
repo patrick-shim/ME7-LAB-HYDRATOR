@@ -173,13 +173,14 @@ async fn subscription(ctx: &StepCtx<'_>, found: &mut Findings, global_admin: boo
 /// themselves manage every subscription (User Access Administrator at the
 /// root, which Microsoft logs), and Hydrate then makes them Owner.
 fn owner_help(ctx: &StepCtx<'_>, global_admin: bool, name: &str) -> String {
-    let ask = format!("ask a subscription Owner to add {} as Owner (Azure portal > Subscriptions > {name} > Access control (IAM) > Add role assignment > Owner)", ctx.lab.operator_upn);
+    let who = &ctx.lab.operator_upn;
     if global_admin {
+        let ask = format!("ask a subscription Owner to add {who} as Owner (Azure portal > Subscriptions > {name} > Access control (IAM) > Add role assignment > Owner)");
         format!("As a Global Administrator you can allow it yourself: Azure portal > Microsoft Entra ID > Manage > Properties > Access management for Azure resources > Yes > Save. Then choose Sign in again on Connect and Re-check here; Hydrate makes you Owner of {name}, and you can set that switch back to No afterwards. Or {ask}.")
     } else {
-        let mut ask = ask;
-        ask[..1].make_ascii_uppercase();
-        format!("{ask}, or choose another subscription on Connect, then choose Re-check.")
+        // Written out as the sentence it is, capital and all: the window has
+        // a text for it only as it stands here, not for one changed afterwards.
+        format!("Ask a subscription Owner to add {who} as Owner (Azure portal > Subscriptions > {name} > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check.")
     }
 }
 

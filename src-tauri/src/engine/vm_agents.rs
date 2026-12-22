@@ -454,13 +454,16 @@ impl Step for VmAgents {
         if !ctx.lab.options.vm_agents {
             // Turning the option off removes nothing: say what an earlier run left assigned.
             return Ok(Inspection::Done {
-                evidence: if ctx.recorded_as(&format!("Intune script {name}"))? {
-                    format!(
+                evidence: match super::gsa::earlier_script(ctx, &name).await? {
+                    super::gsa::Earlier::Assigned => format!(
                         "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off. The Intune script '{name}' from an earlier run is still assigned to {}, so Intune installs both again on a lab VM that is built again. To stop that, delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too. What is installed on the VM stays until the VM is built again.",
                         ctx.lab.group_name()
-                    )
-                } else {
-                    "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.".into()
+                    ),
+                    super::gsa::Earlier::Unread => format!(
+                        "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off. An earlier run assigned the Intune script '{name}' to {}, and Intune could not be read just now to see whether it is still there. While it is, Intune installs both again on a lab VM that is built again. To stop that, delete the script in the Intune admin center (Devices > Scripts and remediations > Platform scripts); Dehydrate removes it too. What is installed on the VM stays until the VM is built again.",
+                        ctx.lab.group_name()
+                    ),
+                    super::gsa::Earlier::Nothing => "Not chosen: Lab options > Install Claude Desktop and OpenClaw on the VM is off.".into(),
                 },
             });
         }

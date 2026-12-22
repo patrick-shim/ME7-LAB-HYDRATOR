@@ -183,6 +183,9 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     let result = result.map_err(|e| {
         if e.starts_with("Sign in to this lab's tenant first.") {
             format!("{WINDOW_NOT_SIGNED_IN} {}. Sign in there on Connect, or add --local to run here with the sign-in saved by cli sign-in --remember.", lab.as_deref().unwrap_or("?"))
+        } else if command == "remove-setup" {
+            // The app worded the way on for its button.
+            super::output::removal_for_command_line(&e, lab.as_deref().unwrap_or("<id>"))
         } else {
             e
         }

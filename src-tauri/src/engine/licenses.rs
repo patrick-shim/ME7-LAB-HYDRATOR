@@ -139,6 +139,20 @@ pub fn to_take_back(journal: &Journal, lab_id: &str, user_id: &str, current: &st
     Ok(skus)
 }
 
+/// What Save cost and the billing check say of a license a group gives a
+/// persona: nothing failed, and it is not the lab's to take back.
+pub const FROM_GROUP: &str = "Left as is: a group in the tenant gives this user the license. The lab did not assign it and Microsoft does not let it be taken from the user alone. It stays until the user leaves the group, or until Dehydrate deletes the user.";
+
+/// Whether the user holds the license only because a group gives it:
+/// Microsoft refuses to remove such a license from the user. Without
+/// `licenseAssignmentStates` (not asked for, or not readable) nothing is
+/// known, and the license counts as assigned to the user.
+pub fn only_from_group(user: &Value, sku: &str) -> bool {
+    let Some(states) = user.get("licenseAssignmentStates").and_then(Value::as_array) else { return false };
+    let mut of_sku = states.iter().filter(|state| s(state, "skuId").eq_ignore_ascii_case(sku)).peekable();
+    of_sku.peek().is_some() && of_sku.all(|state| state.get("assignedByGroup").is_some_and(|group| !group.is_null()))
+}
+
 pub fn holds(user: &Value, sku: &str) -> bool {
     user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku)))
 }
@@ -385,7 +399,7 @@ pub(super) async fn give_back(api: &dyn Api, url: &str, prior: &Value, last_try:
             Err(e) if no_free_seat(&e.to_string()) => match waits.next() {
                 Some(wait) => tokio::time::sleep(Duration::from_secs(*wait)).await,
                 None if last_try => return Ok(UndoOutcome::Drifted(format!("Left as is: no seat of this license was free to give back (someone may have taken it since). If this user needs it, assign it in the Microsoft 365 admin center (Billing > Licenses, {ADMIN_CENTER})."))),
-                None => return Err("No seat is free to give this license back yet: the lab's users still hold them. Dehydrate again once the items above are removed.".into()),
+                None => return Err(format!("{} {}", "No seat is free to give this license back yet: the lab's users still hold them.", "Choose Dehydrate lab again once the items above are removed.")),
             },
             Err(e) => return Err(e.to_string()),
         }

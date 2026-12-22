@@ -37,7 +37,8 @@ pub fn removal_message(error: &str, lab: Option<&str>) -> String {
             Some(command) => format!("The sign-in timed out after five minutes, so nothing was removed. Run {command} again."),
         };
     }
-    if let Some(why) = error.strip_prefix("Tenant setup failed: ") {
+    // Raw: words to find, not a text to show.
+    if let Some(why) = error.strip_prefix(r"Tenant setup failed: ") {
         return match &command {
             None => format!("Removing the tenant setup failed: {why}"),
             Some(command) => format!("Removing the tenant setup failed: {why} Once that is solved, run {command} again."),
@@ -56,6 +57,17 @@ pub fn removal_message(error: &str, lab: Option<&str>) -> String {
     // in to a lab ("choose Set up this tenant again"): the removal keeps what
     // Microsoft said and gives its own way on.
     if let Some(said) = sign_in_refusal(error) {
+        // The network, not the account: the advice about the network and the
+        // proxy hint stay, and nothing sends the user to another account.
+        if let Some((_, hint)) = error.split_once(NETWORK_ADVICE) {
+            let next = match &command {
+                None => "Check the network connection (Wi-Fi, VPN or proxy), then choose Remove tenant setup and forget this lab again.".to_owned(),
+                // Raw: said on the command line only, so not a text the window lists.
+                Some(command) => format!(r"Check the network connection (Wi-Fi, VPN or proxy), then run {command} again."),
+            };
+            let hint = Some(hint.trim().to_owned()).filter(|hint| !hint.is_empty());
+            return [Some(NOT_SIGNED_IN.to_owned()), said, Some(next), hint].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        }
         let what = "The sign-in was not finished, so nothing was removed.".to_owned();
         let next = match &command {
             None => "Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant.".to_owned(),
@@ -63,7 +75,19 @@ pub fn removal_message(error: &str, lab: Option<&str>) -> String {
         };
         return [Some(what), said, Some(next)].into_iter().flatten().collect::<Vec<_>>().join(" ");
     }
-    let again = command.map_or("Remove tenant setup and forget this lab again".to_owned(), |command| format!("{command} again"));
+    // The sign-in stopped on this computer, before Microsoft was asked:
+    // nothing was removed either, and "sign in again" would name the wrong button.
+    if let Some(said) = stopped_before_sign_in(error) {
+        let next = match &command {
+            None => "Choose Remove tenant setup and forget this lab again.".to_owned(),
+            // Raw: said on the command line only, so not a text the window lists.
+            Some(command) => format!(r"Run {command} again."),
+        };
+        return [NOT_SIGNED_IN, said, &next].join(" ");
+    }
+    // Raw: the button's name as the setup's own sentences below take it in
+    // place of theirs, so not a text of its own that the window lists.
+    let again = command.map_or(r"Remove tenant setup and forget this lab again".to_owned(), |command| format!("{command} again"));
     let (choose, run) = if lab.is_some() { ("Run", "run") } else { ("Choose", "choose") };
     error
         .replace("Tenant setup stopped", "Removing the tenant setup stopped")
@@ -71,7 +95,29 @@ pub fn removal_message(error: &str, lab: Option<&str>) -> String {
         .replace("the Setup log", "the Cleanup log")
         .replace("Choose Set up tenant again", &format!("{choose} {again}"))
         .replace("choose Set up tenant again", &format!("{run} {again}"))
-        .replace("Start setup again", &format!("{choose} {again}"))
+        // Raw: words to find in the sign-in's time limit, not a text to show.
+        .replace(r"Start setup again", &format!("{choose} {again}"))
+}
+
+/// How the removal says a sign-in that never got as far as Microsoft's answer.
+const NOT_SIGNED_IN: &str = "The sign-in could not be finished, so nothing was removed.";
+/// The sign-in's own advice after a network failure (`auth::sign_in_failure`);
+/// the proxy hint follows it. A raw string: words to find, not a text to show.
+const NETWORK_ADVICE: &str = r" Check the network connection (Wi-Fi, VPN or proxy), then sign in again.";
+
+/// What stopped a browser sign-in on this computer (`auth::sign_in_as` and
+/// what it calls), said without the sign-in's own "try again", which names
+/// no button of the removal. None for any other error.
+fn stopped_before_sign_in(error: &str) -> Option<&'static str> {
+    // Raw strings to find; the texts to show are whole sentences of their own.
+    let said: [(&str, &str); 5] = [
+        (r"Could not open the local sign-in callback", "The app could not open the local address the browser sign-in answers to: check the local firewall policy."),
+        (r"Could not read the callback address", "The app could not read the local address the browser sign-in answers to."),
+        (r"The local sign-in listener stopped", "The app's listener for the browser sign-in stopped unexpectedly."),
+        (r"Could not initialize the secure authentication client", "The app could not start its secure sign-in client."),
+        (r"Microsoft returned an unsupported token response", "Microsoft answered the sign-in with a token the app cannot use."),
+    ];
+    said.iter().find(|(lead, _)| error.starts_with(lead)).map(|(_, said)| *said)
 }
 
 /// A browser sign-in Microsoft declined or did not finish (`auth::sign_in_as`
@@ -359,14 +405,84 @@ mod tests {
             removal_message(&sign_in[0], None),
             format!("The sign-in was not finished, so nothing was removed. Microsoft said: {consent}. Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant.")
         );
+        // The network, not the account: the network advice stays, and so does the proxy hint.
         assert_eq!(
             removal_message(&sign_in[2], Some("20261221-2100")),
-            "The sign-in was not finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Run remove-setup --lab 20261221-2100 --yes again, and sign in with a Global Administrator of the lab tenant."
+            "The sign-in could not be finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then run remove-setup --lab 20261221-2100 --yes again."
         );
+        let hint = "This computer gets its proxy from a script (PAC), which the app cannot read: set HTTPS_PROXY to the proxy's address.";
+        assert_eq!(
+            removal_message(&format!("{} {hint}", sign_in[2]), None),
+            format!("The sign-in could not be finished, so nothing was removed. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then choose Remove tenant setup and forget this lab again. {hint}")
+        );
+        let page = "Microsoft did not finish the sign-in. Microsoft's token endpoint returned an HTML page (field 'access_token'). Check the network connection (Wi-Fi, VPN or proxy), then sign in again.";
+        assert!(!removal_message(page, None).contains("Global Administrator") && removal_message(page, None).contains("returned an HTML page (field 'access_token')."), "{}", removal_message(page, None));
         // Microsoft gave no reason: no empty sentence in its place.
         assert_eq!(
             removal_message(&sign_in[6], None),
             "The sign-in was not finished, so nothing was removed. Choose Remove tenant setup and forget this lab again, and sign in with a Global Administrator of the lab tenant."
+        );
+    }
+
+    /// The same with the messages as the sign-in itself writes them, so a
+    /// sentence reworded there cannot slip past the removal unnoticed: each
+    /// gets the removal's words, and none of the sign-in's own advice.
+    #[test]
+    fn every_message_the_sign_in_writes_gets_the_removals_words() {
+        use crate::auth::{denied_reason, remedy, sign_in_failure, Remedy};
+        let unreachable = "Could not reach login.microsoftonline.com (network, proxy or timeout).";
+        let hint = crate::computer::PAC_HINTS[1];
+        let written = [
+            denied_reason("consent_required", "AADSTS65004: User declined to consent to access the app. Trace ID: 1 Correlation ID: 2"),
+            denied_reason("access_denied", "AADSTS50105: The signed in user is not assigned to a role for the application."),
+            denied_reason("access_denied", ""),
+            sign_in_failure(remedy(unreachable), unreachable, ""),
+            sign_in_failure(remedy(unreachable), unreachable, hint),
+            sign_in_failure(Remedy::Network, "Microsoft's token endpoint returned an HTML page (field 'access_token').", ""),
+            sign_in_failure(Remedy::SignIn, "Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication.", ""),
+            sign_in_failure(Remedy::Setup, "Microsoft said: AADSTS65001: The user or administrator has not consented to use the application.", ""),
+            sign_in_failure(Remedy::Setup, "", ""),
+            sign_in_failure(Remedy::Blocked, "Microsoft said: AADSTS700016: Application was not found in the directory.", ""),
+        ];
+        for error in &written {
+            let window = removal_message(error, None);
+            assert!(window.starts_with("The sign-in ") && window.contains(", so nothing was removed. "), "not recognised: {error}\n-> {window}");
+            assert!(window.contains("Remove tenant setup and forget this lab again"), "{window}");
+            assert!(!window.contains("Set up th") && !window.contains("lab app") && !window.contains("sign in again") && !window.contains("Sign in again") && !window.contains("on Connect"), "{window}");
+            assert_eq!(crate::engine::readable_message(&window), window);
+            let cli = removal_message(error, Some("20261221-2100"));
+            assert!(cli.contains("remove-setup --lab 20261221-2100 --yes again") && !cli.contains("Choose") && !cli.contains("choose") && !cli.contains("on Connect"), "{cli}");
+        }
+        // The proxy hint the sign-in added is still there, last.
+        assert!(removal_message(&written[4], None).ends_with(hint.trim()), "{}", removal_message(&written[4], None));
+    }
+
+    /// A sign-in that stopped on this computer, before Microsoft answered,
+    /// removed nothing either: the removal says so and how to run it again,
+    /// without the sign-in's own "sign in again" or "retry".
+    #[test]
+    fn a_sign_in_that_stopped_on_this_computer_says_nothing_was_removed() {
+        // As auth.rs writes them (the test below keeps the two files in step).
+        let stopped = [
+            "Could not open the local sign-in callback. Check local firewall policy and try again.",
+            "Could not read the callback address.",
+            "The local sign-in listener stopped unexpectedly. Please retry.",
+            "Could not initialize the secure authentication client.",
+            "Microsoft returned an unsupported token response. Sign in again.",
+        ];
+        let auth = include_str!("auth.rs");
+        for error in stopped {
+            assert!(auth.contains(&format!("\"{error}\"")), "auth.rs no longer writes: {error}");
+            let window = removal_message(error, None);
+            assert!(window.starts_with("The sign-in could not be finished, so nothing was removed. ") && window.ends_with(" Choose Remove tenant setup and forget this lab again."), "{window}");
+            assert!(!window.contains("Sign in again") && !window.contains("retry") && !window.contains("try again"), "{window}");
+            assert_eq!(crate::engine::readable_message(&window), window);
+            let cli = removal_message(error, Some("20261221-2100"));
+            assert!(cli.ends_with(" Run remove-setup --lab 20261221-2100 --yes again.") && !cli.contains("Choose"), "{cli}");
+        }
+        assert_eq!(
+            removal_message(stopped[0], None),
+            "The sign-in could not be finished, so nothing was removed. The app could not open the local address the browser sign-in answers to: check the local firewall policy. Choose Remove tenant setup and forget this lab again."
         );
     }
 

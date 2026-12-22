@@ -56,6 +56,117 @@ export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<P
   return pages;
 }
 
+/** The page that shows an operation while it runs: Dehydrate for the cleanups and the leftover search, Hydrate for the rest. */
+function operationPage(kind: Operation["kind"]): Page {
+  return isCleanup(kind) || kind === "sweep" ? "dehydrate" : "hydrate";
+}
+
+/**
+ * Where "open the running operation" leads: its page, on the lab it runs
+ * for. The window may be on another lab meanwhile (Open lab stays open during
+ * a run) or on none, and that lab's page shows nothing of the run. Without a
+ * sign-in for the run's lab, its page asks for one.
+ * An app update belongs to no lab: the window stays on its own lab, and
+ * opens the page only where that lab can reach it.
+ */
+export function operationTarget(operation: Operation, labs: LabProfile[], reachable: Set<Page>): { labId: string | null; page: Page } | null {
+  const page = operationPage(operation.kind);
+  if (labs.some(lab => lab.labId === operation.labId)) return { labId: operation.labId, page };
+  return reachable.has(page) ? { labId: null, page } : null;
+}
+
+/**
+ * The saved labs as just read, with every lab that reads the same as before
+ * kept as the object it was. The list is read again whenever the window comes
+ * back to the front: a read that changed nothing then starts nothing over on
+ * the pages that follow their lab (the licenses on Lab options, the
+ * permission notices).
+ */
+export function keepUnchanged(previous: LabProfile[], next: LabProfile[]): LabProfile[] {
+  const before = new Map(previous.map(lab => [lab.labId, lab]));
+  const kept = next.map(lab => {
+    const was = before.get(lab.labId);
+    return was && JSON.stringify(was) === JSON.stringify(lab) ? was : lab;
+  });
+  return kept.length === previous.length && kept.every((lab, index) => lab === previous[index]) ? previous : kept;
+}
+
+/**
+ * What Lab options shows after the lab's saved options changed while the
+ * page was open (a save from the command line or another window, seen when
+ * the window comes back to the front): the saved ones, unless something was
+ * changed on the page since it last took them. Edits under way stay, and
+ * Save then writes them as before.
+ */
+export function followSavedOptions(shown: LabOptions | null, taken: LabOptions | null, saved: LabOptions | null): LabOptions | null {
+  if (!saved) return shown;
+  return shown === null || JSON.stringify(shown) === JSON.stringify(taken) ? saved : shown;
+}
+
+/**
+ * Lab options as the page holds them: what the form shows, and what it
+ * would show had nothing been changed on it. That is the saved options the
+ * page last took or, for a lab that has none, the defaults and the
+ * recommended license, which the page fills in by itself. The two read the
+ * same until you change something: options saved elsewhere are followed
+ * for as long, and an edit of yours stays, in whichever order the
+ * defaults, the tenant's licenses and a save made elsewhere arrive.
+ */
+export interface OptionsForm {
+  /** Null until the defaults or the saved options are read. */
+  shown: LabOptions | null;
+  /** What the page took or chose by itself: what it shows while nothing was changed on it. */
+  taken: LabOptions | null;
+  /** The lab's saved options were taken: the defaults and the recommended license are for a lab that has none. */
+  saved: boolean;
+  /** The license the tenant's list recommends, once it is read. */
+  recommended?: string;
+}
+
+/** Lab options as the page opens: the lab's saved options, or nothing yet for a lab that has none. */
+export function optionsForm(saved: LabOptions | null): OptionsForm {
+  return { shown: saved, taken: saved, saved: !!saved };
+}
+
+/**
+ * The defaults of a lab with no saved options were read. They fill a page
+ * that shows nothing yet, with the recommended license when the tenant's
+ * list was read before them. They never replace options saved meanwhile,
+ * nor what the page shows already.
+ */
+export function withDefaultOptions(form: OptionsForm, defaults: LabOptions): OptionsForm {
+  if (form.saved || form.shown) return form;
+  const filled = form.recommended && !defaults.licenseSkuId ? { ...defaults, licenseSkuId: form.recommended } : defaults;
+  return { ...form, shown: filled, taken: filled };
+}
+
+/**
+ * The tenant's list of licenses recommends one. Only a lab with no saved
+ * options gets it, and only once: saved options keep their choice, Don't
+ * assign licenses included, and so does a choice you made after it. It is
+ * the page's choice, not an edit of yours, so it goes into both.
+ */
+export function withRecommendedLicense(form: OptionsForm, skuId: string): OptionsForm {
+  if (form.saved || form.recommended) return form;
+  const fill = (options: LabOptions | null) => options && !options.licenseSkuId ? { ...options, licenseSkuId: skuId } : options;
+  return { ...form, recommended: skuId, shown: fill(form.shown), taken: fill(form.taken) };
+}
+
+/** The lab's saved options as the window just read them: followed unless something was changed on the page (followSavedOptions). */
+export function withSavedOptions(form: OptionsForm, saved: LabOptions | null): OptionsForm {
+  // Nothing saved yet, or the very ones the page took already.
+  if (!saved || saved === form.taken) return form;
+  return { ...form, shown: followSavedOptions(form.shown, form.taken, saved), taken: saved, saved: true };
+}
+
+/** The permission notices of one lab, as the window shows them. */
+export interface LabGaps { labId: string; gaps: string[] }
+
+/** After a read of a lab's permission notices failed: it says nothing, so what was showing for that lab stays. */
+export function gapsUnread(shown: LabGaps, labId: string): LabGaps {
+  return shown.labId === labId ? shown : { labId, gaps: [] };
+}
+
 /** Client-side mirror of the backend checks, so the form can explain problems before saving. */
 export function optionProblems(options: LabOptions): string[] {
   const problems: string[] = [];
@@ -186,6 +297,24 @@ export function leftBehind(plan: PlannedStep[], live: Record<string, StepState> 
 
 export function typicalMinutes(stepId: string): [number, number] {
   return TYPICAL_MINUTES[stepId] ?? [0, 1];
+}
+
+/** A step the run is working on, and since when. */
+export interface RunningStep { id: string; since: number }
+
+/**
+ * The steps a run is working on, oldest first, after one more update. While a
+ * step that waits on Microsoft is under way, the run looks back and builds
+ * the steps that became ready, so two can be under way at once. The pill and
+ * the banner name the newest, which is the one the Hydrate page names (a step
+ * built while looking back comes before the waiting one in the plan). When it
+ * ends they go back to the one before it, with the time that one has taken.
+ */
+export function stepsUnderWay(running: RunningStep[], update: { stepId: string; state: StepState }, now: number): RunningStep[] {
+  const known = running.some(step => step.id === update.stepId);
+  if (update.state === "running") return known ? running : [...running, { id: update.stepId, since: now }];
+  // No longer under way: it ended, or went to Your turn.
+  return known ? running.filter(step => step.id !== update.stepId) : running;
 }
 
 /** The one thing the Hydrate page tells the user, and the one button it offers. */
@@ -347,6 +476,48 @@ export function clock(seconds: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/**
+ * Whether the operation is a Hydrate, which looks back at the steps left to
+ * you. A scenario action (Send the signals again, Reset the scenario) takes
+ * the same kind under a label of its own, builds its one step and ends: no
+ * run looks at a step that waits for you then. The engine's label is in
+ * English; one that runs elsewhere has more after the lab's id. A run of
+ * chosen steps from the command line (hydrate --only, retry --step) carries
+ * a Hydrate's label and is taken for one.
+ */
+export function runLooksBack(operation: Operation | null): boolean {
+  return operation?.kind === "hydrate" && operation.label.startsWith("Hydrating lab ");
+}
+
+/**
+ * The note under a portal step's clicks: who checks the step, and what
+ * builds the steps that wait for it. While a Hydrate of this lab is going
+ * only the run looks (the page's own 20-second check waits for the run to
+ * end): between two of its steps. Inside a step it looks only in some of
+ * those that wait on Microsoft, and in none it builds after a step you
+ * finished, so the note promises the look between steps and says a long
+ * step can delay it. The run builds what waited itself, so the note names
+ * neither the 20 seconds nor Continue hydrating, which is off then.
+ * While anything else holds the lab (`held`: a scenario action, a cleanup,
+ * Do it for me, another lab's operation) no Hydrate looks at the step and
+ * the page's own check waits until that has ended: the note says so, and
+ * that the 20 seconds start then if the step still waits for you (a
+ * Dehydrate that ends clean puts every step back to To do, and the page
+ * checks only steps that wait). It does not say that nothing checks the
+ * step: Do it for me checks the one it works on.
+ * The text is the English one: show it with t().
+ */
+export function checkNote(step: { selfAttested: boolean; appBuilt: boolean }, hydrating: boolean, held = false): string {
+  if (step.selfAttested) return mark("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.");
+  if (hydrating) return mark("The run looks at this step between its steps, so a long step can delay that; it marks it done once it sees the change and then builds the steps that wait for it.");
+  if (held) return step.appBuilt
+    ? mark("While another operation is running, the app does not check this step every 20 seconds. Once that has ended, if this step still waits for you, the app checks every 20 seconds and marks it done once it sees the change; Continue hydrating then builds the rest.")
+    : mark("While another operation is running, the app does not check this step every 20 seconds. Once that has ended, if this step still waits for you, the app checks every 20 seconds and marks it done once it sees the change; Continue hydrating then builds the steps that wait for it.");
+  return step.appBuilt
+    ? mark("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest.")
+    : mark("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it.");
+}
+
 /** What a command returned: its value, or the error it was rejected with. */
 export type CommandResult = { ok: true; value: unknown } | { ok: false; error: string };
 export type EndTone = "done" | "turn" | "warning" | "error";
@@ -388,7 +559,7 @@ export function operationOutcome(english: string, steps: StepUpdate[], result: C
     const residuals = result.value.residuals;
     // What you chose to keep, notes and portal-only reminders are not left
     // behind by mistake: the verdict below the banner calls them fine too.
-    const open = residuals.filter(residual => !["kept", "kept-billing", "note", "portal"].includes(residualKind(residual)));
+    const open = residuals.filter(residual => !["kept", "kept-billing", "note", "portal", "left-on"].includes(residualKind(residual)));
     const line = (residual: { label: string; reason: string }) => residual.reason ? `${tx(residual.label)}: ${tx(residual.reason)}` : tx(residual.label);
     if (open.length > 0) {
       return { tone: "warning", text: open.length === 1 ? t("{operation} finished, but 1 item was left in place:", { operation: label }) : t("{operation} finished, but {count} items were left in place:", { operation: label, count: open.length }), items: open.map(line) };

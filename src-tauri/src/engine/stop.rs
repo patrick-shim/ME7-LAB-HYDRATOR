@@ -52,22 +52,48 @@ pub fn clear(lab_id: &str) {
     let _ = std::fs::remove_file(file(lab_id));
 }
 
+/// Where a run is when it looks for a stop request.
+#[derive(Clone, Copy)]
+pub enum Before<'a> {
+    /// The step with this title.
+    Step(&'a str),
+    /// The run's first step: it was still getting ready.
+    FirstStep,
+    /// The next look of a step that waits.
+    NextCheck,
+}
+
 /// Fails with [`STOPPED`] when a stop was asked for.
-pub fn check(lab_id: &str, before: &str) -> Result<(), String> {
-    if requested(lab_id) {
-        if let Some(why) = taken(lab_id) {
-            return Err(format!("{TAKEN} before {before}: {why}"));
-        }
-        return Err(format!("{STOPPED} before {before}. Nothing was left half done; Continue hydrating picks up from here."));
+pub fn check(lab_id: &str, before: Before) -> Result<(), String> {
+    if !requested(lab_id) {
+        return Ok(());
     }
-    Ok(())
+    if let Some(why) = taken(lab_id) {
+        // A take-over is told by its reason: the window's end notice shows
+        // only what follows the colon, and a step's row keeps only that
+        // (step_message).
+        let before = match before {
+            Before::Step(title) => format!("'{title}'"),
+            Before::FirstStep => "the first step".to_owned(),
+            Before::NextCheck => "the next check".to_owned(),
+        };
+        return Err(format!("{TAKEN} before {before}: {why}"));
+    }
+    // Each case is a whole text of its own, with the quotes around a step's
+    // title in it: the window then shows all of it, the title too, in the
+    // user's language. Words put in as a value would stay in English.
+    Err(match before {
+        Before::Step(title) => format!("{STOPPED} before '{title}'. Nothing was left half done; Continue hydrating picks up from here."),
+        Before::FirstStep => format!("{STOPPED} before the first step. Nothing was left half done; Continue hydrating picks up from here."),
+        Before::NextCheck => format!("{STOPPED} before the next check. Nothing was left half done; Continue hydrating picks up from here."),
+    })
 }
 
 /// Sleeps, looking for a stop request every second.
 pub async fn pause(lab_id: &str, wait: Duration) -> Result<(), String> {
     let end = tokio::time::Instant::now() + wait;
     loop {
-        check(lab_id, "the next check")?;
+        check(lab_id, Before::NextCheck)?;
         let now = tokio::time::Instant::now();
         if now >= end {
             return Ok(());
@@ -79,6 +105,16 @@ pub async fn pause(lab_id: &str, wait: Duration) -> Result<(), String> {
 /// Also when a step put its own words before the stop message.
 pub fn is_stopped(message: &str) -> bool {
     message.contains(STOPPED) || message.contains(TAKEN)
+}
+
+/// What a step's row keeps of a stop met inside the step. A take-over is its
+/// reason alone ("Lab x was run on …. Choose Continue hydrating here once
+/// … is done."), which the window has a text for; the head before it says
+/// where the run was and is for the run's own end notice. Your own Stop
+/// stays whole.
+pub fn step_message(message: &str) -> &str {
+    let Some(at) = message.find(TAKEN) else { return message };
+    message[at..].split_once(": ").map_or(message, |(_, why)| why)
 }
 
 #[cfg(test)]
@@ -100,10 +136,33 @@ mod tests {
         clear(&lab);
         assert!(!requested(&lab));
         request_because(&lab, "Lab x was run on the computer B.").unwrap();
-        let err = check(&lab, "'Create the lab group'").unwrap_err();
-        assert!(err.starts_with(TAKEN) && err.ends_with("Lab x was run on the computer B."), "{err}");
+        let err = check(&lab, Before::Step("Create the lab group")).unwrap_err();
+        assert_eq!(err, format!("{TAKEN} before 'Create the lab group': Lab x was run on the computer B."));
         assert!(is_stopped(&err), "a take-over is not a failure either");
+        // A step's row keeps the reason, not where the run was; your own Stop is kept whole.
+        assert_eq!(step_message(&err), "Lab x was run on the computer B.");
+        assert_eq!(step_message(&format!("Security Administrator for lab-user1@contoso.com: {err}")), "Lab x was run on the computer B.");
+        assert_eq!(step_message(&format!("{TAKEN} before the next check: Lab x was run on the computer B.")), "Lab x was run on the computer B.");
+        let own = format!("{STOPPED} before the next check. Nothing was left half done; Continue hydrating picks up from here.");
+        assert_eq!(step_message(&own), own);
+        assert_eq!(step_message("Microsoft answered 409: try later."), "Microsoft answered 409: try later.");
         clear(&lab);
         assert_eq!(taken(&lab), None);
+    }
+
+    /// The window has a text for each of these with the step's title as its
+    /// only changing part: a title passed in with its quotes, or words such
+    /// as "the first step" passed in as a value, would be shown in English.
+    #[test]
+    fn where_a_run_stopped_is_a_whole_text_for_each_case() {
+        let lab = format!("stopwhere{}", std::process::id());
+        clear(&lab);
+        assert!(check(&lab, Before::FirstStep).is_ok(), "nothing asked, nothing stopped");
+        request(&lab).unwrap();
+        let rest = "Nothing was left half done; Continue hydrating picks up from here.";
+        assert_eq!(check(&lab, Before::Step("Create the lab group")).unwrap_err(), format!("{STOPPED} before 'Create the lab group'. {rest}"));
+        assert_eq!(check(&lab, Before::FirstStep).unwrap_err(), format!("{STOPPED} before the first step. {rest}"));
+        assert_eq!(check(&lab, Before::NextCheck).unwrap_err(), format!("{STOPPED} before the next check. {rest}"));
+        clear(&lab);
     }
 }

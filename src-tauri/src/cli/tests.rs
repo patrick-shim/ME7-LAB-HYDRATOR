@@ -42,6 +42,19 @@ fn teardown_headlines_fail_while_money_may_still_be_spent() {
     // Kept on purpose and still billing: clean, said honestly.
     let kept_billing = json!({"removed": [], "residuals": [{"label": "Defender CSPM", "reason": crate::engine::KEPT_BILLING, "portalUrl": null}]});
     assert!(headlines("dehydrate", &kept_billing).is_ok());
+    let (lines, problems) = super::output::cleanup_lines("dehydrate", &kept_billing);
+    assert_eq!((lines.as_slice(), problems.len()), (["KEPT BILLING what you chose to keep still costs money: Defender CSPM".to_owned(), format!("KEPT Defender CSPM: {}", crate::engine::KEPT_BILLING), "CLEAN apart from 1 change(s) kept on purpose".to_owned()].as_slice(), 0));
+    // A setting you turned on yourself for the lab that is still on (Defender
+    // for Servers for the subscription): no failure, but never "nothing billable".
+    let left_on = json!({"removed": ["x"], "residuals": [{"label": crate::engine::identity::PLAN_REMINDER, "reason": crate::engine::identity::PLAN_LEFT_ON, "portalUrl": "https://portal.azure.com/"}]});
+    for command in ["dehydrate", "remove-billable", "identity-remove"] {
+        let (lines, problems) = super::output::cleanup_lines(command, &left_on);
+        assert!(problems.is_empty(), "{command}: {problems:?}");
+        assert!(!lines.iter().any(|l| l.contains("NOTHING BILLABLE")), "{command}: {lines:?}");
+        assert_eq!(lines[0], "LEFT ON Defender for Servers turned on for the subscription: you turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.", "{command}");
+        assert_eq!(lines.get(1).map(String::as_str), (command != "remove-billable").then_some("CLEAN"), "{command}: {lines:?}");
+    }
+    assert_eq!(super::output::cleanup_lines("dehydrate", &json!({"removed": ["x"], "residuals": []})).0, ["NOTHING BILLABLE LEFT", "CLEAN"]);
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": []})).is_ok());
     assert!(headlines("sweep", &json!({"leftovers": [], "unchecked": ["Intune scripts: 403"]})).is_err());
     assert!(headlines("sweep", &json!({"leftovers": [{"kind": "k", "name": "n"}], "unchecked": [], "report": {"removed": [], "left": [["k n", "403"]]}})).is_err());
@@ -78,14 +91,369 @@ fn a_look_says_what_azure_is_deleting_and_never_to_remove_it() {
     assert!(headlines("sweep", &json!({"leftovers": [group], "unchecked": []})).is_ok());
 }
 
+/// remove-setup run through the open app gets the app's words, which name
+/// its button: the command line says the command, as a run here does.
+#[test]
+fn a_removal_run_through_the_app_names_the_command_not_the_button() {
+    use super::output::removal_for_command_line;
+    for error in [
+        crate::auth::SETUP_SIGN_IN_TIMED_OUT,
+        "Could not open your default browser. Check your default browser settings and retry sign-in.",
+        "Microsoft did not let you in (Microsoft said: access_denied). Check that you picked the lab tenant's admin account, not your everyday work account, and finish any extra verification Microsoft asks for. Then sign in again.",
+        "Microsoft did not finish the sign-in. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then sign in again.",
+        "Could not read the callback address.",
+        "Tenant setup finished without a result. Look at the Setup log for the error, then choose Set up tenant again.",
+    ] {
+        // What the app answers, and what a run on the command line itself says.
+        let window = crate::bootstrap::removal_message(error, None);
+        let here = crate::bootstrap::removal_message(error, Some("20261221-2100"));
+        assert_eq!(removal_for_command_line(&window, "20261221-2100"), here, "from: {window}");
+    }
+}
+
+/// Every sentence the engine puts a leftover removal's retry in reads as a
+/// command line instruction: the engine words it for a button, which the
+/// command line does not have.
 #[test]
 fn a_leftover_s_reason_names_the_command_not_a_button() {
-    use super::output::sweep_reason;
-    for again in ["Remove leftovers again", "the same command again"] {
-        assert_eq!(sweep_reason(&format!("Still being deleted: Azure is still deleting it. Choose {again} in 15 minutes to confirm it is gone.")), "Still being deleted: Azure is still deleting it. Run the same command again in 15 minutes to confirm it is gone.");
-        assert_eq!(sweep_reason(&format!("Microsoft answered 409: wait a few minutes, then choose {again}.")), "Microsoft answered 409: wait a few minutes, then run the same command again.");
-        assert_eq!(sweep_reason(&format!("Not tried: the network was lost. {again} once that is fixed.")), "Not tried: the network was lost. Run the same command again once that is fixed.");
+    use super::output::{reason_here, sweep_reason};
+    use crate::engine::cleanup_reason;
+    let lab = "20261221-2100";
+    // What Microsoft answers, as the API client words it.
+    let refused = |status: u16, code: &str| format!("Permission required: DELETE /v1.0/groups/g1 returned {status} ({code}): Not allowed.");
+    // Through the open app ("Remove leftovers again"), run here ("the same command again"), and another lab's objects.
+    for again in ["Remove leftovers again", "the same command again", "Remove lab 20270102-0900's objects again"] {
+        let said = |reason: &str| if again.starts_with("Remove leftovers") { sweep_reason(reason) } else { reason_here(reason, again, lab) };
+        for (reason, here) in [
+            (format!("Still being deleted: Azure is still deleting it. Choose {again} in 15 minutes to confirm it is gone."), "Still being deleted: Azure is still deleting it. Run the same command again in 15 minutes to confirm it is gone."),
+            (format!("Microsoft answered 409: wait a few minutes, then choose {again}."), "Microsoft answered 409: wait a few minutes, then run the same command again."),
+            (format!("Not tried: the network was lost. {again} once that is fixed."), "Not tried: the network was lost. Run the same command again once that is fixed."),
+            (format!("Not tried: the network was lost. They stay on the record: {again} once that is fixed, and it picks up from there."), "Not tried: the network was lost. They stay on the record: run the same command again once that is fixed, and it picks up from there."),
+            (format!("Azure took the delete, but the network or your sign-in was lost before the app could read whether it is gone. Choose {again} once Azure can be read: it looks again."), "Azure took the delete, but the network or your sign-in was lost before the app could read whether it is gone. Run the same command again once Azure can be read: it looks again."),
+            // A copy left in the recycle bin, and a persona whose roles were taken off.
+            (cleanup_reason("Deleted, but it is still in the recycle bin. Choose Dehydrate lab again to purge it.", again), "Deleted, but it is still in the recycle bin. Run the same command again to purge it."),
+            (cleanup_reason("Deleted, but could not purge it (HTTP 400). Choose Dehydrate lab again to purge it.", again), "Deleted, but could not purge it (HTTP 400). Run the same command again to purge it."),
+            (cleanup_reason("Its 2 admin role(s) were taken off; choose Dehydrate lab again in a few minutes.", again), "Its 2 admin role(s) were taken off; run the same command again in a few minutes."),
+        ] {
+            assert_eq!(said(&reason), here, "from: {reason}");
+            // Said once, it stays as it is: the closing lines go over a reason again.
+            assert_eq!(sweep_reason(here), here);
+        }
+        // A refused sign-in and a missing permission: Connect's buttons are the window's.
+        let signed_out = said(&cleanup_reason(&refused(401, "InvalidAuthenticationToken"), again));
+        let no_permission = said(&cleanup_reason(&refused(403, "Authorization_RequestDenied"), again));
+        if again.starts_with("Remove leftovers") {
+            // The open app ran it, and its window has Connect.
+            assert!(signed_out.ends_with("Choose Sign in again on Connect, then run the same command again."), "{signed_out}");
+            assert!(no_permission.ends_with("or choose Set up this tenant again on Connect, then run the same command again."), "{no_permission}");
+        } else {
+            assert!(signed_out.ends_with("Run cli sign-in --lab 20261221-2100 --remember, then run the same command again."), "{signed_out}");
+            assert!(no_permission.ends_with("or run cli setup --lab 20261221-2100, then run the same command again."), "{no_permission}");
+        }
+        for reason in [&signed_out, &no_permission] {
+            assert!(!reason.contains(again) || again == "the same command again", "{reason}");
+            assert!(!reason.contains("hoose the same") && !reason.contains(", then the same") && !reason.contains("Run run") && !reason.contains("run run"), "{reason}");
+        }
     }
+    // A sign-in that ended while a removal ran here: the sentences that name Connect name the commands.
+    let lost = "Not tried: the network or your sign-in was lost (Microsoft refused the sign-in token for https://graph.microsoft.com, also a fresh one. If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there. Then run it again). the same command again once that is fixed.";
+    let said = reason_here(lost, "the same command again", lab);
+    assert!(said.contains("run cli sign-in --lab 20261221-2100 --remember; if the lab app lacks a permission, run cli setup --lab 20261221-2100. Then run it again). Run the same command again once that is fixed."), "{said}");
+    let signed_out = reason_here("Not tried: the network or your sign-in was lost (Permission required: You were signed out. Sign in on Connect, then run it again). the same command again once that is fixed.", "the same command again", lab);
+    assert!(signed_out.contains("You were signed out. Run cli sign-in --lab 20261221-2100 --remember, then run it again). Run the same command again"), "{signed_out}");
+    // A renewal Microsoft refused: both of Connect's buttons become commands, not only the first.
+    for (advice, here) in [
+        ("Choose Set up this tenant again on Connect, then Sign in again there.", "Run cli setup --lab 20261221-2100, then run cli sign-in --lab 20261221-2100 --remember."),
+        ("Choose Set up this tenant again on Connect so the lab app has its write permissions, then Sign in again there.", "Run cli setup --lab 20261221-2100 so the lab app has its write permissions, then run cli sign-in --lab 20261221-2100 --remember."),
+        ("Choose Set up this tenant again on Connect so the lab app can create Foundry agents, then Sign in again there.", "Run cli setup --lab 20261221-2100 so the lab app can create Foundry agents, then run cli sign-in --lab 20261221-2100 --remember."),
+        ("Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.", "Run cli sign-in --lab 20261221-2100 --remember again and check the app's delegated permissions, admin consent, and Conditional Access requirements."),
+    ] {
+        // Every sentence the sign-in writes for it, so a reworded one fails here.
+        assert!(include_str!("../auth.rs").contains(advice), "auth.rs no longer writes: {advice}");
+        let refused = format!("Permission required: For Microsoft Graph (write), access was refused for this sign-in. {advice} AADSTS65001: The user or administrator has not consented.");
+        let said = reason_here(&cleanup_reason(&refused, "the same command again"), "the same command again", lab);
+        assert!(said.contains(here), "{said}");
+        assert!(!said.contains("Sign in again there") && !said.contains("on Connect"), "{said}");
+    }
+    // The sign-in advice lists the window's buttons that start a run: no cleanup renames one of them.
+    let browser = "In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first.";
+    assert!(include_str!("../auth.rs").contains(browser));
+    for again in ["Remove leftovers again", "the same command again", "Save cost again", "Dehydrate lab again"] {
+        let reason = cleanup_reason(&format!("Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). {browser} On the command line, run cli sign-in --lab <id> --remember again."), again);
+        assert!(reason.contains(browser), "{reason}");
+        assert!(sweep_reason(&reason).contains(browser) && reason_here(&reason, again, lab).contains(browser), "{reason}");
+    }
+}
+
+/// The closing lines of a cleanup say a retry as the command, like the
+/// lines of a leftover removal: the engine words it for the window's button.
+#[test]
+fn a_cleanup_s_closing_lines_name_the_command_not_a_button() {
+    use serde_json::json;
+    for (command, button) in [("dehydrate", "Dehydrate lab again"), ("remove-billable", "Save cost again"), ("identity-remove", "Remove Active Directory again")] {
+        // A lab resource group that could not be read, as the engine words it.
+        let unread = engine::unread_group("Active Directory resource group rg-e7lab-identity", "timed out", &format!("Choose {button}."));
+        assert_eq!(unread.reason, format!("Not read (timed out), so the app cannot tell whether this lab still has it. If it does, it still costs money. Choose {button}."));
+        let value = json!({"removed": [], "residuals": [
+            {"label": "Key vault kv-e7lab", "reason": format!("Deleted, but it is still in the recycle bin. Choose {button} to purge it."), "portalUrl": null},
+            {"label": "Azure resource group rg-e7lab", "reason": format!("Still being deleted: Azure is still deleting it. Choose {button} in 15 minutes to confirm it is gone."), "portalUrl": null},
+            unread,
+        ]});
+        let (lines, problems) = super::output::cleanup_lines(command, &value);
+        assert!(lines.contains(&"NOT REMOVED Key vault kv-e7lab: Deleted, but it is still in the recycle bin. Run the same command again to purge it.".to_owned()), "{command}: {lines:?}");
+        assert!(lines.contains(&"STILL BEING DELETED Azure resource group rg-e7lab: Still being deleted: Azure is still deleting it. Run the same command again in 15 minutes to confirm it is gone.".to_owned()), "{command}: {lines:?}");
+        assert!(lines.iter().any(|line| line.starts_with("COULD NOT CHECK Active Directory resource group rg-e7lab-identity: ") && line.ends_with("Run the same command again.")), "{command}: {lines:?}");
+        assert!(lines.iter().all(|line| !line.contains(button) && !line.contains("hoose")), "{command}: {lines:?}");
+        // The group costs money if it is still there, and nothing else answers for it: never "nothing billable".
+        assert!(!lines.iter().any(|line| line.contains("NOTHING BILLABLE")), "{command}: {lines:?}");
+        assert!(problems.iter().any(|problem| problem == "Could not check whether anything still costs money."), "{command}: {problems:?}");
+    }
+    // What you chose to keep still bills, and that much is known whatever else could not be read.
+    // Its line stays next to a lab resource group that was not read (Save cost keeping the licenses).
+    let licenses = engine::Residual { label: "User Alex Kim holds a license".into(), reason: "Kept: you chose to keep the persona licenses, and they still cost money. To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).".into(), portal_url: None };
+    assert_eq!(licenses.kind(), engine::ResidualKind::KeptBilling);
+    let unread = engine::unread_group("Azure Front Door resource group rg-e7lab-juice-waf", "timed out", "Choose Save cost again.");
+    let (lines, problems) = super::output::cleanup_lines("remove-billable", &json!({"removed": [], "residuals": [unread, licenses]}));
+    assert!(lines[0].starts_with("COULD NOT CHECK Azure Front Door resource group rg-e7lab-juice-waf: ") && lines[0].ends_with("If it does, it still costs money. Run the same command again."), "{lines:?}");
+    assert_eq!(lines[1..], [
+        "KEPT BILLING what you chose to keep still costs money: User Alex Kim holds a license",
+        "KEPT User Alex Kim holds a license: Kept: you chose to keep the persona licenses, and they still cost money. To return them, run save-cost --yes without --keep-licenses.",
+        "NOT CONFIRMED CLEAN",
+    ]);
+    assert_eq!(problems, ["Could not check whether anything still costs money.", "Could not search every place that may hold the lab's objects."]);
+    // It stays next to a bill that could not be read too (Dehydrate leaving a Defender plan).
+    let value = json!({"removed": [], "residuals": [
+        {"label": "Billing check: could not check (Azure resources: 403)", "reason": "Could not check", "portalUrl": null},
+        {"label": "Defender CSPM", "reason": engine::KEPT_BILLING, "portalUrl": null},
+    ]});
+    let (lines, problems) = super::output::cleanup_lines("dehydrate", &value);
+    assert_eq!(lines, [
+        "COULD NOT CHECK Billing check: could not check (Azure resources: 403)".to_owned(),
+        "KEPT BILLING what you chose to keep still costs money: Defender CSPM".to_owned(),
+        format!("KEPT Defender CSPM: {}", engine::KEPT_BILLING),
+        "NOT CONFIRMED CLEAN".to_owned(),
+    ]);
+    assert_eq!(problems, ["Could not check whether anything still costs money."]);
+    // Grants that could not be checked cost nothing: the bill was read, and the line about it stays.
+    let grants = json!({"removed": [], "residuals": [engine::unchecked_grants("Could not read the lab's list of grants.")]});
+    let (lines, problems) = super::output::cleanup_lines("dehydrate", &grants);
+    assert!(lines.contains(&"NOTHING BILLABLE LEFT".to_owned()) && lines.contains(&"NOT CONFIRMED CLEAN".to_owned()), "{lines:?}");
+    assert_eq!(problems, ["Could not check every grant this lab made on another computer."]);
+    // What Save cost could not read of the settings this lab turned on from another computer is not so:
+    // a Defender plan may still be on, and the billing check finds a plan only through the lab's record.
+    let settings = json!({"removed": [], "residuals": [engine::unchecked_billing("Could not read the lab's list of grants.")]});
+    let (lines, problems) = super::output::cleanup_lines("remove-billable", &settings);
+    assert!(lines[0].starts_with("COULD NOT CHECK settings this lab may have turned on from another computer: Could not read the lab's list of grants. Defender CSPM and Defender for Key Vault may still be on for the subscription"), "{lines:?}");
+    assert_eq!(lines[1..], ["NOT CONFIRMED CLEAN"], "never nothing billable: {lines:?}");
+    assert_eq!(problems, ["Could not check whether anything still costs money.", "Could not search every place that may hold the lab's objects."]);
+    // Nor is the Active Directory group that could not be read at the end of a cleanup, as the
+    // engine words it there: the sensor's record stays because the lab's servers may still be in Azure.
+    let sensor_stays = "so the app did not delete Defender for Identity's record of the sensor: it stays while the lab's servers may still be in Azure.";
+    assert!(include_str!("../engine/teardown.rs").contains(sensor_stays), "the cleanup no longer writes: {sensor_stays}");
+    for (command, button) in [("dehydrate", "Dehydrate lab again"), ("remove-billable", "Save cost again"), ("identity-remove", "Remove Active Directory again")] {
+        let unread = json!({"removed": [], "residuals": [{"label": "Could not check: Active Directory resource group rg-e7lab-abc123-identity", "reason": format!("Not read (timed out), {sensor_stays} Choose {button}."), "portalUrl": null}]});
+        let (lines, problems) = super::output::cleanup_lines(command, &unread);
+        assert_eq!(lines, [format!("COULD NOT CHECK Active Directory resource group rg-e7lab-abc123-identity: Not read (timed out), {sensor_stays} Run the same command again."), "NOT CONFIRMED CLEAN".to_owned()], "{command}");
+        assert_eq!(problems, ["Could not check whether anything still costs money.", "Could not search every place that may hold the lab's objects."], "{command}");
+    }
+}
+
+/// Save cost keeps only what still bills: a Defender plan or Front Door
+/// that another lab still uses, the licenses of personas another lab shares.
+/// Its closing lines then name what was kept and never say that nothing
+/// billable is left, as the window does not. Dehydrate also keeps settings
+/// that cost nothing, so a line it kept does not take that sentence away.
+#[test]
+fn save_cost_that_kept_something_for_another_lab_does_not_say_nothing_billable_is_left() {
+    use super::output::cleanup_lines;
+    use serde_json::json;
+    // How Save cost words the two lines: a reworded one fails here.
+    let save_cost = include_str!("../engine/billable.rs");
+    assert!(save_cost.contains("\"Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off.\"") && save_cost.contains("\"Kept: another lab in this tenant still uses these personas.\""));
+    for (label, reason) in [
+        ("Defender for Cloud plan Servers", "Kept: lab def456 still uses it. Save cost or Dehydrate of lab def456 turns it off."),
+        ("Persona licenses", "Kept: another lab in this tenant still uses these personas."),
+    ] {
+        let kept = engine::Residual { label: label.into(), reason: reason.into(), portal_url: None };
+        assert_eq!(kept.kind(), engine::ResidualKind::Kept, "{reason}");
+        let (lines, problems) = cleanup_lines("remove-billable", &json!({"removed": ["x"], "residuals": [kept]}));
+        assert_eq!(lines, [format!("KEPT {label}: {reason}")]);
+        assert!(problems.is_empty(), "nothing failed: {problems:?}");
+    }
+    // Save cost that kept nothing still says it, and so does a Dehydrate that kept a setting for another lab.
+    assert_eq!(cleanup_lines("remove-billable", &json!({"removed": ["x"], "residuals": []})).0, ["NOTHING BILLABLE LEFT"]);
+    let shared = json!({"removed": ["x"], "residuals": [{"label": "Group LAB", "reason": "Kept: still used by lab def456. It is removed when you dehydrate def456.", "portalUrl": null}]});
+    assert_eq!(cleanup_lines("dehydrate", &shared).0, ["NOTHING BILLABLE LEFT", "KEPT Group LAB: Kept: still used by lab def456. It is removed when you dehydrate def456.", "CLEAN apart from 1 change(s) kept on purpose"]);
+}
+
+/// What was kept stays kept when the same command runs again: its line
+/// names the command that removes it, not a retry and not the window's
+/// choice, whether the cleanup ran here or in the open app.
+#[test]
+fn a_kept_line_names_the_command_that_removes_it() {
+    use super::output::cleanup_lines;
+    use crate::engine::{juice, juice_waf, Residual};
+    use serde_json::json;
+    let item = |label: String, reason: &str| Residual { label, reason: reason.to_owned(), portal_url: None };
+    // How the engine ends these lines: a reworded sentence fails here.
+    let choice = "To remove it, choose Dehydrate lab again and Remove.";
+    for reason in [juice::HOME_KEPT, juice_waf::HOME_KEPT, juice_waf::HOME_KEPT_BILLING] {
+        assert!(reason.ends_with(choice), "{reason}");
+    }
+    let value = json!({"removed": [], "residuals": [item(juice::home_label(), juice::HOME_KEPT), item(juice_waf::home_label(), juice_waf::HOME_KEPT)]});
+    let (lines, problems) = cleanup_lines("dehydrate", &value);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(lines.contains(&format!("KEPT {}: {}", juice::home_label(), juice::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-home."))), "{lines:?}");
+    assert!(lines.contains(&format!("KEPT {}: {}", juice_waf::home_label(), juice_waf::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-waf-home."))), "{lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("CLEAN apart from 2 change(s) kept on purpose"));
+    // Front Door once the billing check found it still there.
+    let billing = json!({"removed": [], "residuals": [item(juice_waf::home_label(), juice_waf::HOME_KEPT_BILLING)]});
+    let (billing, _) = cleanup_lines("dehydrate", &billing);
+    assert_eq!(billing[0], format!("KEPT BILLING what you chose to keep still costs money: {}", juice_waf::home_label()));
+    assert!(billing[1].starts_with("KEPT ") && billing[1].ends_with("To remove it, run dehydrate --yes --undo-tenant-wide juice-waf-home."), "{billing:?}");
+    // Save cost told to keep the persona licenses.
+    let ticked = "To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).";
+    assert!(include_str!("../commands/dehydrate.rs").contains(ticked), "Save cost no longer writes: {ticked}");
+    let licenses = json!({"removed": [], "residuals": [item("User Alex Kim holds a license".into(), &format!("Kept: you chose to keep the persona licenses, and they still cost money. {ticked}"))]});
+    let (licenses, problems) = cleanup_lines("remove-billable", &licenses);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(licenses, ["KEPT BILLING what you chose to keep still costs money: User Alex Kim holds a license", "KEPT User Alex Kim holds a license: Kept: you chose to keep the persona licenses, and they still cost money. To return them, run save-cost --yes without --keep-licenses."]);
+    for line in lines.iter().chain(&billing).chain(&licenses) {
+        assert!(!line.contains("the same command again") && !line.contains("hoose") && !line.contains("ticked"), "{line}");
+    }
+    // What a kept line says without such a choice stays as written, and another item's retry is still the command.
+    let mixed = json!({"removed": [], "residuals": [
+        item("TAP policy".into(), "Kept: you chose to leave it. It applies to everyone. You can undo it later from Dehydrate."),
+        item("Key vault kv-e7lab".into(), "Deleted, but it is still in the recycle bin. Choose Dehydrate lab again to purge it."),
+    ]});
+    let (mixed, _) = cleanup_lines("dehydrate", &mixed);
+    assert!(mixed.contains(&"KEPT TAP policy: Kept: you chose to leave it. It applies to everyone. You can undo it later from Dehydrate.".to_owned()), "{mixed:?}");
+    assert!(mixed.contains(&"NOT REMOVED Key vault kv-e7lab: Deleted, but it is still in the recycle bin. Run the same command again to purge it.".to_owned()), "{mixed:?}");
+}
+
+/// Dehydrate, Save cost and Remove Active Directory, run here, say every
+/// reason of their result as commands: the retry, Connect's buttons and
+/// what removes a kept item. Each item stays the kind it was, and the
+/// closing lines made from the result say the same words.
+#[test]
+fn a_cleanup_that_runs_here_says_its_result_as_commands() {
+    use super::output::{cleanup_lines, cleanup_said_here};
+    use crate::engine::{cleanup_reason, juice, DehydrateReport, Residual, ResidualKind};
+    let lab = "20261221-2100";
+    let item = |label: &str, reason: String| Residual { label: label.to_owned(), reason, portal_url: None };
+    // What Microsoft answers, as the API client words it.
+    let refused = |status: u16, code: &str| format!("Permission required: DELETE /v1.0/groups/g1 returned {status} ({code}): Not allowed.");
+    for (command, button) in [("dehydrate", "Dehydrate lab again"), ("remove-billable", "Save cost again"), ("identity-remove", "Remove Active Directory again")] {
+        let mut report = DehydrateReport {
+            removed: vec![],
+            residuals: vec![
+                item("Group E7 Lab one", cleanup_reason(&refused(401, "InvalidAuthenticationToken"), button)),
+                item("Group E7 Lab two", cleanup_reason(&refused(403, "Authorization_RequestDenied"), button)),
+                item("Key vault kv-e7lab", cleanup_reason("Deleted, but it is still in the recycle bin. Choose Dehydrate lab again to purge it.", button)),
+                item(&juice::home_label(), juice::HOME_KEPT.to_owned()),
+            ],
+        };
+        // As the window gets them: its buttons, by name.
+        assert!(report.residuals[..3].iter().all(|r| r.reason.contains(button)), "{:?}", report.residuals);
+        let kinds: Vec<ResidualKind> = report.residuals.iter().map(Residual::kind).collect();
+        cleanup_said_here(&mut report, command, lab);
+        let said: Vec<&str> = report.residuals.iter().map(|r| r.reason.as_str()).collect();
+        assert!(said[0].ends_with("Run cli sign-in --lab 20261221-2100 --remember, then run the same command again."), "{command}: {}", said[0]);
+        assert!(said[1].ends_with("or run cli setup --lab 20261221-2100, then run the same command again."), "{command}: {}", said[1]);
+        assert_eq!(said[2], "Deleted, but it is still in the recycle bin. Run the same command again to purge it.", "{command}");
+        assert!(said[3].ends_with("To remove it, run dehydrate --yes --undo-tenant-wide juice-home."), "{command}: {}", said[3]);
+        for reason in &said {
+            assert!(!reason.contains(button) && !reason.contains("on Connect") && !reason.contains("hoose"), "{command}: {reason}");
+        }
+        assert_eq!(report.residuals.iter().map(Residual::kind).collect::<Vec<_>>(), kinds, "{command}");
+        // Nothing is left for the closing lines to say differently.
+        let (lines, _) = cleanup_lines(command, &serde_json::to_value(&report).unwrap());
+        for residual in &report.residuals {
+            assert!(lines.iter().any(|line| line.ends_with(&format!("{}: {}", residual.label, residual.reason))), "{command}: {} in {lines:?}", residual.reason);
+        }
+    }
+    // Every kind of item the window tells apart, and the engine's fixed texts
+    // that decide a kind: said for the command line, each is the kind it was.
+    #[derive(serde::Deserialize)]
+    struct Row {
+        label: String,
+        reason: String,
+        #[serde(rename = "portalUrl")]
+        portal_url: Option<String>,
+    }
+    let rows: Vec<Row> = serde_json::from_str(include_str!("../testdata/residual-kinds.json")).unwrap();
+    let mut items: Vec<Residual> = rows.into_iter().map(|row| Residual { label: row.label, reason: row.reason, portal_url: row.portal_url }).collect();
+    items.extend([
+        Residual { label: "Device e7lab-vm".into(), reason: engine::DEVICE_DELETE_REFUSED.into(), portal_url: Some(engine::ENTRA_DEVICES.into()) },
+        Residual { label: engine::identity::PLAN_REMINDER.into(), reason: engine::identity::PLAN_LEFT_ON.into(), portal_url: Some("https://portal.azure.com/".into()) },
+        item("Perception", engine::perception_kept(true)),
+        item("Perception", engine::perception_kept(false)),
+        item(&engine::juice_waf::home_label(), engine::juice_waf::HOME_KEPT.to_owned()),
+        item(&engine::juice_waf::home_label(), engine::juice_waf::HOME_KEPT_BILLING.to_owned()),
+        engine::unchecked_grants("Microsoft refused the sign-in (401). Choose Sign in again on Connect, then Dehydrate lab again."),
+        engine::unchecked_billing("Microsoft refused the sign-in (401). Choose Sign in again on Connect, then Save cost again."),
+    ]);
+    for (command, button) in [("dehydrate", "Dehydrate lab again"), ("remove-billable", "Save cost again"), ("identity-remove", "Remove Active Directory again")] {
+        let mut report = DehydrateReport { removed: vec![], residuals: items.clone() };
+        report.residuals.push(engine::unread_group("Active Directory resource group rg-e7lab-identity", "timed out", &format!("Choose {button}.")));
+        let before = report.clone();
+        cleanup_said_here(&mut report, command, lab);
+        for (was, now) in before.residuals.iter().zip(&report.residuals) {
+            assert_eq!(now.kind(), was.kind(), "{command}: {} became {}", was.reason, now.reason);
+            assert_eq!((&now.label, &now.portal_url), (&was.label, &was.portal_url));
+        }
+        // A device record Microsoft refused to delete: Connect's button is the setup command, and
+        // the line is still a removal that failed, not a change left to a portal for its link.
+        let devices: Vec<&Residual> = before.residuals.iter().zip(&report.residuals).filter(|(was, _)| was.reason == engine::DEVICE_DELETE_REFUSED).map(|(_, now)| now).collect();
+        assert_eq!(devices.len(), 2, "the shared table's row and the engine's own text: {devices:?}");
+        for now in devices {
+            assert_eq!(now.kind(), ResidualKind::Failed, "{command}: {}", now.reason);
+            assert!(now.reason.contains("Run cli setup --lab 20261221-2100 and sign in as a Global Administrator, then Dehydrate again. Or delete it yourself in Entra > Devices."), "{command}: {}", now.reason);
+            assert!(!now.reason.contains("On Connect") && !now.reason.contains("hoose"), "{command}: {}", now.reason);
+        }
+        // The verdict is the one the window's words give.
+        let verdict = |report: &DehydrateReport| cleanup_lines(command, &serde_json::to_value(report).unwrap()).1;
+        assert_eq!(verdict(&report), verdict(&before), "{command}");
+    }
+}
+
+/// other-labs --remove-lab and sweep --remove, run here, say why something
+/// stayed through the same words, in their lines and in their result.
+#[test]
+fn removals_that_run_here_say_their_reasons_as_commands() {
+    let source = include_str!("run.rs");
+    let arm = |from: &str, to: &str| {
+        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
+        &body[..body.find(to).unwrap_or_else(|| panic!("{to}"))]
+    };
+    let other = arm("\"other-labs\" => {", "headlines(\"remove-lab\"");
+    assert!(other.contains("residual.reason = super::output::reason_here(&residual.reason, &again, &id)") && other.contains("println!(\"SWEEP {}\", super::output::reason_here(&m, &again, &id))"), "{other}");
+    assert!(other.contains("format!(\"Remove lab {}'s objects again\", other.trim().to_ascii_lowercase())"), "the retry as Other labs names it, with the id as the removal words it: {other}");
+    let sweep = arm("\"sweep\" => {", "headlines(\"sweep\"");
+    assert!(sweep.contains("*reason = super::output::reason_here(reason, again, &id)"), "{sweep}");
+    // Dehydrate, Save cost and Remove Active Directory: the whole result, before it is printed and closed.
+    for command in ["dehydrate", "remove-billable", "identity-remove"] {
+        let body = arm(&format!("\"{command}\" => {{"), &format!("headlines(\"{command}\""));
+        let said = body.find(&format!("super::output::cleanup_said_here(&mut report, \"{command}\", &id);")).unwrap_or_else(|| panic!("{command} says its result as commands: {body}"));
+        let printed = body.find("let value = serde_json::to_value(report)").unwrap_or_else(|| panic!("{command} prints its result: {body}"));
+        assert!(said < printed, "{command}: the result is said as commands before it is printed");
+    }
+}
+
+/// A grant that could not be checked from another computer: the line says
+/// what, Microsoft's answer in words, and any advice in it as a command.
+#[test]
+fn a_warning_about_unchecked_grants_names_the_command_not_a_button() {
+    let adopted = engine::Adoption {
+        unchecked: Some("Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Continue hydrating.".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        super::output::adopted_lines(&adopted, "20261221-2100"),
+        ["WARN Not every grant this lab made on another computer could be checked. Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then run the same command again."]
+    );
+    // The window's log names the cleanup that is running.
+    assert!(adopted.warnings("Save cost again")[0].ends_with("wait a few minutes, then choose Save cost again."), "{:?}", adopted.warnings("Save cost again"));
 }
 
 #[test]
@@ -203,6 +571,8 @@ fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
     assert!(is_refusal("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. AADSTS700082: expired."));
     assert!(!is_refusal("The stored sign-in could not be resumed. Sign in again: choose Sign in on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. Could not reach login.microsoftonline.com (network, proxy or timeout)."));
     assert!(!is_refusal("The app did not answer."));
+    // The Personas block that ends a run: waiting and running again changes nothing.
+    assert!(is_refusal("megan@contoso.onmicrosoft.com belongs to lab 20261220-0900, which another computer made in this tenant. Two labs cannot share the personas, so this run built nothing more. Choose Sign in again on Connect (command line: sign-in): this computer then continues lab 20261220-0900."));
 }
 
 /// Every window action has a command-line command, and every command
@@ -454,11 +824,122 @@ fn the_command_line_names_commands_where_the_window_names_buttons() {
         ("This check did not get an answer for it. Choose Check again.", "Run cli prereqs again."),
         ("PowerShell 7 is optional: choose Fix everything to ask again, or carry on without it.", "run cli prereqs --only powershell to ask again"),
         ("In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package).", "Run cli prereqs (it installs"),
+        // A Mac whose password prompt was closed, and one where the installer left PowerShell 7 not found.
+        ("The password prompt was closed, so PowerShell 7 was not installed. Press Try again when you or an administrator can type the password.", "Run cli prereqs again when you or an administrator can type the password."),
+        ("The installer finished, but PowerShell 7 was not found. Restart the app and check again.", "was not found. Run cli prereqs again."),
+        // The module script's own rows, which --skip-powershell prints.
+        ("The app's window needs the Microsoft Edge WebView2 Runtime. Fix everything (or the installer) adds it, or install it from Company Portal.", "cli prereqs (or the installer) adds it"),
+        ("The Microsoft Graph module is too old. Fix everything adds a version that works, for your user account; the one there stays as it is.", "cli prereqs adds a version that works"),
+        ("PowerShell 7 is optional: only the Purview check uses it. Fix everything in the app installs it, or with Homebrew run: brew install powershell.", "cli prereqs installs it, or with Homebrew"),
+        // A check alone on a PC without PowerShell 7: the row as the script words it, and as
+        // Windows PowerShell writes it in the row's JSON line (the apostrophe as \u0027).
+        ("PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app's computer check (Windows asks for administrator approval).", "To add it, run cli prereqs --only powershell (Windows asks for administrator approval)."),
+        (
+            r#"E7LAB-ITEM: {"id":"powershell","label":"PowerShell 7","state":"missing","detail":"PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app\u0027s computer check (Windows asks for administrator approval).","attempt":1,"of":3}"#,
+            "To add it, run cli prereqs --only powershell (Windows asks for administrator approval).\",\"attempt\":1",
+        ),
     ] {
         let said = for_command_line(window, None);
         assert!(said.contains(command), "{said}");
-        assert!(!said.contains("on this row") && !said.contains("Fix everything") && !said.contains("Check again"), "{said}");
+        assert!(!said.contains("on this row") && !said.contains("on its row") && !said.contains("Fix everything") && !said.contains("Check again") && !said.contains("Try again") && !said.contains("Restart the app"), "{said}");
     }
+    // The script still words that row so (in PowerShell, '' is one apostrophe inside a string).
+    assert!(crate::prereqs::SCRIPT.contains("To add it, choose Install on its row in the app''s computer check (Windows asks for administrator approval)."), "the module script's row for a PC without PowerShell 7");
     // Words that name no button stay as they are.
     assert_eq!(for_command_line("Version 7.4.6.", None), "Version 7.4.6.");
+}
+
+/// permissions, run here, says why the lab app's permissions could not be
+/// read with the commands that fix it: Connect's buttons are the window's.
+#[test]
+fn unread_permissions_name_commands_when_the_command_runs_here() {
+    use super::output::for_command_line;
+    use crate::auth::{user_message, RefreshError, Resource};
+    // Microsoft refused the renewal for want of consent, as the read of the permissions passes it on.
+    let consent = RefreshError::Refused(" Microsoft said: AADSTS65001: The user or administrator has not consented to use the application.".into());
+    let unread = format!("The lab app's permissions could not be read just now, so the app cannot tell whether one is missing. {}", user_message(&consent, Resource::GraphWrite));
+    assert!(unread.contains("Choose Set up this tenant again on Connect so the lab app has its write permissions, then Sign in again there."), "{unread}");
+    let said = for_command_line(&unread, Some("20261221-2100"));
+    assert!(said.contains("Run cli setup --lab 20261221-2100 so the lab app has its write permissions, then run cli sign-in --lab 20261221-2100 --remember."), "{said}");
+    assert!(!said.contains("Connect") && !said.contains("Sign in again there"), "{said}");
+    // The sentence before the reason is the one the read writes.
+    assert!(include_str!("../commands/session.rs").contains("\"The lab app's permissions could not be read just now, so the app cannot tell whether one is missing.\""));
+}
+
+/// A permission the lab app lacks is said with the commands that add it
+/// when the command runs here: permissions prints each one (in its MISSING
+/// line and in the JSON after the lines), and dehydrate warns about those
+/// it needs.
+#[test]
+fn a_missing_permission_names_commands_when_the_command_runs_here() {
+    use super::output::for_command_line;
+    // The advice the read of the permissions ends each gap with.
+    let advice = "On Connect, choose Set up this tenant again and sign in as a Global Administrator; then choose Sign in again if the app asks.";
+    assert!(include_str!("../commands/session.rs").contains(&format!("{{why}}. {advice}\")")), "session.rs no longer writes: {advice}");
+    for (scope, why, _) in crate::auth::LATER_WRITE_SCOPES {
+        let said = for_command_line(&format!("The lab app in this tenant lacks {scope}: {why}. {advice}"), Some("20261221-2100"));
+        assert_eq!(said, format!("The lab app in this tenant lacks {scope}: {why}. Run cli setup --lab 20261221-2100 and sign in as a Global Administrator; then run cli sign-in --lab 20261221-2100 --remember if a command asks for a sign-in."));
+    }
+    // Both commands print a gap through those words, and permissions prints its JSON from the same list.
+    let source = include_str!("run.rs");
+    let arm = |from: &str, to: &str| {
+        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
+        &body[..body.find(to).unwrap_or_else(|| panic!("{to}"))]
+    };
+    let permissions = arm("\"permissions\" => {", "\"status\" => {");
+    let said = permissions.find("let gaps: Vec<String> = gaps.iter().map(|gap| super::output::for_command_line(gap, Some(&id))).collect();").unwrap_or_else(|| panic!("permissions says each gap as commands: {permissions}"));
+    for printed in ["println!(\"MISSING {gap}\")", "print(&json!(gaps))"] {
+        assert!(permissions.find(printed).is_some_and(|at| at > said), "{printed} comes after the gaps are said as commands: {permissions}");
+    }
+    let dehydrate = arm("\"dehydrate\" => {", "headlines(\"dehydrate\"");
+    assert!(dehydrate.contains("println!(\"WARN {}\", super::output::for_command_line(&gap, Some(&id)))"), "{dehydrate}");
+    // The activity log keeps the window's words: the window shows it.
+    assert!(dehydrate.contains("crate::activitylog::write(&id, \"undo\", \"\", &gap);"), "{dehydrate}");
+}
+
+/// sign-in can end on another lab id: this computer goes on with the lab
+/// the tenant already has, and the id it started with is saved no more.
+/// The notes after it name commands, so they carry the id from then on.
+#[test]
+fn sign_in_names_the_lab_it_ended_on_in_the_commands_it_suggests() {
+    use super::run::kept_sign_in_note;
+    let note = kept_sign_in_note("20261221-2100", false, false).expect("a sign-in that is not kept says so");
+    assert!(note.contains("run cli sign-in --lab 20261221-2100 --remember"), "{note}");
+    let replaced = kept_sign_in_note("20261221-2100", true, true).expect("a kept sign-in that was replaced says so");
+    assert!(replaced.contains("for lab 20261221-2100 was replaced"), "{replaced}");
+    assert_eq!(kept_sign_in_note("20261221-2100", false, true), None);
+    // The lab is continued before any line names a command, and each such line takes the id from then on.
+    let source = include_str!("run.rs");
+    let arm = &source[source.find("\"sign-in\" => {").expect("the sign-in command")..];
+    let arm = &arm[..arm.find("\"stop\" => {").expect("the command after it")];
+    let continued = arm.find("continue_tenant_lab(").expect("the tenant's lab is continued");
+    for line in ["kept_sign_in_note(&now,", "for_command_line(&warning, Some(&now))"] {
+        assert!(arm.find(line).is_some_and(|at| at > continued), "{line} must come after the lab is continued, with its id from then on");
+    }
+    assert!(!arm[continued..].contains("--lab {id}") && !arm[continued..].contains("Some(&id)"), "a command named after the lab is continued must not carry the id from before");
+}
+
+/// prereqs --skip-powershell prints the module script's lines and its
+/// result: both name the command, as the rows of the full check do.
+#[test]
+fn the_module_only_check_names_the_command_in_its_lines_and_its_details() {
+    use super::updates::details_said_here;
+    let mut result = serde_json::json!({
+        "powershell": "present",
+        "modules": { "Microsoft.Graph.Authentication": "missing" },
+        "details": { "Microsoft.Graph.Authentication": "Not installed. Fix everything installs it for your user account.", "webview2": "Fix everything (or the installer) adds it." },
+    });
+    details_said_here(&mut result);
+    assert_eq!(result["details"]["Microsoft.Graph.Authentication"], "Not installed. cli prereqs installs it for your user account.");
+    assert_eq!(result["details"]["webview2"], "cli prereqs (or the installer) adds it.");
+    // What is not a detail stays as the script wrote it, and a result without details is left alone.
+    assert_eq!(result["modules"]["Microsoft.Graph.Authentication"], "missing");
+    let mut bare = serde_json::json!({ "powershell": "present" });
+    details_said_here(&mut bare);
+    assert_eq!(bare, serde_json::json!({ "powershell": "present" }));
+    // The script's progress lines go through the same words, not out as they came.
+    let source = include_str!("updates.rs");
+    let body = &source[source.find("args.flag(\"skip-powershell\")").expect("the module-only way")..];
+    let branch = &body[..body.find("return if ready").expect("the end of the module-only way")];
+    assert!(branch.contains("eprintln!(\"PREREQS: {}\", said_here(&line))") && branch.contains("details_said_here(&mut result)"), "{branch}");
 }

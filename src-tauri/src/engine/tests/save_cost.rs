@@ -228,3 +228,41 @@ async fn save_cost_returns_every_license_the_lab_gave_and_gives_borrowed_ones_ba
     assert_eq!(journal.output("abc123", &super::licenses::assigned_key("u1")).unwrap(), None);
     assert_eq!(journal.step_state("abc123", "licenses").unwrap(), StepState::Pending);
 }
+
+/// A tenant that licenses every user through a group: the persona holds the
+/// license, but the lab did not give it and Microsoft refuses to take it
+/// from the user. Save cost says so and does not try, nothing fails, and
+/// the licenses borrowed from sample users still go back.
+#[tokio::test]
+async fn save_cost_leaves_a_license_a_group_gives_and_says_so() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "licenses", StepState::Done, "Every persona already holds the license.").unwrap();
+    let lender = super::licenses::Lender { id: "megan".into(), display_name: "Megan Bowen".into(), upn: "MeganB@contoso.onmicrosoft.com".into(), enabled: true, disabled_plans: vec![] };
+    journal.record("abc123", "licenses", &super::licenses::borrow_change(&lender, "sku-a", "E5")).unwrap();
+    let mut ctx = lab();
+    ctx.options.license_sku_id = "sku-a".into();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "users/u1?$select=userPrincipalName,assignedLicenses,licenseAssignmentStates", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": [{"skuId": "sku-a"}], "licenseAssignmentStates": [{"skuId": "SKU-A", "assignedByGroup": "group-1", "state": "Active"}]}))
+        .expect(Method::Get, "users/megan?", 200, json!({"id": "megan", "assignedLicenses": []}))
+        .expect(Method::Post, "users/megan/assignLicense", 200, json!({}));
+    let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Post, "users/u1/assignLicense").is_empty(), "a license a group gives is never taken from the user");
+    let line = report.residuals.iter().find(|r| r.label == "License of lab-user1@contoso.onmicrosoft.com").expect("the persona's license is named");
+    assert_eq!((line.reason.as_str(), line.kind()), (super::licenses::FROM_GROUP, crate::engine::ResidualKind::Note), "{line:?}");
+    assert_eq!(crate::engine::readable_message(super::licenses::FROM_GROUP), super::licenses::FROM_GROUP);
+    assert!(!report.residuals.iter().any(|r| matches!(r.kind(), crate::engine::ResidualKind::Failed | crate::engine::ResidualKind::Bad)), "{report:?}");
+    // Nothing failed, so the borrowed license goes back.
+    assert!(report.removed.iter().any(|r| r.contains("Megan Bowen")), "{report:?}");
+    // Nothing was returned, so the step keeps its state.
+    assert_eq!(journal.step_state("abc123", "licenses").unwrap(), StepState::Done);
+
+    // Given to the user as well as by a group: the user's own assignment is the lab's to take back.
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", &super::licenses::assigned_key("u1"), "sku-a").unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "users/u1?$select=", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": [{"skuId": "sku-a"}], "licenseAssignmentStates": [{"skuId": "sku-a", "assignedByGroup": "group-1"}, {"skuId": "sku-a", "assignedByGroup": null}]}))
+        .expect(Method::Post, "users/u1/assignLicense", 200, json!({}));
+    let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "users/u1/assignLicense")[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
+    assert!(report.removed.iter().any(|r| r == "License of lab-user1@contoso.onmicrosoft.com") && !report.residuals.iter().any(|r| r.reason == super::licenses::FROM_GROUP), "{report:?}");
+}

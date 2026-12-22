@@ -12,6 +12,7 @@
 import { Fragment, createElement, useSyncExternalStore, type ReactNode } from "react";
 import ko from "./ko.json";
 import ja from "./ja.json";
+import retired from "./retired.json";
 
 export type Lang = "en" | "ko" | "ja";
 
@@ -145,6 +146,11 @@ interface Template {
    * end ("Version {0} is available. {1}"): whole sentences of their own.
    */
   spaced: boolean[];
+  /**
+   * The values that quote what Microsoft said, after a colon or inside a
+   * bracket ("It said last: {2}", "… needs ({0})"): often several sentences.
+   */
+  said: boolean[];
   /** The patterns a text is tried against, best first; made when first needed. */
   ways?: Way[];
 }
@@ -185,15 +191,38 @@ function ways(template: Template): Way[] {
  * Names of what a lab changed that are a few words around a value ("User
  * lab-user1@contoso.com", "Billing Administrator for lab-billing@contoso.com").
  * As templates they would match any English text with "for" or "in" in it, so
- * they match only around a user, a lab group or a VM, after every template.
+ * they match only around a user, a lab group, a VM or a Defender plan, after
+ * every template.
  */
 const GUARDED: { key: string; pattern: RegExp }[] = [
   { key: "User {0}", pattern: /^User (\S+@\S+)$/ },
   { key: "Group {0}", pattern: /^Group (LAB-E7-\S+)$/ },
   { key: "{0} for {1}", pattern: /^(.+?) for (\S+@\S+|LAB-E7-\S+)$/ },
   { key: "{0} in {1}", pattern: /^(\S+) in (LAB-E7-\S+)$/ },
+  { key: "{0} on subscription {1}", pattern: /^(Defender [A-Za-z ]+) on subscription ([0-9a-f-]{36})$/ },
 ];
 const GUARDED_KEYS = new Set(GUARDED.map(rule => rule.key));
+
+/**
+ * A leftover's label is its kind, then its name ("Entra user (license from a
+ * group) lab-user1@contoso.com"). A kind that ends in a note has a text of
+ * its own, which "Entra user {0}" would take for the start of the name and
+ * leave in English: the kind is read first, and the name stays as it is.
+ */
+const NOTED_USER = /^(Entra user \([a-z ]+\)) (\S+@\S+)$/;
+
+/**
+ * The same for a resource group ("Azure resource group (and everything in
+ * it) rg-e7lab-abc123"): "Azure resource group {0}" would take the note for
+ * the start of the name.
+ */
+const NOTED_GROUP = /^(Azure resource group \([^()]+\)) (\S+)$/;
+
+/**
+ * Such a label at the head of a list the engine joined with "; " or ", "
+ * (what still costs money, in the refusal to remove the tenant setup).
+ */
+const NOTED_FIRST = /^(?:Entra user \([a-z ]+\) \S+@\S+?|Azure resource group \([^()]+\) \S+?)[;,] /;
 
 const compiled = new Map<Lang, Template[]>();
 const engineCache = new Map<string, string>();
@@ -219,6 +248,7 @@ export function compileTemplate(key: string, translation: string): Template {
     pieces,
     glued: pieces.slice(0, -1).map((piece, index) => /[.!?]$/.test(piece) && opens(index + 1)),
     spaced: pieces.slice(0, -1).map((piece, index) => /[.!?…] $/.test(piece) && opens(index + 1)),
+    said: pieces.slice(0, -1).map(piece => /(?:: |\()$/.test(piece)),
   };
 }
 
@@ -232,6 +262,25 @@ function templates(lang: Lang): Template[] {
       // The most specific template wins.
       .sort((a, b) => b.literal - a.literal);
     compiled.set(lang, list);
+  }
+  return list;
+}
+
+/**
+ * The texts an earlier version wrote in one piece over several sentences and
+ * this version words differently: a lab's record can still hold one (a failed
+ * step's message), and its retired text is the only one that knows all of it.
+ */
+const retiredCompiled = new Map<Lang, Template[]>();
+function retiredTemplates(lang: Lang): Template[] {
+  let list = retiredCompiled.get(lang);
+  if (!list) {
+    const engine = catalog(lang)?.engine ?? {};
+    list = (retired as string[])
+      .filter(key => /\{\d+\}/.test(key) && SENTENCE.test(key) && engine[key] !== undefined)
+      .map(key => compileTemplate(key, engine[key]))
+      .sort((a, b) => b.literal - a.literal);
+    retiredCompiled.set(lang, list);
   }
   return list;
 }
@@ -252,7 +301,30 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
   // The engine's text, or the window's own text that travels as data (a step's message, say).
   const exact = catalog(lang)?.engine[text] ?? catalog(lang)?.window[text];
   if (exact !== undefined) return exact;
-  for (const template of templates(lang)) {
+  // A user's or a resource group's kind with its note, before "Entra user {0}" or
+  // "Azure resource group {0}" takes the note for the name.
+  const noted = NOTED_USER.exec(text) ?? NOTED_GROUP.exec(text);
+  const kind = noted && catalog(lang)?.engine[noted[1]];
+  if (noted && kind) return `${kind} ${noted[2]}`;
+  // At the head of a list, "Entra user {0}" or "Azure resource group {0}" would take
+  // the note and the rest of the list for the first name: each item is read on its
+  // own. Several sentences are not one list, and stay with the templates.
+  if (NOTED_FIRST.test(text) && !SENTENCE.test(text)) {
+    const list = translateList(text, lang, depth, false);
+    if (list !== null) return list;
+  }
+  const known = matchTemplates(text, templates(lang), lang, depth, tight);
+  if (known !== null) return known;
+  return matchGuarded(text, lang, depth, tight);
+}
+
+/**
+ * The translation of the first of `list` that matches the whole text. With
+ * `quoting`, a tight match still lets a value that quotes Microsoft hold
+ * several sentences.
+ */
+function matchTemplates(text: string, list: Template[], lang: Lang, depth: number, tight: boolean, quoting = false): string | null {
+  for (const template of list) {
     if (!text.includes(template.anchor)) continue;
     let match: RegExpExecArray | null = null;
     let sentences = false;
@@ -264,7 +336,8 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
     if (!match) continue;
     // Whole sentences after a sentence's end are a message of their own, translated as one.
     const whole = (value: string, index: number) => (sentences && template.glued[index]) || (template.spaced[index] && /^[A-Z0-9"'(“‘[]/.test(value));
-    if (tight && match.slice(1).some((value, index) => value !== undefined && !whole(value, index) && SENTENCE.test(value))) continue;
+    const quoted = (index: number) => quoting && template.said[index];
+    if (tight && match.slice(1).some((value, index) => value !== undefined && !whole(value, index) && !quoted(index) && SENTENCE.test(value))) continue;
     // "A: already held; B: assigned for 30 days" is a list of results, not one result about "A: already held; B".
     if (tight && template.led && match[1]?.includes("; ")) continue;
     return template.translation
@@ -275,6 +348,11 @@ function matchOne(text: string, lang: Lang, depth: number, tight = false): strin
       .replace(/\{\{/g, "{")
       .replace(/\}\}/g, "}");
   }
+  return null;
+}
+
+/** The templates that need a pattern of their own. */
+function matchGuarded(text: string, lang: Lang, depth: number, tight: boolean): string | null {
   for (const rule of GUARDED) {
     const match = rule.pattern.exec(text);
     const translation = match && catalog(lang)?.engine[rule.key];
@@ -307,6 +385,8 @@ function translateValue(value: string, after: string | undefined, lang: Lang, de
   if (!last || !plain.trimEnd().endsWith(last)) return plain;
   // With the stop it reads as before, or some of it found its text ("Microsoft answered {0} ({1}): {2}.").
   const stopped = translateEngine(`${value.trimEnd()}.`, lang, depth).replace(/[.。]$/, "");
+  // With the stop nothing at all found its text: the value as written stays, with what it did find.
+  if (stopped === value.trimEnd()) return plain;
   return stopped === plain.trimEnd() ? plain : stopped;
 }
 
@@ -314,17 +394,55 @@ function translateValue(value: string, after: string | undefined, lang: Lang, de
  * A list the engine joined into one value ("A: already held; B: assigned for
  * 30 days", "A (already held), B (already held)"): each item on its own. With
  * `every`, only when each item has a template; else the items no template
- * matches stay as they are.
+ * matches stay as they are. A list that ends a sentence keeps that
+ * sentence's full stop after its last item.
  */
 function translateList(text: string, lang: Lang, depth: number, every: boolean): string | null {
   for (const separator of ["; ", ", "]) {
-    const items = text.split(separator);
+    const items = listItems(text, separator);
     if (items.length < 2) continue;
-    const out = items.map(item => (/[A-Za-z]/.test(item) ? matchOne(item.trim(), lang, depth + 1, true) : null));
+    const out = items.map((item, index) => {
+      if (!/[A-Za-z]/.test(item)) return null;
+      const found = matchOne(item.trim(), lang, depth + 1, true);
+      if (found !== null || index < items.length - 1) return found;
+      // The last item took the full stop of the sentence the list closes
+      // ("…; Owner on the subscription: assigned."): its text has none.
+      const closing = /^(.*[^.\s])\.$/s.exec(item.trim());
+      const bare = closing && matchOne(closing[1], lang, depth + 1, true);
+      return bare ? bare + (lang === "ja" ? "。" : ".") : null;
+    });
     if (every ? out.every(item => item !== null) : out.some(item => item !== null)) return out.map((item, index) => item ?? items[index]).join(separator);
   }
   return null;
 }
+
+/**
+ * The items of a list, cut at each separator outside brackets: "AI
+ * Administrator (not offered in this tenant, skipped)" is one item. A text
+ * whose brackets do not close (a value cut short) is cut at every separator.
+ */
+function listItems(text: string, separator: string): string[] {
+  const plain = text.split(separator);
+  if (plain.length < 2 || !text.includes("(")) return plain;
+  const items: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(") depth++;
+    else if (c === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && c === separator[0] && text.startsWith(separator, i)) {
+      items.push(text.slice(start, i));
+      start = i + separator.length;
+      i = start - 1;
+    }
+  }
+  items.push(text.slice(start));
+  return depth === 0 ? items : plain;
+}
+
+/** The brackets a text opens and does not close; below zero when it closes more than it opens. */
+const unclosed = (text: string) => text.split("(").length - text.split(")").length;
 
 function translateEngine(text: string, lang: Lang, depth: number): string {
   if (lang === "en" || !text || depth > 6) return text;
@@ -344,6 +462,11 @@ function translateEngine(text: string, lang: Lang, depth: number): string {
     const loose = translateList(core, lang, depth, true) ?? matchOne(core, lang, depth) ?? translateList(core, lang, depth, false);
     return loose === null ? text : lead + loose + tail;
   }
+  // A message an earlier version stored in one piece around what Microsoft
+  // said: its retired text takes all of it, before the sentences that still
+  // have a text of their own split it and leave the rest in English.
+  const stored = matchTemplates(core, retiredTemplates(lang), lang, depth, true, true);
+  if (stored !== null) return lead + stored + tail;
   const out: string[] = [];
   let i = 0;
   while (i < units.length) {
@@ -351,6 +474,10 @@ function translateEngine(text: string, lang: Lang, depth: number): string {
     for (const tight of [true, false]) {
       for (let j = units.length; j > i && translated === null; j--) {
         if (tight && i === 0 && j === units.length) continue; // tried above
+        // Sentences that end inside a bracket a later sentence closes ("… was lost (… at
+        // https://graph.microsoft.com." before "Check the network …, then run it again).")
+        // are half a message: a template that took them would keep the other half from its text.
+        if (tight && unclosed(units.slice(i, j).join(" ")) > 0 && unclosed(units.slice(j).join(" ")) < 0) continue;
         translated = matchOne(units.slice(i, j).join(" "), lang, depth, tight);
         if (translated !== null) i = j;
       }
@@ -383,16 +510,17 @@ export function txIn(lang: Lang, text: string): string {
 }
 
 /**
- * Dehydrate, Save cost and Remove leftovers show a failed removal with the
- * engine's usual advice, the button named in it changed to their own
- * ("…then choose Remove leftovers again."). Such a sentence matches no
- * template: put back the button the engine wrote it with, translate that,
- * then name the button that runs the removal again.
+ * Dehydrate, Save cost, Remove leftovers, Remove Active Directory and Other
+ * labs show a failed removal with the engine's usual advice, the button
+ * named in it changed to their own ("…then choose Remove leftovers again.").
+ * Such a sentence matches no template: put back the button the engine wrote
+ * it with, translate that, then name the button that runs the removal again.
  */
 const RETRY_BUTTONS: { pattern: RegExp; label: (match: RegExpMatchArray, lang: Lang) => string; standIns?: StandIn[] }[] = [
   { pattern: /Save cost again/, label: (_, lang) => windowText(lang, "Save cost") },
   { pattern: /Remove leftovers again/, label: (_, lang) => windowText(lang, "Remove leftovers") },
   { pattern: /Dehydrate lab again/, label: (_, lang) => windowText(lang, "Dehydrate lab") },
+  { pattern: /Remove Active Directory again/, label: (_, lang) => windowText(lang, "Remove Active Directory") },
   { pattern: /Remove lab ([A-Za-z0-9-]+)'s objects again/, label: (match, lang) => fill(windowText(lang, "Remove lab {lab}'s objects"), { lab: match[1] }) },
   { pattern: /choose Re-check/, label: (_, lang) => windowText(lang, "Re-check"), standIns: [{ english: "choose Continue hydrating", button: "Continue hydrating" }] },
 ];
@@ -401,9 +529,11 @@ const RETRY_BUTTONS: { pattern: RegExp; label: (match: RegExpMatchArray, lang: L
 type StandIn = { english: string; button: string };
 
 /**
- * The engine's advice names Continue hydrating; its sentences about a delete
- * Azure has not finished are Dehydrate's own ("Choose Dehydrate lab again in
- * 15 minutes to confirm it is gone.").
+ * The engine's advice names Continue hydrating; the sentences an undo writes
+ * itself are Dehydrate's own ("Choose Dehydrate lab again in 15 minutes to
+ * confirm it is gone.", "Choose Dehydrate lab again to purge it."). A cleanup
+ * changes these two spellings and no other to its own button (the engine's
+ * cleanup_reason), so a sentence that reaches it must be written with one.
  */
 const STAND_INS: StandIn[] = [
   { english: "Continue hydrating", button: "Continue hydrating" },
@@ -428,6 +558,18 @@ function translate(text: string, lang: Lang): string {
       // Still in English, or a sentence that does not name the button after all.
       if (translated.includes(standIn.english) || !translated.includes(written)) continue;
       return relabel(translated, written, button.label(match, lang), lang);
+    }
+    // The button is named more than once, in sentences the engine wrote with
+    // different buttons ("…; choose Dehydrate lab again in a few minutes. … then
+    // Continue hydrating."): no one stand-in fits them all, so the text is taken
+    // in two parts that each name it, at the first sentence's end where both
+    // come out translated.
+    const units = text.split(SENTENCE);
+    for (let at = 1; at < units.length; at++) {
+      const parts = [units.slice(0, at).join(" "), units.slice(at).join(" ")];
+      if (!parts.every(part => part.includes(match[0]))) continue;
+      const translated = parts.map(part => translate(part, lang));
+      if (translated.every(part => !part.includes(match[0]))) return tidy(translated.join(" "), lang);
     }
   }
   return plain;
@@ -458,5 +600,6 @@ function tidy(text: string, lang: Lang): string {
 export function setCatalogForTests(lang: Exclude<Lang, "en">, value: Catalog) {
   CATALOGS[lang] = value;
   compiled.delete(lang);
+  retiredCompiled.delete(lang);
   engineCache.clear();
 }

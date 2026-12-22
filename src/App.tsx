@@ -6,8 +6,8 @@ import { useEvent } from "./events";
 import { HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { blockedReason, FRONT_DOOR_MONTHLY_USD, juiceHostName, juiceWafHostName, labLabel, notificationTitle, operationOutcome, optionProblems, reachablePages, type CommandResult, type EndTone, type Page } from "./lab-view";
-import { Icon, desktop, errorText, openLink, type IconName } from "./ui";
+import { blockedReason, FRONT_DOOR_MONTHLY_USD, gapsUnread, juiceHostName, juiceWafHostName, keepUnchanged, labLabel, notificationTitle, operationOutcome, operationTarget, optionProblems, optionsForm, reachablePages, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, type CommandResult, type EndTone, type LabGaps, type Page, type RunningStep } from "./lab-view";
+import { Icon, desktop, engineError, errorText, openLink, type IconName } from "./ui";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { ScenariosPage } from "./components/Scenarios";
 import { Logo } from "./components/Logo";
@@ -72,7 +72,7 @@ export default function App() {
   // Permissions a newer version needs that this tenant's lab app was set up
   // without: said on Connect, Hydrate and Lab overview until setup adds them.
   // Kept with the lab they were read for: a late answer for a lab you left never shows on another.
-  const [gapsFor, setGapsFor] = useState<{ labId: string; gaps: string[] }>({ labId: "", gaps: [] });
+  const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   const computer = useComputerCheck(fail);
   const [operation, setOperation] = useState<Operation | null>(null);
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
@@ -118,7 +118,11 @@ export default function App() {
   const [needYou, setNeedYou] = useState<string[]>([]);
   const addLog = useCallback((level: LogLine["level"], text: string, step?: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text, ...(step ? { step } : {}) }]), []);
   const outcomes = useRef<Record<string, StepUpdate>>({});
-  const [currentStep, setCurrentStep] = useState<{ id: string; since: number } | null>(null);
+  // The steps the run works on now, oldest first: two while a step waits on
+  // Microsoft and the run builds what became ready meanwhile. The pill and the
+  // banner name the newest, and go back to the waiting one when it ends.
+  const [underWay, setUnderWay] = useState<RunningStep[]>([]);
+  const currentStep = underWay[underWay.length - 1] ?? null;
   const [ended, setEnded] = useState<{ tone: EndTone; text: string; items: string[]; labId: string; kind: Operation["kind"]; outside?: boolean } | null>(null);
   // A failure or the end of a run is said at the top of the page: bring it into
   // view, so a button pressed far down the page never seems to do nothing.
@@ -138,7 +142,8 @@ export default function App() {
     if (kind === "hydrate" || isCleanup(kind)) notifyAllowed().catch(() => {});
     if (isCleanup(kind)) setCleanupReport(null);
     let result: CommandResult;
-    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: errorText(value) }; }
+    // The engine's own English: operationOutcome reads it for what happened, and it is translated where it is shown.
+    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: engineError(value) }; }
     if (result.ok && isCleanup(kind)) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
     if (command.current === tracked) {
       tracked.result = result;
@@ -153,9 +158,9 @@ export default function App() {
   useEvent<StepUpdate>("lab-progress", useCallback(update => {
     const title = titles[update.stepId] ?? update.stepId;
     outcomes.current[update.stepId] = update;
-    if (update.state === "running") setCurrentStep(previous => previous?.id === update.stepId ? previous : { id: update.stepId, since: Date.now() });
-    // No longer under way: "Now: X" must not stay on a step that ended or went to Your turn.
-    else setCurrentStep(previous => previous?.id === update.stepId ? null : previous);
+    // Under way, or no longer: "Now: X" must not stay on a step that ended or went to Your turn.
+    const now = Date.now();
+    setUnderWay(previous => stepsUnderWay(previous, update, now));
     setNeedYou(previous => {
       const waits = update.state === "waiting_for_user";
       return waits === previous.includes(update.stepId) ? previous : waits ? [...previous, update.stepId] : previous.filter(id => id !== update.stepId);
@@ -179,7 +184,7 @@ export default function App() {
   useEffect(() => {
     if (operation && !lastOperation.current && operation.kind === "update") addLog("info", english("{0}. The app restarts by itself.", operation.label));
     else if (operation && !lastOperation.current) {
-      addLog("info", english("{0} started.", operation.label)); setStepStarted({}); outcomes.current = {}; setCurrentStep(null); setNeedYou([]); setEnded(null);
+      addLog("info", english("{0} started.", operation.label)); setStepStarted({}); outcomes.current = {}; setUnderWay([]); setNeedYou([]); setEnded(null);
       const tracked = command.current;
       if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
     }
@@ -187,7 +192,7 @@ export default function App() {
       const was = lastOperation.current;
       addLog("info", english("{0} ended.", was.label));
       pendingEnd.current = was;
-      setCurrentStep(null);
+      setUnderWay([]);
       setNeedYou([]);
       setSettled(count => count + 1);
       // Whatever ran changed the tenant: the next visit to Hydrate re-reads it.
@@ -225,7 +230,8 @@ export default function App() {
 
   const refreshLabs = useCallback(async () => {
     const list = await invoke<LabProfile[]>("list_labs");
-    setLabs(list);
+    // A lab that reads the same stays the object it was: nothing that follows it starts over.
+    setLabs(previous => keepUnchanged(previous, list));
     return list;
   }, []);
 
@@ -254,7 +260,8 @@ export default function App() {
     let current = true;
     invoke<string[]>("lab_app_permission_gaps", { labId, page: null })
       .then(found => { if (current) setGapsFor({ labId, gaps: found }); })
-      .catch(() => { if (current) setGapsFor({ labId, gaps: [] }); });
+      // A read that failed says nothing: the notices that were showing for this lab stay.
+      .catch(() => { if (current) setGapsFor(shown => gapsUnread(shown, labId)); });
     return () => { current = false; };
   }, [lab, signedIn, session, idle]);
   const gaps = lab && gapsFor.labId === lab.labId ? gapsFor.gaps : [];
@@ -337,6 +344,15 @@ export default function App() {
     go("connect");
   }
 
+  // The pill and the banner's Open Hydrate: the running operation's page, on
+  // the lab it runs for, whichever lab the window is on.
+  function openOperation() {
+    const target = operation && operationTarget(operation, labs, reachable);
+    if (!target) return;
+    if (target.labId) setLabId(target.labId);
+    go(target.page);
+  }
+
   async function signOut() {
     try { await invoke("sign_out"); setSession(null); go("connect"); } catch (value) { fail(value); }
   }
@@ -381,7 +397,7 @@ export default function App() {
       <header className="topbar">
         <div className="breadcrumb">{lab ? labLabel(lab) : t("Labs")}<Icon name="chevron" size={11} /><strong>{t(current.name)}</strong></div>
         <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
-        <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={() => operation && reachable.has(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate") && go(isCleanup(operation.kind) || operation.kind === "sweep" ? "dehydrate" : "hydrate")} />
+        <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={openOperation} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>
       </header>
@@ -391,7 +407,7 @@ export default function App() {
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
-        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={() => go("hydrate")} />}
+        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
         {!operation && ended && <div ref={endedRef} tabIndex={-1} className={`notice ${ended.tone === "error" ? "error" : ended.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={ended.tone === "done" ? "check" : ended.tone === "turn" ? "hand" : ended.tone === "error" ? "warning" : "info"} size={17} />
           <div>{ended.text}
@@ -422,7 +438,7 @@ export default function App() {
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
           <div className="form-actions end"><button className="button primary" disabled={!lab.subscriptionId} onClick={() => go("options")}>{t("Continue to lab options")}<Icon name="arrow" size={15} /></button></div>
         </>}
-        {page === "options" && lab && <OptionsPage lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
+        {page === "options" && lab && <OptionsPage key={lab.labId} lab={lab} onSaved={profile => { acceptLab(profile); setPlans(previous => { const next = { ...previous }; delete next[profile.labId]; return next; }); go("hydrate"); }} onError={fail} />}
         {page === "hydrate" && lab && (signedIn
           ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
           : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
@@ -509,27 +525,45 @@ function browserZone(): string | null {
 }
 
 function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
-  const [options, setOptions] = useState<LabOptions | null>(lab.options);
+  // What the form shows, kept with what the page chose by itself: the saved
+  // options it last took, or a new lab's defaults and recommended license.
+  // A save made elsewhere while the page is open (the command line, seen
+  // when the window comes back to the front) is followed while the two read
+  // the same, so Save here does not put the older ones back; what you
+  // changed on the page meanwhile stays.
+  const [form, setForm] = useState(() => optionsForm(lab.options));
+  const options = form.shown;
+  const setOptions = (shown: LabOptions) => setForm(previous => ({ ...previous, shown }));
+  useEffect(() => { setForm(previous => withSavedOptions(previous, lab.options)); }, [lab.options]);
   const [skus, setSkus] = useState<LicenseSku[] | null>(null);
   const [skuError, setSkuError] = useState<string | null>(null);
   const [personas, setPersonas] = useState<PersonaInfo[]>([]);
   const [zones, setZones] = useState<TimeZoneChoice[]>([]);
   const [busy, setBusy] = useState(false);
 
+  // A lab with no saved options yet. The tenant is read for the lab and for
+  // this, not for the options object: the saved labs are read again whenever
+  // the window comes back to the front, and that must not read it all again.
+  const isNew = !lab.options;
   useEffect(() => {
     invoke<PersonaInfo[]>("persona_catalog").then(setPersonas).catch(onError);
     invoke<TimeZoneChoice[]>("time_zones").then(setZones).catch(onError);
     // A new lab starts in this computer's time zone; an empty zone (not in
-    // the list) makes the user choose one before saving.
-    if (!lab.options) invoke<LabOptions>("default_options", { browserZone: browserZone() }).then(setOptions).catch(onError);
+    // the list) makes the user choose one before saving. Options saved
+    // meanwhile (the command line) were taken already: the defaults do not
+    // replace them.
+    if (isNew) invoke<LabOptions>("default_options", { browserZone: browserZone() }).then(defaults => setForm(previous => withDefaultOptions(previous, defaults))).catch(onError);
     invoke<LicenseSku[]>("list_license_skus", { labId: lab.labId }).then(list => {
       setSkus(list);
+      // An earlier read that failed no longer counts: its notice goes, and Borrow licenses is back.
+      setSkuError(null);
       // Only a new lab gets the recommended license: saved options keep
-      // their choice, Don't assign licenses included.
+      // their choice, Don't assign licenses included, also when they were
+      // saved after this read started.
       const pick = list.find(item => item.recommended);
-      if (pick && !lab.options) setOptions(previous => previous && !previous.licenseSkuId ? { ...previous, licenseSkuId: pick.skuId } : previous);
+      if (pick) setForm(previous => withRecommendedLicense(previous, pick.skuId));
     }).catch(value => { setSkus([]); setSkuError(String(value)); });
-  }, [lab.labId, lab.options, onError]);
+  }, [lab.labId, isNew, onError]);
 
   if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the tenant's licenses…")}</span></div>;
   const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });

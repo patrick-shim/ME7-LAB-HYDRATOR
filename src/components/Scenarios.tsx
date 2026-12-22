@@ -5,7 +5,7 @@ import { useConfirmFocus } from "../confirm-focus";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, desktop, errorText, openLink } from "../ui";
 import { AgentChips, TeamLegend } from "./AgentChip";
-import type { CommandResult } from "../lab-view";
+import { gapsUnread, type CommandResult, type LabGaps } from "../lab-view";
 import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
 import { ScenarioTree } from "./ScenarioTree";
 import { IdentityPanel } from "./IdentityPanel";
@@ -45,7 +45,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     return () => window.clearTimeout(timer);
   }, [shown]);
   const show = useCallback((name: string) => setShown({ name, at: Date.now() }), []);
-  const [gaps, setGaps] = useState<string[]>([]);
+  const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
   const question = useConfirmFocus<HTMLDivElement>(!!asking);
   const read = useCallback(() => {
@@ -54,9 +54,16 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   }, [lab.labId, onError]);
   // Permissions the signals need that this tenant's lab app was set up without.
   useEffect(() => {
-    if (!desktop || !signedIn) { setGaps([]); return; }
-    invoke<string[]>("lab_app_permission_gaps", { labId: lab.labId, page: "scenarios" }).then(setGaps).catch(() => setGaps([]));
+    if (!desktop || !signedIn) { setGapsFor({ labId: "", gaps: [] }); return; }
+    const labId = lab.labId;
+    let current = true;
+    invoke<string[]>("lab_app_permission_gaps", { labId, page: "scenarios" })
+      .then(found => { if (current) setGapsFor({ labId, gaps: found }); })
+      // A read that could not tell says nothing: the notices that were showing for this lab stay.
+      .catch(() => { if (current) setGapsFor(shown => gapsUnread(shown, labId)); });
+    return () => { current = false; };
   }, [lab.labId, signedIn]);
+  const gaps = gapsFor.labId === lab.labId ? gapsFor.gaps : [];
   // Read again when a run ends: it may have built the scenario or sent signals.
   const running = !!operation;
   useEffect(() => { if (!running) read(); }, [read, running, lab.options]);

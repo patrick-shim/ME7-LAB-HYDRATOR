@@ -126,6 +126,8 @@ pub(crate) fn is_refusal(e: &str) -> bool {
         // Another lab holds the tenant: a sign-in or a Dehydrate decides.
         || e.starts_with("This tenant already has lab ")
         || e.starts_with("This tenant also has lab ")
+        // A persona of another lab ended the run: the same decision, found later.
+        || (e.contains(crate::engine::steps::OTHER_LABS_PERSONA) && e.contains("which another computer made in this tenant"))
         // Only a sign-in fixes these: the window's, or a new cli sign-in.
         || e.starts_with("Sign in to this lab's tenant first.")
         || e.starts_with(WINDOW_NOT_SIGNED_IN)

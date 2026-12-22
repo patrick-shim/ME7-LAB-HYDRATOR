@@ -474,14 +474,20 @@ pub(crate) fn mac_pac_enabled(scutil: &str) -> bool {
     })
 }
 
+/// What to do about a proxy the app cannot read: on a Mac, and on any other computer.
+pub(crate) const PAC_HINTS: [&str; 2] = [
+    " This Mac gets its proxy from an automatic configuration script (PAC), which the app cannot read. Ask IT for the proxy's address, then in Terminal run: launchctl setenv HTTPS_PROXY http://<address>:<port> and quit the app (Command-Q) and open it again. Run that line again after each restart of the Mac.",
+    " This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app.",
+];
+
 /// Said after a failed connection when `pac_unread`: what to do about it.
 pub fn proxy_hint() -> &'static str {
     if !pac_unread() {
         ""
     } else if cfg!(target_os = "macos") {
-        " This Mac gets its proxy from an automatic configuration script (PAC), which the app cannot read. Ask IT for the proxy's address, then in Terminal run: launchctl setenv HTTPS_PROXY http://<address>:<port> and quit the app (Command-Q) and open it again. Run that line again after each restart of the Mac."
+        PAC_HINTS[0]
     } else {
-        " This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app."
+        PAC_HINTS[1]
     }
 }
 

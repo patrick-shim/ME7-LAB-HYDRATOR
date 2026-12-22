@@ -21,7 +21,8 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
   const forgetButtons = useRef<Record<string, HTMLButtonElement | null>>({});
   const askedLab = useRef<string | null>(null);
   const forgetReturn = useMemo(() => ({ get current() { return forgetButtons.current[askedLab.current ?? ""] ?? null; } }), []);
-  const forgetQuestion = useConfirmFocus<HTMLSpanElement>(!!forgetting, forgetReturn);
+  // By the lab asked about: Forget on another card moves the question there, and focus with it.
+  const forgetQuestion = useConfirmFocus<HTMLSpanElement>(forgetting?.labId ?? null, forgetReturn);
   const [forgetResult, setForgetResult] = useState<{ labId: string; text: string; failed: boolean } | null>(null);
 
   async function askForget(id: string) {

@@ -444,6 +444,15 @@ fn only_the_lab_domain_controllers_sensor_is_its_own() {
     assert!(identity::find_sensor(&list[3..], "abc123").is_none());
 }
 
+/// The notes of the wait for Defender for Endpoint name the servers still to
+/// onboard: one name, or the two as a list without a word between them.
+#[test]
+fn the_servers_a_note_names_are_a_plain_list() {
+    let both = [identity::vm_name("abc123", Role::Dc), identity::vm_name("abc123", Role::Ws)];
+    assert_eq!(identity::listed(&both), format!("{}, {}", both[0], both[1]));
+    assert_eq!(identity::listed(&both[..1]), both[0]);
+}
+
 fn expect_endpoint_ready(api: &FakeApi) {
     expect_running(api, 1);
     expect_run(api, "checking", "ONBOARDED=1");
@@ -504,6 +513,42 @@ async fn servers_nothing_onboards_ask_for_defender_for_servers_at_once() {
     assert_eq!(run_bodies(&api, "checking").len(), 2, "one look at each server, no waiting");
 }
 
+/// A read of the onboarding package that only failed (a server error, a
+/// sign-in that ran out) says nothing about whether there is a package:
+/// the step fails as any step does and Continue hydrating tries again. It
+/// never asks the user to turn on a paid plan for the whole subscription.
+#[tokio::test]
+async fn a_package_read_that_only_failed_never_asks_for_a_paid_plan() {
+    for (status, body) in [(500, json!({ "error": { "code": "InternalServerError", "message": "Try again." } })), (401, json!({ "error": { "code": "ExpiredAuthenticationToken", "message": "The access token expiry is in the past." } }))] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+        expect_running(&api, 1);
+        expect_run(&api, "checking", "ONBOARDED=0");
+        expect_run(&api, "checking", "ONBOARDED=0");
+        api.expect(Method::Get, "mdeOnboardings/default", status, body);
+        let lab = ad_lab();
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+        let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+        assert!(!error.contains(NEEDS_PORTAL) && !error.contains("Plan 1") && !error.contains("Turn on Defender for Servers"), "{status}: {error}");
+        assert!(error.contains(&status.to_string()), "Microsoft's answer is the failure: {error}");
+        assert!(journal.open_entries("abc123").unwrap().is_empty(), "no reminder for a plan nobody turned on");
+    }
+    // The package is refused and whether a plan is on cannot be read: still no request for a paid plan.
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "checking", "ONBOARDED=0");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    api.expect(Method::Get, "mdeOnboardings/default", 404, json!({ "error": { "code": "NotFound", "message": "No onboarding package" } }));
+    api.expect(Method::Get, "pricings/VirtualMachines", 503, json!({ "error": { "code": "ServiceUnavailable", "message": "Try again." } }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+    assert!(!error.contains(NEEDS_PORTAL) && !error.contains("Plan 1") && error.contains("503"), "{error}");
+}
+
 /// The user turned Defender for Servers on for the subscription, as the
 /// step asked. The app's own way still has no package: the step waits for
 /// Defender for Servers to onboard the servers instead of asking again.
@@ -535,18 +580,130 @@ async fn once_the_subscription_has_defender_for_servers_the_step_waits_instead_o
     };
     assert_eq!(reminders(&journal).len(), 1);
     assert!(matches!(&reminders(&journal)[0].change, Change::Manual { undo_hint, portal_url, .. } if undo_hint.contains("Servers: Off") && portal_url.starts_with("https://portal.azure.com/")));
-    // Save cost removes the servers and says that the plan stays on; the
-    // reminder stays on the record.
-    journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: identity::group_label("abc123"), delete_url: identity::group_url(&lab.subscription_id, "abc123"), purge_url: None }).unwrap();
+    // Save cost removes the servers, reads the plan and says that it was
+    // left on: a line that costs money, never "nothing billable is left".
+    // The reminder stays on the record.
+    use crate::engine::ResidualKind;
+    let servers = |journal: &Journal| journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: identity::group_label("abc123"), delete_url: identity::group_url(&lab.subscription_id, "abc123"), purge_url: None }).unwrap();
+    let on = json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } });
+    let left_on = |report: &crate::engine::DehydrateReport| {
+        let line = report.residuals.iter().find(|r| r.label == identity::PLAN_REMINDER).expect("the plan left on is said");
+        assert_eq!((line.reason.as_str(), line.kind()), (identity::PLAN_LEFT_ON, ResidualKind::LeftOn), "{line:?}");
+        assert!(line.portal_url.as_deref().is_some_and(|url| url.starts_with("https://portal.azure.com/")), "{line:?}");
+        assert_eq!(report.residuals.iter().filter(|r| r.label == identity::PLAN_REMINDER).count(), 1, "said once");
+    };
+    servers(&journal);
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, on.clone());
     let report = crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
-    let line = report.residuals.iter().find(|r| r.label == identity::PLAN_REMINDER).expect("Save cost says the plan stays on");
-    assert_eq!((line.reason.as_str(), line.kind()), (identity::PLAN_REMINDER_HINT, crate::engine::ResidualKind::Portal), "{line:?}");
+    left_on(&report);
     assert_eq!(reminders(&journal).len(), 1, "kept for Dehydrate");
-    // Remove Active Directory (and Dehydrate) list it as a reminder with its portal link.
-    let report = crate::engine::remove_identity(&lab, &api, &journal, |_| {}).await.unwrap();
-    let line = report.residuals.iter().find(|r| r.label == identity::PLAN_REMINDER).expect("the reminder is listed");
-    assert_eq!((line.reason.as_str(), line.kind()), (identity::PLAN_REMINDER_HINT, crate::engine::ResidualKind::Portal), "{line:?}");
-    assert!(reminders(&journal).is_empty(), "said once");
+    // Save cost again, with nothing of Active Directory left to remove: said
+    // again while the plan is on.
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, on.clone());
+    left_on(&crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap());
+    // Remove Active Directory says it too, and keeps it for the Dehydrate
+    // that ends the lab. A plan that cannot be read is taken as recorded: on.
+    api.expect(Method::Get, "pricings/VirtualMachines", 503, json!({ "error": { "code": "ServiceUnavailable", "message": "Try again." } }));
+    left_on(&crate::engine::remove_identity(&lab, &api, &journal, |_| {}).await.unwrap());
+    assert_eq!(reminders(&journal).len(), 1, "kept for Dehydrate");
+    // Built again on the plan that is on: no second reminder.
+    journal.set_output("abc123", identity::MDE_KEY, "onboarded").unwrap();
+    expect_running(&api, 1);
+    expect_run(&api, "checking", "ONBOARDED=0");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    api.expect(Method::Get, "mdeOnboardings/default", 403, json!({ "error": { "code": "AuthorizationFailed", "message": "The client does not have authorization." } }));
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, on.clone());
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+    IdentitySensor.apply(&ctx).await.unwrap();
+    assert_eq!(reminders(&journal).len(), 1);
+
+    // A Dehydrate that does not end clean (the servers go, another delete is
+    // refused) says it and keeps the reminder, so the Dehydrate that ends
+    // clean says it again. Only that one closes it.
+    servers(&journal);
+    journal.set_step("abc123", identity::SENSOR_STEP, StepState::Done, "").unwrap();
+    let other = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-e7lab-abc123?api-version=2021-04-01";
+    journal.record("abc123", "resource-group", &Change::Created { label: "Resource group rg-e7lab-abc123".into(), delete_url: other.into(), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "resourceGroups/rg-e7lab-abc123?", 403, json!({"error": {"code": "AuthorizationFailed", "message": "no access"}}))
+        .expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", 200, json!({"name": "rg-e7lab-abc123"}))
+        .expect(Method::Get, "pricings/VirtualMachines", 200, on.clone());
+    let report = dehydrate(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    left_on(&report);
+    assert_eq!(crate::engine::not_removed(&report), 1, "{:?}", report.residuals);
+    assert_eq!(reminders(&journal).len(), 1, "not closed by a Dehydrate that is not clean");
+    assert!(!journal.steps("abc123").unwrap().iter().any(|s| s.step_id == identity::SENSOR_STEP && s.message == "Undone by Dehydrate."), "the reminder is not something Dehydrate undid");
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, on.clone());
+    let report = dehydrate(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    left_on(&report);
+    assert_eq!(crate::engine::not_removed(&report), 0, "{:?}", report.residuals);
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "the Dehydrate that ends the lab closes it");
+
+    // Turned off since, as the line said: the next cleanup reads that,
+    // says nothing and closes the reminder.
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", identity::SENSOR_STEP, &Change::Manual { label: identity::PLAN_REMINDER.into(), undo_hint: identity::PLAN_REMINDER_HINT.into(), portal_url: "https://portal.azure.com/".into() }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, json!({ "properties": { "pricingTier": "Free" } }));
+    let report = dehydrate(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.is_empty(), "{:?}", report.residuals);
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    // While the lab's servers are still on record, they need the plan:
+    // nothing is said, and the plan is not even read.
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", identity::SENSOR_STEP, &Change::Manual { label: identity::PLAN_REMINDER.into(), undo_hint: identity::PLAN_REMINDER_HINT.into(), portal_url: "https://portal.azure.com/".into() }).unwrap();
+    servers(&journal);
+    let api = FakeApi::lenient();
+    assert!(identity::plan_left_on(&api, &journal, "abc123", &lab.subscription_id).await.unwrap().is_none());
+    assert!(api.calls_matching(Method::Get, "pricings/VirtualMachines").is_empty());
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 2);
+}
+
+/// The check for what still costs money, which follows Save cost and
+/// Dehydrate, writes one line to the lab's activity log for each thing it
+/// says. With Defender for Servers left on for the subscription one of them
+/// says so, as the result does, and none reads that nothing of the lab is
+/// left that costs money.
+#[tokio::test]
+async fn the_billing_checks_log_line_names_defender_for_servers_left_on() {
+    use crate::commands::dehydrate::billing_check;
+    const NOTHING: &str = "Checked: nothing of this lab is left that costs money (deletions still in progress aside).";
+    let lab = ad_lab();
+    // What the check reads: the lab's Azure resources, then where Perception bills.
+    let finds = |resources: Value| {
+        let api = FakeApi::lenient();
+        api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({ "data": resources })).expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({ "data": [] }));
+        api
+    };
+    // Save cost with nothing of Active Directory left to remove, the plan still on.
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", identity::SENSOR_STEP, &Change::Manual { label: identity::PLAN_REMINDER.into(), undo_hint: identity::PLAN_REMINDER_HINT.into(), portal_url: "https://portal.azure.com/".into() }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "pricings/VirtualMachines", 200, json!({ "properties": { "pricingTier": "Standard", "subPlan": "P1" } }));
+    let mut report = crate::engine::remove_billable(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals.iter().any(|r| r.kind() == crate::engine::ResidualKind::LeftOn), "{:?}", report.residuals);
+    let said = report.residuals.len();
+    // Nothing of the lab is found: the one line is the reminder, not "nothing is left".
+    let lines = billing_check(&lab, &finds(json!([])), &journal, &mut report, false).await;
+    assert_eq!(lines, [identity::PLAN_LEFT_ON]);
+    assert!(!lines.iter().any(|line| line.contains("nothing of this lab is left that costs money")), "{lines:?}");
+    assert_eq!(report.residuals.len(), said, "the check found nothing to add: {:?}", report.residuals);
+    // Something of the lab still costs money as well: a line for each, never the two joined into one.
+    let group = json!([{ "id": format!("/subscriptions/{}/resourceGroups/rg-e7lab-abc123", lab.subscription_id), "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "state": "Succeeded", "lab": "abc123" }]);
+    let lines = billing_check(&lab, &finds(group), &journal, &mut report, false).await;
+    assert_eq!(lines, ["Still costs money: Azure resource group (and everything in it) rg-e7lab-abc123", identity::PLAN_LEFT_ON]);
+    // Each of them is an entry of its own in the lab's activity log: what follows Save cost and Dehydrate writes them one by one, never joined.
+    let source = include_str!("../../commands/dehydrate.rs");
+    let writes = &source[source.find("pub(crate) async fn nothing_billable_left(").expect("nothing_billable_left is in commands/dehydrate.rs")..];
+    let writes = &writes[..writes.find("\n}").expect("the end of nothing_billable_left")];
+    assert!(writes.contains("for line in billing_check(lab, api, journal, report, licenses_kept).await {") && writes.contains("activitylog::write(&lab.lab_id, \"undo\", \"\", &line);") && !writes.contains("join("), "each line of the billing check is written by itself: {writes}");
+    // Without the reminder the same check says that nothing is left.
+    let mut report = crate::engine::DehydrateReport { removed: vec![], residuals: vec![] };
+    assert_eq!(billing_check(&lab, &finds(json!([])), &Journal::in_memory().unwrap(), &mut report, false).await, [NOTHING]);
+    assert!(report.residuals.is_empty(), "{:?}", report.residuals);
 }
 
 /// With the subscription's package, the app onboards the servers that are
@@ -885,11 +1042,69 @@ async fn the_sensor_record_stays_while_the_servers_are_still_in_azure() {
     journal.set_output("abc123", identity::SENSOR_ID_KEY, "sensor-1").unwrap();
     // The group could not be recorded beforehand (not read), and it is still there.
     api.expect(Method::Get, RG, 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}));
-    crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    let report = crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "the domain controller still runs");
     assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("sensor-1"));
+    // Said, with Save cost's own button: servers that still run are not passed over in silence.
+    let left = report.residuals.iter().find(|r| r.label == "Active Directory resource group rg-e7lab-abc123-identity").expect("named");
+    assert_eq!(left.kind(), teardown::ResidualKind::Failed, "{left:?}");
+    assert!(left.reason.starts_with("Not removed: it is still in Azure") && left.reason.ends_with("Choose Save cost again."), "{}", left.reason);
     // Once Azure no longer has the group, the record goes.
     crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
+}
+
+/// The group's own delete went through, but Azure cannot be read right after
+/// it: the sensor record is not deleted on a guess, the result says the group
+/// was not read, and the Dehydrate is not Clean, so the note of the sensor is
+/// still there for the next one.
+#[tokio::test]
+async fn a_group_that_cannot_be_read_after_its_delete_leaves_the_dehydrate_not_confirmed_clean() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    for step in identity::STEPS {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, "sensor-1").unwrap();
+    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+    api.expect(Method::Get, RG, 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}));
+    teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "not deleted on a guess");
+    let unread = report.residuals.iter().find(|r| r.label == "Could not check: Active Directory resource group rg-e7lab-abc123-identity").expect("named");
+    assert_eq!(unread.kind(), teardown::ResidualKind::Unknown);
+    assert!(unread.reason.starts_with("Not read (") && unread.reason.ends_with("Choose Dehydrate lab again."), "{}", unread.reason);
+    assert_eq!(teardown::not_searched(&report), 1, "a place that was not read: Not confirmed clean");
+    assert_eq!(teardown::not_removed(&report), 1, "Remove tenant setup waits for it");
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("sensor-1"), "kept for the next Dehydrate");
+    // The servers may still be in Azure, so the command line does not end as if nothing billable were left.
+    let said = crate::cli::headlines("dehydrate", &serde_json::to_value(&report).unwrap()).unwrap_err();
+    assert_eq!(said, "Could not check whether anything still costs money. Could not search every place that may hold the lab's objects.");
+
+    // A line about the group that is already there (its delete failed) is not said twice.
+    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![teardown::Residual { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), reason: "Azure refused the delete.".into(), portal_url: None }] };
+    api.expect(Method::Get, RG, 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
+    assert_eq!(report.residuals.len(), 1, "{:?}", report.residuals);
+
+    // Advice that comes with Azure's answer names the running cleanup's
+    // button, as the line's last sentence does: never Continue hydrating,
+    // which would build again what the cleanup removes.
+    for (again, button) in [("Choose Dehydrate lab again.", "Dehydrate lab again"), ("Choose Save cost again.", "Save cost again"), ("Choose Remove Active Directory again.", "Remove Active Directory again")] {
+        let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+        api.expect(Method::Get, RG, 429, json!({"error": {"code": "TooManyRequests", "message": "Too many requests."}}));
+        teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, again).await.unwrap();
+        assert_eq!(report.residuals.len(), 1, "{:?}", report.residuals);
+        assert_eq!(
+            report.residuals[0].reason,
+            format!("Not read (Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose {button}), so the app did not delete Defender for Identity's record of the sensor: it stays while the lab's servers may still be in Azure. {again}")
+        );
+        assert!(!report.residuals[0].reason.contains("Continue hydrating"));
+    }
+    assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "still not deleted on a guess");
+
+    // Read, and gone: the sensor record is deleted as before.
+    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+    teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
 }
 
@@ -1022,6 +1237,14 @@ async fn remove_active_directory_finds_the_group_built_elsewhere() {
     let journal = Journal::in_memory().unwrap();
     let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
     assert!(report.removed.is_empty() && report.residuals.is_empty(), "{report:?}");
+
+    // The group cannot be read: the way on names this button, as it reads after "choose".
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, RG, 429, json!({ "error": { "code": "TooManyRequests", "message": "Too many requests." } }));
+    let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
+    let left = report.residuals.iter().find(|r| r.label == "Active Directory resource group rg-e7lab-abc123-identity").expect("named");
+    assert!(left.reason.ends_with("wait a few minutes, then choose Remove Active Directory again."), "{}", left.reason);
 }
 
 /// Built on another computer, which also set the sensor up: this computer

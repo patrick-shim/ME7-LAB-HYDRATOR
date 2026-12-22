@@ -42,6 +42,18 @@
   "kind": "kept"
  },
  {
+  "label": "Persona licenses",
+  "reason": "Kept: another lab in this tenant still uses these personas.",
+  "portalUrl": null,
+  "kind": "kept"
+ },
+ {
+  "label": "Defender for Cloud plan Servers",
+  "reason": "Kept: lab def456 still uses it. Save cost or Dehydrate of lab def456 turns it off.",
+  "portalUrl": null,
+  "kind": "kept"
+ },
+ {
   "label": "Defender CSPM",
   "reason": "Kept: you chose to leave it, and it still costs money. Defender CSPM bills every server.",
   "portalUrl": null,
@@ -58,6 +70,12 @@
   "reason": "Left as is: billed in another subscription.",
   "portalUrl": null,
   "kind": "note"
+ },
+ {
+  "label": "Defender for Servers turned on for the subscription",
+  "reason": "Left on: you turned Defender for Servers on for the whole subscription when the lab's Active Directory servers needed it, and it bills every server in the subscription while it is on. If nothing else needs it, turn it off: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: Off.",
+  "portalUrl": "https://portal.azure.com/#view/Microsoft_Azure_Security/SecurityMenuBlade/~/EnvironmentSettings",
+  "kind": "left-on"
  },
  {
   "label": "Unified RBAC",

@@ -175,8 +175,9 @@ impl Step for LabGroup {
 
 pub struct Personas;
 
-/// How the block for a persona another lab made reads after the persona's name.
-const OTHER_LABS_PERSONA: &str = "belongs to lab";
+/// How the block for a persona another lab made reads after the persona's
+/// name. Raw: words to find in the reason, not a text to show.
+pub const OTHER_LABS_PERSONA: &str = r"belongs to lab";
 
 #[derive(Debug, PartialEq)]
 enum PersonaOwner {

@@ -149,6 +149,69 @@ async fn a_scenario_group_azure_is_still_deleting_waits_instead_of_failing_the_b
     assert!(api.calls_matching(Method::Put, "rg-e7lab-abc123-scenario").is_empty(), "nothing is built into a group being deleted");
 }
 
+/// A Save cost or Dehydrate that ended while Azure was still deleting the
+/// scenario's group leaves the group on record and its step as it was. A
+/// run that then finds the group going away does not leave the scenario
+/// shown as built: the findings of the build before, a reset asked for it
+/// and a set-up left to do on its web server are forgotten with it. Reset
+/// the scenario is refused from then on, so the next scenario is built by
+/// Hydrate, which shows the monthly cost first.
+#[tokio::test]
+async fn a_scenario_whose_group_is_being_deleted_is_not_shown_as_built_and_is_not_reset() {
+    use crate::engine::scenario_findings as findings;
+    let lab = scenario_lab();
+    let view = |journal: &Journal| scenarios::view(journal, "abc123", "sub-1", &lab.options).unwrap();
+    let deleting = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Deleting"}});
+    let listed = r#"[{"id":"storage-http","text":"The storage account accepts plain HTTP.","state":"present","note":""}]"#;
+    let set_up_failed = r#"{"vmId":null,"library":"Azure could not be reached.","data":"Azure could not be reached.","vault":"Azure could not be reached."}"#;
+    // What the record holds when the delete starts: a scenario that was
+    // built, one whose reset is asked for while the page still shows it,
+    // and one whose web server was not set up.
+    for (case, kept, was, reset) in [
+        ("built", vec![(findings::FINDINGS_KEY, listed)], StepState::Done, false),
+        ("reset asked for", vec![(findings::FINDINGS_KEY, listed)], StepState::Done, true),
+        ("set-up left to do", vec![(findings::SERVER_KEY, set_up_failed), (findings::BLOCKED_KEY, "{}")], StepState::Failed, false),
+    ] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        journal.record("abc123", scenarios::CLOUD_STEP, &Change::Created { label: "Resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None }).unwrap();
+        journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
+        journal.set_output("abc123", "scenarioSshKey", "ssh-ed25519 AAAA e7lab-no-private-key").unwrap();
+        for (key, value) in &kept {
+            journal.set_output("abc123", key, value).unwrap();
+        }
+        journal.set_step("abc123", "resource-group", StepState::Done, "").unwrap();
+        journal.set_step("abc123", scenarios::CLOUD_STEP, was, "").unwrap();
+        // Until a run looks, the record still says the scenario is there.
+        assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok() && !view(&journal).resources.is_empty(), "{case}");
+        let selected = if reset {
+            crate::scenario_prepare(&journal, "abc123", "reset").unwrap();
+            vec![scenarios::CLOUD_STEP.to_owned()]
+        } else {
+            vec![]
+        };
+        // The run reads the group twice: as it checks the step, and as it builds.
+        api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone()).expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone());
+        scenario_providers(&api);
+        let steps: Vec<Box<dyn Step>> = vec![Box::new(scenarios::ScenarioCloud)];
+        let error = hydrate(&lab, &api, &journal, &steps, &selected, |_| {}).await.unwrap_err();
+        assert!(error.contains("is still being deleted") && error.contains("Continue hydrating"), "{case}: {error}");
+        assert_eq!(journal.step_state("abc123", scenarios::CLOUD_STEP).unwrap(), StepState::Failed, "{case}");
+        for key in [findings::FINDINGS_KEY, findings::SERVER_KEY, scenarios::RESET] {
+            assert!(journal.output("abc123", key).unwrap().is_none(), "{case}: {key} is forgotten with the group");
+        }
+        let shown = view(&journal);
+        assert!(shown.resources.is_empty() && shown.findings.is_empty() && !shown.reset_unfinished && !shown.set_up_unfinished, "{case}: {shown:?}");
+        let refused = crate::scenario_ready(&journal, "abc123", "reset").unwrap_err();
+        assert!(refused.contains("is not built") && refused.contains("it shows the monthly cost first"), "{case}: {refused}");
+        // Kept for a group the delete leaves behind: the key its web server
+        // was made with, and what Azure refused at the build.
+        assert!(journal.output("abc123", "scenarioSshKey").unwrap().is_some(), "{case}");
+        assert_eq!(journal.output("abc123", findings::BLOCKED_KEY).unwrap().is_some(), kept.iter().any(|(key, _)| *key == findings::BLOCKED_KEY), "{case}");
+        assert!(api.calls_matching(Method::Put, "rg-e7lab-abc123-scenario").is_empty(), "{case}: nothing is built into a group being deleted");
+    }
+}
+
 #[tokio::test]
 async fn a_scenario_found_built_keeps_its_names_address_and_size() {
     let api = FakeApi::lenient();
@@ -424,9 +487,11 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
     let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
     assert!(script.contains("STORAGE = \"ste7abc123aaaa\"") && script.contains("0f1e2d3c-1111-2222-3333-444455556666") && !script.contains("@STORAGE@"));
     assert!(script.contains("ade7402a70667a727635d5c4c29495f4ff96f061f12539763f6f123973b465b0"), "the library is checked against its published checksum");
-    // The page shows what policy kept out as not set up, never as fixed.
+    // The build ran through, so the page lists the scenario already while
+    // the check after it runs (and still, should that check fail).
     let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
-    assert!(view.findings.is_empty(), "the step is not Done yet");
+    assert!(!view.findings.is_empty() && !view.resources.is_empty(), "built, though the step is not marked Done yet");
+    // The page shows what policy kept out as not set up, never as fixed.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
     let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
@@ -645,9 +710,18 @@ fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Running, "").unwrap();
     let shown = view(&journal);
     assert!(!shown.reset_unfinished && !shown.resources.is_empty(), "running is not unfinished");
-    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, "").unwrap();
-    // Removed since (Save cost, Dehydrate): the flag alone builds nothing,
-    // and it goes with what it was about.
+    // A reset that ran through (its flag is gone and the findings are
+    // listed) whose check afterwards failed or was cut off: the scenario
+    // is built, reset and billing. It stays shown, and Reset can run again.
+    journal.delete_output("abc123", scenarios::RESET).unwrap();
+    journal.set_output("abc123", crate::engine::scenario_findings::FINDINGS_KEY, "[]").unwrap();
+    journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, "Azure could not be read.").unwrap();
+    let shown = view(&journal);
+    assert!(!shown.reset_unfinished && !shown.set_up_unfinished && !shown.resources.is_empty(), "{shown:?}");
+    assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok());
+    crate::scenario_prepare(&journal, "abc123", "reset").unwrap();
+    // Removed since (Save cost, Dehydrate): neither the flag nor the old
+    // findings build anything, and the flag goes with what it was about.
     journal.mark_undone(entry).unwrap();
     let refused = crate::scenario_ready(&journal, "abc123", "reset").unwrap_err();
     assert!(refused.contains("is not built"), "{refused}");
@@ -655,7 +729,9 @@ fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
     scenarios::forget_resets(&journal, "abc123").unwrap();
     assert!(journal.output("abc123", scenarios::RESET).unwrap().is_none(), "forgotten with the scenario");
     // The next Hydrate builds a new group and is cut off: that is a build
-    // that did not finish, not a reset, and Reset builds nothing.
+    // that did not finish, not a reset, and Reset builds nothing. (A new
+    // group forgets the old one's findings before it is recorded.)
+    journal.delete_output("abc123", crate::engine::scenario_findings::FINDINGS_KEY).unwrap();
     journal.record("abc123", scenarios::CLOUD_STEP, &Change::Created { label: "Resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None }).unwrap();
     let shown = view(&journal);
     assert!(!shown.reset_unfinished && !shown.set_up_unfinished && shown.resources.is_empty(), "{shown:?}");

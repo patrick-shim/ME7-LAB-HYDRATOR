@@ -10,17 +10,50 @@ use serde_json::Value;
 /// where the command needs one.
 pub(super) fn for_command_line(text: &str, lab: Option<&str>) -> String {
     let lab = lab.map_or(" --lab <id>".to_owned(), |id| format!(" --lab {id}"));
+    let (sign_in, setup) = (format!("cli sign-in{lab} --remember"), format!("cli setup{lab}"));
     text.replace(
         "then choose Sign in again on Connect. Otherwise choose Sign in again and use the lab tenant's admin account.",
-        &format!("then run cli sign-in{lab} --remember again. Otherwise run it again and sign in with the lab tenant's admin account."),
+        &format!("then run {sign_in} again. Otherwise run it again and sign in with the lab tenant's admin account."),
     )
+    // Connect's buttons, as the advice after a refused request names them. The
+    // second button of "Choose Set up this tenant again on Connect …, then Sign
+    // in again there." first: once the first is a command, "there" is nowhere.
+    .replace(", then Sign in again there.", &format!(", then run {sign_in}."))
+    .replace("Sign in again and check the app's delegated permissions", &format!("Run {sign_in} again and check the app's delegated permissions"))
+    .replace("Sign in on Connect, then run it again", &format!("Run {sign_in}, then run it again"))
+    .replace("Choose Sign in again on Connect", &format!("Run {sign_in}"))
+    .replace("choose Sign in again on Connect", &format!("run {sign_in}"))
+    .replace("Choose Set up this tenant again on Connect", &format!("Run {setup}"))
+    .replace("choose Set up this tenant again on Connect", &format!("run {setup}"))
+    .replace("choose Set up this tenant again there", &format!("run {setup}"))
+    // A permission the lab app lacks (a device record it may not delete, a
+    // permission added in a later version): set up again as a Global
+    // Administrator, and the sign-in that may follow is a command too.
+    .replace("On Connect, choose Set up this tenant again and sign in as a Global Administrator", &format!("Run {setup} and sign in as a Global Administrator"))
+    .replace("; then choose Sign in again if the app asks.", &format!("; then run {sign_in} if a command asks for a sign-in."))
+    // The computer check's buttons.
     .replace("In the app, open This computer and choose Fix everything", "Run cli prereqs")
     .replace("choose Fix everything to ask again", "run cli prereqs --only powershell to ask again")
     .replace("choose Install on this row", "run cli prereqs --only powershell")
+    // The module script's own row for a PC without PowerShell 7, as a check
+    // alone words it. The row comes as a JSON line, in which Windows
+    // PowerShell writes the apostrophe as \u0027.
+    .replace("choose Install on its row in the app's computer check", "run cli prereqs --only powershell")
+    .replace(r"choose Install on its row in the app\u0027s computer check", "run cli prereqs --only powershell")
     .replace("Install on this row updates it", "cli prereqs --only powershell updates it")
+    .replace("Fix everything in the app", "cli prereqs")
     .replace("Fix everything", "cli prereqs")
     .replace("Choose Check again", "Run cli prereqs again")
     .replace("choose Check again", "run cli prereqs again")
+    .replace("Press Try again when", "Run cli prereqs again when")
+    .replace("Restart the app and check again.", "Run cli prereqs again.")
+}
+
+/// A removal's error that came from the open app, which words the way on
+/// for its button: on the command line the way on is the command.
+pub(super) fn removal_for_command_line(text: &str, lab: &str) -> String {
+    let command = format!("remove-setup --lab {lab} --yes again");
+    text.replace("Choose Remove tenant setup and forget this lab again", &format!("Run {command}")).replace("choose Remove tenant setup and forget this lab again", &format!("run {command}"))
 }
 
 pub(super) fn print(value: &Value) {
@@ -130,11 +163,185 @@ pub(super) fn steps_json(state: &AppState, lab_id: &str) -> Result<Value, String
 }
 
 /// One tenant-wide change, with what Undo would remove.
+/// What was found on other computers before a cleanup, a line each: grants
+/// and resource groups are counted apart, and what could not be read is a
+/// warning under its own name.
+pub(super) fn adopted_lines(adopted: &engine::Adoption, lab: &str) -> Vec<String> {
+    let mut lines = vec![];
+    if adopted.grants > 0 {
+        lines.push(format!("NOTE {} grant(s) this lab made on another computer are now on this computer's record.", adopted.grants));
+    }
+    if adopted.groups > 0 {
+        lines.push(format!("NOTE {} resource group(s) this lab built from another computer are now on this computer's record.", adopted.groups));
+    }
+    // Advice in Microsoft's answer is said as a command here: no window, no buttons.
+    lines.extend(adopted.warnings(SAME_COMMAND).into_iter().map(|warning| format!("WARN {}", reason_here(&warning, SAME_COMMAND, lab))));
+    lines
+}
+
 pub(super) fn tenant_wide_line(item: &engine::TenantWideItem) {
     println!("TENANT-WIDE {} ({}){}: {}", item.step_id, item.title, if item.billing { ", costs money" } else { "" }, item.affects);
     for change in &item.changes {
         println!("  UNDO WOULD REMOVE {change}");
     }
+}
+
+/// A cleanup's retry as the engine names it, for the window's button
+/// ("Choose Dehydrate lab again to purge it."). Removing another lab's
+/// objects has none here: its retry carries that lab's id.
+fn retry_button(command: &str) -> Option<&'static str> {
+    match command {
+        "dehydrate" => Some("Dehydrate lab again"),
+        "remove-billable" => Some("Save cost again"),
+        "identity-remove" => Some("Remove Active Directory again"),
+        _ => None,
+    }
+}
+
+/// How Dehydrate ends the line of a home that stays (Juice Shop's, Front
+/// Door): the way on is a choice on the window's Dehydrate page.
+const HOME_REMOVE_CHOICE: &str = "To remove it, choose Dehydrate lab again and Remove.";
+/// How Save cost ends the line of the persona licenses it was told to keep.
+const LICENSES_RETURN_CHOICE: &str = "To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).";
+/// What the line of a lab resource group that could not be read says of
+/// its cost (engine::unread_group): nothing else answers for that group.
+const UNREAD_MAY_BILL: &str = "If it does, it still costs money.";
+/// How the label goes on, after engine::UNCHECKED, of what Save cost could
+/// not read of the settings this lab turned on from another computer
+/// (engine::unchecked_billing): a Defender plan may still be on, and the
+/// billing check finds a plan only through the lab's record.
+const UNREAD_SETTINGS: &str = "settings ";
+/// The same for the lab's Active Directory resource group, whichever line
+/// names it as not read: its servers may still be in Azure.
+const UNREAD_IDENTITY_GROUP: &str = "Active Directory resource group ";
+
+/// A kept line's way on is another choice, not a retry: the same command
+/// would keep the thing again, so the command that removes it is named.
+fn kept_advice(reason: &str) -> String {
+    let removes = |home: &str| reason.replace(HOME_REMOVE_CHOICE, &format!("To remove it, run dehydrate --yes --undo-tenant-wide {home}."));
+    if reason == engine::juice::HOME_KEPT {
+        removes(engine::juice::HOME_STEP)
+    } else if reason == engine::juice_waf::HOME_KEPT || reason == engine::juice_waf::HOME_KEPT_BILLING {
+        removes(engine::juice_waf::HOME_STEP)
+    } else {
+        reason.replace(LICENSES_RETURN_CHOICE, "To return them, run save-cost --yes without --keep-licenses.")
+    }
+}
+
+/// One reason of a cleanup's result as the command line says it: what was
+/// kept names the command that removes it, and anything else names its
+/// retry (`again`, as the engine words it) as the same command.
+fn cleanup_said(residual: &engine::Residual, again: Option<&str>) -> String {
+    use engine::ResidualKind as K;
+    match (residual.kind(), again) {
+        (K::Kept | K::KeptBilling, _) => kept_advice(&residual.reason),
+        (_, Some(again)) => run_again(&residual.reason, again),
+        (_, None) => residual.reason.clone(),
+    }
+}
+
+/// The closing lines of a cleanup (Dehydrate, Save cost, Remove Active
+/// Directory, another lab's objects) and what keeps it from being clean.
+pub(crate) fn cleanup_lines(command: &str, value: &Value) -> (Vec<String>, Vec<String>) {
+    use engine::ResidualKind as K;
+    let mut lines: Vec<String> = vec![];
+    let mut problems: Vec<String> = vec![];
+    let residuals: Vec<engine::Residual> = value.get("residuals").cloned().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
+    // The same classification as the window's (engine::Residual::kind).
+    let of = |kind: K| residuals.iter().filter(move |r| r.kind() == kind);
+    // The engine words each reason for the window: on the command line a
+    // retry is this command, and what was kept names the command that removes it.
+    let again = retry_button(command);
+    let said = |r: &engine::Residual| cleanup_said(r, again);
+    let line = |r: &engine::Residual| format!("{}: {}", r.label, said(r));
+    let still: Vec<String> = of(K::Bad).map(|r| r.label.clone()).collect();
+    let failed: Vec<String> = of(K::Failed).map(line).collect();
+    let deleting: Vec<String> = of(K::Pending).map(line).collect();
+    let unknown: Vec<&engine::Residual> = of(K::Unknown).collect();
+    let kept: Vec<String> = of(K::Kept).chain(of(K::KeptBilling)).map(line).collect();
+    let kept_billing: Vec<String> = of(K::KeptBilling).map(|r| r.label.clone()).collect();
+    let portal = of(K::Portal).count();
+    // Turned on by you for the lab, and only yours to turn off: it costs money while it is on.
+    let left_on: Vec<String> = of(K::LeftOn).map(|r| format!("{}: {}", r.label, r.reason.strip_prefix(engine::LEFT_ON).unwrap_or(&r.reason).trim_start())).collect();
+    for f in &failed {
+        lines.push(format!("NOT REMOVED {f}"));
+    }
+    for d in &deleting {
+        lines.push(format!("STILL BEING DELETED {d}"));
+    }
+    // Notes: found, not the lab's to remove (Perception billed elsewhere, say).
+    for r in of(K::Note) {
+        lines.push(format!("LEFT AS IS {}", line(r)));
+    }
+    for r in &unknown {
+        if let Some(what) = r.label.strip_prefix(engine::UNCHECKED) {
+            lines.push(format!("COULD NOT CHECK {what}: {}", said(r)));
+        } else if r.label.starts_with("Billing check:") {
+            lines.push(format!("COULD NOT CHECK {}", r.label));
+        } else {
+            lines.push(format!("COULD NOT CHECK {}", line(r)));
+        }
+    }
+    // Whether money may still be spent: the bill itself, Perception out of view, a lab
+    // resource group that could not be read (its line says it costs money if it is still
+    // there; the Active Directory group's may say instead that its servers may still be in
+    // Azure), or the settings the lab turned on from another computer that Save cost could not read.
+    let may_bill = |r: &engine::Residual| {
+        let what = r.label.strip_prefix(engine::UNCHECKED).unwrap_or_default();
+        r.reason.contains(UNREAD_MAY_BILL) || what.starts_with(UNREAD_SETTINGS) || what.starts_with(UNREAD_IDENTITY_GROUP)
+    };
+    let bill_unknown = unknown.iter().any(|r| !r.label.starts_with(engine::UNCHECKED) || may_bill(r));
+    if !still.is_empty() {
+        lines.push(format!("STILL BILLING {}", still.join("; ")));
+        problems.push(format!("Still billing: {}", still.join("; ")));
+    } else if command != "remove-lab" && command != "identity-remove" {
+        // Kept on purpose and still billing (persona licenses, a Defender plan): that much is
+        // known, whatever else could not be checked. With it, with a setting you turned on for
+        // the lab that is still on, or while the bill could not be checked: never "nothing billable".
+        // Nor after Save cost kept anything: it keeps only what still bills, for another lab or
+        // by your choice, and its KEPT line says which.
+        if !kept_billing.is_empty() {
+            lines.push(format!("KEPT BILLING what you chose to keep still costs money: {}", kept_billing.join("; ")));
+        } else if !bill_unknown && left_on.is_empty() && !(command == "remove-billable" && !kept.is_empty()) {
+            lines.push("NOTHING BILLABLE LEFT".into());
+        }
+    }
+    for item in &left_on {
+        lines.push(format!("LEFT ON {item}"));
+    }
+    if bill_unknown {
+        problems.push("Could not check whether anything still costs money.".into());
+    }
+    if unknown.iter().any(|r| r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
+        problems.push("Could not check every grant this lab made on another computer.".into());
+    }
+    if unknown.iter().any(|r| r.label.starts_with(engine::UNCHECKED) && !r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
+        problems.push("Could not search every place that may hold the lab's objects.".into());
+    }
+    if !failed.is_empty() {
+        problems.push(format!("{} change(s) could not be undone.", failed.len()));
+    }
+    for k in &kept {
+        lines.push(format!("KEPT {k}"));
+    }
+    let apart: Vec<String> = [
+        (portal > 0).then(|| format!("{portal} change(s) only you can undo in a Microsoft portal")),
+        (!kept.is_empty()).then(|| format!("{} change(s) kept on purpose", kept.len())),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !problems.is_empty() {
+        lines.push(if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" }.into());
+    } else if !deleting.is_empty() {
+        lines.push(format!("ALMOST CLEAN: Azure is still deleting {} item(s). Run {command} again in 15 minutes to confirm they are gone.", deleting.len()));
+        problems.push("Azure is still deleting some of the lab.".into());
+    } else if command != "remove-billable" && !apart.is_empty() {
+        lines.push(format!("CLEAN apart from {}", apart.join(" and ")));
+    } else if command != "remove-billable" {
+        lines.push("CLEAN".into());
+    }
+    (lines, problems)
 }
 
 /// The closing lines of a teardown command, the same whether it ran here or
@@ -144,82 +351,11 @@ pub(crate) fn headlines(command: &str, value: &Value) -> Result<(), String> {
     let mut problems: Vec<String> = vec![];
     match command {
         "dehydrate" | "remove-billable" | "remove-lab" | "identity-remove" => {
-            use engine::ResidualKind as K;
-            let residuals: Vec<engine::Residual> = value.get("residuals").cloned().and_then(|r| serde_json::from_value(r).ok()).unwrap_or_default();
-            // The same classification as the window's (engine::Residual::kind).
-            let of = |kind: K| residuals.iter().filter(move |r| r.kind() == kind);
-            let line = |r: &engine::Residual| format!("{}: {}", r.label, r.reason);
-            let still: Vec<String> = of(K::Bad).map(|r| r.label.clone()).collect();
-            let failed: Vec<String> = of(K::Failed).map(line).collect();
-            let deleting: Vec<String> = of(K::Pending).map(line).collect();
-            let unknown: Vec<&engine::Residual> = of(K::Unknown).collect();
-            let kept: Vec<String> = of(K::Kept).chain(of(K::KeptBilling)).map(line).collect();
-            let kept_billing: Vec<String> = of(K::KeptBilling).map(|r| r.label.clone()).collect();
-            let portal = of(K::Portal).count();
-            for f in &failed {
-                println!("NOT REMOVED {f}");
+            let (lines, found) = cleanup_lines(command, value);
+            for line in lines {
+                println!("{line}");
             }
-            for d in &deleting {
-                println!("STILL BEING DELETED {d}");
-            }
-            // Notes: found, not the lab's to remove (Perception billed elsewhere, say).
-            for r in of(K::Note) {
-                println!("LEFT AS IS {}", line(r));
-            }
-            for r in &unknown {
-                if let Some(what) = r.label.strip_prefix(engine::UNCHECKED) {
-                    println!("COULD NOT CHECK {what}: {}", r.reason);
-                } else if r.label.starts_with("Billing check:") {
-                    println!("COULD NOT CHECK {}", r.label);
-                } else {
-                    println!("COULD NOT CHECK {}", line(r));
-                }
-            }
-            // Whether money may still be spent: the bill itself, or Perception out of view.
-            let bill_unknown = unknown.iter().any(|r| !r.label.starts_with(engine::UNCHECKED));
-            if !still.is_empty() {
-                println!("STILL BILLING {}", still.join("; "));
-                problems.push(format!("Still billing: {}", still.join("; ")));
-            } else if !bill_unknown && command != "remove-lab" && command != "identity-remove" {
-                // Kept on purpose and still billing (persona licenses, a Defender plan): never "nothing billable".
-                if kept_billing.is_empty() {
-                    println!("NOTHING BILLABLE LEFT");
-                } else {
-                    println!("KEPT BILLING what you chose to keep still costs money: {}", kept_billing.join("; "));
-                }
-            }
-            if bill_unknown {
-                problems.push("Could not check whether anything still costs money.".into());
-            }
-            if unknown.iter().any(|r| r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
-                problems.push("Could not check every grant this lab made on another computer.".into());
-            }
-            if unknown.iter().any(|r| r.label.starts_with(engine::UNCHECKED) && !r.label.starts_with(&format!("{}grants", engine::UNCHECKED))) {
-                problems.push("Could not search every place that may hold the lab's objects.".into());
-            }
-            if !failed.is_empty() {
-                problems.push(format!("{} change(s) could not be undone.", failed.len()));
-            }
-            for k in &kept {
-                println!("KEPT {k}");
-            }
-            let apart: Vec<String> = [
-                (portal > 0).then(|| format!("{portal} change(s) only you can undo in a Microsoft portal")),
-                (!kept.is_empty()).then(|| format!("{} change(s) kept on purpose", kept.len())),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            if !problems.is_empty() {
-                println!("{}", if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" });
-            } else if !deleting.is_empty() {
-                println!("ALMOST CLEAN: Azure is still deleting {} item(s). Run {command} again in 15 minutes to confirm they are gone.", deleting.len());
-                problems.push("Azure is still deleting some of the lab.".into());
-            } else if command != "remove-billable" && !apart.is_empty() {
-                println!("CLEAN apart from {}", apart.join(" and "));
-            } else if command != "remove-billable" {
-                println!("CLEAN");
-            }
+            problems = found;
         }
         "sweep" => {
             let leftovers = value.get("leftovers").and_then(Value::as_array).cloned().unwrap_or_default();
@@ -302,15 +438,59 @@ pub(super) fn look_advice(to_remove: usize, being_deleted: usize, all_read: bool
     lines
 }
 
+/// What the engine calls a leftover removal's retry: the app's button (the
+/// command went through the open app) or, run here, "the same command again".
+/// A cleanup's retry where no window is, as the engine is told to name it.
+pub(super) const SAME_COMMAND: &str = "the same command again";
+const SWEEP_AGAIN: [&str; 2] = ["Remove leftovers again", SAME_COMMAND];
+
 /// Why a leftover stayed, as the command line should say it: the engine
-/// names the app's button (the command went through the open app) or "the
-/// same command again", and words the sentence for a button.
+/// names the retry and words each sentence for a button. Connect's buttons
+/// stay: a text that still names them came from the open app, whose window
+/// has them.
 pub(super) fn sweep_reason(text: &str) -> String {
-    ["Remove leftovers again", "the same command again"].iter().fold(text.to_owned(), |said, again| {
-        said.replace(&format!("Choose {again}"), "Run the same command again")
-            .replace(&format!("choose {again}"), "run the same command again")
-            .replace(&format!(". {again} once"), ". Run the same command again once")
-    })
+    SWEEP_AGAIN.iter().fold(text.to_owned(), |said, again| run_again(&said, again))
+}
+
+/// Why something stayed after a removal that ran here, where no window is:
+/// its retry (`again`, as the engine names it) is the same command, and
+/// Connect's buttons are the commands that do the same for lab `lab`.
+pub(super) fn reason_here(text: &str, again: &str, lab: &str) -> String {
+    for_command_line(&run_again(text, again), Some(lab))
+}
+
+/// The result of a cleanup that ran here, where no window is: every reason
+/// names commands (the retry, Connect's buttons, what removes a kept item),
+/// so the JSON and the closing lines made from it say the same.
+pub(super) fn cleanup_said_here(report: &mut engine::DehydrateReport, command: &str, lab: &str) {
+    let again = retry_button(command);
+    for residual in &mut report.residuals {
+        residual.reason = for_command_line(&cleanup_said(residual, again), Some(lab));
+    }
+}
+
+/// A cleanup's retry said as a command, in every sentence the engine puts
+/// it in: after "Choose" or "choose" (worded for a button), at the start of
+/// a sentence ("… . X once that is fixed.") or inside one ("…, then X.",
+/// "They stay on the record: X once …").
+fn run_again(text: &str, again: &str) -> String {
+    let mut pieces = text.split(again);
+    let mut said = pieces.next().unwrap_or_default().to_owned();
+    for rest in pieces {
+        let (keep, verb) = match () {
+            _ if said.ends_with("Choose ") => (said.len() - "Choose ".len(), "Run "),
+            _ if said.ends_with("choose ") => (said.len() - "choose ".len(), "run "),
+            // Said as a command already.
+            _ if said.ends_with("Run ") || said.ends_with("run ") => (said.len(), ""),
+            _ if said.is_empty() || said.ends_with(". ") => (said.len(), "Run "),
+            _ => (said.len(), "run "),
+        };
+        said.truncate(keep);
+        said.push_str(verb);
+        said.push_str("the same command again");
+        said.push_str(rest);
+    }
+    said
 }
 
 /// One line per Juice Shop DNS record: its status, type, name and value,

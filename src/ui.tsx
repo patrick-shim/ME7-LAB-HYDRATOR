@@ -49,6 +49,16 @@ export function errorText(value: unknown): string {
   return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("The request could not be completed. Please try again.");
 }
 
+/**
+ * An error as the engine wrote it, in English. What a run ended with is kept
+ * this way: the window reads it for what happened (your own Stop, another
+ * computer, a lost sign-in) and translates it where it is shown. An error
+ * that carries no text gets the window's own sentence.
+ */
+export function engineError(value: unknown): string {
+  return value instanceof Error ? value.message : typeof value === "string" ? value : t("The request could not be completed. Please try again.");
+}
+
 export function readableDate(value: string): string {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });

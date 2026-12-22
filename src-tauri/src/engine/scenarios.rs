@@ -579,6 +579,17 @@ impl Step for ScenarioCloud {
         // delete in the portal, or a delete Azure finished later).
         match &existing {
             Some(group) if deleting(group) => {
+                // Going away: the findings of the build before it, a reset
+                // asked for it and a set-up left to do on its web server no
+                // longer say that the scenario is there (`still_there`).
+                // Kept, they would leave Reset the scenario open, and once
+                // Azure has finished the delete that reset would build a new
+                // scenario without Hydrate's cost dialog. The web server's
+                // SSH key and what Azure refused at the build stay: they
+                // still hold if Azure ends the delete with the group there.
+                for key in [findings::SERVER_KEY, findings::FINDINGS_KEY, RESET] {
+                    ctx.journal.delete_output(&id, key)?;
+                }
                 return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(&id)));
             }
             Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != id => {
@@ -973,13 +984,21 @@ pub fn still_there(journal: &Journal, lab_id: &str, step: &str) -> Result<bool, 
     if step == super::identity::DOMAIN_STEP {
         return Ok(reset && done(super::identity::SERVERS_STEP)?);
     }
-    if !journal.open_entries(lab_id)?.iter().any(|entry| entry.step_id == step) {
+    let open = journal.open_entries(lab_id)?;
+    if !open.iter().any(|entry| entry.step_id == step) {
         return Ok(false);
     }
     Ok(match step {
-        CLOUD_STEP => reset || set_up_left(journal, lab_id)?,
-        // Front Door's host name is connected only once everything behind it was built.
-        _ => reset || done(super::juice_waf::DOMAIN_STEP)?,
+        // The findings are listed at the end of a build that ran through,
+        // and forgotten with the resource group (a run that finds it gone
+        // or being deleted forgets them, with the reset and the set-up):
+        // with them on record, a failure came after the build (the check
+        // after a reset, a later read), and the scenario is there.
+        CLOUD_STEP => reset || set_up_left(journal, lab_id)? || journal.output(lab_id, findings::FINDINGS_KEY)?.is_some(),
+        // Front Door's host name is connected only once everything behind
+        // it was built, and that holds only for the Front Door on record: a
+        // host-name step left Done from one that is gone says nothing.
+        _ => reset || (open.iter().any(|entry| entry.step_id == super::juice_waf::HOME_STEP) && done(super::juice_waf::DOMAIN_STEP)?),
     })
 }
 
