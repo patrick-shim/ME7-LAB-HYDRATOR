@@ -642,7 +642,8 @@ async fn unread_lab_app_permissions_are_an_error_not_an_empty_list() {
         assert!(!lost.contains(NETWORK_PREFIX) && lost.contains(said), "{lost}");
     }
     // The read passes a refusal on instead of answering with an empty list, worded for a person.
-    let source = include_str!("session.rs");
+    // A Windows checkout ends its lines with CRLF, and one pin below reaches a line's end.
+    let source = include_str!("session.rs").replace("\r\n", "\n");
     assert!(source.contains("Err(why) => return Err(gaps_unread(&auth::user_message(&why, Resource::GraphWrite)))"));
     assert!(!source.contains("gaps_unread(&why.message("), "the renewal's own message carries the mark");
     assert!(source.contains("session.auth.refresher().map_err(|why| gaps_unread(&why))?"));
