@@ -611,6 +611,7 @@ impl Step for Perception {
             format!("Step 1: review Estimate costs, then Enable pay as you go. When it asks where to bill, pick this lab's subscription and resource group rg-e7lab-{}. Billed per agent outcome; budgets only notify, so pick few agents for a lab", ctx.lab.lab_id),
             "Step 2: confirm Defender RBAC shows Active".into(),
             "Step 3: pick the agents, set run/view access (lab-analyst for run/view), Set up agents > Start Perception".into(),
+            "Then Perception > Agents > Set up on each agent listed as ready for setup: the Recon Agent, and the Incident Remediation Agent and the Threat Hunting Agent (both in preview) when your tenant offers them".into(),
             "Do not let Conditional Access or lifecycle policies disable the agent identities Perception creates".into(),
         ])
     }

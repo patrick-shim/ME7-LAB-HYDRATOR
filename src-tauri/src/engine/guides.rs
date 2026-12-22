@@ -94,11 +94,13 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             },
             GuideItem { expect: Some("Defender RBAC shows Active."), ..item("Check the RBAC page of the wizard") },
             GuideItem { control: Some("Set up agents > Start Perception"), ..item("Pick the agents and give lab-analyst run and view access, then click") },
+            GuideItem { control: Some("Perception > Agents"), ..item("After the wizard, open") },
+            GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("For each agent listed as ready for setup (the Recon Agent too, and the Incident Remediation Agent and the Threat Hunting Agent when your tenant offers them), click") },
             item("Come back here and choose \"I've done it\"."),
         ],
         "perception-agents" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents"), ..item("Open the Defender portal and go to") },
-            GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("For each agent listed as ready for setup (the Recon Agent too), click") },
+            GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("For each agent listed as ready for setup (the Recon Agent too, and the Incident Remediation Agent and the Threat Hunting Agent when your tenant offers them), click") },
             item("Come back here and choose Continue hydrating: the app gives the agents the access setup leaves out."),
         ],
         "perception-ready" => vec![

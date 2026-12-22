@@ -43,6 +43,18 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 **Stop** on the Hydrate page or `cli stop --lab <lab>` from any terminal ends a Hydrate run after the change under way. Closing the window during a Hydrate run asks whether to stop it first and then closes; on a Mac, **Quit** asks the same. The step goes back to not built, and **Continue hydrating** picks up from there. Dehydrate and Save cost cannot be stopped part-way: they finish what they started, `cli stop` says so, and closing the window during one waits until it ends.
 
+## If sign-in says the application was not found (AADSTS700016)
+
+Microsoft's sign-in page shows `AADSTS700016: Application with identifier '<client ID>' was not found in the directory '<tenant>'` when the app registration this computer saved for the lab is no longer in the tenant. Each computer saves that client ID itself, so this happens on a second computer after **Remove tenant setup** was used on another one, or after the registration named **E7 Lab Hydrator** was deleted in the Entra admin center. The lab and what it built are not affected.
+
+- **What the app does.** Before the browser opens, it asks Microsoft's sign-in service whether the registration is still there (one request that signs nobody in and changes nothing). When it is not, no browser opens: **Connect** shows step 1 as not done, names the client ID and the tenant, and offers **Find the lab's sign-in app**. Choose it and sign in as a Global Administrator: the app finds the tenant's current registration, or makes one, saves its client ID and then starts the sign-in. The same happens when the app starts with a kept sign-in, or renews access during a run, and Microsoft answers with this code.
+- **If the browser shows the error anyway** (the check got no clear answer, for example behind a proxy): choose **Cancel** on Connect, then **Set up this tenant again**.
+- **The Setup log** says `The app registration this computer had saved (<client ID>) is no longer in the tenant.` and ends with either `Found the lab's sign-in app in the tenant.` or `Made a new sign-in app for the lab.` After a new one was made, choose **Set up this tenant again** once on each of your other computers; each then finds that one.
+- **Right after a setup made a new registration**, Microsoft's sign-in service may not know it for a minute or two. The app does not report it missing during that time. If the browser shows the error then, wait a minute, choose **Cancel** and sign in again.
+- **On the command line** the same message names the commands: `cli setup --lab <lab>`, then `cli sign-in --lab <lab> --remember`.
+- **If the message says the sign-in app is disabled** (`AADSTS7000112`), enable it again in the Entra admin center; do not set the tenant up again for that.
+- **To see who deleted it**: Entra admin center > **Audit logs**, activity **Delete application**.
+
 ## If Dehydrate says Not clean
 
 Each item that is left says why and what to do. The common ones:

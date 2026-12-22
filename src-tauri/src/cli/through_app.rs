@@ -146,7 +146,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "conversation": args.value("conversation"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
-    let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+    let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), super::output::setup_line_for_command_line(v["text"].as_str().unwrap_or("")));
     let mut seen = lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
     let started = chrono::Utc::now();
     let call = crate::control::send(endpoint, command, request);
@@ -232,6 +232,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     if let (true, Some(kept)) = (command == "remove-setup", value.as_str()) {
         if kept.is_empty() {
             println!("Tenant setup removed.");
+            println!("{}", super::run::REMOVED_SETUP_NOTE);
         } else {
             println!("KEPT {kept}");
         }

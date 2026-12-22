@@ -254,6 +254,67 @@ async fn perception_agents_get_only_the_access_they_lack() {
     assert_eq!(entries.len(), 11, "{entries:?}");
 }
 
+/// The two preview agents (Incident Remediation, Threat Hunting) are part of
+/// the readiness check: named among the agents once set up, and until then
+/// listed as optional with where to set them up, never as a failure. The app
+/// has nothing to grant them, so it reads no role or permission of theirs.
+#[tokio::test]
+async fn the_preview_agents_are_reported_and_never_hold_readiness_back() {
+    use super::perception::{readiness, PerceptionAgents, PerceptionReady};
+    let journal = Journal::in_memory().unwrap();
+    let playbooks = json!({"value": [{"id": "pb-1", "displayName": "Triage alert"}]});
+    let line_of = |checks: &[super::perception::Check], part: &str| checks.iter().find(|c| c.line.contains(part)).map(|c| (c.ok, c.line.clone()));
+
+    // Set up: both are counted and named, and nothing says "not set up" about them.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, playbooks.clone())
+        .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [
+            {"id": "id-tri", "displayName": "Triage Agent", "accountEnabled": true},
+            {"id": "id-fix", "displayName": "Incident Remediation Agent", "accountEnabled": true},
+            {"id": "id-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [
+            {"id": "u-fix", "displayName": "Incident Remediation Agent", "accountEnabled": true, "identityParentId": "id-fix"},
+            {"id": "u-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true, "identityParentId": "id-hunt"}]}))
+        .expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    let (_, listed) = line_of(&checks, "set up and enabled").expect("the agents line");
+    assert_eq!(listed, "Agents set up and enabled (3): Triage Agent, Threat Hunting Agent, Incident Remediation Agent.");
+    assert!(line_of(&checks, "in preview").is_none(), "{checks:?}");
+    // No role or permission of theirs is read: there is nothing to grant them.
+    assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !["id-fix", "id-hunt", "u-fix", "u-hunt"].iter().any(|id| url.contains(id))));
+
+    // The grant step counts them among the agents that have what they need.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [
+            {"id": "id-fix", "displayName": "Incident Remediation Agent", "accountEnabled": true},
+            {"id": "id-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-agents" };
+    match PerceptionAgents.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.contains("(Threat Hunting Agent, Incident Remediation Agent)"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Not offered or not set up yet: each is listed as optional, and the check still passes.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, playbooks)
+        .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "id-tri", "displayName": "Triage Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": []}))
+        .expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-ready" };
+    match PerceptionReady.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => {
+            for name in ["Incident Remediation Agent", "Threat Hunting Agent"] {
+                let line = format!("Not set up (optional, in preview): {name}. When your tenant offers it, set it up in Perception > Agents > {name}; the app has nothing to grant it.");
+                assert!(evidence.contains(&line), "{evidence}");
+            }
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The Attack Investigation Agent reads the lab's Sentinel workspace, which
 /// unified RBAC does not cover: its agent user gets Microsoft Sentinel Reader
 /// there, as a user, recorded as the lab's own (it goes with the workspace).

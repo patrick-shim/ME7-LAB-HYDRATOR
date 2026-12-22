@@ -48,7 +48,7 @@ Sentence case everywhere. No all-caps labels.
 
 - Microsoft's official product icons (`src/assets/brand`, terms in `LICENSE.md` there) label only the Microsoft service a step or link configures. They never stand for this app, are never altered and are not used for marketing.
 - Services without an official icon in that set use a neutral Fluent glyph (for example Perception uses a sparkle).
-- Perception's agents are drawn as the Defender portal's **Perception > Agents** page draws them: a rounded tile in their team's colour (red, blue or green, lighter at the top right) with a white Fluent glyph of their own (`src/components/AgentChip.tsx`), and a legend that names the teams. The portal shows no team name, so the colour is the team.
+- Perception's agents are drawn as the Defender portal's **Perception > Agents** page draws them: a rounded tile in their team's colour (red, blue or green, lighter at the top right) with a white glyph of their own from Fluent UI System Icons (`src/components/AgentChip.tsx`; the Threat Hunting Agent's is drawn there from Fluent's dashed circle, as Fluent has no dashed circle with a magnifier), and a legend that names the teams. The portal shows no team name, so the colour is the team.
 - Interface glyphs are Fluent UI System Icons (`@fluentui/react-icons`).
 - The app's own mark is a shield holding a drop (`src/components/Logo.tsx`).
 

@@ -333,6 +333,25 @@ export interface RunStatus {
 }
 
 /** The first step: reads your admin role and Azure subscription, and stops Hydrate while it is blocked. */
+/** How the engine's message for a lab whose sign-in app is gone begins (auth::app_missing_message); the client ID is its first value. */
+const APP_MISSING = /The sign-in app this computer uses for the lab \(client ID ([^)\s]+)\) is no longer in tenant /;
+/** The end of that message's last sentence. */
+const APP_MISSING_END = "and then signs you in.";
+
+/**
+ * The engine says the lab's sign-in app is no longer in the tenant: the
+ * message as the engine wrote it (without anything a step put around it)
+ * and the client ID it names. Null for any other error.
+ */
+export function appMissing(value: unknown): { clientId: string; message: string } | null {
+  const text = value instanceof Error ? value.message : typeof value === "string" ? value : "";
+  const found = APP_MISSING.exec(text);
+  if (!found) return null;
+  const rest = text.slice(found.index);
+  const end = rest.indexOf(APP_MISSING_END);
+  return { clientId: found[1].toLowerCase(), message: end < 0 ? rest : rest.slice(0, end + APP_MISSING_END.length) };
+}
+
 export const PREFLIGHT_STEP = "preflight";
 
 /** How the pre-flight's own stop begins (engine::preflight::STOP); a read that timed out is not one. */

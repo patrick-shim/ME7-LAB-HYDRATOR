@@ -670,3 +670,55 @@ async fn unread_lab_app_permissions_are_an_error_not_an_empty_list() {
     let dehydrate = lab_app_gaps_of(&token, Some("dehydrate"));
     assert!(!dehydrate.is_empty() && dehydrate.len() < all.len(), "{dehydrate:?}");
 }
+
+/// The lab's app registration is gone: every place that can know it says
+/// the one message, and none of them opens a browser first. A browser
+/// sign-in with it ends on Microsoft's error page, which never answers.
+#[test]
+fn a_missing_app_registration_stops_a_sign_in_before_the_browser_opens() {
+    use super::session::registration_refusal;
+    use crate::auth::{app_disabled_message, app_missing_message, is_app_missing, AppRegistration, AuthConfig};
+    let config = AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: "12345678-1234-4321-9876-123456789abc".into() };
+    assert_eq!(registration_refusal(&config, AppRegistration::Missing), Some(app_missing_message(&config)));
+    assert_eq!(registration_refusal(&config, AppRegistration::Disabled), Some(app_disabled_message(&config)));
+    // No clear answer, or the app is there: the sign-in goes on as it always did.
+    assert_eq!(registration_refusal(&config, AppRegistration::Unknown), None);
+    assert_eq!(registration_refusal(&config, AppRegistration::Present), None);
+    assert!(registration_refusal(&config, AppRegistration::Missing).is_some_and(|m| is_app_missing(&m)));
+
+    // A Windows checkout ends its lines with CRLF.
+    let source = include_str!("session.rs").replace("\r\n", "\n");
+    let part = |from: &str, to: &str| {
+        let start = source.find(from).unwrap_or_else(|| panic!("{from}"));
+        let end = source[start..].find(to).unwrap_or_else(|| panic!("{to}"));
+        source[start..start + end].to_owned()
+    };
+    // Sign in: asked inside the cancellable part, before the browser.
+    let sign_in = part("pub(crate) async fn sign_in(", "\nasync fn keep_sign_in(");
+    let asked = sign_in.find("auth::app_registration_state(&config)").expect("sign_in asks first");
+    assert!(sign_in.find("auth::sign_in(config, cancel.clone()").is_some_and(|at| at > asked), "the browser opens after the answer");
+    assert!(sign_in[..asked].contains("_ = cancel.cancelled() =>"), "Cancel ends the wait for the answer too");
+    // The kept sign-in at start: the same state, not only a line in the log.
+    let resume = part("pub(crate) async fn resume_sign_in(", "\n/// Cancel on Connect");
+    assert!(resume.contains("Err(error) if auth::is_app_missing(&error) => {"), "{resume}");
+    let arm = &resume[resume.find("Err(error) if auth::is_app_missing(&error) => {").unwrap()..];
+    assert!(arm[..arm.find("Err(error) => {").expect("the other refusals")].contains("{ Err(error) } else { Ok(None) }"), "the window gets the message");
+    // A renewal: refused with the code for any resource, and asked before its browser fallback.
+    let access = part("pub(crate) async fn ensure_access(", "\n/// Cancel sign-in:");
+    let gone = access.find("Err(e @ auth::RefreshError::AppMissing(_)) =>").expect("a renewal that finds the app gone");
+    assert!(access.find("Err(e) if resource == Resource::GraphWrite").is_some_and(|at| at > gone), "before the arms that only note it");
+    let fallback = access.find("auth::app_registration_state(&config).await").expect("asked before the browser fallback");
+    assert!(access.find("browser.run(cancel.clone())").is_some_and(|at| at > fallback));
+    // The command line's sign-in asks first too, and names commands.
+    let cli = include_str!("../cli/run.rs").replace("\r\n", "\n");
+    let arm = &cli[cli.find("\"sign-in\" => {").expect("the sign-in command")..];
+    let arm = &arm[..arm.find("\"stop\" => {").expect("the command after it")];
+    let asked = arm.find("auth::app_registration_state(&config).await").expect("cli sign-in asks first");
+    assert!(arm.find("Opening the browser for sign-in").is_some_and(|at| at > asked));
+    assert!(arm[asked..].contains("return Err(super::output::for_command_line(&message, Some(&id)));"));
+    // Setup records a registration that is new (made by it or a moment before it), so the next sign-in does not call it missing.
+    for (file, source) in [("labs.rs", include_str!("labs.rs")), ("cli/run.rs", include_str!("../cli/run.rs"))] {
+        let source = source.replace("\r\n", "\n");
+        assert!(source.contains("if result.fresh {\n") && source.contains("auth::note_registration_made(&result.app_id);"), "{file}");
+    }
+}

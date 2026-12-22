@@ -6,7 +6,7 @@ import { useEvent } from "./events";
 import { HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { blockedReason, FRONT_DOOR_MONTHLY_USD, gapsUnread, juiceHostName, juiceWafHostName, keepUnchanged, labLabel, notificationTitle, operationOutcome, operationTarget, optionProblems, optionsForm, reachablePages, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, type CommandResult, type EndTone, type LabGaps, type Page, type RunningStep } from "./lab-view";
+import { appMissing, blockedReason, FRONT_DOOR_MONTHLY_USD, gapsUnread, juiceHostName, juiceWafHostName, keepUnchanged, labLabel, notificationTitle, operationOutcome, operationTarget, optionProblems, optionsForm, reachablePages, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, type CommandResult, type EndTone, type LabGaps, type Page, type RunningStep } from "./lab-view";
 import { Icon, desktop, engineError, errorText, openLink, type IconName } from "./ui";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { ScenariosPage } from "./components/Scenarios";
@@ -68,7 +68,26 @@ export default function App() {
   const lab = labs.find(item => item.labId === labId) ?? null;
   const signedIn = !!session && !!lab && session.labId === lab.labId;
   const reachable = reachablePages(lab, signedIn);
-  const fail = useCallback((value: unknown) => setError(errorText(value)), []);
+  // The engine found that the sign-in app saved for a lab is no longer in
+  // the tenant (before a sign-in, at start with the kept sign-in, or in a
+  // renewal): Connect shows step 1 as not done, with the one button that
+  // finds the current one. Kept with the lab and the client ID it was said
+  // about, so it ends by itself once the lab has another one.
+  const [appGone, setAppGone] = useState<{ labId: string; clientId: string; message: string } | null>(null);
+  const noteAppGone = useCallback((forLab: string, value: unknown): boolean => {
+    const gone = appMissing(value);
+    if (gone) setAppGone({ labId: forLab, ...gone });
+    return !!gone;
+  }, []);
+  // The lab now open, read when an error comes in: fail stays the same
+  // function when another lab is chosen, so nothing that waits on it starts over.
+  const openLab = useRef(labId);
+  openLab.current = labId;
+  const fail = useCallback((value: unknown) => {
+    // Also said on Connect with its button; the error stays, as it names the button.
+    if (openLab.current) noteAppGone(openLab.current, value);
+    setError(errorText(value));
+  }, [noteAppGone]);
   // Permissions a newer version needs that this tenant's lab app was set up
   // without: said on Connect, Hydrate and Lab overview until setup adds them.
   // Kept with the lab they were read for: a late answer for a lab you left never shows on another.
@@ -143,7 +162,7 @@ export default function App() {
     if (isCleanup(kind)) setCleanupReport(null);
     let result: CommandResult;
     // The engine's own English: operationOutcome reads it for what happened, and it is translated where it is shown.
-    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: engineError(value) }; }
+    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: engineError(value) }; noteAppGone(labId, value); }
     if (result.ok && isCleanup(kind)) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
     if (command.current === tracked) {
       tracked.result = result;
@@ -330,7 +349,10 @@ export default function App() {
         setLabId(resumed.labId);
         const open = fresh.find(item => item.labId === resumed.labId);
         setPage(current => current === "connect" ? (!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate") : current);
-      }).catch(fail).finally(() => { window.clearTimeout(limit); setResuming(false); });
+      }).catch(value => {
+        // The kept sign-in was made with a sign-in app that is gone: Connect says so in step 1.
+        if (!noteAppGone(pick.labId, value)) fail(value);
+      }).finally(() => { window.clearTimeout(limit); setResuming(false); });
     }).catch(fail);
   }, [refreshLabs, fail, setLabId]);
 
@@ -432,7 +454,7 @@ export default function App() {
           await refreshLabs();
           return message;
         }} onError={fail} />}
-        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && operation.labId === lab.labId ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+        {page === "connect" && lab && <ConnectPage lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && operation.labId === lab.labId ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null} onAppMissing={message => { const gone = message ? appMissing(message) : null; setAppGone(gone ? { labId: lab.labId, ...gone } : null); }} onLab={acceptLab} onSession={setSession} onNotice={continueLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
         {page === "readiness" && lab && signedIn && <>
           <Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} />
           <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />

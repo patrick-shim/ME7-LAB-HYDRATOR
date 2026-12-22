@@ -1333,5 +1333,8 @@ fn every_perception_agent_has_its_team() {
     assert_eq!(agent_team("Detection Authoring Agent"), Some("blue"));
     assert_eq!(agent_team("Identity Risk Reduction Agent"), Some("green"));
     assert_eq!(agent_team("Web App Risk Reduction Agent"), Some("green"));
+    assert_eq!(agent_team("Threat Hunting Agent"), Some("blue"), "as the portal colours its tile");
+    assert_eq!(agent_team("Incident Remediation Agent"), Some("green"), "as the portal colours its tile");
+    assert_eq!(PERCEPTION_AGENTS.len(), 12);
     assert_eq!(agent_team("Triage Agent (Security Copilot)"), None, "not Perception's agent");
 }

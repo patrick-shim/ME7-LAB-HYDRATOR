@@ -144,9 +144,14 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 return Ok(());
             }
             let scopes: Vec<&str> = auth::GRAPH_SCOPES.iter().chain(auth::GRAPH_WRITE_SCOPES.iter()).copied().collect();
-            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &CancellationToken::new(), |step| eprintln!("SETUP: {step}")).await?;
+            let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &CancellationToken::new(), |step| eprintln!("SETUP: {}", super::output::for_command_line(&step, None))).await?;
             // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
             let _ = state.journal.delete_output(&id, engine::published::TIDY_KEY);
+            // The sign-in service may not know a new registration for a minute or
+            // two, whether this run made it or found one made a moment ago.
+            if result.fresh {
+                auth::note_registration_made(&result.app_id);
+            }
             let changed = !profile.client_id.eq_ignore_ascii_case(&result.app_id);
             profile.client_id = result.app_id;
             if !result.tenant_id.is_empty() {
@@ -177,8 +182,14 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 Some(dir) => eprintln!("Using Edge profile {dir}."),
                 None => {}
             }
+            // Before the browser opens: with a registration that is gone,
+            // Microsoft shows its own error page and the command would wait.
+            let config = auth_config(&state, &id)?;
+            if let Some(message) = crate::registration_refusal(&config, auth::app_registration_state(&config).await) {
+                return Err(super::output::for_command_line(&message, Some(&id)));
+            }
             eprintln!("Opening the browser for sign-in (5 minute limit)...");
-            let auth = auth::sign_in(auth_config(&state, &id)?, CancellationToken::new(), |url| {
+            let auth = auth::sign_in(config, CancellationToken::new(), |url| {
                 crate::browser::open(url)
             })
             .await?;
@@ -1084,6 +1095,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             crate::drop_after_setup_removal(&state, &id)?;
             if kept.is_empty() {
                 println!("Tenant setup removed.");
+                println!("{REMOVED_SETUP_NOTE}");
             } else {
                 println!("KEPT {kept}");
             }
@@ -1126,8 +1138,11 @@ fn new_registration_note(lab_id: &str, changed: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Said after remove-setup deleted the app registration, here and through the window.
+pub(crate) const REMOVED_SETUP_NOTE: &str = "NOTE Other computers that used this tenant setup can no longer sign in to this tenant. To use it from one of them again, run cli setup --lab <id> there once.";
+
 /// Said when remove-setup comes without --yes, here and through the window.
-pub(crate) const REMOVE_SETUP_NEEDS_YES: &str = "remove-setup deletes the lab's app registration in the tenant and forgets the lab on this computer. To see first whether it can be removed, add --check-only. To remove it, pass --yes.";
+pub(crate) const REMOVE_SETUP_NEEDS_YES: &str = "remove-setup deletes the lab's app registration in the tenant and forgets the lab on this computer. Other computers that use the same tenant setup can no longer sign in to the lab until you run setup on each of them again. To see first whether it can be removed, add --check-only. To remove it, pass --yes.";
 
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[

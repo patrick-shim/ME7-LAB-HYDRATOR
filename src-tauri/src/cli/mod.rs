@@ -81,6 +81,8 @@ pub fn main(args: Vec<String>) -> i32 {
         Ok(()) => 0,
         Err(error) => {
             let error = if error == MISSING_LAB { missing_lab(&crate::profiles::ProfileStore::new(&crate::profiles::data_dir())) } else { error };
+            // Found in the middle of a command: the way on names commands here too.
+            let error = if crate::auth::is_app_missing(&error) { output::for_command_line(&error, None) } else { error };
             eprintln!("ERROR: {error}");
             exit_code(&error)
         }

@@ -120,7 +120,7 @@ A step that needs one of yours is passed by, and the run goes on with everything
 | Activate Defender unified RBAC | Do it for me | For each of Defender for Endpoint, Office 365, Identity and Cloud Apps that is not active yet, imports that workload's existing roles, then activates it. A workload the tenant cannot activate is reported, and the rest continue |
 | Check Perception's prerequisites | Automatic, read only | Reads what Perception's setup needs and lists each item as done, missing or your choice, with its cost. Changes nothing |
 | Set up Microsoft Perception | Guided | You run Perception's setup wizard in the Defender portal. The step is done when the app finds Perception's pay-as-you-go billing |
-| Give Perception's agents the access setup leaves out | Automatic | Grants the Recon, Attack Investigation, Risk Reduction and Web App Risk Reduction agents the access they still lack |
+| Give Perception's agents the access setup leaves out | Automatic | Grants the Recon, Attack Investigation, Risk Reduction and Web App Risk Reduction agents the access they still lack. The step grants the other agents nothing, the Incident Remediation and Threat Hunting agents (preview) included |
 | Check that Perception is ready to use | Automatic, read only | The final Perception check. Changes nothing |
 
 The Perception steps are explained in [Microsoft Perception](perception.md).

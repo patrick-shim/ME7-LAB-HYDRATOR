@@ -943,3 +943,66 @@ fn the_module_only_check_names_the_command_in_its_lines_and_its_details() {
     let branch = &body[..body.find("return if ready").expect("the end of the module-only way")];
     assert!(branch.contains("eprintln!(\"PREREQS: {}\", said_here(&line))") && branch.contains("details_said_here(&mut result)"), "{branch}");
 }
+
+/// The lab's app registration is gone: the window's one button is two
+/// commands here, with the lab's id where the command knows it.
+#[test]
+fn a_missing_app_registration_names_the_two_commands() {
+    use super::output::for_command_line;
+    use crate::auth::{app_disabled_message, app_missing_message, is_app_missing, AuthConfig};
+    let config = AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: "12345678-1234-4321-9876-123456789abc".into() };
+    let said = for_command_line(&app_missing_message(&config), Some("20261221-2100"));
+    assert_eq!(
+        said,
+        "The sign-in app this computer uses for the lab (client ID 12345678-1234-4321-9876-123456789abc) is no longer in tenant contoso.onmicrosoft.com. It was probably removed with Remove tenant setup on another computer, or in the Entra admin center. Your lab and what it built are not affected. Run cli setup --lab 20261221-2100 and sign in as a Global Administrator: it finds the current one, or makes one. Then run cli sign-in --lab 20261221-2100 --remember."
+    );
+    // Still the same state after the conversion, and converting twice changes nothing.
+    assert!(is_app_missing(&said) && !said.contains("hoose Find") && !said.contains("On Connect"), "{said}");
+    assert_eq!(for_command_line(&said, None), said);
+    // Without a lab in hand (an error that ends a command), the commands show where the id goes.
+    let general = for_command_line(&app_missing_message(&config), None);
+    assert!(general.ends_with("Run cli setup --lab <id> and sign in as a Global Administrator: it finds the current one, or makes one. Then run cli sign-in --lab <id> --remember."), "{general}");
+    // Setup's last line after it made a new registration: the other
+    // computers get a command too, with their own lab id to fill in.
+    let made = "Made a new sign-in app for the lab. Its client ID is 12345678-1234-4321-9876-123456789abc. On your other computers, choose Set up this tenant again once.";
+    let made_here = "Made a new sign-in app for the lab. Its client ID is 12345678-1234-4321-9876-123456789abc. On your other computers, run cli setup --lab <id> once (in the window: Set up this tenant again).";
+    assert_eq!(for_command_line(made, Some("20261221-2100")), made_here, "another computer's lab has another id");
+    assert_eq!(for_command_line(made, None), made_here);
+    assert_eq!(super::output::setup_line_for_command_line(&format!("Set up this tenant: {made}")), format!("Set up this tenant: {made_here}"));
+    // Any other line of the window's work stays as the window said it.
+    let other = "Choose Sign in again on Connect.";
+    assert_eq!(super::output::setup_line_for_command_line(other), other);
+    let run = include_str!("run.rs");
+    assert!(run.contains("|step| eprintln!(\"SETUP: {}\", super::output::for_command_line(&step, None))"), "setup's lines here");
+    assert!(include_str!("through_app.rs").contains("super::output::setup_line_for_command_line(v[\"text\"].as_str().unwrap_or(\"\"))"), "setup's lines from the window");
+    // A disabled app names no button, so nothing in it changes.
+    let disabled = app_disabled_message(&config);
+    assert_eq!(for_command_line(&disabled, Some("20261221-2100")), disabled);
+    // A command that resumes the kept sign-in, and the last line of any command, say it this way.
+    let resume = include_str!("sign_in.rs");
+    assert!(resume.contains("AuthSession::resume(auth_config(state, lab_id)?, token).await.map_err(|e| super::output::for_command_line(&e, Some(lab_id)))?;"));
+    let main = include_str!("mod.rs");
+    assert!(main.contains("if crate::auth::is_app_missing(&error) { output::for_command_line(&error, None) } else { error }"));
+}
+
+/// remove-setup deletes what other computers sign in with: its refusal
+/// without --yes, and the line after a removal, say what that means there.
+#[test]
+fn remove_setup_says_what_it_means_for_other_computers() {
+    use super::run::REMOVE_SETUP_NEEDS_YES;
+    assert!(REMOVE_SETUP_NEEDS_YES.contains("Other computers that use the same tenant setup can no longer sign in to the lab until you run setup on each of them again."), "{REMOVE_SETUP_NEEDS_YES}");
+    assert!(REMOVE_SETUP_NEEDS_YES.contains("--check-only") && REMOVE_SETUP_NEEDS_YES.ends_with("To remove it, pass --yes."));
+    let source = include_str!("run.rs");
+    let arm = &source[source.find("\"remove-setup\" => {").expect("the remove-setup command")..];
+    let arm = &arm[..arm.find("other => return Err").expect("the end of the commands")];
+    use super::run::REMOVED_SETUP_NOTE;
+    assert!(REMOVED_SETUP_NOTE.starts_with("NOTE Other computers that used this tenant setup can no longer sign in to this tenant.") && REMOVED_SETUP_NOTE.ends_with("run cli setup --lab <id> there once."), "{REMOVED_SETUP_NOTE}");
+    let removed = arm.find("println!(\"Tenant setup removed.\");").expect("the removal's line");
+    assert!(arm[removed..].contains("println!(\"{REMOVED_SETUP_NOTE}\");"), "{arm}");
+    // The same after a removal the open window did for the command.
+    let window = include_str!("through_app.rs");
+    let removed = window.find("println!(\"Tenant setup removed.\");").expect("the removal's line through the window");
+    let after = &window[removed..];
+    let note = after.find("println!(\"{}\", super::run::REMOVED_SETUP_NOTE);").expect("the note through the window");
+    assert!(note < after.find("KEPT").expect("a registration that was kept"), "only when it was deleted");
+}

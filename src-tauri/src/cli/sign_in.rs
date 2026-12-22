@@ -253,7 +253,8 @@ pub(super) fn auth_config(state: &AppState, lab_id: &str) -> Result<AuthConfig, 
 
 pub(super) async fn resume(state: &AppState, lab_id: &str) -> Result<(), String> {
     let token = load_refresh(lab_id)?.ok_or("No stored sign-in for this lab. Sign in once in the app window (it keeps the sign-in), or run: cli sign-in --lab <id> --remember")?;
-    let auth = AuthSession::resume(auth_config(state, lab_id)?, token).await?;
+    // A registration that is gone: the way on is two commands, not a button.
+    let auth = AuthSession::resume(auth_config(state, lab_id)?, token).await.map_err(|e| super::output::for_command_line(&e, Some(lab_id)))?;
     connect(state, lab_id, auth, true).await.map(|_| ())
 }
 

@@ -133,6 +133,17 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
     }
     *state.session.lock().await = None;
     let result: Result<(SessionInfo, Option<String>, Option<String>, u64), String> = async {
+        // Before the browser opens: with a registration that is gone,
+        // Microsoft shows its own error page and never answers the app.
+        let registration = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err("Sign-in was cancelled.".into()),
+            registration = auth::app_registration_state(&config) => registration,
+        };
+        if let Some(message) = registration_refusal(&config, registration) {
+            activitylog::note(&lab_id, "", &message);
+            return Err(message);
+        }
         let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
             browser::open(url)
         })
@@ -173,6 +184,17 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         let _ = app.emit("lab-continued", notice);
     }
     Ok(SignedIn { lab_id: now, info, notice, role_warning })
+}
+
+/// What a sign-in says instead of opening the browser when Microsoft's
+/// sign-in service does not know the lab's app registration, or knows it as
+/// disabled. None when it is there or the answer said neither.
+pub(crate) fn registration_refusal(config: &AuthConfig, registration: auth::AppRegistration) -> Option<String> {
+    match registration {
+        auth::AppRegistration::Missing => Some(auth::app_missing_message(config)),
+        auth::AppRegistration::Disabled => Some(auth::app_disabled_message(config)),
+        auth::AppRegistration::Present | auth::AppRegistration::Unknown => None,
+    }
 }
 
 /// The window keeps its sign-in on this computer, as `cli sign-in
@@ -227,6 +249,12 @@ pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state:
             let message = format!("{error} {}", "Restart the app once the network is back, or sign in on Connect.");
             activitylog::note(&lab_id, "", &message);
             return if state.generation.load(Ordering::SeqCst) == generation { Err(message) } else { Ok(None) };
+        }
+        // The lab's app registration is gone: Connect says so and offers the
+        // way on, instead of a Sign in button that ends on an error page.
+        Err(error) if auth::is_app_missing(&error) => {
+            activitylog::note(&lab_id, "", &error);
+            return if state.generation.load(Ordering::SeqCst) == generation { Err(error) } else { Ok(None) };
         }
         Err(error) => {
             activitylog::note(&lab_id, "", &format!("The sign-in kept on this computer could not be used: {error} Sign in on Connect."));
@@ -443,13 +471,13 @@ pub(crate) struct Ask<'a> {
 /// that need it say what to do).
 pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Resource, notify: &(dyn Fn(&str) + Sync), ask: &Ask<'_>) -> Result<(), String> {
     let generation = state.generation.load(Ordering::SeqCst);
-    let (refresher, browser) = {
+    let (refresher, browser, config) = {
         let guard = state.session.lock().await;
         let session = guard.as_ref().filter(|s| s.lab_id == lab_id).ok_or("Sign in to this lab's tenant first.")?;
         if session.auth.cached(resource).is_some() {
             return Ok(());
         }
-        (session.auth.refresher()?, session.auth.browser_sign_in(resource))
+        (session.auth.refresher()?, session.auth.browser_sign_in(resource), session.auth.config.clone())
     };
     let name = auth::resource_name(resource);
     let refreshed = match refresher.refresh(resource, lab_id).await {
@@ -460,6 +488,12 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
             return Err(format!("{asks}{reason} {}", ask.again));
         }
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) => {
+            // A browser sign-in with a registration that is gone or disabled
+            // would wait five minutes on Microsoft's error page.
+            if let Some(message) = registration_refusal(&config, auth::app_registration_state(&config).await) {
+                activitylog::note(lab_id, "", &message);
+                return Err(message);
+            }
             // One browser sign-in per resource at a time. Its token sits in
             // `access_open`, so Cancel sign-in and signing out end it.
             let cancel = CancellationToken::new();
@@ -513,6 +547,13 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
                     return Ok(());
                 }
             }
+        }
+        // The lab's app registration is gone: nothing of the lab can be
+        // reached until this computer has the tenant's current one.
+        Err(e @ auth::RefreshError::AppMissing(_)) => {
+            let message = auth::user_message(&e, resource);
+            activitylog::note(lab_id, "", &message);
+            return Err(message);
         }
         Err(e) if resource == Resource::GraphWrite => return Err(auth::user_message(&e, resource)),
         Err(e) => {

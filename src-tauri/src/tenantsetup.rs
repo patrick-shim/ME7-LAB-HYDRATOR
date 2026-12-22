@@ -17,7 +17,7 @@ const GRAPH_APP: &str = "00000003-0000-0000-c000-000000000000";
 const ARM_APP: &str = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
 const FOUNDRY_APP: &str = "18a66f5f-dbdf-4c17-9dd7-1634712a9cbe";
 const EXCHANGE_APP: &str = "00000002-0000-0ff1-ce00-000000000000";
-const APP_SELECT: &str = "id,appId,displayName,tags,passwordCredentials,keyCredentials,publicClient,web,spa";
+const APP_SELECT: &str = "id,appId,displayName,createdDateTime,tags,passwordCredentials,keyCredentials,publicClient,web,spa";
 
 /// The admin's setup token, for Microsoft Graph only.
 struct SetupToken(String);
@@ -185,11 +185,49 @@ pub const OTHERS_SIGNED_IN: &str = "other accounts signed in with it";
 /// signs in with it. Setup gives consent to the signed-in admin only, so a
 /// grant for anyone else (or for the whole tenant) means it is in use.
 async fn others_signed_in(api: &dyn Api, app: &Value, me: &str) -> Result<bool, ApiError> {
+    Ok(consenters(api, app).await?.iter().any(|principal| principal != me))
+}
+
+/// Who consented to the registration: the principal of each of its grants
+/// (empty for a grant made for the whole tenant). Nobody when it has no
+/// service principal: nobody can have signed in with it.
+async fn consenters(api: &dyn Api, app: &Value) -> Result<Vec<String>, ApiError> {
     let Some(sp) = get_sp(api, &text(app, "appId")).await? else {
-        return Ok(false);
+        return Ok(vec![]);
     };
     let grants = api.list(&url(&format!("oauth2PermissionGrants?$filter=clientId eq '{}'&$select=principalId", text(&sp, "id")))).await?;
-    Ok(grants.iter().any(|g| text(g, "principalId") != me))
+    Ok(grants.iter().map(|g| text(g, "principalId")).collect())
+}
+
+/// A tagged registration setup may reuse, with what decides between several.
+struct Candidate {
+    app: Value,
+    /// You already consented to it: a computer of yours signs in with it.
+    mine: bool,
+}
+
+/// The one to reuse among the registrations that passed the checks: one
+/// you already consented to (another of your computers signs in with it)
+/// before one you did not, then the newest, then the lowest client ID, so
+/// every computer picks the same one whatever order Graph lists them in.
+fn preferred(mut candidates: Vec<Candidate>) -> Option<Value> {
+    candidates.sort_by(|a, b| {
+        b.mine
+            .cmp(&a.mine)
+            .then_with(|| text(&b.app, "createdDateTime").cmp(&text(&a.app, "createdDateTime")))
+            .then_with(|| text(&a.app, "appId").to_ascii_lowercase().cmp(&text(&b.app, "appId").to_ascii_lowercase()))
+    });
+    candidates.into_iter().next().map(|c| c.app)
+}
+
+/// How old a registration may be and still count as just made.
+const JUST_MADE_SECS: i64 = 180;
+
+/// Whether `created` (a registration's createdDateTime) is within a few
+/// minutes of `now`, either way: this computer's clock may run behind
+/// Microsoft's. A date that cannot be read says nothing.
+fn made_just_now(created: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created).is_ok_and(|made| (now - made.with_timezone(&chrono::Utc)).num_seconds().abs() <= JUST_MADE_SECS)
 }
 
 /// Why an earlier registration that tenant setup made may not be reused or
@@ -409,22 +447,50 @@ where
             } else {
                 progress(format!("Leaving the app registration {} ({}) unchanged: {why}. The lab uses its own app registration instead.", text(app, "appId"), text(app, "displayName")));
             }
+        } else {
+            // Removed since, by Remove tenant setup on another computer or by hand.
+            progress(format!("The app registration this computer had saved ({known_id}) is no longer in the tenant."));
         }
     }
+    // Whether this computer ends with a registration other than the one it had.
+    let mut found_other = false;
     if existing.is_none() {
+        let mut passed: Vec<Candidate> = Vec::new();
+        let mut refused: Vec<(String, String, &'static str)> = Vec::new();
         for candidate in api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await? {
             if known_app.as_ref().is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
                 continue;
             }
             // Another admin's lab may sign in with one nobody owns: that stays theirs.
-            let why = earlier_refusal(api, &candidate, me).await?;
+            let mut why = refusal_for(api, &candidate, me).await?;
+            let mut mine = false;
             if why.is_empty() {
-                existing = Some(candidate);
-                break;
+                let consented = consenters(api, &candidate).await?;
+                if consented.iter().any(|principal| principal != me) {
+                    why = OTHERS_SIGNED_IN;
+                }
+                mine = !consented.is_empty();
             }
-            progress(format!("Not reusing the app registration {} ({}): {why}. A new one is created.", text(&candidate, "appId"), text(&candidate, "displayName")));
+            if why.is_empty() {
+                passed.push(Candidate { app: candidate, mine });
+            } else {
+                refused.push((text(&candidate, "appId"), text(&candidate, "displayName"), why));
+            }
+        }
+        existing = preferred(passed);
+        found_other = existing.is_some();
+        for (app_id, name, why) in refused {
+            if found_other {
+                progress(format!("Not reusing the app registration {app_id} ({name}): {why}."));
+            } else {
+                progress(format!("Not reusing the app registration {app_id} ({name}): {why}. A new one is created."));
+            }
         }
     }
+    let created = existing.is_none();
+    // By the registration's age, not by who made it: an earlier run that
+    // failed after making it, or another computer, leaves one just as new.
+    let fresh = created || existing.as_ref().is_some_and(|app| made_just_now(&text(app, "createdDateTime"), chrono::Utc::now()));
     let (object_id, app_id) = match &existing {
         Some(app) => {
             progress("Updating the existing lab app registration...".into());
@@ -488,7 +554,14 @@ where
         Some(org) => (text(&org, "id"), text(&org, "displayName")),
         None => (admin.tenant_id.clone(), String::new()),
     };
-    Ok(BootstrapResult { app_id, tenant_id, tenant_name, ..Default::default() })
+    // The last line says which happened, so a second computer's log shows
+    // whether it shares the first one's registration.
+    if created {
+        progress(["Made a new sign-in app for the lab.".to_owned(), format!("Its client ID is {app_id}."), "On your other computers, choose Set up this tenant again once.".to_owned()].join(" "));
+    } else if found_other {
+        progress(["Found the lab's sign-in app in the tenant.".to_owned(), format!("This computer now uses it, client ID {app_id}.")].join(" "));
+    }
+    Ok(BootstrapResult { app_id, tenant_id, tenant_name, created, fresh, ..Default::default() })
 }
 
 /// Consent for the admin only (consentType Principal), never for the whole tenant.
@@ -673,6 +746,179 @@ mod tests {
         assert_eq!(owner["@odata.id"], format!("https://graph.microsoft.com/v1.0/directoryObjects/{ME}"));
         assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[], 0, ME), "");
         assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &["someone".into()], 0, ME), "you are not an owner");
+    }
+
+    const GONE: &str = "44444444-2222-3333-4444-555555555555";
+    const FOUND: &str = "55555555-2222-3333-4444-555555555555";
+
+    fn tagged(object: &str, app_id: &str, created: &str) -> Value {
+        json!({ "id": object, "appId": app_id, "displayName": "E7 Lab Hydrator", "createdDateTime": created, "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } })
+    }
+
+    /// The registration this computer had saved was removed (Remove tenant
+    /// setup on another computer, or by hand): setup says so, takes the one
+    /// the tenant has now, and ends with which it was.
+    #[tokio::test]
+    async fn a_saved_registration_that_is_gone_is_said_and_the_tenants_current_one_found() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Get, &format!("applications?$filter=appId eq '{GONE}'"), 200, json!({ "value": [] }))
+            .expect(Method::Get, "tags/any", 200, json!({ "value": [tagged("obj-found", FOUND, "2026-12-20T08:00:00Z")] }))
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }))
+            .expect(Method::Get, "clientId eq 'sp-found'&$select=principalId", 200, json!({ "value": [{ "principalId": ME }] }))
+            .expect(Method::Patch, "applications/obj-found", 204, Value::Null)
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }));
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read"], Some(GONE), Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, FOUND);
+        assert!(!result.created && !result.fresh, "nothing new was made, and what was found is weeks old");
+        assert!(api.calls_matching(Method::Post, "/v1.0/applications").iter().flatten().all(|b| b.get("displayName").is_none()), "no second registration");
+        let gone = steps.iter().position(|s| *s == format!("The app registration this computer had saved ({GONE}) is no longer in the tenant.")).unwrap_or_else(|| panic!("{steps:?}"));
+        let found = format!("Found the lab's sign-in app in the tenant. This computer now uses it, client ID {FOUND}.");
+        assert_eq!(steps.last(), Some(&found), "{steps:?}");
+        assert!(gone < steps.len() - 1);
+        assert!(!steps.iter().any(|s| s.contains("On your other computers")), "{steps:?}");
+    }
+
+    /// A registration that is found, not made, can be seconds old (an
+    /// earlier run made it and then failed, or another computer just made
+    /// it): the sign-in that follows must not call it missing either.
+    #[tokio::test]
+    async fn a_found_registration_made_a_moment_ago_counts_as_new_for_the_sign_in() {
+        for (made, fresh) in [(chrono::Utc::now(), true), (chrono::Utc::now() - chrono::Duration::weeks(3), false)] {
+            let api = FakeApi::lenient();
+            tenant(&api);
+            api.expect(Method::Get, &format!("applications?$filter=appId eq '{GONE}'"), 200, json!({ "value": [] }))
+                .expect(Method::Get, "tags/any", 200, json!({ "value": [tagged("obj-found", FOUND, &made.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))] }))
+                .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+                .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }))
+                .expect(Method::Get, "clientId eq 'sp-found'&$select=principalId", 200, json!({ "value": [] }))
+                .expect(Method::Patch, "applications/obj-found", 204, Value::Null)
+                .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+                .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }));
+            defaults(&api);
+            let mut steps = Vec::new();
+            let result = set_up(&api, &admin(), &["User.Read"], Some(GONE), Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+            assert_eq!(result.app_id, FOUND);
+            assert!(!result.created, "it was found, and the log says so");
+            assert_eq!(result.fresh, fresh, "made {made}");
+            assert_eq!(steps.last(), Some(&format!("Found the lab's sign-in app in the tenant. This computer now uses it, client ID {FOUND}.")), "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn a_registration_is_just_made_for_three_minutes_by_either_clock() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-21T08:10:00Z").unwrap().with_timezone(&chrono::Utc);
+        for (created, fresh) in [
+            ("2026-12-21T08:10:00Z", true),
+            ("2026-12-21T08:07:00Z", true),
+            ("2026-12-21T08:06:59Z", false),
+            // This computer's clock is behind Microsoft's.
+            ("2026-12-21T08:12:30Z", true),
+            ("2026-12-21T08:13:01Z", false),
+            ("2026-12-21T17:09:00+09:00", true),
+            ("2026-12-01T08:10:00Z", false),
+            ("", false),
+            ("yesterday", false),
+        ] {
+            assert_eq!(made_just_now(created, now), fresh, "{created}");
+        }
+    }
+
+    /// Nothing in the tenant to take: a new one is made, and the last line
+    /// says so and what to do on the other computers.
+    #[tokio::test]
+    async fn a_saved_registration_that_is_gone_with_none_to_find_makes_a_new_one_and_says_so() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Get, &format!("applications?$filter=appId eq '{GONE}'"), 200, json!({ "value": [] }))
+            .expect(Method::Post, "/v1.0/applications", 201, json!({ "id": "obj-1", "appId": NEW_APP }))
+            .expect(Method::Get, "obj-1/owners", 200, json!({ "value": [] }))
+            .expect(Method::Post, "obj-1/owners/$ref", 204, Value::Null)
+            .expect(Method::Get, &format!("appId eq '{NEW_APP}'"), 200, json!({ "value": [{ "id": "lab-sp" }] }));
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read"], Some(GONE), Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, NEW_APP);
+        assert!(result.created && result.fresh);
+        assert!(steps.contains(&format!("The app registration this computer had saved ({GONE}) is no longer in the tenant.")), "{steps:?}");
+        assert_eq!(steps.last(), Some(&format!("Made a new sign-in app for the lab. Its client ID is {NEW_APP}. On your other computers, choose Set up this tenant again once.")), "{steps:?}");
+        // A saved registration that is still there is said neither gone nor found.
+        let same = FakeApi::lenient();
+        tenant(&same);
+        same.expect(Method::Get, &format!("applications?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [tagged("obj-found", FOUND, "2026-12-20T08:00:00Z")] }))
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Patch, "applications/obj-found", 204, Value::Null)
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }));
+        defaults(&same);
+        let mut steps = Vec::new();
+        let result = set_up(&same, &admin(), &["User.Read"], Some(FOUND), Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert!(result.app_id == FOUND && !result.created);
+        assert!(!steps.iter().any(|s| s.contains("no longer in the tenant") || s.contains("Found the lab's sign-in app") || s.contains("Made a new sign-in app")), "{steps:?}");
+    }
+
+    /// Several registrations pass the checks: the one another of your
+    /// computers signs in with (you consented to it) wins over a newer one
+    /// you did not, and one that fails a check is never taken.
+    #[tokio::test]
+    async fn among_several_the_one_you_already_consented_to_is_taken_then_the_newest() {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        let newest = "66666666-2222-3333-4444-555555555555";
+        let theirs = "77777777-2222-3333-4444-555555555555";
+        api.expect(Method::Get, &format!("applications?$filter=appId eq '{GONE}'"), 200, json!({ "value": [] }))
+            .expect(Method::Get, "tags/any", 200, json!({ "value": [
+                tagged("obj-newest", newest, "2026-12-21T08:00:00Z"),
+                tagged("obj-theirs", theirs, "2026-12-22T08:00:00Z"),
+                tagged("obj-found", FOUND, "2026-12-01T08:00:00Z"),
+            ] }))
+            .expect(Method::Get, "obj-newest/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{newest}'"), 200, json!({ "value": [{ "id": "sp-newest" }] }))
+            .expect(Method::Get, "clientId eq 'sp-newest'&$select=principalId", 200, json!({ "value": [] }))
+            // The newest of all, but another admin signs in with it: the checks refuse it.
+            .expect(Method::Get, "obj-theirs/owners", 200, json!({ "value": [] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{theirs}'"), 200, json!({ "value": [{ "id": "sp-theirs" }] }))
+            .expect(Method::Get, "clientId eq 'sp-theirs'&$select=principalId", 200, json!({ "value": [{ "principalId": "another-admin" }] }))
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }))
+            .expect(Method::Get, "clientId eq 'sp-found'&$select=principalId", 200, json!({ "value": [{ "principalId": ME }] }))
+            .expect(Method::Patch, "applications/obj-found", 204, Value::Null)
+            .expect(Method::Get, "obj-found/owners", 200, json!({ "value": [{ "id": ME }] }))
+            .expect(Method::Get, &format!("servicePrincipals?$filter=appId eq '{FOUND}'"), 200, json!({ "value": [{ "id": "sp-found" }] }));
+        defaults(&api);
+        let mut steps = Vec::new();
+        let result = set_up(&api, &admin(), &["User.Read"], Some(GONE), Duration::ZERO, &mut |s| steps.push(s)).await.unwrap();
+        assert_eq!(result.app_id, FOUND, "{steps:?}");
+        assert!(api.calls_matching(Method::Patch, "applications/obj-newest").is_empty() && api.calls_matching(Method::Patch, "applications/obj-theirs").is_empty());
+        // One was found, so the refusal does not say a new one is created.
+        assert!(steps.contains(&format!("Not reusing the app registration {theirs} (E7 Lab Hydrator): {OTHERS_SIGNED_IN}.")), "{steps:?}");
+        assert!(!steps.iter().any(|s| s.contains("A new one is created")), "{steps:?}");
+    }
+
+    /// The order between registrations that passed, whatever order Graph
+    /// lists them in: yours first, then the newest, then the lowest client ID.
+    #[test]
+    fn the_choice_between_passing_registrations_does_not_depend_on_their_order() {
+        let candidate = |app_id: &str, created: &str, mine: bool| Candidate { app: tagged(&format!("obj-{app_id}"), app_id, created), mine };
+        let pick = |list: Vec<Candidate>| text(&preferred(list).expect("one is taken"), "appId");
+        let set = || vec![candidate("b", "2026-12-21T08:00:00Z", false), candidate("c", "2026-12-01T08:00:00Z", true), candidate("a", "2026-12-10T08:00:00Z", true)];
+        assert_eq!(pick(set()), "a", "yours before a newer one that is not, then the newer of yours");
+        let mut reversed = set();
+        reversed.reverse();
+        assert_eq!(pick(reversed), "a");
+        // None is yours: the newest.
+        assert_eq!(pick(vec![candidate("x", "2026-12-01T08:00:00Z", false), candidate("y", "2026-12-21T08:00:00Z", false)]), "y");
+        // Made at the same moment, or with no date: the lowest client ID, either way round.
+        assert_eq!(pick(vec![candidate("N", "2026-12-21T08:00:00Z", false), candidate("m", "2026-12-21T08:00:00Z", false)]), "m");
+        assert_eq!(pick(vec![candidate("m", "", false), candidate("N", "", false)]), "m");
+        // One with a date is newer than one without.
+        assert_eq!(pick(vec![candidate("m", "", false), candidate("z", "2026-12-21T08:00:00Z", false)]), "z");
+        assert!(preferred(vec![]).is_none());
+        assert!(APP_SELECT.contains("createdDateTime"), "setup reads when each registration was made");
     }
 
     #[tokio::test]

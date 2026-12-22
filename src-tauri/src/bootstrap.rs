@@ -193,6 +193,14 @@ pub struct BootstrapResult {
     /// Remove only: why the app registration was left in place (empty when it was deleted).
     #[serde(default)]
     pub kept: String,
+    /// Setup only: it made a new app registration (false when it found one).
+    #[serde(default)]
+    pub created: bool,
+    /// Setup only: the registration is new or was made in the last few
+    /// minutes (also by another run or another computer), so Microsoft's
+    /// sign-in service may not know it yet.
+    #[serde(default)]
+    pub fresh: bool,
 }
 
 /// Windows: start a console program (PowerShell, tar, tasklist, hostname)

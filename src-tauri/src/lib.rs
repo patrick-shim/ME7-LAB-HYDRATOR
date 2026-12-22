@@ -34,7 +34,7 @@ pub(crate) use commands::preferences::{open_external, save_ui_language, saved_ui
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::turn_identity_off;
 pub(crate) use commands::scenarios::{agent_chat_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
-pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, signed_in, Ask};
+pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::vm_power_error;
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
 // The tests start their labs from these options.

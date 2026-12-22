@@ -9,8 +9,8 @@ import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView 
 /** The teams the engine gives each agent (engine/perception.rs agent_team). */
 const TEAM_OF: Record<string, Playbook["teams"][number]> = {
   "Recon Agent": "red", "Web App Pen Test Agent": "red",
-  "Triage Agent": "blue", "Attack Investigation Agent": "blue", "Threat Intelligence Agent": "blue", "Detection Authoring Agent": "blue",
-  "Posture Prioritization Agent": "green", "Identity Risk Reduction Agent": "green", "Risk Reduction Agent": "green", "Web App Risk Reduction Agent": "green",
+  "Triage Agent": "blue", "Attack Investigation Agent": "blue", "Threat Intelligence Agent": "blue", "Detection Authoring Agent": "blue", "Threat Hunting Agent": "blue",
+  "Posture Prioritization Agent": "green", "Identity Risk Reduction Agent": "green", "Risk Reduction Agent": "green", "Web App Risk Reduction Agent": "green", "Incident Remediation Agent": "green",
 };
 
 const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
@@ -81,6 +81,18 @@ describe("Perception scenarios page", () => {
     expect(html).toContain('class="tree-agent" title="Someone Else Agent"');
     // Every agent the engine names has its own glyph.
     expect(Object.keys(TEAM_OF).filter(agent => !AGENT_GLYPHS[agent])).toEqual([]);
+    // The two preview agents, which no playbook here names yet. The Threat Hunting Agent's glyph is
+    // drawn in the app (Fluent has none): it takes the tile's size like the others.
+    const preview = renderToStaticMarkup(<AgentChips item={{ agents: ["Threat Hunting Agent", "Incident Remediation Agent", "Someone Else Agent"], teams: ["blue", "green", ""] }} />);
+    expect(preview).toContain('class="tree-agent team-blue" title="Threat Hunting Agent: Blue team"');
+    expect(preview).toContain('class="tree-agent team-green" title="Incident Remediation Agent: Green team"');
+    const [hunting, remediation, unknown] = preview.match(/<svg.*?<\/svg>/g) ?? [];
+    expect(hunting).toMatch(/^<svg class="glyph"[^>]* viewBox="0 0 20 20"/);
+    expect(hunting).toContain('d="M11.6 11.6l2.1 2.1"');
+    expect(remediation).toMatch(/^<svg[^>]* class="[^"]*\bglyph\b/);
+    // Neither is the glyph of an agent the app does not know.
+    expect(unknown).toBeDefined();
+    expect([hunting, remediation]).not.toContain(unknown);
     // The two views and the playbook list name the teams' colours.
     const list = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
     expect(list).toContain("Agents, by Perception team:");

@@ -30,12 +30,16 @@ Microsoft groups the agents into blue team (defend), red team (attack, to find w
 | Attack Investigation Agent | Blue | Reconstructs the full attack story from one alert or incident, up to 30 days back | Entra Security Reader, and Microsoft Sentinel Reader on the lab's Sentinel workspace (which unified RBAC does not cover), on its agent user |
 | Threat Intelligence Agent | Blue | Extracts attack patterns and indicators from threat reports, and starts the "Protect against a threat" playbook | None |
 | Detection Authoring Agent | Blue | Finds gaps in detection coverage and drafts rules, tested against up to 14 days of your own data. It never turns a rule on by itself | None |
+| Threat Hunting Agent (preview) | Blue | Hunts for activity tied to a Threat Analytics article, with BehaviorInfo and Advanced Hunting | None |
 | Recon Agent | Red | Scouts the tenant as an attacker would: attack paths, choke points, valuable assets, configuration issues and excess permissions. Read only | Eight Microsoft Graph read permissions (users, organization, group members, applications, permission grants, policies, directory roles, audit and sign-in logs) and Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription. Without them Perception shows it as "Configuration needed" |
 | Posture Prioritization Agent | Green | Ranks posture issues by real-world risk, exposure and asset criticality. Recommends; changes nothing | None |
 | Identity Risk Reduction Agent (preview) | Green | Recommends Conditional Access changes for an administrator to review and approve | None |
 | Risk Reduction Agent | Green | Plans remediation and protection for the exposures Perception finds, with the Posture Prioritization Agent in the Reduce exposures risk playbook | Entra Security Reader on its agent identity |
+| Incident Remediation Agent (preview) | Green | Investigates Defender incidents and alerts and recommends fixes backed by evidence | None |
 | Web App Pen Test Agent (preview) | Red | Tests an internet-reachable web app whose domain you have verified you own | None. Targets are approved in Perception; the [Juice Shop lab option](#owasp-juice-shop-for-perceptions-pen-test-lab-option) gives the lab one to test |
 | Web App Risk Reduction Agent (preview) | Green | Plans protections, such as Azure Front Door WAF, after a web app pen test | Azure Reader on the lab subscription (where Juice Shop runs), on its agent identity; with [Juice Shop behind Azure WAF](#juice-shop-behind-azure-waf-lab-option), also Network Contributor on that WAF policy alone |
+
+Some agents are set up on the Agents page: for the Recon Agent, the Incident Remediation Agent and the Threat Hunting Agent, open **Perception > Agents** and choose **Set up** on the agent. The app cannot press it for you; the guided steps name these agents, and the app recognises each one by the name of its Entra agent identity once it is set up. The Incident Remediation Agent and the Threat Hunting Agent are in preview, so your tenant may not be offered them yet. Perception's setup gives them no Microsoft Graph permission, directory role or Azure role, and the app adds none.
 
 Every grant is read-only. The app grants only what is missing, leaves grants that already exist alone, and records each one so that **Dehydrate** can take it back. Microsoft Sentinel Reader is on the lab's own workspace, so it goes with the workspace. The other grants are tenant-wide, so Dehydrate asks first (**Undo** or **Leave as is**). Granting needs Privileged Role Administrator (Global Administrator has it) and Owner on the lab subscription, which the app gives your admin account earlier in the run.
 
@@ -45,7 +49,7 @@ The last Perception step reads the tenant and passes only when every line is tru
 
 - Pay-as-you-go billing for Perception is on. When it bills to a subscription you cannot read (another team's, for example), Perception answering with its playbooks counts as on.
 - Perception answers: its API lists its playbooks.
-- At least one agent is set up in Entra, and every agent that is set up is enabled. An agent that is not set up is listed as optional, because each agent bills per outcome and a lab may run only a few.
+- At least one agent is set up in Entra, and every agent that is set up is enabled. The check names the Recon, Attack Investigation, Incident Remediation and Threat Hunting agents when they are not set up, as optional and with where to set them up: each agent bills per outcome and a lab may run only a few, and a tenant may not be offered the two preview agents yet. A missing agent never fails the check.
 - No two agent identities carry the name of a Perception agent the app grants access to (Recon, Attack Investigation, Web App Risk Reduction, Risk Reduction).
 - Every agent that is set up has the access in the table above.
 - No enabled Conditional Access policy blocks the agents.

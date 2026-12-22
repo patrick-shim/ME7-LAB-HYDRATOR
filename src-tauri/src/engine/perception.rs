@@ -6,9 +6,13 @@
 //! granted by an administrator afterwards (Learn, agentic security agents):
 //! the Recon Agent reads the directory and the subscription with its own
 //! identity; the Risk Reduction Agent and the Attack Investigation Agent need
-//! the Entra Security Reader role. This module grants exactly those, records
+//! the Entra Security Reader role; the Attack Investigation Agent also reads
+//! the lab's Sentinel workspace; the Web App Risk Reduction Agent reads the
+//! subscription with the web app. This module grants exactly those, records
 //! each one so Dehydrate can take it back, and never touches a grant that was
-//! already there.
+//! already there. The module grants the other agents nothing, the two newest
+//! included (Incident Remediation and Threat Hunting, both in preview): it
+//! only recognises them and reports on them.
 
 use super::journal::Change;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
@@ -54,19 +58,24 @@ pub const RECON_GRAPH_PERMISSIONS: &[&str] = &[
     "AuditLog.Read.All",
 ];
 
-/// Perception's agents, as their Entra agent identities are named: the ten
-/// the Defender portal's Perception > Agents page lists (December 2026).
-/// Microsoft Learn names nine of them; Microsoft's Ignite announcement adds
-/// the Risk Reduction Agent (green team, Reduce exposures risk playbook).
+/// Perception's agents, as their Entra agent identities are named: the
+/// twelve the Defender portal's Perception > Agents page lists (December
+/// 2026). Microsoft Learn names nine of them; Microsoft's Ignite announcement
+/// adds the Risk Reduction Agent (green team, Reduce exposures risk
+/// playbook); the page itself adds the Incident Remediation Agent and the
+/// Threat Hunting Agent, both in preview, whose identities and agent users
+/// carry exactly these names once set up.
 pub const PERCEPTION_AGENTS: &[&str] = &[
     "Triage Agent",
     "Attack Investigation Agent",
     "Threat Intelligence Agent",
     "Detection Authoring Agent",
+    "Threat Hunting Agent",
     "Recon Agent",
     "Posture Prioritization Agent",
     "Identity Risk Reduction Agent",
     "Risk Reduction Agent",
+    "Incident Remediation Agent",
     "Web App Pen Test Agent",
     "Web App Risk Reduction Agent",
 ];
@@ -88,12 +97,14 @@ pub fn perception_agent(display_name: &str) -> Option<&'static str> {
 /// attacker would, "blue" detects, triages and investigates, "green" fixes.
 /// Microsoft Learn (Key concepts) and the Ignite 2026 Security blog give the
 /// teams; Web App Risk Reduction is named in neither and fixes WAF policies,
-/// so it is green like the other risk reduction agents.
+/// so it is green like the other risk reduction agents. Threat Hunting (blue)
+/// and Incident Remediation (green) are as the portal's Agents page colours
+/// their tiles.
 pub fn agent_team(agent: &str) -> Option<&'static str> {
     match perception_agent(agent)? {
         "Recon Agent" | "Web App Pen Test Agent" => Some("red"),
-        "Triage Agent" | "Attack Investigation Agent" | "Threat Intelligence Agent" | "Detection Authoring Agent" => Some("blue"),
-        "Posture Prioritization Agent" | "Identity Risk Reduction Agent" | "Risk Reduction Agent" | "Web App Risk Reduction Agent" => Some("green"),
+        "Triage Agent" | "Attack Investigation Agent" | "Threat Intelligence Agent" | "Detection Authoring Agent" | "Threat Hunting Agent" => Some("blue"),
+        "Posture Prioritization Agent" | "Identity Risk Reduction Agent" | "Risk Reduction Agent" | "Web App Risk Reduction Agent" | "Incident Remediation Agent" => Some("green"),
         _ => None,
     }
 }
@@ -154,6 +165,10 @@ pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
         // "Protect web app": Reader on each subscription with web apps to
         // inspect (the lab's Juice Shop), on the agent's identity.
         "Web App Risk Reduction Agent" => vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" })],
+        // The app grants the rest nothing. Setup gives the Incident
+        // Remediation, Threat Hunting and Web App Pen Test agents no Graph
+        // permission, directory role or Azure role (read in a tenant after
+        // setup), so there is none to copy.
         _ => Vec::new(),
     }
 }
@@ -454,6 +469,24 @@ fn not_set_up(agents: &[Agent]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Agents in preview, which the app grants nothing: a tenant may not be
+/// offered them yet, so one that is missing never fails the readiness check.
+pub const PREVIEW_AGENTS: &[&str] = &["Incident Remediation Agent", "Threat Hunting Agent"];
+
+/// The preview agents that are not set up, for the readiness check to name.
+fn preview_not_set_up(agents: &[Agent]) -> Vec<&'static str> {
+    PREVIEW_AGENTS.iter().copied().filter(|name| !agents.iter().any(|a| a.agent == *name)).collect()
+}
+
+/// The readiness check's line for a preview agent that is not set up.
+fn preview_line(name: &str) -> String {
+    [
+        format!("Not set up (optional, in preview): {name}."),
+        format!("When your tenant offers it, set it up in Perception > Agents > {name}; the app has nothing to grant it."),
+    ]
+    .join(" ")
+}
+
 async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Result<(), String> {
     let label = format!("{} for Perception's {}", missing.grant.name(), missing.agent);
     let id = &missing.holder_id;
@@ -549,7 +582,7 @@ impl Step for PerceptionAgents {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "perception-agents", stage: "Security operations", title: "Give Perception's agents the access setup leaves out",
-            why: "Perception's setup gives each agent its Defender permissions, but three agents need more from an administrator: the Recon Agent reads the directory and the subscription with eight Microsoft Graph read permissions and four Azure reader roles, and the Risk Reduction and Attack Investigation agents need Entra Security Reader. The app grants only what is missing and leaves existing grants alone.",
+            why: "Perception's setup gives each agent its Defender permissions, but four agents need more from an administrator: the Recon Agent reads the directory and the subscription with eight Microsoft Graph read permissions and four Azure reader roles, the Risk Reduction and Attack Investigation agents need Entra Security Reader, the Attack Investigation Agent also needs Microsoft Sentinel Reader on the lab's Sentinel workspace, and the Web App Risk Reduction Agent needs Azure Reader on the lab subscription. The app grants only what is missing and leaves existing grants alone.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-permissions",
             portal_url: Some("https://security.microsoft.com/"),
@@ -684,13 +717,19 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
             .map(|a| a.agent)
             .collect();
         checks.push(if disabled.is_empty() {
-            Check { ok: true, line: format!("{} agent(s) set up and enabled: {}.", agents.len(), agents.iter().map(|a| a.agent).collect::<Vec<_>>().join(", ")) }
+            // The line opens with a word: the window cuts a result into its
+            // sentences at a full stop before a capital, not before a number.
+            Check { ok: true, line: format!("Agents set up and enabled ({}): {}.", agents.len(), agents.iter().map(|a| a.agent).collect::<Vec<_>>().join(", ")) }
         } else {
             Check { ok: false, line: format!("Disabled in Entra, so they cannot work: {}. Turn them back on in Entra ID > Agent identities.", disabled.join(", ")) }
         });
         // Each agent bills per outcome, so a lab may run only a few.
         for name in not_set_up(&agents) {
             checks.push(Check { ok: true, line: format!("Not set up (optional): {name}. To use it, set it up in Perception > Agents > {name}, then choose Continue hydrating and the app gives it its access.") });
+        }
+        // In preview: a tenant that is not offered them is still ready.
+        for name in preview_not_set_up(&agents) {
+            checks.push(Check { ok: true, line: preview_line(name) });
         }
         if let Some(reason) = duplicates(&agents) {
             checks.push(Check { ok: false, line: reason });
@@ -728,7 +767,7 @@ impl Step for PerceptionReady {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "perception-ready", stage: "Security operations", title: "Check that Perception is ready to use",
-            why: "The last Perception step reads everything Perception needs to run: pay-as-you-go on, Perception answering with its playbooks, every agent set up, enabled and given its access, and no Conditional Access policy blocking the agents. Anything missing is listed with where to fix it.",
+            why: "The last Perception step reads everything Perception needs to run: pay-as-you-go on, Perception answering with its playbooks, at least one agent set up, every agent that is set up enabled and given its access, and no Conditional Access policy blocking the agents. Anything missing is listed with where to fix it.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started",
             portal_url: Some("https://security.microsoft.com/"),
@@ -768,6 +807,45 @@ mod tests {
         assert_eq!(perception_agent("Risk Reduction Agent"), Some("Risk Reduction Agent"));
         assert_eq!(perception_agent("Triage Agent (Security Copilot)"), None);
         assert_eq!(perception_agent("helpdesk-agent"), None);
+        // The two preview agents, as Entra names their identity and their agent user.
+        assert_eq!(perception_agent("Incident Remediation Agent"), Some("Incident Remediation Agent"));
+        assert_eq!(perception_agent("Threat Hunting Agent"), Some("Threat Hunting Agent"));
+        assert_eq!(perception_agent("ThreatHuntingAgent"), Some("Threat Hunting Agent"));
+        assert_eq!(perception_agent("Incident Remediation"), None);
+        assert_eq!(PERCEPTION_AGENTS.len(), 12);
+    }
+
+    #[test]
+    fn the_preview_agents_need_no_grant_and_are_optional_until_set_up() {
+        for name in PREVIEW_AGENTS {
+            assert!(PERCEPTION_AGENTS.contains(name), "{name}");
+            assert!(extra_grants(name).is_empty(), "the app grants {name} nothing");
+        }
+        assert_eq!(agent_team("Incident Remediation Agent"), Some("green"));
+        assert_eq!(agent_team("Threat Hunting Agent"), Some("blue"));
+        // Set up: paired with their agent users, in the list's order, and no longer named as missing.
+        let identities = vec![
+            json!({"id": "sp-remediate", "displayName": "Incident Remediation Agent", "accountEnabled": true}),
+            json!({"id": "sp-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true}),
+            json!({"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}),
+        ];
+        let users = vec![
+            json!({"id": "u-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true, "identityParentId": "sp-hunt"}),
+            json!({"id": "u-remediate", "displayName": "Incident Remediation Agent", "accountEnabled": true, "identityParentId": "sp-remediate"}),
+        ];
+        let found = match_agents(&identities, &users);
+        assert_eq!(found.iter().map(|a| a.agent).collect::<Vec<_>>(), ["Triage Agent", "Threat Hunting Agent", "Incident Remediation Agent"]);
+        assert_eq!(found[1].user.as_ref().map(|u| u.id.as_str()), Some("u-hunt"));
+        assert_eq!(found[2].user.as_ref().map(|u| u.id.as_str()), Some("u-remediate"));
+        assert!(preview_not_set_up(&found).is_empty());
+        // Not set up: named, with where to set them up; the grant step has nothing waiting for them.
+        let found = match_agents(&identities[2..], &[]);
+        assert_eq!(preview_not_set_up(&found), ["Incident Remediation Agent", "Threat Hunting Agent"]);
+        assert!(!not_set_up(&found).iter().any(|name| PREVIEW_AGENTS.contains(name)));
+        assert_eq!(
+            preview_line("Threat Hunting Agent"),
+            "Not set up (optional, in preview): Threat Hunting Agent. When your tenant offers it, set it up in Perception > Agents > Threat Hunting Agent; the app has nothing to grant it."
+        );
     }
 
     #[test]

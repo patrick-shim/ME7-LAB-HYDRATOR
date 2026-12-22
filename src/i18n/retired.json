@@ -72,5 +72,6 @@
  "Windows Update has the Defender platform update ready on {0}; it takes effect after a restart. Someone is signed in to {1}, so the app did not restart it: restart {2} from its Start menu (Power > Restart).",
  "You confirmed this on {0}. Agent 365 does not list {1} yet.",
  "the set-up run said nothing the app could read ({0})",
- "{0} belongs to lab {1}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {2}."
+ "{0} belongs to lab {1}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {2}.",
+ "{0} agent(s) set up and enabled: {1}."
 ]

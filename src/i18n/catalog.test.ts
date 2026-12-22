@@ -642,6 +642,51 @@ describe("translations", () => {
     }
   });
 
+  // The readiness check's result is its lines in a row. The line that names the agents opened with
+  // their number ("3 agent(s) set up and enabled: …"), and a sentence is not cut before a number: it
+  // took the line before it for the number. Its texts on top of the catalogs, as above.
+  it("translate every line of a Perception readiness result that passed", () => {
+    const added = {
+      ko: {
+        "Agents set up and enabled ({0}): {1}.": "설정되어 사용하도록 설정된 에이전트({0}개): {1}.",
+        "Not set up (optional, in preview): {0}.": "설정 안 됨(선택 사항, 미리 보기): {0}.",
+        "When your tenant offers it, set it up in Perception > Agents > {0}; the app has nothing to grant it.": "테넌트에 제공되면 Perception > Agents > {0}에서 설정하세요. 앱이 부여할 것은 없습니다.",
+      },
+      ja: {
+        "Agents set up and enabled ({0}): {1}.": "セットアップされ、有効になっているエージェント ({0} 個): {1}。",
+        "Not set up (optional, in preview): {0}.": "未設定 (省略可能、プレビュー): {0}。",
+        "When your tenant offers it, set it up in Perception > Agents > {0}; the app has nothing to grant it.": "テナントに提供されたら、Perception > Agents > {0} で設定してください。アプリが付与するものはありません。",
+      },
+    };
+    setCatalogForTests("ko", { window: ko.window, engine: { ...ko.engine, ...added.ko } } as Catalog);
+    setCatalogForTests("ja", { window: ja.window, engine: { ...ja.engine, ...added.ja } } as Catalog);
+    const result = [
+      "Perception is ready.",
+      "Pay-as-you-go is on (subscription 00000000-0000-0000-0000-000000000000, resource group rg-e7lab-abc123).",
+      "Perception answers: 12 playbook(s) available.",
+      "Agents set up and enabled (2): Triage Agent, Threat Hunting Agent.",
+      "Not set up (optional): Recon Agent. To use it, set it up in Perception > Agents > Recon Agent, then choose Continue hydrating and the app gives it its access.",
+      "Not set up (optional, in preview): Incident Remediation Agent.",
+      "When your tenant offers it, set it up in Perception > Agents > Incident Remediation Agent; the app has nothing to grant it.",
+      "Every agent with a clear identity has the access setup leaves out.",
+      "No Conditional Access policy blocks the agents.",
+    ].join(" ");
+    const fill = (text: string, ...values: string[]) => text.replace(/\{(\d+)\}/g, (_, index: string) => values[Number(index)]);
+    for (const lang of ["ko", "ja"] as const) {
+      const shown = txIn(lang, result);
+      const texts = added[lang];
+      // Each line with its own values: the number of agents is the agents line's, not the line before it.
+      expect(shown, shown).toContain(fill(texts["Agents set up and enabled ({0}): {1}."], "2", "Triage Agent, Threat Hunting Agent"));
+      expect(shown, shown).toContain(fill(texts["Not set up (optional, in preview): {0}."], "Incident Remediation Agent"));
+      expect(shown, shown).toContain(fill(texts["When your tenant offers it, set it up in Perception > Agents > {0}; the app has nothing to grant it."], "Incident Remediation Agent"));
+      expect(shown, shown).toContain(fill((lang === "ko" ? ko : ja).engine["Perception answers: {0} playbook(s) available."], "12"));
+      // Nothing of the app's own stays in English: only names do.
+      expect(shown, shown).not.toMatch(/Perception is ready|Pay-as-you-go|playbook\(s\)|Not set up|set up and enabled|When your tenant|Every agent|No Conditional Access/);
+    }
+    setCatalogForTests("ko", ko as Catalog);
+    setCatalogForTests("ja", ja as Catalog);
+  });
+
   // A cleanup result names a leftover by its kind and its name in one label.
   // "Entra user {0}" took the note of the kind for the start of the name, so
   // the note stayed in English beside a kind that was translated.

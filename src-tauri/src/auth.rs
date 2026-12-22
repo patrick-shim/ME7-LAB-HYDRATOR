@@ -208,7 +208,13 @@ impl AuthSession {
                     Some(wait) => tokio::time::sleep(*wait).await,
                     None => return Err(unreachable_message()),
                 },
-                Err(error) => return Err(resume_refused(&token_error_reason(&error))),
+                Err(error) => {
+                    let reason = token_error_reason(&error);
+                    // The app registration is gone: signing in again cannot
+                    // work until this computer has the tenant's current one.
+                    // One setup has just made is only not known yet.
+                    return Err(if says_app_not_found(&reason) && !made_recently(&config.client_id) { app_missing_message(&config) } else { resume_refused(&reason) });
+                }
             }
         };
         Ok(AuthSession {
@@ -356,7 +362,7 @@ pub const SIGN_IN_AGAIN: &str = "Microsoft asks you to sign in again";
 /// A renewal Microsoft refused (sign in again, or set up the tenant again):
 /// nothing was sent, and waiting for a role to propagate will not help.
 pub fn renewal_refused(message: &str) -> bool {
-    message.contains(SIGN_IN_AGAIN) || message.contains(REFUSED_MARK)
+    message.contains(SIGN_IN_AGAIN) || message.contains(REFUSED_MARK) || is_app_missing(message)
 }
 
 /// In every refused-renewal message that is not a sign-in.
@@ -443,6 +449,8 @@ impl Refreshed {
 pub enum RefreshError {
     Network,
     Refused(String),
+    /// Microsoft no longer knows the lab's app registration (AADSTS700016).
+    AppMissing(AuthConfig),
 }
 
 impl RefreshError {
@@ -455,6 +463,8 @@ impl RefreshError {
                     crate::computer::proxy_hint().trim().to_owned(),
                 ]));
             }
+            // The same words as before a sign-in: one state, one way on.
+            RefreshError::AppMissing(config) => return app_missing_message(config),
             RefreshError::Refused(reason) => reason,
         };
         let name = resource_name(resource);
@@ -554,7 +564,14 @@ impl Refresher {
             }
             return Err(match error {
                 oauth2::RequestTokenError::Request(_) => RefreshError::Network,
-                other => RefreshError::Refused(token_error_reason(&other)),
+                other => {
+                    let reason = token_error_reason(&other);
+                    if says_app_not_found(&reason) && !made_recently(&self.config.client_id) {
+                        RefreshError::AppMissing(self.config.clone())
+                    } else {
+                        RefreshError::Refused(reason)
+                    }
+                }
             });
         }
     }
@@ -688,6 +705,11 @@ where
         .await
         .map_err(|e| {
             let reason = token_error_reason(&e);
+            // Not for a registration setup has just made: the sign-in
+            // service may only not know it yet.
+            if says_app_not_found(&reason) && !made_recently(&config.client_id) {
+                return app_missing_message(&config);
+            }
             sign_in_failure(remedy(&reason), &reason, crate::computer::proxy_hint())
         })?;
     Ok(AuthSession {
@@ -822,11 +844,14 @@ fn resource_scopes(resource: Resource) -> Vec<String> {
     }
 }
 
+/// The tenant's own sign-in address; `config` is validated, so the tenant
+/// is a GUID or a domain name and nothing else.
+fn authority(config: &AuthConfig) -> String {
+    format!("https://login.microsoftonline.com/{}/oauth2/v2.0", config.tenant)
+}
+
 fn oauth_client(config: &AuthConfig, redirect: Option<&str>) -> Result<NativeClient, String> {
-    let authority = format!(
-        "https://login.microsoftonline.com/{}/oauth2/v2.0",
-        config.tenant
-    );
+    let authority = authority(config);
     let mut client = BasicClient::new(ClientId::new(config.client_id.clone()))
         .set_auth_uri(
             AuthUrl::new(format!("{authority}/authorize"))
@@ -843,6 +868,190 @@ fn oauth_client(config: &AuthConfig, redirect: Option<&str>) -> Result<NativeCli
         );
     }
     Ok(client)
+}
+
+/// What Microsoft's sign-in service says about the lab's app registration,
+/// asked before a browser opens. A browser sign-in with a registration that
+/// is gone ends on Microsoft's own error page and never comes back to the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppRegistration {
+    /// Microsoft knows the client ID (it answered about something else).
+    Present,
+    /// AADSTS700016 for this client ID: not in the tenant.
+    Missing,
+    /// AADSTS7000112 for this client ID: there, but turned off.
+    Disabled,
+    /// No answer that says either: the sign-in goes on as it always did.
+    Unknown,
+}
+
+/// Raw strings: codes to find in Microsoft's answer, not texts to show.
+const APP_NOT_FOUND_CODE: &str = r"AADSTS700016";
+const APP_DISABLED_CODE: &str = r"AADSTS7000112";
+
+/// Whether `text` holds `code` as a whole code: a longer number that only
+/// begins with the same digits is another error.
+fn has_code(text: &str, code: &str) -> bool {
+    text.match_indices(code).any(|(at, found)| !text[at + found.len()..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Microsoft's reason for a refused token request says the app is not in the tenant.
+fn says_app_not_found(reason: &str) -> bool {
+    has_code(reason, APP_NOT_FOUND_CODE)
+}
+
+/// Reads the device-code endpoint's answer to the probe. A device code
+/// means Microsoft knows the app. Missing and Disabled only when the error
+/// description holds the literal code and the answer is about the client ID
+/// that was asked about (it names it, or carries the same code as a number);
+/// any other AADSTS answer means Microsoft got as far as knowing the app;
+/// everything else (a proxy's page, an empty answer, JSON of another shape)
+/// says nothing.
+pub(crate) fn classify_app_probe(body: &str, client_id: &str) -> AppRegistration {
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(body) else { return AppRegistration::Unknown };
+    if client_id.is_empty() {
+        return AppRegistration::Unknown;
+    }
+    if answer.get("device_code").and_then(serde_json::Value::as_str).is_some_and(|code| !code.is_empty()) {
+        return AppRegistration::Present;
+    }
+    let Some(description) = answer.get("error_description").and_then(serde_json::Value::as_str) else { return AppRegistration::Unknown };
+    let names_it = description.to_ascii_lowercase().contains(&client_id.to_ascii_lowercase());
+    let numbered = |number: u64| answer.get("error_codes").and_then(serde_json::Value::as_array).is_some_and(|codes| codes.iter().any(|code| code.as_u64() == Some(number)));
+    if has_code(description, APP_NOT_FOUND_CODE) {
+        if names_it || numbered(700_016) { AppRegistration::Missing } else { AppRegistration::Unknown }
+    } else if has_code(description, APP_DISABLED_CODE) {
+        if names_it || numbered(7_000_112) { AppRegistration::Disabled } else { AppRegistration::Unknown }
+    } else if description.contains(r"AADSTS") {
+        AppRegistration::Present
+    } else {
+        AppRegistration::Unknown
+    }
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One question to the tenant's device-code endpoint: the start of a sign-in
+/// nobody finishes (the client ID and the scope openid, no secret, nothing
+/// of the user's). Microsoft looks the client ID up to answer it: a device
+/// code when it is there, which is thrown away and runs out by itself, and
+/// "not found" when it is not. The token endpoint cannot be asked instead:
+/// it refuses a made-up code the same way for a registration that is gone.
+/// Nothing is signed in and nothing in the tenant changes.
+async fn probe_app(config: &AuthConfig) -> AppRegistration {
+    let Ok(client) = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .https_only(true)
+        .connect_timeout(PROBE_TIMEOUT)
+        .timeout(PROBE_TIMEOUT)
+        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .build()
+    else {
+        return AppRegistration::Unknown;
+    };
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", &config.client_id)
+        .append_pair("scope", "openid")
+        .finish();
+    let sent = client.post(format!("{}/devicecode", authority(config))).header("Content-Type", "application/x-www-form-urlencoded").body(body).send();
+    let Ok(Ok(response)) = tokio::time::timeout(PROBE_TIMEOUT, sent).await else { return AppRegistration::Unknown };
+    match tokio::time::timeout(PROBE_TIMEOUT, response.text()).await {
+        Ok(Ok(text)) => classify_app_probe(&text, &config.client_id),
+        _ => AppRegistration::Unknown,
+    }
+}
+
+/// How long after tenant setup made a registration Microsoft's sign-in
+/// service may still not know it.
+const NEW_REGISTRATION_SECS: u64 = 120;
+/// The waits before asking again about a registration setup just made.
+const NEW_REGISTRATION_WAITS: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(4), Duration::from_secs(5)];
+
+/// Whether the lab's app registration is still in the tenant, asked before a
+/// browser sign-in opens. About 5 seconds at most; without a clear answer it
+/// is Unknown and the sign-in goes on. A registration tenant setup made on
+/// this computer in the last two minutes is never reported Missing: the
+/// sign-in service may not know it yet, so it is asked a few more times and
+/// is Unknown if it still says so.
+pub async fn app_registration_state(config: &AuthConfig) -> AppRegistration {
+    let Ok(config) = config.validate() else { return AppRegistration::Unknown };
+    let first = probe_app(&config).await;
+    if first != AppRegistration::Missing || !made_recently(&config.client_id) {
+        return first;
+    }
+    for wait in NEW_REGISTRATION_WAITS {
+        tokio::time::sleep(wait).await;
+        match probe_app(&config).await {
+            AppRegistration::Missing => {}
+            other => return other,
+        }
+    }
+    AppRegistration::Unknown
+}
+
+fn new_registration_file() -> std::path::PathBuf {
+    crate::profiles::data_dir().join("new-registration.txt")
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Tenant setup on this computer made a new registration just now. Kept in
+/// a file, so the command line's next command knows it too. Best effort.
+pub fn note_registration_made(client_id: &str) {
+    let file = new_registration_file();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, format!("{client_id} {}", unix_now()));
+}
+
+fn made_recently(client_id: &str) -> bool {
+    std::fs::read_to_string(new_registration_file()).is_ok_and(|record| recent_registration(&record, client_id, unix_now()))
+}
+
+/// Whether `record` ("<client id> <unix seconds>") says this registration
+/// was made within the last two minutes before `now`.
+pub(crate) fn recent_registration(record: &str, client_id: &str, now: u64) -> bool {
+    let mut parts = record.split_whitespace();
+    let (Some(id), Some(made)) = (parts.next(), parts.next().and_then(|at| at.parse::<u64>().ok())) else { return false };
+    id.eq_ignore_ascii_case(client_id) && made <= now && now - made <= NEW_REGISTRATION_SECS
+}
+
+/// How the message for a missing app registration begins, and what follows
+/// the client ID in it. Raw strings: words to find, not texts to show.
+const APP_MISSING_LEAD: &str = r"The sign-in app this computer uses for the lab (client ID ";
+const APP_MISSING_MARK: &str = r") is no longer in tenant ";
+
+/// The lab's app registration is not in the tenant any more: what happened
+/// and the one way on, the same wherever it is found (before a sign-in, at
+/// the start with the kept sign-in, in a renewal). Each sentence is a text
+/// of its own.
+pub fn app_missing_message(config: &AuthConfig) -> String {
+    sentences([
+        format!("The sign-in app this computer uses for the lab (client ID {}) is no longer in tenant {}.", config.client_id, config.tenant),
+        "It was probably removed with Remove tenant setup on another computer, or in the Entra admin center.".to_owned(),
+        "Your lab and what it built are not affected.".to_owned(),
+        "On Connect, choose Find the lab's sign-in app and sign in as a Global Administrator: the app finds the current one, or makes one, and then signs you in.".to_owned(),
+    ])
+}
+
+/// Whether a message says the lab's app registration is missing (see
+/// [`app_missing_message`]), alone or inside a longer message.
+pub fn is_app_missing(message: &str) -> bool {
+    message.find(APP_MISSING_LEAD).is_some_and(|at| message[at..].contains(APP_MISSING_MARK))
+}
+
+/// The lab's app registration is there but turned off. Setting the tenant
+/// up again would not turn it on, and a second registration would leave
+/// this one behind, so the way on is to enable it.
+pub fn app_disabled_message(config: &AuthConfig) -> String {
+    sentences([
+        format!("The sign-in app this computer uses for the lab (client ID {}) is disabled in tenant {}.", config.client_id, config.tenant),
+        "Enable it again in the Entra admin center (Enterprise applications > E7 Lab Hydrator > Properties > Enabled for users to sign-in), then sign in again.".to_owned(),
+        "Setting up the tenant again does not enable it, and the lab does not need a new one.".to_owned(),
+    ])
 }
 
 fn valid_tenant_domain(value: &str) -> bool {
@@ -1079,6 +1288,132 @@ mod tests {
         assert_eq!(sign_in_failure(Remedy::Setup, "", ""), "Microsoft did not finish the sign-in. Choose Set up this tenant again on Connect, then sign in again.");
         assert_eq!(sign_in_failure(Remedy::SignIn, mfa, "").matches("Sign in again and finish the verification it asks for.").count(), 1);
         assert!(sign_in_failure(Remedy::Blocked, " Microsoft said: AADSTS700016: Application was not found.", "").starts_with("Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found. The lab app was removed or disabled"));
+    }
+
+    const PROBE_APP: &str = "12345678-1234-4321-9876-123456789abc";
+    const PROBE_TENANT: &str = "87654321-4321-4321-9876-123456789abc";
+
+    fn probe_answer(error: &str, description: &str) -> String {
+        serde_json::json!({ "error": error, "error_description": description, "error_codes": [0] }).to_string()
+    }
+
+    /// Only Microsoft's own "not found" for the client ID that was asked
+    /// about is Missing. Anything the app cannot read as that leaves the
+    /// sign-in as it always was (Present or Unknown), never a false Missing.
+    #[test]
+    fn the_probe_says_missing_only_for_the_literal_code_and_the_asked_client_id() {
+        let not_found = format!("AADSTS700016: Application with identifier '{PROBE_APP}' was not found in the directory '{PROBE_TENANT}'. This can happen if the application has not been installed by the administrator of the tenant. Trace ID: t Correlation ID: c Timestamp: 2026-12-22");
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &not_found), PROBE_APP), AppRegistration::Missing);
+        // The client ID is compared whatever its case.
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &not_found.replace(PROBE_APP, &PROBE_APP.to_uppercase())), PROBE_APP), AppRegistration::Missing);
+        // The code about another application, or without one: not this one's answer.
+        let other = not_found.replace(PROBE_APP, "99999999-1234-4321-9876-123456789abc");
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &other), PROBE_APP), AppRegistration::Unknown);
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", "AADSTS700016: Application was not found."), PROBE_APP), AppRegistration::Unknown);
+        // Without the name, the same code as a number says it is about what was asked.
+        let numbered = serde_json::json!({ "error": "unauthorized_client", "error_description": "AADSTS700016: Application was not found.", "error_codes": [700016] }).to_string();
+        assert_eq!(classify_app_probe(&numbered, PROBE_APP), AppRegistration::Missing);
+        // A device code: Microsoft knows the app.
+        let started = serde_json::json!({ "user_code": "ABCD1234", "device_code": "made-up", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 5, "message": "To sign in, use a web browser." }).to_string();
+        assert_eq!(classify_app_probe(&started, PROBE_APP), AppRegistration::Present);
+        assert_eq!(classify_app_probe(&serde_json::json!({ "device_code": "" }).to_string(), PROBE_APP), AppRegistration::Unknown);
+        // A longer code that begins with the same digits is another error.
+        let longer = format!("AADSTS7000160: Something else about '{PROBE_APP}'.");
+        assert_eq!(classify_app_probe(&probe_answer("invalid_request", &longer), PROBE_APP), AppRegistration::Present);
+        // The app is there, and Microsoft refused the request for another reason.
+        for known in [
+            "AADSTS9002313: Invalid request. Request is malformed or invalid.",
+            "AADSTS70011: The provided value for the input parameter 'scope' is not valid.",
+            "AADSTS90002: Tenant 'x' not found.",
+        ] {
+            assert_eq!(classify_app_probe(&probe_answer("invalid_grant", known), PROBE_APP), AppRegistration::Present, "{known}");
+        }
+        // Disabled is its own answer, with the same two conditions.
+        let disabled = format!("AADSTS7000112: Application '{PROBE_APP}'(E7 Lab Hydrator) is disabled.");
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &disabled), PROBE_APP), AppRegistration::Disabled);
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", "AADSTS7000112: Application is disabled."), PROBE_APP), AppRegistration::Unknown);
+        // Nothing readable: a proxy's page, an empty answer, other JSON, a code outside the description.
+        for unreadable in ["", "<html><body>AADSTS700016 12345678-1234-4321-9876-123456789abc</body></html>", "{}", "[]", "{\"error\":\"unauthorized_client\"}", "{\"error_description\":700016}", "{\"error_description\":\"temporarily unavailable\"}"] {
+            assert_eq!(classify_app_probe(unreadable, PROBE_APP), AppRegistration::Unknown, "{unreadable}");
+        }
+        let elsewhere = serde_json::json!({ "error": format!("AADSTS700016 {PROBE_APP}"), "error_codes": [700016] }).to_string();
+        assert_eq!(classify_app_probe(&elsewhere, PROBE_APP), AppRegistration::Unknown);
+        assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &not_found), ""), AppRegistration::Unknown);
+    }
+
+    /// A registration tenant setup made on this computer in the last two
+    /// minutes is not yet known everywhere at Microsoft: only that one, and
+    /// only for that long, is asked about again instead of reported missing.
+    #[test]
+    fn a_registration_made_in_the_last_two_minutes_is_recognised() {
+        let record = format!("{PROBE_APP} 1000");
+        assert!(recent_registration(&record, PROBE_APP, 1000));
+        assert!(recent_registration(&record, &PROBE_APP.to_uppercase(), 1120));
+        assert!(!recent_registration(&record, PROBE_APP, 1121));
+        assert!(!recent_registration(&record, "99999999-1234-4321-9876-123456789abc", 1001));
+        // A clock set back, an empty or damaged record: not recent.
+        assert!(!recent_registration(&record, PROBE_APP, 999));
+        for damaged in ["", PROBE_APP, "1000", "x y z"] {
+            assert!(!recent_registration(damaged, PROBE_APP, 1000), "{damaged}");
+        }
+    }
+
+    /// One state, one message: the same sentences before a sign-in, for a
+    /// kept sign-in and for a refused renewal, each a text of its own.
+    #[test]
+    fn a_missing_app_registration_is_said_the_same_way_everywhere() {
+        let config = AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: PROBE_APP.into() };
+        let message = app_missing_message(&config);
+        assert_eq!(
+            message,
+            format!("The sign-in app this computer uses for the lab (client ID {PROBE_APP}) is no longer in tenant contoso.onmicrosoft.com. It was probably removed with Remove tenant setup on another computer, or in the Entra admin center. Your lab and what it built are not affected. On Connect, choose Find the lab's sign-in app and sign in as a Global Administrator: the app finds the current one, or makes one, and then signs you in.")
+        );
+        assert!(is_app_missing(&message));
+        assert!(is_app_missing(&format!("Permission required: {message}")));
+        // A refused renewal with the code leads to the same words, for any resource.
+        let renewal = RefreshError::AppMissing(config.clone());
+        for resource in Resource::ALL {
+            assert_eq!(renewal.message(resource), message);
+            assert_eq!(user_message(&renewal, resource), message);
+        }
+        // Nothing was sent, and waiting for a role will not help.
+        assert!(renewal_refused(&message));
+        assert!(says_app_not_found(" Microsoft said: AADSTS700016: Application with identifier 'x' was not found in the directory 'y'."));
+        assert!(!says_app_not_found(" Microsoft said: AADSTS7000112: Application 'x' is disabled."));
+        assert!(!says_app_not_found(" Microsoft said: AADSTS70008: The provided authorization code has expired."));
+        // Disabled is another state with another way on: enable it, never set up again.
+        let disabled = app_disabled_message(&config);
+        assert!(disabled.starts_with(&format!("The sign-in app this computer uses for the lab (client ID {PROBE_APP}) is disabled in tenant contoso.onmicrosoft.com. Enable it again in the Entra admin center")), "{disabled}");
+        assert!(!is_app_missing(&disabled) && !disabled.contains("Find the lab's sign-in app"), "{disabled}");
+        for other in ["", "The stored sign-in could not be resumed.", "The sign-in app this computer uses for the lab (client ID x) is fine."] {
+            assert!(!is_app_missing(other), "{other}");
+        }
+        // The raw answer from Microsoft is not in it.
+        assert!(!message.contains("AADSTS") && !message.contains("Microsoft said"), "{message}");
+    }
+
+    /// The probe goes to the tenant's own device-code endpoint, and the places
+    /// that find the code after the fact all lead to the one message.
+    #[test]
+    fn the_probe_asks_the_tenants_device_code_endpoint_and_every_refusal_leads_to_one_message() {
+        let config = AuthConfig { tenant: PROBE_TENANT.into(), client_id: PROBE_APP.into() };
+        assert_eq!(authority(&config), format!("https://login.microsoftonline.com/{PROBE_TENANT}/oauth2/v2.0"));
+        // A Windows checkout ends its lines with CRLF.
+        let source = include_str!("auth.rs").replace("\r\n", "\n");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests come last")];
+        assert_eq!(source.matches("says_app_not_found(&reason)").count(), 3, "a kept sign-in, a renewal and a code exchange");
+        // None of the three says it of a registration setup has just made.
+        assert_eq!(source.lines().filter(|line| line.contains("says_app_not_found(&reason) && !made_recently(&")).count(), 3);
+        assert_eq!(source.matches("app_missing_message(&config)").count(), 2, "a kept sign-in and a code exchange");
+        assert!(source.contains("RefreshError::AppMissing(self.config.clone())"));
+        let probe = &source[source.find("async fn probe_app(").expect("the probe")..];
+        let probe = &probe[..probe.find("\n}\n").expect("its end")];
+        for sent in [".append_pair(\"client_id\", &config.client_id)", ".append_pair(\"scope\", \"openid\")", "format!(\"{}/devicecode\", authority(config))"] {
+            assert!(probe.contains(sent), "{sent}");
+        }
+        // The token endpoint answers a made-up code the same way for a registration that is gone.
+        assert!(!probe.contains("/token") && !probe.contains("grant_type"), "the token endpoint cannot tell");
+        assert!(!probe.contains("client_secret") && !probe.contains("refresh_token"), "nothing secret and nothing of the user's is sent");
     }
 
     #[test]

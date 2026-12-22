@@ -57,7 +57,8 @@ Open https://security.microsoft.com/ (Perception is on the home page).
 4. Give `lab-analyst` run and view access.
 
 5. Set up the **Recon Agent** too (Perception > **Agents** > **Recon Agent** > **Set up**, which creates its agent identity). You do not need to run Microsoft's `ReconAgent-Permissions.ps1` script: the next step does that.
-6. If you set up **Attack Investigation**, choose **Allow agents to access all device groups** and **Allow agents to access Sentinel data** in the wizard.
+6. Set up the **Incident Remediation Agent** and the **Threat Hunting Agent** the same way (Perception > **Agents** > the agent > **Set up**), when your tenant offers them. Both are in preview, so the page may not list them yet. The app grants them nothing.
+7. If you set up **Attack Investigation**, choose **Allow agents to access all device groups** and **Allow agents to access Sentinel data** in the wizard.
 
 **Done when:** Perception lists your agents as running. The app then finds the pay-as-you-go entitlement itself.
 
@@ -80,7 +81,7 @@ To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linke
 
 ## Perception is ready: the final check
 
-In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, the agents are set up and enabled in Entra, the Recon and Attack Investigation agents are set up, every agent has the access above, and no enabled Conditional Access policy blocks agents. Each line that fails says where to fix it. Fix it. A run that is still going checks the step again by itself; after the run has ended, choose **Continue hydrating**.
+In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, at least one agent is set up and every agent that is set up is enabled in Entra, every agent that is set up has the access above, and no enabled Conditional Access policy blocks agents. The Recon, Attack Investigation, Incident Remediation and Threat Hunting agents are optional: when one is not set up, the check says so and where to set it up, and still passes. Each line that fails says where to fix it. Fix it. A run that is still going checks the step again by itself; after the run has ended, choose **Continue hydrating**.
 
 If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
 

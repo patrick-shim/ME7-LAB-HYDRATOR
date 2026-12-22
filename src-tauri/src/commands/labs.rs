@@ -107,6 +107,11 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     let result = result?;
     // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
     let _ = state.journal.delete_output(&lab_id, engine::published::TIDY_KEY);
+    // The sign-in service may not know a new registration for a minute or
+    // two, whether this run made it or found one made a moment ago.
+    if result.fresh {
+        auth::note_registration_made(&result.app_id);
+    }
     // As after a sign-in: the lab as it is saved now, not as it was before the wait.
     let profile = state.profiles.update(&lab_id, |profile| {
         profile.client_id = result.app_id;

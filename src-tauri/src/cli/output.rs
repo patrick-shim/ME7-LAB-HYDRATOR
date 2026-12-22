@@ -5,6 +5,21 @@ use crate::AppState;
 use crate::engine;
 use crate::engine::journal::StepState;
 use serde_json::Value;
+/// The last sentence of a tenant setup that made a new registration, as the
+/// Setup log words it and as the command line says it. The lab has another
+/// id on each computer, so the command shows where the id goes.
+const OTHER_COMPUTERS: (&str, &str) = (
+    "On your other computers, choose Set up this tenant again once.",
+    "On your other computers, run cli setup --lab <id> once (in the window: Set up this tenant again).",
+);
+
+/// A line of the window's tenant setup, printed while the command waits for
+/// the window: only what it says about other computers becomes a command.
+/// The rest of the line is about the window that does the work.
+pub(super) fn setup_line_for_command_line(text: &str) -> String {
+    text.replace(OTHER_COMPUTERS.0, OTHER_COMPUTERS.1)
+}
+
 /// Text written for the window, said for the command line: a button it
 /// names becomes the command that does the same. `lab` fills the lab id in
 /// where the command needs one.
@@ -31,6 +46,13 @@ pub(super) fn for_command_line(text: &str, lab: Option<&str>) -> String {
     // Administrator, and the sign-in that may follow is a command too.
     .replace("On Connect, choose Set up this tenant again and sign in as a Global Administrator", &format!("Run {setup} and sign in as a Global Administrator"))
     .replace("; then choose Sign in again if the app asks.", &format!("; then run {sign_in} if a command asks for a sign-in."))
+    // The lab's app registration is gone (auth::app_missing_message): the
+    // window's one button is two commands here.
+    .replace(
+        "On Connect, choose Find the lab's sign-in app and sign in as a Global Administrator: the app finds the current one, or makes one, and then signs you in.",
+        &format!("Run {setup} and sign in as a Global Administrator: it finds the current one, or makes one. Then run {sign_in}."),
+    )
+    .replace(OTHER_COMPUTERS.0, OTHER_COMPUTERS.1)
     // The computer check's buttons.
     .replace("In the app, open This computer and choose Fix everything", "Run cli prereqs")
     .replace("choose Fix everything to ask again", "run cli prereqs --only powershell to ask again")

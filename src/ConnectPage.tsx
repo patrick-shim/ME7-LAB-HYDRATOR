@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
-import { labLabel } from "./lab-view";
+import { appMissing as appMissingIn, labLabel } from "./lab-view";
 import { useEvent } from "./events";
 import { Icon, desktop, errorText, type IconName } from "./ui";
 import type { BrandName } from "./brand/icons";
-import { T, t, tx } from "./i18n";
+import { T, sentences, t, tx } from "./i18n";
 import type { EdgeProfile, LogLine, ActiveSession, LabProfile, SignedIn, Subscription, SubscriptionList, TenantLabNotice } from "./types";
 import { Heading, BrandChip } from "./components/PageParts";
 
@@ -50,7 +50,7 @@ function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n:
   </section>;
 }
 
-export function ConnectPage({ lab, session, log, notice, gaps, updating, running = null, resuming = false, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
+export function ConnectPage({ lab, session, log, notice, gaps, updating, running = null, resuming = false, appMissing = null, onAppMissing, onLab, onSession, onNotice, onNext, onReadiness, onError }: {
   lab: LabProfile; session: ActiveSession | null; log: LogLine[]; notice: TenantLabNotice | null;
   /** Permissions this version needs that the tenant's lab app lacks: Set up this tenant again adds them. */
   gaps: string[];
@@ -63,6 +63,11 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
   /** The window is signing in with the sign-in kept on this computer: Sign in
    * waits for it, as a browser sign-in started now would replace it. */
   resuming?: boolean;
+  /** The engine's message when the sign-in app saved for this lab is no longer
+   * in the tenant: step 1 is not done, and one button finds the current one. */
+  appMissing?: string | null;
+  /** A sign-in found the app missing (its message), or it is no longer so (null). */
+  onAppMissing?: (message: string | null) => void;
   onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
   onNotice: (notice: TenantLabNotice) => Promise<void>; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
@@ -93,17 +98,38 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
     try { onLab(await invoke<LabProfile>("set_client_id", { labId: lab.labId, clientId: clientId.trim() })); setManual(false); } catch (value) { onError(value); }
   }
 
+  // Read through a ref: the list is loaded by an effect that must not start
+  // over each time the page is drawn with a new function.
+  const appMissingSeen = useRef(onAppMissing);
+  appMissingSeen.current = onAppMissing;
+
   // Opening Connect never opens a browser by itself: only Refresh may, when
   // Azure asks for a sign-in the first one did not cover.
   const loadSubs = useCallback(async (interactive: boolean) => {
     setBusy("subs"); setSubsWarning(null);
     try {
       const result = await invoke<SubscriptionList>("list_subscriptions", { interactive });
-      setSubs(result.subscriptions); setSubsWarning(result.warning);
-    } catch (value) { setSubsWarning(errorText(value)); } finally { setBusy(null); }
+      // The renewal for Azure found the sign-in app gone: that is step 1's to
+      // say, with its button, not a warning under the list.
+      const gone = appMissingIn(result.warning);
+      if (gone && appMissingSeen.current) { appMissingSeen.current(gone.message); setSubs([]); setSubsWarning(null); }
+      else { setSubs(result.subscriptions); setSubsWarning(result.warning); }
+    } catch (value) {
+      const gone = appMissingIn(value);
+      if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(errorText(value));
+    } finally { setBusy(null); }
   }, []);
 
   useEffect(() => { if (session) loadSubs(false); }, [session, loadSubs]);
+
+  // The one way on when the lab's sign-in app is gone: tenant setup finds the
+  // tenant's current one (or makes one), and the sign-in follows by itself.
+  async function findApp() {
+    setBusy("setup"); setSetupFrom(Date.now()); setAgain(false);
+    try { onLab(await invoke<LabProfile>("setup_tenant", { labId: lab.labId })); } catch (value) { onError(value); setBusy(null); return; }
+    onAppMissing?.(null);
+    await signIn();
+  }
 
   async function signIn() {
     setBusy("sign-in");
@@ -118,7 +144,9 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
       // A new sign-in replaces the old one from its start: after a failed or
       // cancelled one, this window is signed out.
       if (session) onSession(null);
-      onError(value);
+      // The sign-in app is gone: said in step 1 with its button, not as an error.
+      const missing = appMissingIn(value);
+      if (missing && onAppMissing) onAppMissing(missing.message); else onError(value);
     } finally { setBusy(null); }
   }
 
@@ -132,7 +160,8 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
     try { onLab(await invoke<LabProfile>("select_subscription", { labId: lab.labId, subscriptionId: id })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
-  const ready = !!lab.clientId;
+  const missing = !!lab.clientId && !!appMissing;
+  const ready = !!lab.clientId && !missing;
   // Said next to the buttons it holds back, not only at the top of the page.
   const setupWaits = !!running && busy !== "setup";
   const signInWaits = !!running?.here && busy !== "sign-in";
@@ -145,7 +174,11 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
     <StepPanel n={1} done={ready} brand="entra-id" icon="key" title={t("Set up this tenant (one time)")}
       text={<T text={"Creates a small sign-in app (an \"app registration\", named E7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>e7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
       {ready && !again && busy !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)}</div></div>)}
-      {ready && !again ? <div className="done-row"><span className="field-hint"><T text="App registration ready, client ID {id}" id={<code>{lab.clientId}</code>} /></span>
+      {missing ? <>
+        <div className="notice turn" role="alert"><Icon name="warning" size={17} /><div>{tx(appMissing ?? "")}</div></div>
+        <div className="form-actions"><button className="button primary" onClick={findApp} disabled={!desktop || !!busy || updating || setupWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "setup" ? "refresh" : "search"} size={15} spin={busy === "setup"} />{busy === "setup" ? t("Setting up…") : t("Find the lab's sign-in app")}</button>
+          {busy === "setup" && <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>}</div>
+      </> : ready && !again ? <div className="done-row"><span className="field-hint"><T text="App registration ready, client ID {id}" id={<code>{lab.clientId}</code>} /></span>
         <button className={gaps.length > 0 ? "button primary small" : "button ghost small"} onClick={() => setAgain(true)} disabled={!!busy || setupWaits} title={t("Run setup again when a new version needs more permissions or the app registration was removed.")}>{t("Set up this tenant again")}</button></div> : <>
         {again && <p className="field-hint">{t("Setting up again adds any permission a newer version needs and keeps everything the lab built.")}</p>}
         <div className="form-actions"><button className="button primary" onClick={setup} disabled={!desktop || !!busy || updating || setupWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={busy === "setup" ? "refresh" : "key"} size={15} spin={busy === "setup"} />{busy === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
@@ -169,7 +202,10 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
           {busy === "sign-in" && <button className="button ghost" onClick={cancel}>{t("Cancel")}</button>}</div>}
       {signInWaits && waitNote(<T text="{operation} is running on this lab with this window's sign-in. Sign in can start when it ends." operation={runningName} />)}
       {session && roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(roleWarning)}</div></div>}
-      {busy === "sign-in" && <p className="field-hint">{t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account.")}</p>}
+      {busy === "sign-in" && <p className="field-hint">{sentences(
+        t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account."),
+        t("If the page says the application was not found (AADSTS700016), choose Cancel, then Set up this tenant again."),
+      )}</p>}
     </StepPanel>
 
     <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title={t("Choose the Azure subscription")}
