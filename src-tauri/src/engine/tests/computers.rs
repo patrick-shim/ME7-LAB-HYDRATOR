@@ -180,6 +180,43 @@ async fn roles_this_lab_gave_on_the_subscription_are_found_by_their_names() {
     assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.grants, 0);
 }
 
+/// Before Dehydrate asks, on a computer that has not run the step: an
+/// agent's Reader held by its identity and the same role held by its agent
+/// user are two grants, each recorded under a name that says which, and
+/// each offered and undone on its own.
+#[tokio::test]
+async fn an_agents_role_and_its_agent_users_role_made_on_another_computer_are_recorded_apart() {
+    use super::perception::AZ_READER;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let identity = super::steps::role_assignment_name("abc123", "sp-risk-web", AZ_READER);
+    let user = super::steps::role_assignment_name("abc123", "user-risk-web", AZ_READER);
+    let assignment = |name: &str, principal: &str, kind: &str| json!({"name": name, "properties": {"principalId": principal, "principalType": kind, "roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"), "scope": sub}});
+    let listed = json!({"value": [assignment(&identity, "sp-risk-web", "ServicePrincipal"), assignment(&user, "user-risk-web", "User")]});
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, listed.clone());
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.grants, 2);
+    let recorded = |journal: &Journal| -> Vec<(String, String)> {
+        journal.open_entries("abc123").unwrap().into_iter().filter_map(|e| match e.change { Change::Created { label, delete_url, .. } if e.step_id == "perception-agents" => Some((label, delete_url)), _ => None }).collect()
+    };
+    let entries = recorded(&journal);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(entries[0].0 == "Azure Reader on the lab subscription for a Perception agent" && entries[0].1.contains(&identity), "{entries:?}");
+    assert!(entries[1].0 == "Azure Reader on the lab subscription for a Perception agent's agent user" && entries[1].1.contains(&user), "{entries:?}");
+    let items = crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert_eq!(items.iter().find(|i| i.step_id == "perception-agents").map(|i| i.changes.clone()), Some(vec![entries[0].0.clone(), entries[1].0.clone()]), "{items:?}");
+    // Read again, and by the step itself: nothing is recorded twice.
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, listed);
+    assert_eq!(crate::engine::adopt_lab_grants(&lab(), &api, &journal).await.grants, 0);
+    assert_eq!(recorded(&journal), entries);
+    // Undo takes both back, each at its own address.
+    let api = FakeApi::lenient();
+    dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, &format!("roleAssignments/{identity}")).len(), 1);
+    assert_eq!(api.calls_matching(Method::Delete, &format!("roleAssignments/{user}")).len(), 1);
+    assert!(recorded(&journal).is_empty());
+}
+
 /// On a computer that only continued the lab, the lab's own groups outside
 /// its resource group and Front Door are not on record: before Save cost or
 /// Dehydrate they are, so they are removed (and priced) as on the computer

@@ -254,6 +254,189 @@ async fn perception_agents_get_only_the_access_they_lack() {
     assert_eq!(entries.len(), 11, "{entries:?}");
 }
 
+/// The Web App Risk Reduction Agent reads the lab subscription with its
+/// identity and with its agent user (Perception signs in to Azure as the
+/// agent user). A lab whose identity alone holds Reader has the agent user's
+/// grant still to do: the plan and the readiness check name it, the run
+/// makes that grant alone, as a user, and records it under its own name.
+#[tokio::test]
+async fn the_web_app_risk_reduction_agents_user_gets_reader_when_only_its_identity_has_it() {
+    use super::perception::{missing_grants, readiness, Grant, Holder, PerceptionAgents, AZ_READER};
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let reader = json!({"properties": {"roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"), "scope": sub}});
+    let agent = |api: &FakeApi, with_user: bool| {
+        let users = if with_user { json!([{"id": "user-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk-web"}]) } else { json!([]) };
+        api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "sp-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true}]}))
+            .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": users}));
+    };
+    // What the agent's two principals hold on the subscription.
+    let holds = |api: &FakeApi, identity: serde_json::Value, user: serde_json::Value| {
+        api.expect(Method::Get, "principalId%20eq%20'sp-risk-web'", 200, json!({"value": identity})).expect(Method::Get, "principalId%20eq%20'user-risk-web'", 200, json!({"value": user}));
+    };
+    let for_user = "Azure Reader on the lab subscription → Web App Risk Reduction Agent's agent user";
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+
+    // The plan: only the agent user's grant is to do.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([reader.clone()]), json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec![for_user.to_owned()] });
+
+    // The grants still missing, as the step and the readiness check read them.
+    let api = FakeApi::lenient();
+    holds(&api, json!([reader.clone()]), json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    let found = super::perception::match_agents(
+        &[json!({"id": "sp-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true})],
+        &[json!({"id": "user-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk-web"})],
+    );
+    let missing = missing_grants(&ctx, &found, &mut None).await.unwrap();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!((missing[0].holder, missing[0].holder_id.as_str(), &missing[0].grant), (Holder::User, "user-risk-web", &Grant::Azure { role: AZ_READER, name: "Reader" }));
+
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": [{"id": "pb-1", "displayName": "Protect web app"}]})).expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": []}));
+    agent(&api, true);
+    holds(&api, json!([reader.clone()]), json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let line = checks.iter().find(|c| c.line.starts_with("Still missing")).expect("the access line");
+    assert_eq!((line.ok, line.line.as_str()), (false, format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {for_user}.").as_str()));
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "reading records nothing");
+
+    // The run: one grant, to the agent user, as a user; the identity's is left alone.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([reader.clone()]), json!([]));
+    api.expect(Method::Put, "Microsoft.Authorization/roleAssignments/", 201, json!({}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.apply(&ctx).await.unwrap(), "Granted 1 permission(s) and role(s) to Perception's agents.");
+    let name = steps::role_assignment_name("abc123", "user-risk-web", AZ_READER);
+    let written: Vec<(String, serde_json::Value)> = api.calls.lock().unwrap().iter().filter(|(m, _, _)| *m == Method::Put).map(|(_, url, body)| (url.clone(), body.clone().unwrap())).collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert!(written[0].0.contains(&format!("{sub}/providers/Microsoft.Authorization/roleAssignments/{name}?")), "{written:?}");
+    assert_eq!((&written[0].1["properties"]["principalId"], &written[0].1["properties"]["principalType"]), (&json!("user-risk-web"), &json!("User")));
+    assert!(written[0].1["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(AZ_READER));
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(matches!(&entries[0].change, Change::Created { label, delete_url, .. } if label == "Azure Reader on the lab subscription for the agent user of Perception's Web App Risk Reduction Agent" && *delete_url == written[0].0), "{entries:?}");
+
+    // Both hold it now: done, and nothing more is written or recorded.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([reader.clone()]), json!([reader.clone()]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert!(matches!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+
+    // An agent with no agent user yet: only the identity's grant is asked for.
+    let api = FakeApi::lenient();
+    agent(&api, false);
+    api.expect(Method::Get, "principalId%20eq%20'sp-risk-web'", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec!["Azure Reader on the lab subscription → Web App Risk Reduction Agent".to_owned()] });
+    assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("user-risk-web")));
+}
+
+/// Both of the Web App Risk Reduction Agent's Reader grants, made by this
+/// lab from another computer (their names are the lab's): the step records
+/// each here under its own name and its own address, once, and Dehydrate
+/// offers both.
+#[tokio::test]
+async fn both_reader_grants_made_on_another_computer_are_recorded_apart() {
+    use super::perception::{PerceptionAgents, AZ_READER};
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let lab_made = |principal: &str| json!({"name": steps::role_assignment_name("abc123", principal, AZ_READER), "properties": {"roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"), "scope": sub}});
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    for _ in 0..2 {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "sp-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true}]}))
+            .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [{"id": "user-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk-web"}]}))
+            .expect(Method::Get, "principalId%20eq%20'sp-risk-web'", 200, json!({"value": [lab_made("sp-risk-web")]}))
+            .expect(Method::Get, "principalId%20eq%20'user-risk-web'", 200, json!({"value": [lab_made("user-risk-web")]}));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+        assert!(matches!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    }
+    let recorded: Vec<(String, String)> = journal
+        .open_entries("abc123")
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.change {
+            Change::Created { label, delete_url, .. } => Some((label, delete_url)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded.len(), 2, "one record for each grant, read twice: {recorded:?}");
+    assert_eq!(recorded[0].0, "Azure Reader on the lab subscription for Perception's Web App Risk Reduction Agent");
+    assert_eq!(recorded[1].0, "Azure Reader on the lab subscription for the agent user of Perception's Web App Risk Reduction Agent");
+    assert!(recorded[0].1.contains(&steps::role_assignment_name("abc123", "sp-risk-web", AZ_READER)) && recorded[1].1.contains(&steps::role_assignment_name("abc123", "user-risk-web", AZ_READER)), "{recorded:?}");
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    let access = items.iter().find(|i| i.step_id == "perception-agents").expect("Dehydrate offers the agents' access");
+    assert_eq!(access.changes, vec![recorded[0].0.clone(), recorded[1].0.clone()]);
+}
+
+/// The Risk Reduction Agent needs Entra Security Reader. Microsoft Learn
+/// names the agent identity for it, under the heading for the agent user's
+/// roles, and Perception's agents read Microsoft Graph and Defender as their
+/// agent user: both get the role. A lab whose identity alone holds it has the
+/// agent user's grant still to do, made alone and recorded under its own name.
+#[tokio::test]
+async fn the_risk_reduction_agents_user_gets_security_reader_when_only_its_identity_has_it() {
+    use super::perception::PerceptionAgents;
+    let security_reader = "5d6b6bb7-de71-4623-b4af-96380a352509";
+    let agent = |api: &FakeApi, with_user: bool| {
+        let users = if with_user { json!([{"id": "user-risk", "displayName": "Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk"}]) } else { json!([]) };
+        api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "sp-risk", "displayName": "Risk Reduction Agent", "accountEnabled": true}]}))
+            .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": users}));
+    };
+    // The directory roles the agent's two principals hold.
+    let holds = |api: &FakeApi, identity: serde_json::Value, user: serde_json::Value| {
+        api.expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'sp-risk'", 200, json!({"value": identity})).expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'user-risk'", 200, json!({"value": user}));
+    };
+    let held = json!({"id": "dra-identity", "roleDefinitionId": security_reader, "directoryScopeId": "/"});
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+
+    // The plan: only the agent user's grant is to do.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([held.clone()]), json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec!["Entra Security Reader → Risk Reduction Agent's agent user".to_owned()] });
+
+    // The run: one grant, to the agent user; the identity's is left alone.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([held.clone()]), json!([]));
+    api.expect(Method::Post, "roleManagement/directory/roleAssignments", 201, json!({"id": "dra-user"}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.apply(&ctx).await.unwrap(), "Granted 1 permission(s) and role(s) to Perception's agents.");
+    let posted = api.calls_matching(Method::Post, "roleManagement/directory/roleAssignments");
+    assert_eq!(posted, vec![Some(json!({"roleDefinitionId": security_reader, "principalId": "user-risk", "directoryScopeId": "/"}))]);
+    let entries = journal.open_entries("abc123").unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(matches!(&entries[0].change, Change::Created { label, delete_url, .. } if label == "Entra Security Reader for the agent user of Perception's Risk Reduction Agent" && delete_url.ends_with("roleManagement/directory/roleAssignments/dra-user")), "{entries:?}");
+
+    // Both hold it now: done, and nothing more is written or recorded.
+    let api = FakeApi::lenient();
+    agent(&api, true);
+    holds(&api, json!([held.clone()]), json!([{"id": "dra-user", "roleDefinitionId": security_reader, "directoryScopeId": "/"}]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert!(matches!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+
+    // An agent with no agent user yet: only the identity's grant is asked for.
+    let api = FakeApi::lenient();
+    agent(&api, false);
+    api.expect(Method::Get, "roleAssignments?$filter=principalId%20eq%20'sp-risk'", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-agents" };
+    assert_eq!(PerceptionAgents.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec!["Entra Security Reader → Risk Reduction Agent".to_owned()] });
+    assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("user-risk")));
+}
+
 /// The two preview agents (Incident Remediation, Threat Hunting) are part of
 /// the readiness check: named among the agents once set up, and until then
 /// listed as optional with where to set them up, never as a failure. The app

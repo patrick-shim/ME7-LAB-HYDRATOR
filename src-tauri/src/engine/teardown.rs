@@ -519,7 +519,15 @@ async fn adopt_azure_grants(lab: &LabContext, api: &dyn Api, journal: &Journal) 
         let (step_id, label) = if role == steps::azure_role::OWNER {
             ("operator-roles", steps::OWNER_LABEL.to_owned())
         } else if let Some(role_name) = perception::azure_role_name(&role) {
-            ("perception-agents", format!("Azure {role_name} on the lab subscription for a Perception agent"))
+            // The list names no agent. It says what holds the role: an
+            // agent's identity or, as a user, its agent user. An agent can
+            // hold one role both ways, as two grants with a name each.
+            let label = if text("/properties/principalType").eq_ignore_ascii_case("User") {
+                format!("Azure {role_name} on the lab subscription for a Perception agent's agent user")
+            } else {
+                format!("Azure {role_name} on the lab subscription for a Perception agent")
+            };
+            ("perception-agents", label)
         } else {
             continue;
         };

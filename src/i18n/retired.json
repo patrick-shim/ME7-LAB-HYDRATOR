@@ -47,6 +47,7 @@
  "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.",
  "Nothing onboards the lab's servers to Defender for Endpoint, and Defender for Identity's sensor runs inside it: Defender for Servers could not be turned on for {0} and {1}, and {2}. Turn on Defender for Servers for the subscription: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: On, Plan 1 (about US${3} a server a month, for every server in the subscription). Then choose Continue hydrating: the app waits until both servers are onboarded and goes on with the sensor.",
  "Once Microsoft Azure is connected as a gateway in Agent 365, the weather server appears under Agents > Tools with publisher AI Gateway, and an admin can block the server or its tool there; the gateway enforces it on every call. Connecting is a one-time consent for the tenant that only a Global Administrator can give, in the Microsoft 365 admin center, and Microsoft offers no API for it. Microsoft marks this connection as preview.",
+ "Perception's {0} may now change WAF policy {1} (Network Contributor on that policy only).",
  "Purview DSPM for AI policies: capture of every user's AI interactions.",
  "Purview portal > Data Security Posture Management: turn on auditing if the page asks for it",
  "Removed {0}; left {1}",
@@ -72,6 +73,6 @@
  "Windows Update has the Defender platform update ready on {0}; it takes effect after a restart. Someone is signed in to {1}, so the app did not restart it: restart {2} from its Start menu (Power > Restart).",
  "You confirmed this on {0}. Agent 365 does not list {1} yet.",
  "the set-up run said nothing the app could read ({0})",
- "{0} belongs to lab {1}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {2}.",
- "{0} agent(s) set up and enabled: {1}."
+ "{0} agent(s) set up and enabled: {1}.",
+ "{0} belongs to lab {1}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {2}."
 ]

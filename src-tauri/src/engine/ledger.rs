@@ -402,7 +402,7 @@ async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[Strin
                 matched.push(key);
                 let url = format!("{prefix}{id}");
                 if !ctx.recorded(&url)? {
-                    ctx.adopt(&format!("{} for Perception's {}", grant.name(), agent.agent), &url, None)?;
+                    ctx.adopt(&perception::grant_label(agent.agent, holder, &grant), &url, None)?;
                     found.count += 1;
                 }
             }

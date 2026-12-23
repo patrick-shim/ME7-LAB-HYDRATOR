@@ -8,11 +8,13 @@
 //! identity; the Risk Reduction Agent and the Attack Investigation Agent need
 //! the Entra Security Reader role; the Attack Investigation Agent also reads
 //! the lab's Sentinel workspace; the Web App Risk Reduction Agent reads the
-//! subscription with the web app. This module grants exactly those, records
-//! each one so Dehydrate can take it back, and never touches a grant that was
-//! already there. The module grants the other agents nothing, the two newest
-//! included (Incident Remediation and Threat Hunting, both in preview): it
-//! only recognises them and reports on them.
+//! subscription with the web app, with its agent identity and with its agent
+//! user (Perception signs in to Azure Resource Manager as the agent user).
+//! This module grants exactly those, records each one so Dehydrate can take
+//! it back, and never touches a grant that was already there. The module
+//! grants the other agents nothing, the two newest included (Incident
+//! Remediation and Threat Hunting, both in preview): it only recognises them
+//! and reports on them.
 
 use super::journal::Change;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
@@ -140,6 +142,21 @@ impl Grant {
     }
 }
 
+/// The name of a grant on the lab's record, in the log and in Dehydrate's
+/// list. Where an agent's identity and its agent user get the same grant,
+/// each is a grant and a record of its own, and the agent user's says whose
+/// it is, in a text of its own for that kind of grant (today the Azure role
+/// on the lab subscription and the Entra directory role). Every other name
+/// stays as labs' records hold it.
+pub fn grant_label(agent: &str, holder: Holder, grant: &Grant) -> String {
+    let also_the_identitys = holder == Holder::User && extra_grants(agent).iter().any(|(h, g)| *h == Holder::Identity && g == grant);
+    match grant {
+        Grant::Azure { name, .. } if also_the_identitys => format!("Azure {name} on the lab subscription for the agent user of Perception's {agent}"),
+        Grant::Directory { name, .. } if also_the_identitys => format!("Entra {name} for the agent user of Perception's {agent}"),
+        _ => format!("{} for Perception's {}", grant.name(), agent),
+    }
+}
+
 /// What each agent needs beyond what setup gives it.
 pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
     match agent {
@@ -153,8 +170,14 @@ pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
                 (Holder::Identity, Grant::Azure { role: AZ_SECURITY_READER, name: "Security Reader" }),
             ])
             .collect(),
-        // "must be granted to the agent identity itself"
-        "Risk Reduction Agent" => vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })],
+        // Microsoft Learn lists Security Reader under "Agentic user roles
+        // required" and then says it "must be granted to the agent identity
+        // itself". Perception's agents read Microsoft Graph and Defender as
+        // their agent user, so both holders get the role.
+        "Risk Reduction Agent" => vec![
+            (Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+            (Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+        ],
         // On its agentic user: Security Reader for app governance alerts, and
         // Microsoft Sentinel Reader on workspaces that unified RBAC does not
         // cover, such as the lab's (Microsoft Learn, Attack Investigation Agent).
@@ -163,8 +186,15 @@ pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
             (Holder::User, Grant::Workspace { role: AZ_SENTINEL_READER, name: "Microsoft Sentinel Reader" }),
         ],
         // "Protect web app": Reader on each subscription with web apps to
-        // inspect (the lab's Juice Shop), on the agent's identity.
-        "Web App Risk Reduction Agent" => vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" })],
+        // inspect (the lab's Juice Shop). Microsoft Learn asks for it on the
+        // agent's "runtime identity". Perception signs in to Azure Resource
+        // Manager as the agent's agent user when it looks for the Front Door
+        // that serves a host, and finds none in a subscription that user
+        // cannot read: both holders get the role.
+        "Web App Risk Reduction Agent" => vec![
+            (Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" }),
+            (Holder::User, Grant::Azure { role: AZ_READER, name: "Reader" }),
+        ],
         // The app grants the rest nothing. Setup gives the Incident
         // Remediation, Threat Hunting and Web App Pen Test agents no Graph
         // permission, directory role or Azure role (read in a tenant after
@@ -430,7 +460,7 @@ pub async fn missing_grants(ctx: &StepCtx<'_>, agents: &[Agent], graph: &mut Gra
                         // Dehydrate here can offer to undo it.
                         let name = super::steps::role_assignment_name(&ctx.lab.lab_id, &id, role);
                         if ctx.step_id == "perception-agents" && listed.iter().any(|a| a.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case(&name))) {
-                            let label = format!("{} for Perception's {}", grant.name(), agent.agent);
+                            let label = grant_label(agent.agent, holder, grant);
                             ctx.adopt(&label, &azure_grant_url(ctx, &id, role), None)?;
                         }
                         listed.iter().any(|a| covers(a, role, &subscription_scope(ctx)))
@@ -488,7 +518,7 @@ fn preview_line(name: &str) -> String {
 }
 
 async fn grant(ctx: &StepCtx<'_>, missing: &Missing, graph: &mut GraphApp) -> Result<(), String> {
-    let label = format!("{} for Perception's {}", missing.grant.name(), missing.agent);
+    let label = grant_label(missing.agent, missing.holder, &missing.grant);
     let id = &missing.holder_id;
     match &missing.grant {
         Grant::GraphPermission(permission) => {
@@ -582,7 +612,7 @@ impl Step for PerceptionAgents {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "perception-agents", stage: "Security operations", title: "Give Perception's agents the access setup leaves out",
-            why: "Perception's setup gives each agent its Defender permissions, but four agents need more from an administrator: the Recon Agent reads the directory and the subscription with eight Microsoft Graph read permissions and four Azure reader roles, the Risk Reduction and Attack Investigation agents need Entra Security Reader, the Attack Investigation Agent also needs Microsoft Sentinel Reader on the lab's Sentinel workspace, and the Web App Risk Reduction Agent needs Azure Reader on the lab subscription. The app grants only what is missing and leaves existing grants alone.",
+            why: "Perception's setup gives each agent its Defender permissions, but four agents need more from an administrator: the Recon Agent reads the directory and the subscription with eight Microsoft Graph read permissions and four Azure reader roles, the Risk Reduction and Attack Investigation agents need Entra Security Reader, the Attack Investigation Agent also needs Microsoft Sentinel Reader on the lab's Sentinel workspace, and the Web App Risk Reduction Agent needs Azure Reader on the lab subscription for its identity and its agent user (Perception signs in to Azure as the agent user). The app grants only what is missing and leaves existing grants alone.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-permissions",
             portal_url: Some("https://security.microsoft.com/"),
@@ -913,12 +943,55 @@ mod tests {
             ],
             "Microsoft Learn: Security Reader for app governance alerts, Sentinel Reader on workspaces outside unified RBAC"
         );
-        assert_eq!(extra_grants("Web App Risk Reduction Agent"), vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" })], "Reader on the subscription with the web app");
+        // Perception signs in to Azure as the agent user; Microsoft Learn names the identity.
+        assert_eq!(
+            extra_grants("Web App Risk Reduction Agent"),
+            vec![(Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" }), (Holder::User, Grant::Azure { role: AZ_READER, name: "Reader" })],
+            "Reader on the subscription with the web app, for the identity and the agent user"
+        );
         assert_eq!(azure_role_name(AZ_SENTINEL_READER), Some("Microsoft Sentinel Reader"));
-        assert_eq!(extra_grants("Risk Reduction Agent"), vec![(Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" })]);
+        assert_eq!(
+            extra_grants("Risk Reduction Agent"),
+            vec![
+                (Holder::Identity, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+                (Holder::User, Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" }),
+            ],
+            "Security Reader for the identity and the agent user"
+        );
         assert!(extra_grants("Triage Agent").is_empty());
         // Only read permissions, never a write.
         assert!(RECON_GRAPH_PERMISSIONS.iter().all(|p| p.contains(".Read.")));
+    }
+
+    /// Each grant has a name of its own on the lab's record: where the
+    /// identity and the agent user of one agent get the same role, the agent
+    /// user's says so. The names labs' records already hold stay as they are.
+    #[test]
+    fn the_identitys_grant_and_the_agent_users_grant_have_names_of_their_own() {
+        let reader = Grant::Azure { role: AZ_READER, name: "Reader" };
+        let identity = grant_label("Web App Risk Reduction Agent", Holder::Identity, &reader);
+        let user = grant_label("Web App Risk Reduction Agent", Holder::User, &reader);
+        assert_eq!(identity, "Azure Reader on the lab subscription for Perception's Web App Risk Reduction Agent");
+        assert_eq!(user, "Azure Reader on the lab subscription for the agent user of Perception's Web App Risk Reduction Agent");
+        // An agent whose agent user alone gets a grant keeps the name its records hold.
+        let security = Grant::Directory { role: ENTRA_SECURITY_READER, name: "Security Reader" };
+        assert_eq!(grant_label("Attack Investigation Agent", Holder::User, &security), "Entra Security Reader for Perception's Attack Investigation Agent");
+        // The Risk Reduction Agent's identity keeps the name its records hold; its agent user's grant has its own.
+        assert_eq!(grant_label("Risk Reduction Agent", Holder::Identity, &security), "Entra Security Reader for Perception's Risk Reduction Agent");
+        assert_eq!(grant_label("Risk Reduction Agent", Holder::User, &security), "Entra Security Reader for the agent user of Perception's Risk Reduction Agent");
+        assert_eq!(grant_label("Recon Agent", Holder::Identity, &reader), "Azure Reader on the lab subscription for Perception's Recon Agent");
+        // No two grants of one agent share a name.
+        for agent in PERCEPTION_AGENTS {
+            let mut labels: Vec<String> = extra_grants(agent).iter().map(|(holder, grant)| grant_label(agent, *holder, grant)).collect();
+            let all = labels.len();
+            labels.sort();
+            labels.dedup();
+            assert_eq!(labels.len(), all, "{agent}: {labels:?}");
+        }
+        // The lines of the plan and of the readiness check tell them apart too.
+        let line = |holder| Missing { agent: "Web App Risk Reduction Agent", holder_id: "x".into(), holder, grant: reader.clone() }.line();
+        assert_eq!(line(Holder::Identity), "Azure Reader on the lab subscription → Web App Risk Reduction Agent");
+        assert_eq!(line(Holder::User), "Azure Reader on the lab subscription → Web App Risk Reduction Agent's agent user");
     }
 
     #[test]

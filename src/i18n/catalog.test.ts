@@ -464,6 +464,27 @@ describe("translations", () => {
       text: "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.",
       gone: ["Not visible", "Finish the steps", "choose Check now"],
     },
+    // Juice Shop behind Azure WAF: the step's result ends with who may change the WAF policy, in one sentence or two.
+    {
+      text: "Juice Shop 20.5.0 answers through Azure Front Door Standard at https://e7lab-juice-waf-abc.z01.azurefd.net, behind WAF policy e7labjuicewaf (Mode: Detection, custom rules: 0). Perception's Web App Risk Reduction Agent may now change WAF policy e7labjuicewaf (Network Contributor on that policy only, for its identity and its agent user).",
+      keeps: ["Web App Risk Reduction Agent"],
+      gone: ["answers through", "may now change", "for its identity"],
+    },
+    {
+      text: "Juice Shop 20.5.0 answers through Azure Front Door Standard at https://e7lab-juice-waf-abc.z01.azurefd.net, behind WAF policy e7labjuicewaf (Mode: Detection, custom rules: 0). Perception's Web App Risk Reduction Agent has no agent user yet, so only its identity has Network Contributor on WAF policy e7labjuicewaf. Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access.",
+      keeps: ["Web App Risk Reduction Agent"],
+      gone: ["answers through", "has no agent user yet", "Perception signs in", "choose Continue"],
+    },
+    {
+      text: "Azure Front Door Standard is set up with WAF policy e7labjuicewaf (Mode: Detection, custom rules: 0); https://e7lab-juice-waf-abc.z01.azurefd.net does not answer yet, as a new Front Door can take up to 20 minutes to reach all its sites. The next steps check your host name. Perception's Web App Risk Reduction Agent has no agent user yet, so only its identity has Network Contributor on WAF policy e7labjuicewaf. Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access.",
+      keeps: ["Web App Risk Reduction Agent"],
+      gone: ["is set up with", "The next steps", "has no agent user yet", "Perception signs in", "choose Continue"],
+    },
+    {
+      text: "Juice Shop 20.5.0 answers through Azure Front Door Standard at https://e7lab-juice-waf-abc.z01.azurefd.net, behind WAF policy e7labjuicewaf (Mode: Detection, custom rules: 0). More than one agent identity carries the name Web App Risk Reduction Agent, so the app grants nothing on WAF policy e7labjuicewaf until it is clear which one is Perception's. In Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating.",
+      keeps: ["Web App Risk Reduction Agent"],
+      gone: ["answers through", "More than one", "grants nothing", "rename the other", "choose Continue"],
+    },
     // A value that is translated too (a number of days, a profile's name) leaves no English and no stray space.
     {
       text: "Granted 12 role assignment(s). This tenant's PIM policy allows active assignments of at most 7 days, so some roles end after 7 days: choose Continue hydrating then to renew them.",

@@ -286,14 +286,23 @@ where
     Ok(planned)
 }
 
+/// How the plan's message opens for a step that was built and no longer
+/// matches Lab options or the tenant. The window looks for the same words.
+const CHANGED: &str = r"Changed since it was built";
+
 /// Steps still to build that cost money every month, as (title, US$):
 /// everything not done, except steps only waiting for another step. A plan
 /// line "Cost: about US$<n> a month ..." gives the price for this tenant
 /// (the Perception scenario's server size); else the step's estimate.
+/// A step built before and only changed since (a role still to give, a new
+/// shutdown time) already bills, so it adds nothing, unless its plan states
+/// a price: then the change builds something billable (Front Door made
+/// again as Premium). The window counts the same way.
 pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32)> {
     plan.iter()
         .filter(|p| only.is_empty() || only.iter().any(|o| o == p.info.id))
         .filter(|p| p.info.est_monthly_usd > 0)
+        .filter(|p| !p.message.starts_with(CHANGED) || planned_cost(&p.inspection).is_some())
         .filter(|p| match &p.inspection {
             Inspection::Done { .. } => false,
             Inspection::Blocked { reason } => !reason.starts_with("Waits for"),

@@ -48,15 +48,50 @@ fn expect_providers_and_home(api: &FakeApi) {
     api.expect(Method::Get, "managedEnvironments/cae-e7lab-juice-home?", 200, json!({ "id": "/env", "location": "eastus2", "properties": { "provisioningState": "Succeeded" } }));
 }
 
-fn expect_agent(api: &FakeApi) {
-    api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({ "value": [{ "id": "agent-1", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true }] }))
-        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({ "value": [] }));
+/// The Web App Risk Reduction Agent's identity and its agent user, as Entra lists them.
+const IDENTITY: &str = "sp-risk-web";
+const USER: &str = "user-risk-web";
+const IDENTITY_LABEL: &str = "Network Contributor on WAF policy e7labjuicewaf for Perception's Web App Risk Reduction Agent";
+const USER_LABEL: &str = "Network Contributor on WAF policy e7labjuicewaf for the agent user of Perception's Web App Risk Reduction Agent";
+/// The list of a principal's roles on the WAF policy, and a grant written there.
+const ROLES_ON_POLICY: &str = "e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments?";
+const GRANT_ON_POLICY: &str = "e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/";
+
+/// The agent is set up, with its agent user or (not yet) without one.
+fn expect_agent(api: &FakeApi, with_user: bool) {
+    let users = if with_user { json!([{ "id": USER, "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": IDENTITY }]) } else { json!([]) };
+    api.expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({ "value": [{ "id": IDENTITY, "displayName": "Web App Risk Reduction Agent", "accountEnabled": true }] }))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({ "value": users }));
+}
+
+/// Where the lab's own grant to a principal lives: its name is the lab's, the principal's and the role's.
+fn lab_grant(principal: &str) -> String {
+    format!("roleAssignments/{}?", steps::role_assignment_name("abc123", principal, juice_waf::NETWORK_CONTRIBUTOR))
+}
+
+/// The grants on the lab's record, as (label, where to delete it).
+fn recorded_grants(journal: &Journal) -> Vec<(String, String)> {
+    journal
+        .open_entries("abc123")
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e.change {
+            Change::Created { label, delete_url, .. } if e.step_id == HOME_STEP && delete_url.contains("roleAssignments/") => Some((label, delete_url)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The grants written, as (where, the body sent).
+fn written_grants(api: &FakeApi) -> Vec<(String, serde_json::Value)> {
+    api.calls.lock().unwrap().iter().filter(|(m, url, _)| *m == Method::Put && url.contains("roleAssignments/")).map(|(_, url, body)| (url.clone(), body.clone().unwrap())).collect()
 }
 
 /// The first Hydrate makes the second Juice Shop, Front Door Standard with
 /// its WAF policy in Detection mode and no rules, links them, lets the agent
-/// change the policy, and records Front Door apart so Dehydrate removes it
-/// unless you keep it.
+/// change the policy (its identity and its agent user, each with a grant and
+/// a record of its own), and records Front Door apart so Dehydrate removes
+/// it unless you keep it.
 #[tokio::test]
 async fn juice_waf_builds_front_door_with_a_detection_policy_and_lets_the_agent_change_it() {
     let api = FakeApi::lenient();
@@ -76,11 +111,14 @@ async fn juice_waf_builds_front_door_with_a_detection_policy_and_lets_the_agent_
     let api = ScriptedReads::new(api);
     let lab = waf_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
-    expect_agent(&api.inner);
-    api.inner.expect(Method::Get, "e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments?", 200, json!({ "value": [] }));
-    api.inner.expect(Method::Put, "e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/", 201, json!({}));
+    expect_agent(&api.inner, true);
+    for _ in [IDENTITY, USER] {
+        api.inner.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+        api.inner.expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
+    }
     let message = JuiceWaf.apply(&ctx).await.unwrap();
-    assert!(message.contains("answers through Azure Front Door Standard") && message.contains("may now change WAF policy e7labjuicewaf"), "{message}");
+    assert!(message.contains("answers through Azure Front Door Standard"), "{message}");
+    assert!(message.ends_with("Perception's Web App Risk Reduction Agent may now change WAF policy e7labjuicewaf (Network Contributor on that policy only, for its identity and its agent user)."), "{message}");
 
     let put = |fragment: &str| api.inner.calls_matching(Method::Put, fragment)[0].clone().unwrap();
     assert_eq!(put(POLICY)["properties"]["policySettings"]["mode"], "Detection");
@@ -92,11 +130,16 @@ async fn juice_waf_builds_front_door_with_a_detection_policy_and_lets_the_agent_
     assert!(put(ROUTE)["properties"]["customDomains"][0]["id"].as_str().unwrap().ends_with("/customDomains/juice-waf-contoso-com"));
     let domains = put(LINK)["properties"]["parameters"]["associations"][0]["domains"].clone();
     assert!(domains[0]["id"].as_str().unwrap().ends_with("/afdEndpoints/e7lab-juice-waf") && domains[1]["id"].as_str().unwrap().ends_with("/customDomains/juice-waf-contoso-com"));
-    let grant = put("roleAssignments/");
-    assert!(grant["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(juice_waf::NETWORK_CONTRIBUTOR));
-    let granted = api.inner.calls.lock().unwrap().iter().filter(|(m, url, _)| *m == Method::Put && url.contains("roleAssignments/")).map(|(_, url, _)| url.clone()).collect::<Vec<_>>();
-    assert!(granted.len() == 1 && granted[0].contains("/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/"), "on the policy alone: {granted:?}");
-    assert_eq!(grant["properties"]["principalId"], "agent-1");
+    // One grant for the agent's identity and one for its agent user, each on the policy alone.
+    let granted = written_grants(&api.inner);
+    assert_eq!(granted.len(), 2, "{granted:?}");
+    for (url, body) in &granted {
+        assert!(url.contains("/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/"), "on the policy alone: {url}");
+        assert!(body["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(juice_waf::NETWORK_CONTRIBUTOR));
+    }
+    assert!(granted[0].0.contains(&lab_grant(IDENTITY)) && granted[1].0.contains(&lab_grant(USER)) && granted[0].0 != granted[1].0, "a name for each principal: {granted:?}");
+    assert_eq!((&granted[0].1["properties"]["principalId"], &granted[0].1["properties"]["principalType"]), (&json!(IDENTITY), &json!("ServicePrincipal")));
+    assert_eq!((&granted[1].1["properties"]["principalId"], &granted[1].1["properties"]["principalType"]), (&json!(USER), &json!("User")));
     let rg = put(RG);
     assert_eq!(rg["tags"]["e7lab-home"], "juice-waf");
     assert!(rg["tags"].get("e7lab").is_none(), "not one lab's resource group");
@@ -105,13 +148,15 @@ async fn juice_waf_builds_front_door_with_a_detection_policy_and_lets_the_agent_
     let created = |step: &str, fragment: &str| entries.iter().any(|e| e.step_id == step && matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(fragment)));
     assert!(created(juice_waf::STEP, APP), "the second Juice Shop is the lab's");
     assert!(created(HOME_STEP, RG), "Front Door's group is offered as Remove or Keep");
-    assert!(created(HOME_STEP, "roleAssignments/"), "the agent's access goes with Front Door");
+    // The agent's access goes with Front Door: a record for each grant, under its own name.
+    assert_eq!(recorded_grants(&journal), vec![(IDENTITY_LABEL.to_owned(), granted[0].0.clone()), (USER_LABEL.to_owned(), granted[1].0.clone())]);
     assert_eq!(journal.output("abc123", juice_waf::TIER_KEY).unwrap().as_deref(), Some("standard"));
     assert_eq!(journal.output("abc123", juice_waf::ENDPOINT_KEY).unwrap().as_deref(), Some("https://e7lab-juice-waf-abc.z01.azurefd.net"));
 
     let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
     let home = items.iter().find(|i| i.step_id == HOME_STEP).expect("Dehydrate offers Front Door");
     assert!(home.billing && home.default_undo, "Front Door bills every month: removed unless you keep it");
+    assert_eq!(home.changes, vec![juice_waf::home_label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()], "Dehydrate lists Front Door and both grants");
     assert!(!kept_steps(&items, None).contains(&HOME_STEP.to_owned()));
 }
 
@@ -393,4 +438,341 @@ async fn removing_front_door_lists_its_dns_records_once() {
     let report = dehydrate(&waf_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     let dns: Vec<_> = report.residuals.iter().filter(|r| r.label == "DNS records for juice-waf.contoso.com").collect();
     assert_eq!(dns.len(), 1, "{:?}", report.residuals);
+}
+
+/// The agent's identity and its agent user each get the role once: a second
+/// run finds both grants, writes nothing and records nothing more.
+#[tokio::test]
+async fn a_second_run_grants_and_records_nothing_more() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+    expect_agent(&api, true);
+    for _ in [IDENTITY, USER] {
+        api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
+    }
+    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    assert_eq!(message, "Perception's Web App Risk Reduction Agent may now change WAF policy e7labjuicewaf (Network Contributor on that policy only, for its identity and its agent user).");
+    let recorded = recorded_grants(&journal);
+    assert_eq!(recorded.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [IDENTITY_LABEL, USER_LABEL]);
+    assert_ne!(recorded[0].1, recorded[1].1, "two grants, two records");
+
+    // Again: the lab's own grants are there, under their names.
+    expect_agent(&api, true);
+    for principal in [IDENTITY, USER] {
+        api.expect(Method::Get, &lab_grant(principal), 200, json!({ "properties": { "principalId": principal } }));
+    }
+    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    assert_eq!(message, "Perception's Web App Risk Reduction Agent may change WAF policy e7labjuicewaf.");
+    assert_eq!(written_grants(&api).len(), 2, "nothing written again");
+    assert_eq!(recorded_grants(&journal), recorded, "nothing recorded twice");
+}
+
+/// An agent with no agent user yet: its identity gets the role and the
+/// message says that the agent user's access waits. Once the agent has one,
+/// the plan lists the change and the next run adds that grant alone.
+#[tokio::test]
+async fn the_agent_users_access_waits_until_the_agent_has_one() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+    expect_agent(&api, false);
+    api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
+    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    assert_eq!(
+        message,
+        "Perception's Web App Risk Reduction Agent has no agent user yet, so only its identity has Network Contributor on WAF policy e7labjuicewaf. Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access."
+    );
+    let granted = written_grants(&api);
+    assert_eq!(granted.len(), 1, "{granted:?}");
+    assert_eq!(granted[0].1["properties"]["principalId"], IDENTITY);
+    assert_eq!(recorded_grants(&journal).iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [IDENTITY_LABEL]);
+
+    // Later the agent has its agent user: only that grant is still to make.
+    expect_agent(&api, true);
+    api.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } }))
+        .expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }))
+        // Azure may not take the type "User" for an agent user: without a type it works it out.
+        .expect(Method::Put, GRANT_ON_POLICY, 400, json!({ "error": { "code": "InvalidPrincipalType", "message": "The principalType User does not match the principal." } }))
+        .expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
+    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    assert!(message.contains("may now change WAF policy e7labjuicewaf") && message.contains("for its identity and its agent user"), "{message}");
+    let granted = written_grants(&api);
+    assert_eq!(granted.len(), 3, "{granted:?}");
+    assert!(granted[1].0.contains(&lab_grant(USER)) && granted[1].0 == granted[2].0, "{granted:?}");
+    assert_eq!((&granted[1].1["properties"]["principalId"], &granted[1].1["properties"]["principalType"]), (&json!(USER), &json!("User")));
+    assert_eq!(granted[2].1["properties"]["principalId"], USER);
+    assert!(granted[2].1["properties"].get("principalType").is_none(), "{granted:?}");
+    let recorded = recorded_grants(&journal);
+    assert_eq!(recorded.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [IDENTITY_LABEL, USER_LABEL]);
+    assert_eq!(recorded[1].1, granted[2].0);
+}
+
+/// A grant Azure definitely refused is not on the lab's record; one whose
+/// answer was lost stays there, once, however often the step runs again.
+#[tokio::test]
+async fn a_refused_grant_is_not_recorded_and_a_lost_answer_is_recorded_once() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+    let identity_holds_it = |api: &FakeApi| {
+        expect_agent(api, true);
+        api.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    };
+    // Refused: nothing was made, so nothing stays on the record.
+    identity_holds_it(&api);
+    api.expect(Method::Put, GRANT_ON_POLICY, 403, json!({ "error": { "code": "AuthorizationFailed", "message": "The client does not have authorization to perform action 'Microsoft.Authorization/roleAssignments/write'." } }));
+    let refused = juice_waf::grant_agent(&ctx).await.unwrap_err();
+    assert!(refused.starts_with(&format!("Could not grant {USER_LABEL}: ")), "{refused}");
+    assert!(recorded_grants(&journal).is_empty(), "{:?}", recorded_grants(&journal));
+    // The answer was lost: Azure may have made it, so the record stays.
+    for _ in 0..2 {
+        identity_holds_it(&api);
+        api.expect(Method::Put, GRANT_ON_POLICY, 503, json!({ "error": { "code": "ServiceUnavailable", "message": "Try again." } }));
+        assert!(juice_waf::grant_agent(&ctx).await.is_err());
+        assert_eq!(recorded_grants(&journal).iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [USER_LABEL], "once");
+    }
+}
+
+/// What the plan reads of a Juice Shop behind WAF that is all built.
+fn built() -> ScriptedReads {
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, APP, 200, running_app())
+        .expect(Method::Get, POLICY, 200, json!({ "id": "/waf", "sku": { "name": "Standard_AzureFrontDoor" }, "properties": { "provisioningState": "Succeeded", "policySettings": { "mode": "Detection" }, "customRules": { "rules": [] } } }));
+    let api = ScriptedReads::new(api);
+    for part in [PROFILE, ENDPOINT, GROUP, ORIGIN, DOMAIN, ROUTE, LINK] {
+        api.written.lock().unwrap().push(part.to_owned());
+    }
+    api
+}
+
+/// A lab built when only the agent's identity got the role: the plan lists
+/// the agent user's grant as still to do, so Continue hydrating runs the
+/// step again and adds it. With both grants there is nothing to do; a grant
+/// like the lab's, made by another lab, counts for the principal that holds it.
+#[tokio::test]
+async fn the_plan_lists_the_agent_users_access_while_only_the_identity_has_it() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let network_contributor = json!({ "properties": { "roleDefinitionId": format!("/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleDefinitions/{}", juice_waf::NETWORK_CONTRIBUTOR) } });
+    let inspect = |api: ScriptedReads| {
+        let (lab, journal) = (&lab, &journal);
+        async move { JuiceWaf.inspect(&StepCtx { lab, api: &api, journal, step_id: juice_waf::STEP }).await.unwrap() }
+    };
+    let for_user = "Let the agent user of Perception's Web App Risk Reduction Agent change WAF policy e7labjuicewaf, as Perception signs in to Azure as the agent user (Network Contributor on that policy only)";
+
+    // Only the identity holds it (the lab's own grant): the agent user's is to do, and nothing else.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    assert_eq!(inspect(api).await, Inspection::Needed { changes: vec![for_user.to_owned()] });
+
+    // The identity holds one like it, made by another lab under its own name: still only the agent user's.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [network_contributor.clone()] })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    assert_eq!(inspect(api).await, Inspection::Needed { changes: vec![for_user.to_owned()] });
+
+    // Neither holds it.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    assert_eq!(
+        inspect(api).await,
+        Inspection::Needed { changes: vec!["Let Perception's Web App Risk Reduction Agent change WAF policy e7labjuicewaf: its identity and its agent user get Network Contributor on that policy only".to_owned()] }
+    );
+
+    // Both hold it, the agent user through another lab's grant: nothing to do.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [network_contributor] }));
+    assert!(matches!(inspect(api).await, Inspection::Done { .. }));
+
+    // No agent user yet and the identity holds it: nothing to do until the agent has one.
+    let api = built();
+    expect_agent(&api.inner, false);
+    api.inner.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } }));
+    assert!(matches!(inspect(api).await, Inspection::Done { .. }));
+
+    // No agent user yet and the identity lacks it: the identity's grant is to do.
+    let api = built();
+    expect_agent(&api.inner, false);
+    api.inner.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    assert_eq!(
+        inspect(api).await,
+        Inspection::Needed { changes: vec!["Let Perception's Web App Risk Reduction Agent change WAF policy e7labjuicewaf: Network Contributor on that policy only".to_owned()] }
+    );
+}
+
+/// A lab built when only the agent's identity got the role: the run that
+/// adds the agent user's grant starts no charge, so the command line's cost
+/// check lets it through, as the window's does. A change that builds
+/// something billable again states its price, and that one is asked about.
+#[tokio::test]
+async fn adding_the_agent_users_access_to_a_built_lab_starts_no_cost() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    journal.set_step("abc123", juice_waf::STEP, StepState::Done, "Verified.").unwrap();
+    journal.set_output("abc123", juice_waf::TIER_KEY, "standard").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(JuiceWaf)];
+    let title = JuiceWaf.info().title;
+
+    // Only the identity holds the role: the step is to run again, at no new cost.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    let planned = plan(&lab, &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert!(matches!(&planned[0].inspection, Inspection::Needed { changes } if changes.len() == 1 && changes[0].starts_with("Let the agent user of Perception's")), "{:?}", planned[0].inspection);
+    assert!(planned[0].message.starts_with("Changed since it was built: Let the agent user of Perception's"), "{}", planned[0].message);
+    assert_eq!(planned[0].info.est_monthly_usd, 47, "the price it was built at is still shown beside the step");
+    assert!(remaining_cost(&planned, &[]).is_empty(), "{:?}", remaining_cost(&planned, &[]));
+    assert!(remaining_cost(&planned, &[juice_waf::STEP.to_owned()]).is_empty());
+    assert!(change_summary(&planned).iter().all(|line| !line.contains("a month")), "{:?}", change_summary(&planned));
+
+    // The same lab with Premium chosen since: Front Door is made again, and its price is asked about.
+    let mut premium = waf_lab();
+    premium.options.juice_waf_tier = "premium".into();
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, &lab_grant(IDENTITY), 200, json!({ "properties": { "principalId": IDENTITY } })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    let planned = plan(&premium, &api, &journal, &steps).await.unwrap();
+    assert!(planned[0].message.starts_with("Changed since it was built"), "{}", planned[0].message);
+    assert_eq!(remaining_cost(&planned, &[]), vec![(title.to_owned(), 342)]);
+
+    // Never built: the whole step is still to build, and counts.
+    let journal = Journal::in_memory().unwrap();
+    let api = ScriptedReads::new(FakeApi::lenient());
+    api.inner.expect(Method::Get, APP, 404, json!(null)).expect(Method::Get, POLICY, 404, json!(null));
+    let planned = plan(&lab, &api, &journal, &steps).await.unwrap();
+    assert_eq!(remaining_cost(&planned, &[]), vec![(title.to_owned(), 47)]);
+}
+
+/// Two agent identities carry the agent's name (a colleague's look-alike,
+/// or a switched-off leftover): the app cannot tell which one is
+/// Perception's, so neither it nor its agent user gets to write the WAF
+/// policy, as the step that gives the agents their other access holds back
+/// too. The result says so, the plan lists nothing it could not do, and
+/// once one identity carries the name the access is given.
+#[tokio::test]
+async fn an_agent_whose_name_two_identities_carry_gets_no_access_to_the_policy() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let waits = "More than one agent identity carries the name Web App Risk Reduction Agent, so the app grants nothing on WAF policy e7labjuicewaf until it is clear which one is Perception's. In Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating.";
+    let expect_two = |api: &FakeApi, other_enabled: bool| {
+        api.expect(
+            Method::Get,
+            "microsoft.graph.agentIdentity",
+            200,
+            json!({ "value": [
+                { "id": "sp-risk-web-2", "displayName": "Web App Risk Reduction Agent", "accountEnabled": other_enabled },
+                { "id": IDENTITY, "displayName": "Web App Risk Reduction Agent", "accountEnabled": true }
+            ] }),
+        )
+        .expect(
+            Method::Get,
+            "microsoft.graph.agentUser",
+            200,
+            json!({ "value": [
+                { "id": "user-risk-web-2", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk-web-2" },
+                { "id": USER, "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": IDENTITY }
+            ] }),
+        );
+    };
+    for other_enabled in [true, false] {
+        let api = FakeApi::lenient();
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+        expect_two(&api, other_enabled);
+        assert_eq!(juice_waf::grant_agent(&ctx).await.unwrap(), waits);
+        assert!(written_grants(&api).is_empty(), "{:?}", written_grants(&api));
+        assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("roleAssignments")), "no role is read or written for either identity");
+        assert!(recorded_grants(&journal).is_empty(), "{:?}", recorded_grants(&journal));
+
+        // The plan of a lab that is built: nothing a run could do about the agent.
+        let api = built();
+        expect_two(&api.inner, other_enabled);
+        let inspection = JuiceWaf.inspect(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP }).await.unwrap();
+        assert!(matches!(inspection, Inspection::Done { .. }), "{inspection:?}");
+        assert!(api.inner.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("roleAssignments")));
+    }
+
+    // The other identity was renamed: the plan lists the access, and the run gives it to Perception's own.
+    let api = built();
+    expect_agent(&api.inner, true);
+    api.inner.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }));
+    let inspection = JuiceWaf.inspect(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP }).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Needed { changes } if changes.len() == 1 && changes[0].starts_with("Let Perception's Web App Risk Reduction Agent change WAF policy e7labjuicewaf")), "{inspection:?}");
+    let api = FakeApi::lenient();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+    expect_agent(&api, true);
+    for _ in [IDENTITY, USER] {
+        api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
+    }
+    juice_waf::grant_agent(&ctx).await.unwrap();
+    let granted: Vec<String> = written_grants(&api).iter().map(|(_, body)| body["properties"]["principalId"].as_str().unwrap_or_default().to_owned()).collect();
+    assert_eq!(granted, [IDENTITY, USER]);
+}
+
+/// A grant like the lab's, made by another lab, counts for the principal
+/// that holds it and for no other: the run gives the role only to the one
+/// that lacks it.
+#[tokio::test]
+async fn another_labs_grant_counts_for_the_principal_that_holds_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = waf_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
+    let network_contributor = json!({ "properties": { "roleDefinitionId": format!("/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleDefinitions/{}", juice_waf::NETWORK_CONTRIBUTOR) } });
+    expect_agent(&api, true);
+    // The identity's roles on the policy, then the agent user's.
+    api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }))
+        .expect(Method::Put, GRANT_ON_POLICY, 201, json!({}))
+        .expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [network_contributor] }));
+    juice_waf::grant_agent(&ctx).await.unwrap();
+    let lists: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, url, _)| *m == Method::Get && url.contains(ROLES_ON_POLICY)).map(|(_, url, _)| url.clone()).collect();
+    assert!(lists.len() == 2 && lists[0].contains(&format!("principalId%20eq%20'{IDENTITY}'")) && lists[1].contains(&format!("principalId%20eq%20'{USER}'")), "{lists:?}");
+    let granted = written_grants(&api);
+    assert_eq!(granted.len(), 1, "{granted:?}");
+    assert_eq!(granted[0].1["properties"]["principalId"], IDENTITY);
+    assert_eq!(recorded_grants(&journal).iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [IDENTITY_LABEL], "another lab's grant is not this lab's to remove");
+}
+
+/// Dehydrate removes both grants with Front Door, and lists both by name
+/// when you keep it.
+#[tokio::test]
+async fn dehydrate_handles_the_identitys_grant_and_the_agent_users_grant_alike() {
+    let policy = format!("{BASE}resourceGroups/rg-e7lab-juice-waf/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/");
+    let record = |journal: &Journal| {
+        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+        for (label, principal) in [(IDENTITY_LABEL, IDENTITY), (USER_LABEL, USER)] {
+            journal.record("abc123", HOME_STEP, &Change::Created { label: label.into(), delete_url: format!("{policy}{}api-version=2022-04-01", lab_grant(principal)), purge_url: None }).unwrap();
+        }
+    };
+    // What Dehydrate asks about: one item, Front Door with both grants.
+    let journal = Journal::in_memory().unwrap();
+    record(&journal);
+    let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].changes, vec![juice_waf::home_label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()]);
+    // Removed: both grants and the group are deleted, and nothing stays on the record.
+    let api = FakeApi::lenient();
+    dehydrate(&waf_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    for principal in [IDENTITY, USER] {
+        assert_eq!(api.calls_matching(Method::Delete, &lab_grant(principal)).len(), 1, "{principal}");
+    }
+    assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1);
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    // Kept: both stay, each said under its own name.
+    let journal = Journal::in_memory().unwrap();
+    record(&journal);
+    let api = FakeApi::lenient();
+    let report = dehydrate(&waf_lab(), &api, &journal, &[HOME_STEP.to_owned()], |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "roleAssignments/").is_empty() && api.calls_matching(Method::Delete, RG).is_empty());
+    for label in [IDENTITY_LABEL, USER_LABEL] {
+        assert_eq!(report.residuals.iter().filter(|r| r.label == label && r.reason == juice_waf::HOME_KEPT).count(), 1, "{label}: {:?}", report.residuals);
+    }
+    assert_eq!(recorded_grants(&journal).len(), 2);
 }

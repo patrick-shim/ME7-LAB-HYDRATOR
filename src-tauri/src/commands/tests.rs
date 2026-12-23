@@ -238,9 +238,10 @@ async fn a_plan_kept_for_another_lab_is_not_said_as_kept_by_choice() {
 }
 
 /// Front Door kept by choice and still there, through the billing check
-/// itself: of the two lines Dehydrate wrote with the same words (Front
-/// Door's own and the agent's access to its WAF policy), only Front Door's
-/// own says that it still costs money, and no second line is added for it.
+/// itself: of the lines Dehydrate wrote with the same words (Front Door's
+/// own, and the access to its WAF policy of the agent's identity and of its
+/// agent user), only Front Door's own says that it still costs money, and
+/// no second line is added for it.
 #[tokio::test]
 async fn the_billing_check_rewrites_only_front_doors_own_kept_line() {
     use crate::api::FakeApi;
@@ -258,11 +259,12 @@ async fn the_billing_check_rewrites_only_front_doors_own_kept_line() {
         .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
     let own = engine::Residual { label: juice_waf::home_label(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
     let access = engine::Residual { label: "Network Contributor on WAF policy wafe7labjuice for Perception's Threat Hunting Agent".into(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
-    let mut report = DehydrateReport { removed: vec![], residuals: vec![access.clone(), own] };
+    let user_access = engine::Residual { label: "Network Contributor on WAF policy wafe7labjuice for the agent user of Perception's Threat Hunting Agent".into(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![access.clone(), user_access.clone(), own] };
     super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
-    assert_eq!(report.residuals.len(), 2, "no second line for Front Door: {:?}", report.residuals);
-    assert_eq!(report.residuals[0], access, "the access line costs nothing and stays as written");
-    assert_eq!((report.residuals[1].label.as_str(), report.residuals[1].reason.as_str(), report.residuals[1].kind()), (juice_waf::home_label().as_str(), juice_waf::HOME_KEPT_BILLING, engine::ResidualKind::KeptBilling));
+    assert_eq!(report.residuals.len(), 3, "no second line for Front Door: {:?}", report.residuals);
+    assert_eq!((&report.residuals[0], &report.residuals[1]), (&access, &user_access), "the access lines cost nothing and stay as written");
+    assert_eq!((report.residuals[2].label.as_str(), report.residuals[2].reason.as_str(), report.residuals[2].kind()), (juice_waf::home_label().as_str(), juice_waf::HOME_KEPT_BILLING, engine::ResidualKind::KeptBilling));
     assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
 }
 

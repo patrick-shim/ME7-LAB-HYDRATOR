@@ -204,6 +204,19 @@ const GUARDED: { key: string; pattern: RegExp }[] = [
 const GUARDED_KEYS = new Set(GUARDED.map(rule => rule.key));
 
 /**
+ * Names of what a lab changed that end with a name of few words, read with a
+ * pattern of their own in their usual place among the templates. A grant to
+ * one of Perception's agents ("Azure Reader on the lab subscription for
+ * Perception's Recon Agent") ends with the agent's name: any text after "for
+ * Perception's" would let it take the sentence around the name ("Removing …
+ * for Perception's Recon Agent…") for part of the name, before that
+ * sentence's own text is tried.
+ */
+const NAMED: Record<string, RegExp> = {
+  "{0} for Perception's {1}": /^([\s\S]+?) for Perception's ([A-Za-z][A-Za-z ]*)$/,
+};
+
+/**
  * A leftover's label is its kind, then its name ("Entra user (license from a
  * group) lab-user1@contoso.com"). A kind that ends in a note has a text of
  * its own, which "Entra user {0}" would take for the start of the name and
@@ -258,7 +271,11 @@ function templates(lang: Lang): Template[] {
     const engine = catalog(lang)?.engine ?? {};
     list = Object.entries(engine)
       .filter(([key]) => /\{\d+\}/.test(key) && !GUARDED_KEYS.has(key))
-      .map(([key, value]) => compileTemplate(key, value))
+      .map(([key, value]) => {
+        const template = compileTemplate(key, value);
+        if (key in NAMED) template.ways = [{ pattern: NAMED[key], sentences: false }];
+        return template;
+      })
       // The most specific template wins.
       .sort((a, b) => b.literal - a.literal);
     compiled.set(lang, list);

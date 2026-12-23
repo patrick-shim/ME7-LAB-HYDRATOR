@@ -13,14 +13,16 @@
 //!   `_dnsauth` value.
 //! - The WAF policy starts in Detection mode with no custom rules, so the pen
 //!   test finds what Juice Shop lets through, and Perception's Web App Risk
-//!   Reduction Agent has something to fix. Its agent identity gets Network
-//!   Contributor on that one policy. Reset WAF puts the policy back as it was.
+//!   Reduction Agent has something to fix. Its agent identity and its agent
+//!   user get Network Contributor on that one policy: Perception signs in to
+//!   Azure as the agent user. Reset WAF puts the policy back as it was.
 //! - As for Juice Shop, the app never asks for a DNS login: it shows the
 //!   records to add and reads them back from public DNS.
 
 use super::journal::{Change, Journal, StepState};
 use super::juice::{self, DnsRecord, RecordStatus};
 use super::mcp::{finish_or_again, needs_put, not_chosen, state, text, wait_ready};
+use super::perception::{Agent, Holder};
 use super::secops::register_provider;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Method, ARM};
@@ -31,8 +33,9 @@ pub const STEP: &str = "juice-waf";
 pub const DNS_STEP: &str = "juice-waf-dns";
 pub const DOMAIN_STEP: &str = "juice-waf-domain";
 /// The lab's record notes Front Door, its WAF policy and the agent's access
-/// under this id. Dehydrate offers Remove or Keep, and removes them unless
-/// you choose Keep: Front Door bills every month.
+/// (its identity's grant and its agent user's) under this id. Dehydrate
+/// offers Remove or Keep, and removes them unless you choose Keep: Front
+/// Door bills every month.
 pub const HOME_STEP: &str = "juice-waf-home";
 
 /// The second Juice Shop, in the Juice Shop home.
@@ -59,7 +62,8 @@ pub const PREMIUM_USD: u32 = 330;
 pub const MONTHLY_USD: u32 = STANDARD_USD + juice::MONTHLY_USD;
 
 /// Network Contributor: lets the agent write the WAF policy (and nothing
-/// else, as it is given on the policy alone).
+/// else, as it is given on the policy alone). The agent's identity and its
+/// agent user each get it.
 pub const NETWORK_CONTRIBUTOR: &str = "4d97b98b-1d4f-4787-a291-c67834d212e7";
 pub const RISK_AGENT: &str = "Web App Risk Reduction Agent";
 
@@ -194,7 +198,8 @@ fn app_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.App/containerApps/{APP_NAME}?{}", juice::home_rg_url(ctx), juice::APP_API)
 }
 
-/// The agent's access: on the WAF policy alone.
+/// The access of one of the agent's principals (its identity or its agent
+/// user): on the WAF policy alone, under a name of its own.
 fn grant_url(ctx: &StepCtx<'_>, principal: &str) -> String {
     format!(
         "{ARM}{}/providers/Microsoft.Authorization/roleAssignments/{}?{ROLE_API}",
@@ -411,14 +416,33 @@ pub async fn current_records(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String
 
 // ------------------------------------------------------------ the agent's access
 
-/// Perception's Web App Risk Reduction Agent's identity, when the tenant has it.
-async fn risk_agent(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
-    let agents = super::perception::agents(ctx.api).await?;
-    Ok(agents.into_iter().find(|a| a.agent == RISK_AGENT && a.identity.enabled).map(|a| a.identity.id))
+/// What the tenant has of Perception's Web App Risk Reduction Agent.
+enum RiskAgent {
+    /// One identity carries its name: the agent identity and, once it has
+    /// one, its agent user.
+    Found(Agent),
+    /// More than one identity carries its name (enabled or not): the app
+    /// finds the agent by name, so it cannot tell which one is Perception's.
+    Unclear,
+    /// Not set up, or switched off.
+    Absent,
 }
 
-/// Whether the agent can change the policy: the lab's grant is there, or
-/// one like it (another lab made it, under its own name).
+/// Looks for the agent as the step that gives Perception's agents their
+/// other access does: an agent whose name two identities carry gets nothing
+/// until one of them is renamed, so that a colleague's look-alike never gets
+/// to write the WAF policy.
+async fn risk_agent(ctx: &StepCtx<'_>) -> Result<RiskAgent, String> {
+    let agents = super::perception::agents(ctx.api).await?;
+    if super::perception::ambiguous(&agents).contains(&RISK_AGENT) {
+        return Ok(RiskAgent::Unclear);
+    }
+    Ok(agents.into_iter().find(|a| a.agent == RISK_AGENT && a.identity.enabled).map_or(RiskAgent::Absent, RiskAgent::Found))
+}
+
+/// Whether one of the agent's principals can change the policy: the lab's
+/// grant to it is there, or one like it (another lab made it, under its own
+/// name).
 async fn agent_can_change(ctx: &StepCtx<'_>, principal: &str) -> Result<bool, String> {
     if ctx.api.get_opt(&grant_url(ctx, principal)).await.map_err(|e| e.to_string())?.is_some() {
         return Ok(true);
@@ -428,42 +452,114 @@ async fn agent_can_change(ctx: &StepCtx<'_>, principal: &str) -> Result<bool, St
     Ok(listed.iter().any(|a| text(a, "/properties/roleDefinitionId").to_ascii_lowercase().ends_with(NETWORK_CONTRIBUTOR)))
 }
 
-/// Gives the agent Network Contributor on the policy, recorded with Front
-/// Door so it goes when the policy goes. Says what happened.
-async fn grant_agent(ctx: &StepCtx<'_>) -> Result<String, String> {
-    let principal = match risk_agent(ctx).await {
-        Ok(Some(id)) => id,
-        Ok(None) => return Ok(format!("Perception's {RISK_AGENT} is not in this tenant yet: once Perception's agents are set up, choose Continue hydrating to let it change the WAF policy.")),
-        Err(e) => return Ok(format!("Could not look for Perception's {RISK_AGENT} ({e}): choose Continue hydrating to try again.")),
-    };
-    if agent_can_change(ctx, &principal).await? {
-        return Ok(format!("Perception's {RISK_AGENT} may change WAF policy {POLICY}."));
+/// The name of a grant on the lab's record. The identity's is the name
+/// labs' records hold; the agent user's grant is a record of its own.
+fn grant_label(holder: Holder) -> String {
+    match holder {
+        Holder::Identity => format!("Network Contributor on WAF policy {POLICY} for Perception's {RISK_AGENT}"),
+        Holder::User => format!("Network Contributor on WAF policy {POLICY} for the agent user of Perception's {RISK_AGENT}"),
     }
-    let url = grant_url(ctx, &principal);
-    let label = format!("Network Contributor on WAF policy {POLICY} for Perception's {RISK_AGENT}");
-    let entry = ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: label.clone(), delete_url: url.clone(), purge_url: None })?;
+}
+
+/// Gives one of the agent's principals Network Contributor on the policy
+/// unless it has it, recorded once with Front Door so it goes when the
+/// policy goes. Says whether it made the grant.
+async fn grant_holder(ctx: &StepCtx<'_>, holder: Holder, principal: &str) -> Result<bool, String> {
+    if agent_can_change(ctx, principal).await? {
+        return Ok(false);
+    }
+    let url = grant_url(ctx, principal);
+    let label = grant_label(holder);
+    // Already on record when an earlier try lost Azure's answer: not twice.
+    let entry = record_home(ctx, &label, &url)?;
+    // As for the agents' other Azure roles: an identity is a service
+    // principal (newer API versions also know the agent's own type); an
+    // agent user is a user, and without a type Azure works it out.
+    let kinds: &[&str] = match holder {
+        Holder::Identity => &["ServicePrincipal", "AgentServicePrincipal"],
+        Holder::User => &["User", ""],
+    };
+    let refused = |e: &crate::api::ApiError| -> Result<(), String> {
+        match entry {
+            Some(entry) if e.definitely_refused() => ctx.journal.discard(entry),
+            _ => Ok(()),
+        }
+    };
     let mut last = None;
-    for kind in ["ServicePrincipal", "AgentServicePrincipal"] {
-        let body = json!({ "properties": {
+    for kind in kinds {
+        let mut body = json!({ "properties": {
             "roleDefinitionId": format!("/subscriptions/{}/providers/Microsoft.Authorization/roleDefinitions/{NETWORK_CONTRIBUTOR}", ctx.lab.subscription_id),
-            "principalId": principal, "principalType": kind
+            "principalId": principal
         }});
+        if !kind.is_empty() {
+            body["properties"]["principalType"] = json!(kind);
+        }
         match ctx.api.call(Method::Put, &url, Some(body)).await {
-            Ok(_) => return Ok(format!("Perception's {RISK_AGENT} may now change WAF policy {POLICY} (Network Contributor on that policy only).")),
+            Ok(_) => return Ok(true),
             Err(e) if e.to_string().to_ascii_lowercase().contains("principaltype") => last = Some(e),
             Err(e) => {
-                if e.definitely_refused() {
-                    ctx.journal.discard(entry)?;
-                }
+                refused(&e)?;
                 return Err(format!("Could not grant {label}: {e}"));
             }
         }
     }
-    let e = last.expect("both principal types tried");
-    if e.definitely_refused() {
-        ctx.journal.discard(entry)?;
-    }
+    let e = last.expect("every principal type tried");
+    refused(&e)?;
     Err(format!("Could not grant {label}: {e}"))
+}
+
+/// Lets the agent change the policy: Network Contributor on it for the
+/// agent's identity (the holder Microsoft Learn names) and for its agent
+/// user (what Perception signs in to Azure as). An agent with no agent user
+/// yet gets the identity's grant now and the agent user's on a later run.
+/// An agent whose name two identities carry gets nothing yet. Says who may
+/// change the policy.
+pub(super) async fn grant_agent(ctx: &StepCtx<'_>) -> Result<String, String> {
+    let agent = match risk_agent(ctx).await {
+        Ok(RiskAgent::Found(agent)) => agent,
+        Ok(RiskAgent::Absent) => return Ok(format!("Perception's {RISK_AGENT} is not in this tenant yet: once Perception's agents are set up, choose Continue hydrating to let it change the WAF policy.")),
+        // Each sentence is a text of its own.
+        Ok(RiskAgent::Unclear) => {
+            return Ok([
+                format!("More than one agent identity carries the name {RISK_AGENT}, so the app grants nothing on WAF policy {POLICY} until it is clear which one is Perception's."),
+                "In Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating.".to_owned(),
+            ]
+            .join(" "))
+        }
+        Err(e) => return Ok(format!("Could not look for Perception's {RISK_AGENT} ({e}): choose Continue hydrating to try again.")),
+    };
+    let mut granted = grant_holder(ctx, Holder::Identity, &agent.identity.id).await?;
+    let Some(user) = &agent.user else {
+        // Each sentence is a text of its own.
+        return Ok([
+            format!("Perception's {RISK_AGENT} has no agent user yet, so only its identity has Network Contributor on WAF policy {POLICY}."),
+            "Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access.".to_owned(),
+        ]
+        .join(" "));
+    };
+    granted |= grant_holder(ctx, Holder::User, &user.id).await?;
+    Ok(if granted {
+        format!("Perception's {RISK_AGENT} may now change WAF policy {POLICY} (Network Contributor on that policy only, for its identity and its agent user).")
+    } else {
+        format!("Perception's {RISK_AGENT} may change WAF policy {POLICY}.")
+    })
+}
+
+/// The plan's line for the access the agent still lacks, or None when its
+/// identity and its agent user (if it has one) can both change the policy.
+/// A whole text for each case.
+async fn access_to_give(ctx: &StepCtx<'_>, agent: &Agent) -> Result<Option<String>, String> {
+    let identity = !agent_can_change(ctx, &agent.identity.id).await?;
+    let user = match &agent.user {
+        Some(user) => !agent_can_change(ctx, &user.id).await?,
+        None => false,
+    };
+    Ok(match (identity, user) {
+        (true, true) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {POLICY}: its identity and its agent user get Network Contributor on that policy only")),
+        (true, false) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {POLICY}: Network Contributor on that policy only")),
+        (false, true) => Some(format!("Let the agent user of Perception's {RISK_AGENT} change WAF policy {POLICY}, as Perception signs in to Azure as the agent user (Network Contributor on that policy only)")),
+        (false, false) => None,
+    })
 }
 
 // ------------------------------------------------------------ steps
@@ -605,7 +701,7 @@ impl Step for JuiceWaf {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: STEP, stage: "Security operations", title: "Run a second Juice Shop behind Azure Front Door's WAF",
-            why: "Perception's Protect web app playbook tests a web app, then has its Web App Risk Reduction Agent propose WAF rule changes and, once you approve, make them. It changes only Azure Front Door WAF policies. So a second OWASP Juice Shop runs behind Azure Front Door with WAF policy e7labjuicewaf, next to the first one, which stays without a WAF to compare. The policy starts in Detection mode with no custom rules, so the test finds what gets through; the agent gets Network Contributor on that policy only. Reset WAF on Perception scenarios puts the policy back as it was. Front Door bills a base fee every month (Standard about US$35, Premium about US$330), so Dehydrate removes it unless you choose to keep it.",
+            why: "Perception's Protect web app playbook tests a web app, then has its Web App Risk Reduction Agent propose WAF rule changes and, once you approve, make them. It changes only Azure Front Door WAF policies. So a second OWASP Juice Shop runs behind Azure Front Door with WAF policy e7labjuicewaf, next to the first one, which stays without a WAF to compare. The policy starts in Detection mode with no custom rules, so the test finds what gets through; the agent's identity and its agent user get Network Contributor on that policy only (Perception signs in to Azure as the agent user). Reset WAF on Perception scenarios puts the policy back as it was. Front Door bills a base fee every month (Standard about US$35, Premium about US$330), so Dehydrate removes it unless you choose to keep it.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: WAF_DOC,
             portal_url: None,
@@ -688,11 +784,12 @@ impl Step for JuiceWaf {
         if ctx.output(RESET_KEY)?.is_some() && policy.is_some() {
             changes.push(format!("Put WAF policy {POLICY} back as it started: Detection mode, no custom rules"));
         }
-        // Perception's agents may not be readable yet (consent): the run says so.
-        let agent = if policy.is_some() { risk_agent(ctx).await.ok().flatten() } else { None };
-        if let Some(principal) = agent {
-            if !agent_can_change(ctx, &principal).await? {
-                changes.push(format!("Let Perception's {RISK_AGENT} change WAF policy {POLICY}: Network Contributor on that policy only"));
+        // Perception's agents may not be readable yet (consent), or two
+        // identities may carry the agent's name: the run says so, and the
+        // plan lists the access once the agent is found.
+        if policy.is_some() {
+            if let Ok(RiskAgent::Found(agent)) = risk_agent(ctx).await {
+                changes.extend(access_to_give(ctx, &agent).await?);
             }
         }
         if changes.is_empty() {
@@ -797,7 +894,7 @@ impl Step for JuiceWaf {
         let link_again = link.as_ref().is_some_and(|l| !lists_all(l, "/properties/parameters/associations/0/domains", &linked));
         put_ready(ctx, &security_url(ctx), security_body(&text(&policy, "/id"), &linked), &format!("WAF policy {POLICY}'s link to Front Door"), link_again).await?;
 
-        // 5. The agent may change the policy.
+        // 5. The agent may change the policy: its identity and its agent user.
         let agent = grant_agent(ctx).await?;
         // The reset is finished only now: until here a failure leaves it to
         // be done again, with the panel and Reset WAF still there.

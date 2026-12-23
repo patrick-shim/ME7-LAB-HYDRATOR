@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { txIn } from ".";
+import koCatalog from "./ko.json";
+import jaCatalog from "./ja.json";
+import { txIn, type Catalog } from ".";
+
+const catalogs: Record<"ko" | "ja", Catalog> = { ko: koCatalog as Catalog, ja: jaCatalog as Catalog };
 
 // With the real catalogs: the names the engine gives what it made (the
 // Dehydrate page's list of changes, its log) read in the chosen language.
@@ -31,6 +35,44 @@ describe("what the lab made, by name", () => {
       "Log Analytics workspace law-e7-ab12(리소스 그룹과 함께 삭제됨)",
     );
     expect(txIn("ko", "Agent 'E7 Lab helpdesk ab12' in Teams and Microsoft 365 Copilot (your organization)")).toContain("(조직 전체)");
+  });
+
+  // Dehydrate's log line around a label reads as that line, with the label's own translation in it.
+  const removing = (lang: "ko" | "ja", label: string) => catalogs[lang].engine["Removing {0}…"].replace("{0}", txIn(lang, label));
+
+  it("translates the removal log around a grant to the identity of one of Perception's agents", () => {
+    for (const label of [
+      "Azure Reader on the lab subscription for Perception's Web App Risk Reduction Agent",
+      "Network Contributor on WAF policy e7labjuicewaf for Perception's Web App Risk Reduction Agent",
+      "Entra Security Reader for Perception's Attack Investigation Agent",
+      "Azure Microsoft Sentinel Reader on the lab's Sentinel workspace for Perception's Attack Investigation Agent",
+      "Microsoft Graph User.Read.All for Perception's Recon Agent",
+    ]) {
+      for (const lang of ["ko", "ja"] as const) {
+        expect(txIn(lang, label), label).not.toBe(label);
+        expect(txIn(lang, `Removing ${label}…`), label).toBe(removing(lang, label));
+      }
+    }
+    // The agent's name ends the label: the log line's "…" is not taken for part of the name.
+    expect(txIn("ko", "Removing Azure Reader on the lab subscription for Perception's Recon Agent…")).toBe("Perception Recon Agent의 랩 구독의 Azure Reader 제거 중…");
+    // The label keeps its place among the texts: the permission's own text does not take it first.
+    expect(txIn("ko", "Microsoft Graph User.Read.All for Perception's Recon Agent")).toBe("Perception Recon Agent의 Microsoft Graph User.Read.All");
+    expect(txIn("ja", "Reader for Perception's Red Team agent")).toBe("Reader (Perception の Red Team agent)");
+  });
+
+  it("translates the removal log around a grant to the agent user of one of Perception's agents", () => {
+    for (const label of [
+      "Azure Reader on the lab subscription for the agent user of Perception's Web App Risk Reduction Agent",
+      "Network Contributor on WAF policy e7labjuicewaf for the agent user of Perception's Web App Risk Reduction Agent",
+      "Azure Reader on the lab subscription for a Perception agent's agent user",
+      "Entra Security Reader for the agent user of Perception's Risk Reduction Agent",
+    ]) {
+      for (const lang of ["ko", "ja"] as const) {
+        expect(txIn(lang, label), label).not.toBe(label);
+        expect(txIn(lang, label), label).not.toMatch(/agent user|for the|for a/);
+        expect(txIn(lang, `Removing ${label}…`), label).toBe(removing(lang, label));
+      }
+    }
   });
 
   it("translates a sentence that starts with an abbreviation", () => {
