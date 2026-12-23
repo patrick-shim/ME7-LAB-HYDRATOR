@@ -708,6 +708,118 @@ describe("translations", () => {
     setCatalogForTests("ja", ja as Catalog);
   });
 
+  // The readiness check's lines on the agents' Defender roles and their sign-in records, as the engine
+  // puts them together. A text for each stands on top of the catalogs: a mark with the text's number
+  // and its values, no words. So the test holds whatever the catalogs hold yet, and shows which text
+  // took which part of a message: a sentence that another text swallowed leaves no mark of its own.
+  it("translate each sentence of the readiness lines on Defender roles and sign-ins with its own text", async () => {
+    const { engineTemplates } = await import("../../scripts/i18n-extract.mjs" as string);
+    const listed: string[] = engineTemplates();
+    const text = {
+      noRole: "No Defender role for the agent user of {0}.",
+      roleFrom: "Perception gives each agent its Defender role when the agent is set up, and without it the agent cannot read Defender's alerts and data.",
+      roleWhere: "In the Defender portal, a role named Agent under System > Permissions > Microsoft Defender XDR > Roles should hold the agent's user, and Perception > Agents shows the agent's setup.",
+      rolesHeld: "Every agent user that needs a Defender role has one.",
+      rolesRefused: "The app may not read the agents' Defender roles yet (RoleManagement.Read.Defender).",
+      rolesUnread: "Could not check the agents' Defender roles.",
+      workspaceNote: "Note that no agent has its Defender role on the lab's Sentinel workspace {0}, so the workspace is not active in Defender's unified RBAC.",
+      workspaceHow: "If Perception > Set up Perception shows Microsoft Sentinel as not active, activate unified RBAC for the workspace in the Defender portal (System > Permissions > Microsoft Defender XDR > Roles > Workload settings).",
+      workspaceUnread: "Could not check the Defender roles on the lab's Sentinel workspace.",
+      notYet: "The agents' sign-in records could not be read yet; they reach the lab's workspace a few minutes after an agent first signs in.",
+      recordsUnread: "Could not read the agents' sign-in records in the lab's workspace.",
+      recordsForm: "The workspace's answer was not in the form the app reads.",
+      userFails: "The agent user of {0} could not sign in to {1} (error {2}).",
+      identityFails: "The agent identity of {0} could not sign in to {1} (error {2}).",
+      othersFail: "Other sign-ins of the agents fail too ({0} more).",
+      failsWhy: "A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason.",
+      failsUntil: "The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.",
+      failedEarlier: "Note that a sign-in of {0} failed more than a day ago and none to the same resource has succeeded since; Entra ID > Sign-in logs shows it with its reason.",
+      userNoAzure: "The agent user of {0} signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones.",
+      identityNoAzure: "The agent identity of {0} signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones.",
+      giveReader: "Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.",
+      azureUnread: "Could not check the Azure roles of {0}.",
+      userAzureNote: "Note that the agent user of {0} signs in to Azure without an Azure role on the whole lab subscription.",
+      identityAzureNote: "Note that the agent identity of {0} signs in to Azure without an Azure role on the whole lab subscription.",
+      azureNoteHow: "If such an agent does not find the lab's resources in Azure, give that account Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment).",
+      quiet: "The agents' sign-in records of the last 7 days show {0} account(s) signing in and none that still fails.",
+      noRecords: "The lab's workspace has no sign-in records of the agents from the last 7 days, so there was nothing to check.",
+      changed: "Changed since it was built.",
+      checksAgain: "Continue hydrating checks it again.",
+    };
+    type Key = keyof typeof text;
+    const keys = Object.keys(text) as Key[];
+    // The engine's source holds every one of them, spelled as here.
+    for (const key of keys) expect(listed, text[key]).toContain(text[key]);
+    // A text's mark: its number, then its values in their order.
+    const marked = (key: Key) => `«${keys.indexOf(key)}${[...text[key].matchAll(/\{\d+\}/g)].map(m => ` ‹${m[0]}›`).join("")}»`;
+    const added = Object.fromEntries(keys.map(key => [text[key], marked(key)]));
+    setCatalogForTests("ko", { window: ko.window, engine: { ...ko.engine, ...added } } as Catalog);
+    setCatalogForTests("ja", { window: ja.window, engine: { ...ja.engine, ...added } } as Catalog);
+    const fill = (template: string, ...values: string[]) => template.replace(/\{(\d+)\}/g, (_, index: string) => values[Number(index)]);
+    // A sentence as the engine writes it, and the mark it must leave with exactly these values.
+    const said = (key: Key, ...values: string[]) => fill(text[key], ...values);
+    const shows = (key: Key, ...values: string[]) => fill(marked(key), ...values);
+    // What a message holds, in order: [key, values…] for a sentence of these texts, a string for any other sentence.
+    type Part = string | [Key, ...string[]];
+    const message = (parts: Part[]) => parts.map(part => (typeof part === "string" ? part : said(...part))).join(" ");
+    // No English of these lines may be left: a sentence another text took in whole would still show its words.
+    const english = /Defender role|Note that|sign-in records|could not sign in|signs in to Azure|agent user of|agent identity of|If such an agent|If Perception|Give each account|goes away|usually causes|fail too|Changed since|checks it again|Could not check the|Could not read the agents|not in the form/;
+    const both = "Triage Agent, Threat Hunting Agent";
+    const blocked = "Conditional Access blocks the agents: Block all agents. Exclude Perception's agents from it (Entra admin center > Conditional Access).";
+    const messages: Part[][] = [
+      // A result that passed, with the note on the workspace, the count of accounts and the note on Azure.
+      [
+        "Perception is ready.", "Perception answers: 12 playbook(s) available.", "Every agent with a clear identity has the access setup leaves out.",
+        ["rolesHeld"], ["workspaceNote", "law-e7lab-abc123"], ["workspaceHow"], "No Conditional Access policy blocks the agents.",
+        ["quiet", "3"], ["userAzureNote", both], ["identityAzureNote", "Triage Agent"], ["azureNoteHow"],
+      ],
+      // The same result while the records cannot be read, with none, and with a failure of more than a day ago.
+      ["Perception is ready.", ["rolesHeld"], "No Conditional Access policy blocks the agents.", ["notYet"]],
+      ["Perception is ready.", ["rolesHeld"], "No Conditional Access policy blocks the agents.", ["noRecords"]],
+      ["Perception is ready.", ["rolesHeld"], "No Conditional Access policy blocks the agents.", ["failedEarlier", both], ["userAzureNote", "Triage Agent"], ["azureNoteHow"]],
+      // The step's message when every new line fails. A resource's name is a value like the agent's.
+      [
+        "Perception is not ready yet.", ["noRole", both], ["roleFrom"], ["roleWhere"],
+        ["identityFails", "Triage Agent", "AAD Token Exchange Endpoint Public", "7000215"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["othersFail", "3"], ["failsWhy"], ["failsUntil"],
+        ["userNoAzure", "Recon Agent"], ["identityNoAzure", "Triage Agent"], ["giveReader"], "Then choose Continue hydrating.",
+      ],
+      // After a line that ends in what Microsoft said, and after one that ends in a bracket.
+      ["Perception is not ready yet.", "Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable.", ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
+      ["Perception is not ready yet.", blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
+      ["Perception is not ready yet.", blocked, ["identityNoAzure", "Recon Agent"], ["giveReader"], "Then choose Continue hydrating."],
+      // The Defender roles could not be read.
+      ["Perception is not ready yet.", ["rolesRefused"], "On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.", "Then choose Continue hydrating."],
+      ["Perception is not ready yet.", ["rolesUnread"], "Microsoft answered 503: The service is unavailable.", "Then choose Continue hydrating."],
+      // The plan's message for a check that passed before.
+      [["changed"], blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], ["checksAgain"]],
+      [["changed"], ["roleWhere"], ["userNoAzure", "Recon Agent"], ["giveReader"], ["checksAgain"]],
+      // The log's notes on a read that failed.
+      [["recordsUnread"], ["recordsForm"]],
+      [["recordsUnread"], "Microsoft answered 400 (BadArgumentError): The request had some invalid properties."],
+      [["azureUnread", "Triage Agent"], "Microsoft answered 500."],
+      [["workspaceUnread"], "Microsoft answered 403 (AuthorizationFailed): The client does not have authorization."],
+    ];
+    for (const lang of ["ko", "ja"] as const) {
+      for (const parts of messages) {
+        const shown = txIn(lang, message(parts));
+        // Each sentence left its own mark with its own values, in the order of the sentences.
+        let from = 0;
+        for (const part of parts) {
+          if (typeof part === "string") continue;
+          const at = shown.indexOf(shows(...part), from);
+          expect(at, `${said(...part)}\n${shown}`).toBeGreaterThanOrEqual(0);
+          from = at + 1;
+        }
+        expect(shown, shown).not.toMatch(english);
+      }
+      // A single plan line, as the window shows each one of a step that has to run.
+      expect(txIn(lang, message([["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"]]))).toBe([shows("userFails", "Triage Agent", "Microsoft Graph", "53003"), shows("failsWhy"), shows("failsUntil")].join(" "));
+      expect(txIn(lang, message([["noRole", both], ["roleFrom"], ["roleWhere"]]))).toBe([shows("noRole", both), shows("roleFrom"), shows("roleWhere")].join(" "));
+    }
+    setCatalogForTests("ko", ko as Catalog);
+    setCatalogForTests("ja", ja as Catalog);
+  });
+
   // A cleanup result names a leftover by its kind and its name in one label.
   // "Entra user {0}" took the note of the kind for the start of the name, so
   // the note stayed in English beside a kind that was translated.

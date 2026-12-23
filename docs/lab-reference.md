@@ -121,7 +121,7 @@ A step that needs one of yours is passed by, and the run goes on with everything
 | Check Perception's prerequisites | Automatic, read only | Reads what Perception's setup needs and lists each item as done, missing or your choice, with its cost. Changes nothing |
 | Set up Microsoft Perception | Guided | You run Perception's setup wizard in the Defender portal. The step is done when the app finds Perception's pay-as-you-go billing |
 | Give Perception's agents the access setup leaves out | Automatic | Grants the Recon, Attack Investigation, Risk Reduction and Web App Risk Reduction agents the access they still lack. The Web App Risk Reduction agent's Azure Reader goes to its agent identity and to its agent user, because Perception signs in to Azure as the agent user. The Risk Reduction agent's Entra Security Reader goes to both as well. The step grants the other agents nothing, the Incident Remediation and Threat Hunting agents (preview) included |
-| Check that Perception is ready to use | Automatic, read only | The final Perception check. Changes nothing |
+| Check that Perception is ready to use | Automatic, read only | The final Perception check: billing, playbooks, the agents and their access, the Defender role of each agent user, Conditional Access, and the agents' sign-in records in the lab's workspace. Changes nothing |
 
 The Perception steps are explained in [Microsoft Perception](perception.md).
 

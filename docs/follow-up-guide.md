@@ -36,6 +36,8 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 **Done when:** every workload shows **Active**. Graph can list the unified RBAC roles but not whether a workload is active. The app marks this step done by itself when Microsoft Perception is already set up in the tenant (Perception setup requires unified RBAC); otherwise choose **I've done it**.
 
+Microsoft Sentinel is activated for each workspace on the same **Workload settings** page; **Do it for me** activates the four Defender workloads only. The final Perception check notes when no agent of Perception has its Defender role on the lab's workspace, which means the workspace is not active in unified RBAC. If **Perception** > **Set up Perception** then shows Microsoft Sentinel as not active, activate the lab's workspace under **Workload settings**.
+
 ## Perception readiness (before the wizard)
 
 The step **Check Perception's prerequisites** reads each item and lists it as **Done**, **Missing**, **Your choice** (it costs money) or **Check yourself**. It changes nothing. Fix what is Missing, as listed below. The app then checks the step by itself: a run that is still going goes on with the steps that waited for it; after the run has ended, choose **Continue hydrating**.
@@ -81,9 +83,17 @@ To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linke
 
 ## Perception is ready: the final check
 
-In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, at least one agent is set up and every agent that is set up is enabled in Entra, every agent that is set up has the access above, and no enabled Conditional Access policy blocks agents. The Recon, Attack Investigation, Incident Remediation and Threat Hunting agents are optional: when one is not set up, the check says so and where to set it up, and still passes. Each line that fails says where to fix it. Fix it. A run that is still going checks the step again by itself; after the run has ended, choose **Continue hydrating**.
+In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, at least one agent is set up and every agent that is set up is enabled in Entra, every agent that is set up has the access above, each agent user that Perception gives a Defender role is in one, no enabled Conditional Access policy blocks agents, and, once the lab's workspace holds the agents' sign-in records, no sign-in of an agent failed in the last day without a success after it and no account signs in to Azure without an Azure role that lets it read the lab subscription. The Recon, Attack Investigation, Incident Remediation and Threat Hunting agents are optional: when one is not set up, the check says so and where to set it up, and still passes. Each line that fails says where to fix it. Fix it. A run that is still going checks the step again by itself; after the run has ended, choose **Continue hydrating**.
 
 If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
+
+If an agent user has no Defender role, the app cannot give it: Perception makes that role when the agent is set up. Open Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles** and look for the role named **Agent** that holds the agent's user, and open **Perception** > **Agents** for the agent's setup.
+
+If a sign-in of an agent fails, the check names the account, the resource and Entra's error code. **Entra ID** > **Sign-in logs** shows the sign-in with its reason; a Conditional Access policy or a missing permission usually causes it. An agent signs in only when Perception runs it, so after you have removed the cause the line stays until that account signs in to the resource again, or until a day after its last failed sign-in. After that day the check passes and names the agent in a note.
+
+If the check says that an account signs in to Azure but has no Azure role on the lab subscription, the account that signs in holds no Azure role in the subscription at all, or the agent's Azure role is with its other account (the agent identity or the agent user). Either way it finds none of the lab's resources there, or only single ones. Open Azure portal > **Subscriptions** > the lab subscription > **Access control (IAM)** > **Add role assignment**, give the account the check names **Reader**, then choose **Continue hydrating**. For an agent whose account signs in to Azure with roles on single resources only (Defender's role on the lab's workspace, for example) the check passes and adds a note: give that account Reader only if the agent does not find the lab's resources in Azure.
+
+The check reads the agents' sign-in records of the last 7 days in the lab's workspace; while it cannot read them yet it says so and still passes.
 
 ## Juice Shop: your DNS records and Perception's pen test
 

@@ -14,12 +14,29 @@
 //! it back, and never touches a grant that was already there. The module
 //! grants the other agents nothing, the two newest included (Incident
 //! Remediation and Threat Hunting, both in preview): it only recognises them
-//! and reports on them.
+//! and reports on them. `access` holds that decision for every agent by name.
+//!
+//! The readiness check (`readiness`) only reads and reports. Beyond billing,
+//! the playbooks, the agents and the grants above it reads two things the
+//! grant table cannot show: whether Perception's setup gave each agent user
+//! its Defender role (and, as a note, whether the lab's Sentinel workspace is
+//! active in Defender's unified RBAC), and what the agents' accounts did, from
+//! the Entra sign-in logs in the lab's workspace: a sign-in that failed in
+//! the last day with no success since, and an account that signs in to Azure
+//! with no role on the lab subscription. Such an account fails the check
+//! only where the grant table gives the agent's Azure role to its other
+//! account; any other is a note, as is an older failed sign-in. What
+//! Microsoft answered is read and worded in `perception_evidence`; the
+//! requests are made here.
 
+use super::errors::{closed, readable_message};
 use super::journal::Change;
+use super::ledger::unread;
+use super::perception_evidence as evidence;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 /// Microsoft Graph's own application, whose app roles the Recon Agent gets.
@@ -157,9 +174,37 @@ pub fn grant_label(agent: &str, holder: Holder, grant: &Grant) -> String {
     }
 }
 
-/// What each agent needs beyond what setup gives it.
-pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
-    match agent {
+/// The agents whose agent user Perception's setup puts in a Defender unified
+/// RBAC role of its own (a role assignment named "Agent" in Defender's
+/// roles): read in a tenant after setup. Setup makes none for the Recon
+/// Agent, the Web App Pen Test Agent and the Identity Risk Reduction Agent,
+/// and none for any agent identity. The readiness check reads these
+/// assignments, since an agent user without one reads no Defender data.
+pub const DEFENDER_ROLE_AGENTS: &[&str] = &[
+    "Triage Agent",
+    "Attack Investigation Agent",
+    "Threat Intelligence Agent",
+    "Detection Authoring Agent",
+    "Threat Hunting Agent",
+    "Posture Prioritization Agent",
+    "Risk Reduction Agent",
+    "Incident Remediation Agent",
+    "Web App Risk Reduction Agent",
+];
+
+/// The app's decision for each of Perception's agents: what it grants the
+/// agent beyond what setup gives it (for most, nothing), or None for a name
+/// that is not one of Perception's agents. Perception states no permission
+/// requirements of its own (its playbook list holds none for any agent), so
+/// each decision is written here by hand, with its evidence. Every name in
+/// `PERCEPTION_AGENTS` has an arm of its own: a new agent cannot join that
+/// list without a decision here (a test checks it).
+pub fn access(agent: &str) -> Option<Vec<(Holder, Grant)>> {
+    Some(match agent {
+        // Microsoft Learn: eight Microsoft Graph read permissions and four
+        // Azure reader roles, on the agent identity (Microsoft's own script
+        // grants them there). The Recon Agent reads Azure and Entra with its
+        // identity: its runs succeed while its agent user holds nothing.
         "Recon Agent" => RECON_GRAPH_PERMISSIONS
             .iter()
             .map(|p| (Holder::Identity, Grant::GraphPermission(p)))
@@ -195,12 +240,45 @@ pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
             (Holder::Identity, Grant::Azure { role: AZ_READER, name: "Reader" }),
             (Holder::User, Grant::Azure { role: AZ_READER, name: "Reader" }),
         ],
-        // The app grants the rest nothing. Setup gives the Incident
-        // Remediation, Threat Hunting and Web App Pen Test agents no Graph
+        // The app grants the rest nothing.
+        //
+        // Perception's setup gives its agent user its Defender role (read in
+        // a tenant after setup), and Microsoft Learn asks an administrator
+        // for nothing more.
+        "Triage Agent" => Vec::new(),
+        // Its agent user gets its Defender role at setup; Microsoft Learn
+        // asks an administrator for nothing more.
+        "Threat Intelligence Agent" => Vec::new(),
+        // Its agent user gets its Defender role at setup; Microsoft Learn
+        // asks an administrator for nothing more.
+        "Detection Authoring Agent" => Vec::new(),
+        // In preview. Its agent user gets its Defender role at setup; setup
+        // gives it no Microsoft Graph permission, directory role or Azure
+        // role (read in a tenant after setup), so there is none to copy.
+        "Threat Hunting Agent" => Vec::new(),
+        // Its agent user gets its Defender role at setup; Microsoft Learn
+        // asks an administrator for nothing more.
+        "Posture Prioritization Agent" => Vec::new(),
+        // Setup gives it no Defender role (read in a tenant after setup), and
+        // Microsoft Learn asks an administrator for nothing more.
+        "Identity Risk Reduction Agent" => Vec::new(),
+        // In preview. Its agent user gets its Defender role at setup; setup
+        // gives it no Microsoft Graph permission, directory role or Azure
+        // role (read in a tenant after setup), so there is none to copy.
+        "Incident Remediation Agent" => Vec::new(),
+        // It tests an internet-reachable web app whose host is approved in
+        // Perception. Setup gives it no Defender role and no Microsoft Graph
         // permission, directory role or Azure role (read in a tenant after
         // setup), so there is none to copy.
-        _ => Vec::new(),
-    }
+        "Web App Pen Test Agent" => Vec::new(),
+        _ => return None,
+    })
+}
+
+/// What each agent needs beyond what setup gives it: `access`, with nothing
+/// for a name that is not one of Perception's agents.
+pub fn extra_grants(agent: &str) -> Vec<(Holder, Grant)> {
+    access(agent).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -770,6 +848,9 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
         } else {
             Check { ok: false, line: format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {}.", missing.iter().map(Missing::line).collect::<Vec<_>>().join("; ")) }
         });
+        // What the grant table cannot show: the Defender role Perception's
+        // own setup gives each agent user.
+        checks.extend(defender_role_checks(ctx, &clear(&agents)).await?);
         let ids: Vec<String> = agents.iter().flat_map(|a| std::iter::once(a.identity.id.clone()).chain(a.user.as_ref().map(|u| u.id.clone()))).collect();
         checks.push(match ctx.api.list(&format!("{GRAPH}/beta/identity/conditionalAccess/policies")).await {
             Ok(policies) => {
@@ -784,8 +865,124 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
                     Check { ok: false, line: format!("Conditional Access blocks the agents: {}. Exclude Perception's agents from it (Entra admin center > Conditional Access).", blocking.join(", ")) }
                 }
             }
-            Err(e) => Check { ok: false, line: format!("Could not read Conditional Access policies: {e}") },
+            // Microsoft's answer as a sentence, without the request's path:
+            // with the path in it, the window would take the lines after
+            // this one for part of the answer and leave them out.
+            Err(e) => Check { ok: false, line: format!("Could not read Conditional Access policies: {}", closed(&readable_message(&e.to_string()))) },
         });
+        // Last, what the agents' accounts did: the sign-in records show an
+        // account that cannot sign in, or reads Azure with no role there.
+        checks.extend(sign_in_checks(ctx, &agents, Utc::now()).await?);
+    }
+    Ok(checks)
+}
+
+/// The readiness check's lines on the Defender role of each agent user,
+/// which Perception's setup gives and the app cannot: one line that says
+/// whether every agent user in `DEFENDER_ROLE_AGENTS` is in a Defender role
+/// assignment, and a note when none of them has Defender's role on the lab's
+/// Sentinel workspace. No line when no such agent has an agent user.
+async fn defender_role_checks(ctx: &StepCtx<'_>, agents: &[Agent]) -> Result<Vec<Check>, String> {
+    let users = evidence::defender_role_users(agents);
+    if users.is_empty() {
+        return Ok(Vec::new());
+    }
+    let assignments = match ctx.api.list(&format!("{GRAPH}/beta/roleManagement/defender/roleAssignments")).await {
+        Ok(assignments) => assignments,
+        Err(ApiError::Permission(_)) => return Ok(vec![Check { ok: false, line: ["The app may not read the agents' Defender roles yet (RoleManagement.Read.Defender).", NEEDS_CONSENT].join(" ") }]),
+        Err(e) => return Ok(vec![Check { ok: false, line: unread("Could not check the agents' Defender roles.", &e) }]),
+    };
+    let roles = evidence::defender_roles(&users, &assignments);
+    let mut checks = vec![if roles.missing.is_empty() {
+        Check { ok: true, line: evidence::DEFENDER_ROLES_HELD.into() }
+    } else {
+        Check { ok: false, line: evidence::defender_roles_missing_line(&roles.missing) }
+    }];
+    // A Sentinel workspace that is active in Defender's unified RBAC carries
+    // an Azure role assignment of Defender's for each agent user. Without
+    // one the agents still work, so this is a note and never fails the check.
+    if !roles.holders.is_empty() {
+        if let Some(workspace) = workspace_scope(ctx)? {
+            let url = format!("{ARM}{workspace}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=atScope()");
+            let all: Vec<String> = users.iter().map(|(_, id)| id.clone()).collect();
+            match ctx.api.list(&url).await {
+                Ok(held) if !evidence::holds_on_workspace(&held, &workspace, &all) => checks.push(Check { ok: true, line: evidence::workspace_note(&workspace) }),
+                Ok(_) => {}
+                Err(e) => ctx.note(unread("Could not check the Defender roles on the lab's Sentinel workspace.", &e)),
+            }
+        }
+    }
+    Ok(checks)
+}
+
+/// The readiness check's lines on what the agents' accounts did, from the
+/// Entra sign-in logs in the lab's workspace (the step entra-diagnostics
+/// streams them there, a few minutes behind), as of `now`. No line before
+/// the workspace exists. Records that cannot be read never fail the check.
+/// An agent whose name two identities carry is left out: which of them is
+/// Perception's own is not known.
+///
+/// Two findings fail the check: a sign-in that failed within the last day
+/// with no success since, and an account that signs in to Azure with no role
+/// on the whole lab subscription while the grant table gives the agent's
+/// Azure role to its other account. An older failure, and any other account
+/// that signs in to Azure without such a role, are notes.
+async fn sign_in_checks(ctx: &StepCtx<'_>, agents: &[Agent], now: DateTime<Utc>) -> Result<Vec<Check>, String> {
+    let Some(workspace) = workspace_scope(ctx)? else { return Ok(Vec::new()) };
+    let accounts = evidence::accounts(agents);
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = accounts.iter().map(|account| account.id.clone()).collect();
+    let url = format!("{ARM}{workspace}/api/query?api-version=2020-08-01");
+    let not_read = "Could not read the agents' sign-in records in the lab's workspace.";
+    let rows = match ctx.api.call(Method::Post, &url, Some(json!({ "query": evidence::sign_in_query(&ids) }))).await {
+        Ok(answer) => evidence::parse_sign_ins(&answer).ok_or_else(|| [not_read, "The workspace's answer was not in the form the app reads."].join(" ")),
+        Err(e) => Err(unread(not_read, &e)),
+    };
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(why) => {
+            ctx.note(why);
+            return Ok(vec![Check { ok: true, line: evidence::SIGN_INS_NOT_READ_YET.into() }]);
+        }
+    };
+    let mut checks = Vec::new();
+    let failing = evidence::failing_sign_ins(&accounts, &rows, now);
+    if !failing.is_empty() {
+        checks.push(Check { ok: false, line: evidence::failing_line(&failing) });
+    }
+    // An account that signs in to Azure finds only what its Azure roles let
+    // it read. Its roles are read the way `missing_grants` reads them.
+    let (mut without_role, mut noted): (Vec<&evidence::Account>, Vec<&evidence::Account>) = (Vec::new(), Vec::new());
+    for account in evidence::azure_sign_ins(&accounts, &rows) {
+        let url = format!("{ARM}{}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'{}'", subscription_scope(ctx), account.id);
+        match ctx.api.list(&url).await {
+            Ok(held) if evidence::subscription_wide(&held, &subscription_scope(ctx)) => {}
+            // No Azure role in the lab subscription at all: the account that
+            // signs in to Azure reads nothing of the lab there.
+            Ok(held) if held.is_empty() => without_role.push(account),
+            // The agent's Azure role is with its other account: this one finds nothing.
+            Ok(_) if evidence::role_is_with_the_other_account(account) => without_role.push(account),
+            // Roles on single resources only (Defender's role on the lab's
+            // workspace, say), and the grant table asks no more for it.
+            Ok(_) => noted.push(account),
+            Err(e) => ctx.note(unread(&format!("Could not check the Azure roles of {}.", account.agent), &e)),
+        }
+    }
+    if !without_role.is_empty() {
+        checks.push(Check { ok: false, line: evidence::no_azure_role_line(&without_role) });
+    }
+    // Nothing fails: either a note on what failed a day ago or longer, or
+    // the count of the accounts that signed in.
+    let earlier = evidence::earlier_failures(&accounts, &rows, now);
+    if !earlier.is_empty() {
+        checks.push(Check { ok: true, line: evidence::earlier_failures_note(&earlier) });
+    } else if checks.is_empty() {
+        checks.push(Check { ok: true, line: evidence::quiet_line(&rows) });
+    }
+    if !noted.is_empty() {
+        checks.push(Check { ok: true, line: evidence::azure_note(&noted) });
     }
     Ok(checks)
 }
@@ -797,7 +994,7 @@ impl Step for PerceptionReady {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "perception-ready", stage: "Security operations", title: "Check that Perception is ready to use",
-            why: "The last Perception step reads everything Perception needs to run: pay-as-you-go on, Perception answering with its playbooks, at least one agent set up, every agent that is set up enabled and given its access, and no Conditional Access policy blocking the agents. Anything missing is listed with where to fix it.",
+            why: "The last Perception step reads everything Perception needs to run: pay-as-you-go on, Perception answering with its playbooks, at least one agent set up, every agent that is set up enabled and given its access, and no Conditional Access policy blocking the agents. It also checks that Perception gave each agent user its Defender role, and reads the agents' sign-in records in the lab's workspace for a sign-in that fails or an agent that signs in to Azure without a role on the lab subscription. Anything missing is listed with where to fix it.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started",
             portal_url: Some("https://security.microsoft.com/"),
@@ -843,6 +1040,32 @@ mod tests {
         assert_eq!(perception_agent("ThreatHuntingAgent"), Some("Threat Hunting Agent"));
         assert_eq!(perception_agent("Incident Remediation"), None);
         assert_eq!(PERCEPTION_AGENTS.len(), 12);
+    }
+
+    /// Every agent on the list has an access decision of its own in `access`,
+    /// also when the decision is to grant nothing: a name added to the list
+    /// without one fails here.
+    #[test]
+    fn every_agent_on_the_list_has_an_access_decision_of_its_own() {
+        for name in PERCEPTION_AGENTS {
+            assert!(access(name).is_some(), "{name} is in PERCEPTION_AGENTS but has no arm in access(): decide what it is granted (or that it is granted nothing), with the evidence");
+            assert_eq!(extra_grants(name), access(name).unwrap(), "{name}");
+        }
+        // A name that is not one of Perception's agents has no decision, and is granted nothing.
+        assert_eq!(access("helpdesk-agent"), None);
+        assert_eq!(access("Triage Agent (Security Copilot)"), None);
+        assert!(extra_grants("helpdesk-agent").is_empty());
+        // The four agents the app grants to, and nothing for the other eight.
+        let granted: Vec<&str> = PERCEPTION_AGENTS.iter().copied().filter(|name| !extra_grants(name).is_empty()).collect();
+        assert_eq!(granted, ["Attack Investigation Agent", "Recon Agent", "Risk Reduction Agent", "Web App Risk Reduction Agent"]);
+        // The agents whose agent user Perception's setup gives a Defender role are on the list too.
+        assert_eq!(DEFENDER_ROLE_AGENTS.len(), 9);
+        for name in DEFENDER_ROLE_AGENTS {
+            assert!(PERCEPTION_AGENTS.contains(name), "{name}");
+        }
+        for name in ["Recon Agent", "Web App Pen Test Agent", "Identity Risk Reduction Agent"] {
+            assert!(!DEFENDER_ROLE_AGENTS.contains(&name), "{name}");
+        }
     }
 
     #[test]

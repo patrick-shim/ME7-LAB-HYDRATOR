@@ -1,7 +1,7 @@
 //! The plan: every step read without changing anything, what a run would do
 //! to each one, and what the steps still to build cost.
 
-use super::errors::{readable_message, summarize_error};
+use super::errors::{closed, readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
@@ -257,6 +257,7 @@ where
         let message = match state {
             StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
             StepState::Pending if changed => match &inspection {
+                Inspection::Needed { changes } if CHECK_STEPS.contains(&info.id) => changed_check(changes),
                 Inspection::Needed { changes } => format!("Changed since it was built: {}. Continue hydrating puts it right.", changes.join("; ")),
                 _ => String::new(),
             },
@@ -289,6 +290,20 @@ where
 /// How the plan's message opens for a step that was built and no longer
 /// matches Lab options or the tenant. The window looks for the same words.
 const CHANGED: &str = r"Changed since it was built";
+
+/// Steps that only read and report: a run changes nothing there, and each
+/// line of their plan is whole sentences that say where the person fixes
+/// what it names.
+const CHECK_STEPS: &[&str] = &["perception-ready"];
+
+/// The plan's message for a check (`CHECK_STEPS`) that passed before and
+/// does not now. It opens with the `CHANGED` words like every changed
+/// step's, then gives the check's lines as the sentences they are. A run
+/// puts nothing right here: it checks again, and the message says so.
+fn changed_check(lines: &[String]) -> String {
+    let lines: Vec<String> = lines.iter().map(|line| closed(line)).collect();
+    ["Changed since it was built.", &lines.join(" "), "Continue hydrating checks it again."].join(" ")
+}
 
 /// Steps still to build that cost money every month, as (title, US$):
 /// everything not done, except steps only waiting for another step. A plan

@@ -458,14 +458,19 @@ async fn the_preview_agents_are_reported_and_never_hold_readiness_back() {
         .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [
             {"id": "u-fix", "displayName": "Incident Remediation Agent", "accountEnabled": true, "identityParentId": "id-fix"},
             {"id": "u-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true, "identityParentId": "id-hunt"}]}))
+        // Perception's setup put each agent user in a Defender role of its own.
+        .expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [
+            {"id": "ra-fix", "displayName": "Agent", "principalIds": ["u-fix"], "appScopeIds": ["/"]},
+            {"id": "ra-hunt", "displayName": "Agent", "principalIds": ["u-hunt"], "appScopeIds": ["/"]}]}))
         .expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": []}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "perception-ready" };
     let checks = readiness(&ctx).await.unwrap();
     assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert_eq!(line_of(&checks, "Defender role"), Some((true, "Every agent user that needs a Defender role has one.".to_owned())));
     let (_, listed) = line_of(&checks, "set up and enabled").expect("the agents line");
     assert_eq!(listed, "Agents set up and enabled (3): Triage Agent, Threat Hunting Agent, Incident Remediation Agent.");
     assert!(line_of(&checks, "in preview").is_none(), "{checks:?}");
-    // No role or permission of theirs is read: there is nothing to grant them.
+    // No role or permission of theirs is read by their id: there is nothing to grant them.
     assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !["id-fix", "id-hunt", "u-fix", "u-hunt"].iter().any(|id| url.contains(id))));
 
     // The grant step counts them among the agents that have what they need.
@@ -522,4 +527,560 @@ async fn attack_investigation_gets_sentinel_reader_on_the_lab_workspace() {
     assert!(body["properties"]["roleDefinitionId"].as_str().unwrap().ends_with(AZ_SENTINEL_READER));
     let entry = journal.open_entries("abc123").unwrap().into_iter().find(|e| e.change.label().contains("Sentinel Reader")).expect("recorded");
     assert!(!is_tenant_wide(&entry), "the lab's own: it goes with the workspace, not a tenant-wide choice");
+}
+
+/// What the readiness check reads in a tenant where Perception answers with
+/// a playbook, these agents are set up and no Conditional Access policy is in
+/// their way. Pay-as-you-go is not found, which Perception answering covers.
+fn perception_tenant(api: &FakeApi, identities: serde_json::Value, users: serde_json::Value) {
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": [{"id": "pb-1", "displayName": "Triage alert"}]}))
+        .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": identities}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": users}))
+        .expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": []}));
+}
+
+/// The lab's Log Analytics workspace, as the lab's record holds it.
+const LAB_WORKSPACE: &str = "/subscriptions/22222222-2222-2222-2222-222222222222/resourceGroups/rg-e7lab-abc123/providers/Microsoft.OperationalInsights/workspaces/law-e7lab-abc123";
+
+/// The answer to the sign-in query as Azure Resource Manager gives it. Each
+/// row: account, resource, its application id, successes, failures, last
+/// success, last failure, last error.
+fn sign_in_answer(rows: serde_json::Value) -> serde_json::Value {
+    let columns: Vec<serde_json::Value> = ["PrincipalId", "Resource", "ResourceAppId", "Success", "Failure", "LastSuccess", "LastFailure", "LastFailureCode"].iter().map(|name| json!({"ColumnName": name, "DataType": "String", "ColumnType": "string"})).collect();
+    json!({"Tables": [{"TableName": "PrimaryResult", "Columns": columns, "Rows": rows}]})
+}
+
+/// Perception's setup gives each agent user its Defender role; the app
+/// cannot. An agent user that is in no Defender role assignment holds
+/// readiness back, by name and with where to look. The Recon, Web App Pen
+/// Test and Identity Risk Reduction agents get none, and are not asked for
+/// one.
+#[tokio::test]
+async fn an_agent_user_without_its_defender_role_holds_readiness_back() {
+    use super::perception::{readiness, PerceptionReady};
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let tenant = |api: &FakeApi| {
+        perception_tenant(
+            api,
+            json!([
+                {"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true},
+                {"id": "sp-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true},
+                {"id": "sp-identity", "displayName": "Identity Risk Reduction Agent", "accountEnabled": true}]),
+            json!([
+                {"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"},
+                {"id": "user-hunt", "displayName": "Threat Hunting Agent", "accountEnabled": true, "identityParentId": "sp-hunt"},
+                {"id": "user-identity", "displayName": "Identity Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-identity"}]),
+        );
+    };
+    let role = |users: serde_json::Value| json!({"id": "ra-1", "displayName": "Agent", "roleDefinitionId": "rd-1", "principalIds": users, "appScopeIds": ["/"], "directoryScopeIds": ["/"]});
+    let missing = "No Defender role for the agent user of Threat Hunting Agent. Perception gives each agent its Defender role when the agent is set up, and without it the agent cannot read Defender's alerts and data. In the Defender portal, a role named Agent under System > Permissions > Microsoft Defender XDR > Roles should hold the agent's user, and Perception > Agents shows the agent's setup.";
+
+    // One agent user is in no role: not ready, and the line names that agent alone.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [role(json!(["user-triage"]))]}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    assert_eq!(PerceptionReady.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec![missing.to_owned()] });
+    // The check only reads, and the lab's record holds nothing new.
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")), "reads only");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+
+    // The step's own message hands over to the person with the same line.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": []}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let message = PerceptionReady.apply(&ctx).await.unwrap_err();
+    assert!(message.contains("Perception is not ready yet. No Defender role for the agent user of Triage Agent, Threat Hunting Agent. Perception gives each agent"), "{message}");
+    assert!(!message.contains("Identity Risk Reduction Agent"), "setup gives it no Defender role: {message}");
+
+    // Every agent user is in a role (one of them in two): ready.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [role(json!(["user-triage"])), role(json!(["USER-HUNT", "user-triage"]))]}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    match PerceptionReady.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => {
+            assert!(evidence.contains("Every agent with a clear identity has the access setup leaves out. Every agent user that needs a Defender role has one. No Conditional Access policy blocks the agents."), "{evidence}");
+            // Without the lab's workspace there is no note on it and no sign-in record to read.
+            assert!(evidence.ends_with("No Conditional Access policy blocks the agents."), "{evidence}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("api/query") && !url.contains("atScope")));
+
+    // The roles could not be read: the check did not run, which is said with what to do or with Microsoft's answer.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 403, json!({"error": {"code": "Forbidden", "message": "Insufficient privileges."}}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let refused = checks.iter().find(|c| c.line.contains("Defender roles")).expect("the Defender role line");
+    assert_eq!((refused.ok, refused.line.as_str()), (false, "The app may not read the agents' Defender roles yet (RoleManagement.Read.Defender). On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating."));
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let failed = checks.iter().find(|c| c.line.contains("Defender roles")).expect("the Defender role line");
+    assert_eq!((failed.ok, failed.line.as_str()), (false, "Could not check the agents' Defender roles. Microsoft answered 503: The service is unavailable."));
+
+    // No agent that gets a Defender role has an agent user: nothing to read, and no line.
+    let api = FakeApi::lenient();
+    perception_tenant(&api, json!([{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}, {"id": "sp-identity", "displayName": "Identity Risk Reduction Agent", "accountEnabled": true}]), json!([{"id": "user-identity", "displayName": "Identity Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-identity"}]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok && !c.line.contains("Defender role")), "{checks:?}");
+    assert!(api.calls_matching(Method::Get, "roleManagement/defender").is_empty());
+}
+
+/// A Sentinel workspace that is active in Defender's unified RBAC carries
+/// Defender's own Azure role assignment for each agent user. When the lab's
+/// workspace has none for any agent user, the readiness check notes it and
+/// says where to activate it. The note never holds readiness back.
+#[tokio::test]
+async fn a_lab_workspace_outside_unified_rbac_is_noted_and_does_not_hold_readiness_back() {
+    use super::perception::{readiness, PerceptionReady};
+    let urbac_reader = "78b7345a-1e1b-483a-ac62-62228c6ea89d";
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let tenant = |api: &FakeApi, defender_role: serde_json::Value| {
+        perception_tenant(api, json!([{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}]), json!([{"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"}]));
+        api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": defender_role}));
+    };
+    let on_workspace = |principal: &str, role: &str, scope: &str| json!({"properties": {"principalId": principal, "roleDefinitionId": format!("/subscriptions/22222222-2222-2222-2222-222222222222/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
+    let workspace_roles = "law-e7lab-abc123/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=atScope()";
+    let note = "Note that no agent has its Defender role on the lab's Sentinel workspace law-e7lab-abc123, so the workspace is not active in Defender's unified RBAC. If Perception > Set up Perception shows Microsoft Sentinel as not active, activate unified RBAC for the workspace in the Defender portal (System > Permissions > Microsoft Defender XDR > Roles > Workload settings).";
+
+    // The workspace's roles hold none of Defender's for an agent user (another role of the agent user, and Defender's role inherited for someone else, do not count).
+    let api = FakeApi::lenient();
+    tenant(&api, json!([{"displayName": "Agent", "principalIds": ["user-triage"]}]));
+    api.expect(Method::Get, workspace_roles, 200, json!({"value": [on_workspace("user-triage", super::perception::AZ_SENTINEL_READER, LAB_WORKSPACE), on_workspace("user-other", urbac_reader, LAB_WORKSPACE), on_workspace("user-triage", urbac_reader, "/subscriptions/22222222-2222-2222-2222-222222222222")]}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "a note is not a failure: {checks:?}");
+    let at = checks.iter().position(|c| c.line == note).expect("the note");
+    assert_eq!(checks[at - 1].line, "Every agent user that needs a Defender role has one.");
+    assert_eq!(api.calls_matching(Method::Get, "$filter=atScope()").len(), 1);
+
+    // Defender gave the agent user its role on the workspace: no note, and the evidence stays short.
+    let api = FakeApi::lenient();
+    tenant(&api, json!([{"displayName": "Agent", "principalIds": ["user-triage"]}]));
+    api.expect(Method::Get, workspace_roles, 200, json!({"value": [on_workspace("user-triage", urbac_reader, LAB_WORKSPACE)]}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    match PerceptionReady.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(!evidence.contains("Note that") && !evidence.contains("unified RBAC"), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+
+    // The workspace's roles could not be read: no line, and still ready.
+    let api = FakeApi::lenient();
+    tenant(&api, json!([{"displayName": "Agent", "principalIds": ["user-triage"]}]));
+    api.expect(Method::Get, workspace_roles, 403, json!({"error": {"code": "AuthorizationFailed", "message": "The client does not have authorization."}}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok && !c.line.contains("Note that")), "{checks:?}");
+
+    // No agent user has a Defender role at all: that is the failing line's to say, and the workspace is not read.
+    let api = FakeApi::lenient();
+    tenant(&api, json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().any(|c| !c.ok && c.line.starts_with("No Defender role for the agent user of Triage Agent.")), "{checks:?}");
+    assert!(checks.iter().all(|c| !c.line.contains("Note that")), "{checks:?}");
+    assert!(api.calls_matching(Method::Get, "$filter=atScope()").is_empty());
+}
+
+/// A time `hours` before now, as the sign-in records write it. The check
+/// asks how long ago a sign-in failed, so the records of these tests are
+/// dated from the moment they run.
+fn hours_ago(hours: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+/// The readiness check reads what the agents' accounts did, from the Entra
+/// sign-in logs in the lab's workspace: a sign-in that failed in the last day
+/// with no success since holds readiness back, one that failed and then
+/// worked again does not, an older failure is a note, and records that
+/// cannot be read yet never hold it back.
+#[tokio::test]
+async fn a_sign_in_that_still_fails_holds_readiness_back_and_unread_records_do_not() {
+    use super::perception::{readiness, Check, PerceptionReady};
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let tenant = |api: &FakeApi| {
+        perception_tenant(api, json!([{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}]), json!([{"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"}]));
+        api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["user-triage"]}]}));
+    };
+    let query = "law-e7lab-abc123/api/query?api-version=2020-08-01";
+    let last = |checks: &[Check]| checks.last().map(|c| (c.ok, c.line.clone())).expect("a line");
+
+    // The agent user's last sign-in to Microsoft Graph failed two hours ago, after its last success; the identity's failure was followed by a success.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Post, query, 200, sign_in_answer(json!([
+        ["user-triage", "Microsoft Graph", "app-graph", 3, 2, hours_ago(30), hours_ago(2), "53003"],
+        ["sp-triage", "Security Copilot API", "app-copilot", 12, 1, hours_ago(1), hours_ago(50), "7000215"]])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let failing = "The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003). A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason. The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.";
+    assert_eq!(PerceptionReady.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec![failing.to_owned()] });
+    // One query, for the ids of the agent's two accounts, and nothing is written.
+    let sent = api.calls_matching(Method::Post, "api/query");
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].as_ref().unwrap()["query"].as_str().unwrap().starts_with("let ids = dynamic([\"-ae\",\"e-ae\"]);"), "the ids of these tests, cut to their hex digits and dashes: {sent:?}");
+    assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph") || u.contains("/api/query?")), "reads only");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+
+    // The same failure a day later, with no sign-in since: nobody can make the agent sign in, and the cause may be gone.
+    // The check passes again, and its last line is a note that names the agent.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Post, query, 200, sign_in_answer(json!([
+        ["user-triage", "Microsoft Graph", "app-graph", 3, 2, hours_ago(60), hours_ago(25), "53003"],
+        ["sp-triage", "Security Copilot API", "app-copilot", 12, 0, hours_ago(1), null, ""]])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert_eq!(last(&checks), (true, "Note that a sign-in of Triage Agent failed more than a day ago and none to the same resource has succeeded since; Entra ID > Sign-in logs shows it with its reason.".to_owned()));
+    assert!(checks.iter().all(|c| !c.line.contains("none that still fails")), "the note stands in place of the count: {checks:?}");
+
+    // Both failures lie before a later success: ready, and the line counts the accounts that signed in.
+    // This answer is spelled as the Log Analytics endpoint spells it, with its counts as text.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Post, query, 200, json!({"tables": [{"name": "PrimaryResult", "columns": [
+        {"name": "PrincipalId", "type": "string"}, {"name": "Resource", "type": "string"}, {"name": "ResourceAppId", "type": "string"}, {"name": "Success", "type": "long"},
+        {"name": "Failure", "type": "long"}, {"name": "LastSuccess", "type": "datetime"}, {"name": "LastFailure", "type": "datetime"}, {"name": "LastFailureCode", "type": "string"}],
+        "rows": [["user-triage", "Microsoft Graph", "app-graph", "3", "2", hours_ago(1), hours_ago(2), "53003"],
+                 ["sp-triage", "Security Copilot API", "app-copilot", "12", "0", hours_ago(1), "", ""]]}]}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert_eq!(last(&checks), (true, "The agents' sign-in records of the last 7 days show 2 account(s) signing in and none that still fails.".to_owned()));
+
+    // No record of the agents in the workspace: there was nothing to check.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    api.expect(Method::Post, query, 200, sign_in_answer(json!([])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    assert_eq!(last(&readiness(&ctx).await.unwrap()), (true, "The lab's workspace has no sign-in records of the agents from the last 7 days, so there was nothing to check.".to_owned()));
+
+    // The query fails (a new workspace has no sign-in tables yet), or answers something else: ready, with a line that says so.
+    let not_yet = "The agents' sign-in records could not be read yet; they reach the lab's workspace a few minutes after an agent first signs in.";
+    for (status, body) in [
+        (400, json!({"error": {"code": "BadArgumentError", "message": "The request had some invalid properties", "innererror": {"code": "SemanticError", "message": "Failed to resolve table expression"}}})),
+        (503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}})),
+        (200, json!({"value": []})),
+    ] {
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Post, query, status, body.clone());
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        let checks = readiness(&ctx).await.unwrap();
+        assert!(checks.iter().all(|c| c.ok), "{status}: {checks:?}");
+        assert_eq!(last(&checks), (true, not_yet.to_owned()), "{status}");
+        // The step is done, and its evidence ends with that line.
+        let api = FakeApi::lenient();
+        tenant(&api);
+        api.expect(Method::Post, query, status, body);
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        match PerceptionReady.inspect(&ctx).await.unwrap() {
+            Inspection::Done { evidence } => assert!(evidence.ends_with(not_yet), "{status}: {evidence}"),
+            other => panic!("{status}: {other:?}"),
+        }
+    }
+}
+
+/// The gap the grant table cannot show by itself: the table gives an agent's
+/// Azure role on the lab subscription to one of its accounts, and the
+/// sign-in records show the other account signing in to Azure, with no role
+/// on the whole subscription. The readiness check names that account and
+/// says what to give it. It grants nothing itself.
+#[tokio::test]
+async fn an_account_that_signs_in_to_azure_while_the_agents_azure_role_is_with_its_other_account_holds_readiness_back() {
+    use super::perception::{readiness, Check, AZ_KEY_VAULT_READER, AZ_LOG_ANALYTICS_READER, AZ_READER, AZ_SECURITY_READER, AZ_SENTINEL_READER, RECON_GRAPH_PERMISSIONS};
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let arm = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let role = |role: &str, scope: &str| json!({"properties": {"roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
+    let query = "law-e7lab-abc123/api/query?api-version=2020-08-01";
+    let no_role = "The agent user of Recon Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.";
+    // The Recon Agent's identity holds everything the grant table asks, and its agent user (which the table gives nothing) signs in to Azure Resource Manager.
+    let recon = |api: &FakeApi, held: Option<serde_json::Value>| {
+        perception_tenant(api, json!([{"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}]), json!([{"id": "user-recon", "displayName": "Recon Agent", "accountEnabled": true, "identityParentId": "sp-recon"}]));
+        let graph: Vec<_> = RECON_GRAPH_PERMISSIONS.iter().map(|p| json!({"value": p, "id": format!("r-{p}")})).collect();
+        let granted: Vec<_> = RECON_GRAPH_PERMISSIONS.iter().map(|p| json!({"appRoleId": format!("r-{p}")})).collect();
+        api.expect(Method::Get, "servicePrincipals(appId='00000003", 200, json!({"id": "graph-sp", "appRoles": graph}))
+            .expect(Method::Get, "servicePrincipals/sp-recon/appRoleAssignments", 200, json!({"value": granted}))
+            .expect(Method::Get, "principalId%20eq%20'sp-recon'", 200, json!({"value": [role(AZ_READER, sub), role(AZ_KEY_VAULT_READER, sub), role(AZ_LOG_ANALYTICS_READER, sub), role(AZ_SECURITY_READER, sub)]}))
+            .expect(Method::Post, query, 200, sign_in_answer(json!([
+                ["user-recon", "Azure Resource Manager", arm, 6, 0, hours_ago(3), null, ""],
+                ["sp-recon", "Azure Resource Manager", arm, 40, 0, hours_ago(3), null, ""]])));
+        match held {
+            Some(held) => api.expect(Method::Get, "principalId%20eq%20'user-recon'", 200, json!({"value": held})),
+            None => api.expect(Method::Get, "principalId%20eq%20'user-recon'", 403, json!({"error": {"code": "AuthorizationFailed", "message": "The client does not have authorization."}})),
+        };
+    };
+    let last = |checks: &[Check]| checks.last().map(|c| (c.ok, c.line.clone())).expect("a line");
+    let quiet = "The agents' sign-in records of the last 7 days show 2 account(s) signing in and none that still fails.";
+
+    // Only a role on one resource or one resource group, or no role at all: named, with what to give it.
+    for held in [json!([role(AZ_SENTINEL_READER, LAB_WORKSPACE)]), json!([role(AZ_READER, &format!("{sub}/resourceGroups/rg-e7lab-abc123"))]), json!([])] {
+        let api = FakeApi::lenient();
+        recon(&api, Some(held.clone()));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        let checks = readiness(&ctx).await.unwrap();
+        assert_eq!(last(&checks), (false, no_role.to_owned()), "{held}");
+        assert_eq!(checks.iter().filter(|c| !c.ok).count(), 1, "{checks:?}");
+        assert!(checks.iter().all(|c| !c.line.starts_with("Note that")), "{checks:?}");
+        // Its roles are read on the subscription, as the grant step reads them. The identity's Azure roles are the grant check's to
+        // judge: they are read once, by that check.
+        assert_eq!(api.calls_matching(Method::Get, &format!("{sub}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'user-recon'")).len(), 1);
+        assert_eq!(api.calls_matching(Method::Get, "principalId%20eq%20'sp-recon'").len(), 1);
+        // Nothing is granted or recorded.
+        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph") || u.contains("/api/query?")), "reads only");
+        assert!(journal.open_entries("abc123").unwrap().is_empty());
+    }
+
+    // A role at the subscription itself, at a management group above it, or at the root: it reads the whole subscription.
+    for scope in [sub, "/subscriptions/22222222-2222-2222-2222-222222222222/", "/providers/Microsoft.Management/managementGroups/mg-lab", "/"] {
+        let api = FakeApi::lenient();
+        recon(&api, Some(json!([role(AZ_SENTINEL_READER, LAB_WORKSPACE), role(AZ_READER, scope)])));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        let checks = readiness(&ctx).await.unwrap();
+        assert!(checks.iter().all(|c| c.ok), "{scope}: {checks:?}");
+        assert_eq!(last(&checks), (true, quiet.to_owned()), "{scope}");
+    }
+
+    // Its roles could not be read: nothing is claimed about it.
+    let api = FakeApi::lenient();
+    recon(&api, None);
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert_eq!(last(&checks), (true, quiet.to_owned()));
+
+    // The Web App Risk Reduction Agent's agent user is in the grant table with Azure Reader on the lab subscription:
+    // the grant check judges it and names what is missing, and this check adds no line of its own.
+    let api = FakeApi::lenient();
+    perception_tenant(&api, json!([{"id": "sp-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true}]), json!([{"id": "user-risk-web", "displayName": "Web App Risk Reduction Agent", "accountEnabled": true, "identityParentId": "sp-risk-web"}]));
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["user-risk-web"]}]}))
+        .expect(Method::Get, "principalId%20eq%20'sp-risk-web'", 200, json!({"value": [role(AZ_READER, sub)]}))
+        .expect(Method::Get, "principalId%20eq%20'user-risk-web'", 200, json!({"value": []}))
+        .expect(Method::Post, query, 200, sign_in_answer(json!([["user-risk-web", "Azure Resource Manager", arm, 4, 0, hours_ago(3), null, ""]])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let failing: Vec<&str> = checks.iter().filter(|c| !c.ok).map(|c| c.line.as_str()).collect();
+    assert_eq!(failing, ["Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): Azure Reader on the lab subscription → Web App Risk Reduction Agent's agent user."]);
+    assert_eq!(last(&checks), (true, "The agents' sign-in records of the last 7 days show 1 account(s) signing in and none that still fails.".to_owned()));
+    assert_eq!(api.calls_matching(Method::Get, "principalId%20eq%20'user-risk-web'").len(), 1, "read once, by the grant check");
+}
+
+/// An agent user signs in to Azure to read what it has a role on: the lab's
+/// Sentinel workspace, with the role the app gives the Attack Investigation
+/// Agent there or the one Defender gives each agent user of a workspace that
+/// is active in unified RBAC. The grant table asks no Azure role on the
+/// subscription for these agents, so a lab that was ready stays ready: the
+/// check notes the account, and fails nothing. With no Azure role in the
+/// subscription at all the account reads nothing there, and that is named.
+#[tokio::test]
+async fn an_agent_user_that_reads_azure_with_a_role_on_the_workspace_alone_is_noted_and_stays_ready() {
+    use super::perception::{readiness, Check, PerceptionReady, AZ_READER, AZ_SENTINEL_READER, ENTRA_SECURITY_READER};
+    let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
+    let arm = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
+    let urbac_reader = "78b7345a-1e1b-483a-ac62-62228c6ea89d";
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let role = |role: &str, scope: &str| json!({"properties": {"principalId": "user-triage", "roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
+    let query = "law-e7lab-abc123/api/query?api-version=2020-08-01";
+    let last = |checks: &[Check]| checks.last().map(|c| (c.ok, c.line.clone())).expect("a line");
+    let quiet = "The agents' sign-in records of the last 7 days show 2 account(s) signing in and none that still fails.";
+    let note = "Note that the agent user of Triage Agent signs in to Azure without an Azure role on the whole lab subscription. If such an agent does not find the lab's resources in Azure, give that account Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment).";
+    // The Triage Agent's two accounts signed in: its agent user to Azure Resource Manager, its identity to Perception's own service.
+    let triage = |api: &FakeApi, held: serde_json::Value| {
+        perception_tenant(api, json!([{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}]), json!([{"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"}]));
+        api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["user-triage"]}]}))
+            .expect(Method::Get, "law-e7lab-abc123/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": [role(urbac_reader, LAB_WORKSPACE)]}))
+            .expect(Method::Post, query, 200, sign_in_answer(json!([
+                ["user-triage", "Azure Resource Manager", arm, 6, 0, hours_ago(3), null, ""],
+                ["sp-triage", "Security Copilot API", "app-copilot", 12, 0, hours_ago(2), null, ""]])))
+            .expect(Method::Get, "principalId%20eq%20'user-triage'", 200, json!({"value": held}));
+    };
+
+    // No Azure role in the lab subscription at all: the account that signs in to Azure reads nothing of the lab there, so
+    // the check names it and holds the step back.
+    let api = FakeApi::lenient();
+    triage(&api, json!([]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let no_role = "The agent user of Triage Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.";
+    assert_eq!(last(&checks), (false, no_role.to_owned()));
+    assert_eq!(checks.iter().filter(|c| !c.ok).count(), 1, "{checks:?}");
+    assert!(checks.iter().all(|c| !c.line.starts_with("Note that the agent user")), "{checks:?}");
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+
+    // Defender's own role on the workspace, or a role on the lab's resource group: ready, with the count of the accounts
+    // and then the note.
+    for held in [json!([role(urbac_reader, LAB_WORKSPACE)]), json!([role(AZ_READER, &format!("{sub}/resourceGroups/rg-e7lab-abc123"))])] {
+        let api = FakeApi::lenient();
+        triage(&api, held.clone());
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        let checks = readiness(&ctx).await.unwrap();
+        assert!(checks.iter().all(|c| c.ok), "{held}: {checks:?}");
+        assert_eq!(last(&checks), (true, note.to_owned()), "{held}");
+        assert_eq!(checks[checks.len() - 2].line, quiet, "{held}");
+        // Its roles are read on the subscription; the identity did not sign in to Azure, so its roles are not read. Nothing is granted or recorded.
+        assert_eq!(api.calls_matching(Method::Get, &format!("{sub}/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'user-triage'")).len(), 1);
+        assert!(api.calls_matching(Method::Get, "principalId%20eq%20'sp-triage'").is_empty());
+        assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph") || u.contains("/api/query?")), "reads only");
+        assert!(journal.open_entries("abc123").unwrap().is_empty());
+    }
+    // The step is done, and its evidence ends with the note.
+    let api = FakeApi::lenient();
+    triage(&api, json!([role(urbac_reader, LAB_WORKSPACE)]));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    match PerceptionReady.inspect(&ctx).await.unwrap() {
+        Inspection::Done { evidence } => assert!(evidence.ends_with(&format!("No Conditional Access policy blocks the agents. {quiet} {note}")), "{evidence}"),
+        other => panic!("{other:?}"),
+    }
+
+    // A role at the subscription or above it: no note.
+    for scope in [sub, "/providers/Microsoft.Management/managementGroups/mg-lab"] {
+        let api = FakeApi::lenient();
+        triage(&api, json!([role(AZ_READER, scope)]));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+        assert_eq!(last(&readiness(&ctx).await.unwrap()), (true, quiet.to_owned()), "{scope}");
+    }
+
+    // The Attack Investigation Agent's agent user holds what the grant table gives it: Entra Security Reader, and Microsoft Sentinel
+    // Reader on the lab's workspace. It signs in to Azure to read that workspace. The grant check judges its Azure role, so this
+    // check reads none of its roles and has nothing to say about it.
+    let api = FakeApi::lenient();
+    perception_tenant(&api, json!([{"id": "sp-investigate", "displayName": "Attack Investigation Agent", "accountEnabled": true}]), json!([{"id": "user-investigate", "displayName": "Attack Investigation Agent", "accountEnabled": true, "identityParentId": "sp-investigate"}]));
+    api.expect(Method::Get, "roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'user-investigate'", 200, json!({"value": [{"roleDefinitionId": ENTRA_SECURITY_READER}]}))
+        .expect(Method::Get, "Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=principalId%20eq%20'user-investigate'", 200, json!({"value": [role(AZ_SENTINEL_READER, LAB_WORKSPACE)]}))
+        .expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["user-investigate"]}]}))
+        .expect(Method::Get, "$filter=atScope()", 200, json!({"value": [{"properties": {"principalId": "user-investigate", "roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{urbac_reader}"), "scope": LAB_WORKSPACE}}]}))
+        .expect(Method::Post, query, 200, sign_in_answer(json!([["user-investigate", "Azure Resource Manager", arm, 9, 0, hours_ago(3), null, ""]])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert_eq!(last(&checks), (true, "The agents' sign-in records of the last 7 days show 1 account(s) signing in and none that still fails.".to_owned()));
+    assert_eq!(api.calls_matching(Method::Get, "principalId%20eq%20'user-investigate'").len(), 2, "its directory roles and its Azure roles, read once each by the grant check");
+}
+
+/// A colleague's agent identity that carries the name of one of Perception's
+/// agents: the app cannot tell whose sign-ins are whose, so the records of
+/// that name are not read and never hold readiness back.
+#[tokio::test]
+async fn the_sign_ins_of_a_name_two_identities_carry_do_not_hold_readiness_back() {
+    use super::perception::readiness;
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let query = "law-e7lab-abc123/api/query?api-version=2020-08-01";
+    let api = FakeApi::lenient();
+    perception_tenant(
+        &api,
+        json!([
+            {"id": "aaaa-0001", "displayName": "Triage Agent", "accountEnabled": true},
+            {"id": "aaaa-0002", "displayName": "Triage Agent", "accountEnabled": true},
+            {"id": "aaaa-0003", "displayName": "Threat Hunting Agent", "accountEnabled": true}]),
+        json!([
+            {"id": "bbbb-0001", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "aaaa-0001"},
+            {"id": "bbbb-0002", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "aaaa-0002"},
+            {"id": "bbbb-0003", "displayName": "Threat Hunting Agent", "accountEnabled": true, "identityParentId": "aaaa-0003"}]),
+    );
+    // Perception's own Triage Agent has its Defender role; the colleague's agent user fails to sign in and reads Azure with no role.
+    api.expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["bbbb-0001", "bbbb-0003"]}]}))
+        .expect(Method::Get, "$filter=atScope()", 200, json!({"value": []}))
+        .expect(Method::Post, query, 200, sign_in_answer(json!([
+            ["bbbb-0002", "Microsoft Graph", "app-graph", 0, 4, null, hours_ago(1), "53003"],
+            ["bbbb-0002", "Azure Resource Manager", "797f4846-ba00-4fd7-ba43-dac1f8f63013", 5, 0, hours_ago(1), null, ""],
+            ["bbbb-0003", "Microsoft Graph", "app-graph", 7, 0, hours_ago(1), null, ""]])));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert!(checks.iter().all(|c| !c.line.contains("could not sign in") && !c.line.contains("signs in to Azure")), "{checks:?}");
+    // The query asks for the Threat Hunting Agent's two accounts only, and no Azure role of the other name is read.
+    let sent = api.calls_matching(Method::Post, "api/query");
+    let asked = sent[0].as_ref().unwrap()["query"].as_str().unwrap().to_owned();
+    assert!(asked.starts_with("let ids = dynamic([\"aaaa-0003\",\"bbbb-0003\"]);"), "{asked}");
+    assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("principalId%20eq%20'bbbb-0002'")));
+}
+
+/// A check that could not run says so in a sentence the window reads as one,
+/// without the request's path: with the path in it, the window takes
+/// everything after it for part of Microsoft's answer, and the lines on the
+/// agents' sign-ins that follow would not be shown.
+#[tokio::test]
+async fn a_conditional_access_read_error_does_not_hide_the_lines_after_it() {
+    use super::errors::readable_message;
+    use super::perception::{readiness, PerceptionReady};
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
+    let lab = lab();
+    let tenant = |api: &FakeApi| {
+        api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": [{"id": "pb-1", "displayName": "Triage alert"}]}))
+            .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}]}))
+            .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [{"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"}]}))
+            .expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": [{"displayName": "Agent", "principalIds": ["user-triage"]}]}))
+            .expect(Method::Get, "$filter=atScope()", 200, json!({"value": [{"properties": {"principalId": "user-triage", "roleDefinitionId": "/providers/Microsoft.Authorization/roleDefinitions/78b7345a-1e1b-483a-ac62-62228c6ea89d", "scope": LAB_WORKSPACE}}]}))
+            .expect(Method::Get, "conditionalAccess/policies", 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}))
+            .expect(Method::Post, "law-e7lab-abc123/api/query?api-version=2020-08-01", 200, sign_in_answer(json!([["user-triage", "Microsoft Graph", "app-graph", 0, 2, null, hours_ago(1), "53003"]])));
+    };
+    let api = FakeApi::lenient();
+    tenant(&api);
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let checks = readiness(&ctx).await.unwrap();
+    let unread = checks.iter().find(|c| c.line.contains("Conditional Access")).expect("the Conditional Access line");
+    assert_eq!((unread.ok, unread.line.as_str()), (false, "Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable."));
+    // The step's message as the window shows it: both lines, whole.
+    let api = FakeApi::lenient();
+    tenant(&api);
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
+    let message = PerceptionReady.apply(&ctx).await.unwrap_err();
+    let shown = readable_message(&message);
+    assert_eq!(shown, message, "nothing in it for the window to cut at");
+    assert!(shown.contains("Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable. The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003)."), "{shown}");
+    assert!(shown.ends_with("a day after its last failed sign-in. Then choose Continue hydrating."), "{shown}");
+}
+
+/// The plan of a lab whose final Perception check passed before and does not
+/// now. A run changes nothing at this step, so the plan does not promise
+/// that it puts anything right: it gives the check's lines as the sentences
+/// they are, each with where the person fixes it, and says that a run
+/// checks again.
+#[tokio::test]
+async fn a_final_check_that_no_longer_passes_shows_its_lines_and_promises_no_repair() {
+    use super::perception::PerceptionReady;
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "perception-ready", StepState::Done, "Verified.").unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({"value": [{"id": "pb-1", "displayName": "Triage alert"}]}))
+        .expect(Method::Get, "microsoft.graph.agentIdentity", 200, json!({"value": [{"id": "sp-triage", "displayName": "Triage Agent", "accountEnabled": true}]}))
+        .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({"value": [{"id": "user-triage", "displayName": "Triage Agent", "accountEnabled": true, "identityParentId": "sp-triage"}]}))
+        .expect(Method::Get, "roleManagement/defender/roleAssignments", 200, json!({"value": []}))
+        .expect(Method::Get, "conditionalAccess/policies", 200, json!({"value": [{"displayName": "Block agents", "state": "enabled", "grantControls": {"builtInControls": ["block"]}, "conditions": {"clientApplications": {"includeAgentIdServicePrincipals": ["All"]}}}]}));
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(PerceptionReady)];
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].state, StepState::Pending);
+    assert_eq!(
+        planned[0].message,
+        "Changed since it was built. No Defender role for the agent user of Triage Agent. Perception gives each agent its Defender role when the agent is set up, and without it the agent cannot read Defender's alerts and data. In the Defender portal, a role named Agent under System > Permissions > Microsoft Defender XDR > Roles should hold the agent's user, and Perception > Agents shows the agent's setup. Conditional Access blocks the agents: Block agents. Exclude Perception's agents from it (Entra admin center > Conditional Access). Continue hydrating checks it again."
+    );
+    // No sentence ends twice, no two lines are joined as a list, and nothing is promised that a run does not do.
+    assert!(!planned[0].message.contains("..") && !planned[0].message.contains(".; ") && !planned[0].message.contains("puts it right"), "{}", planned[0].message);
+    // The step costs nothing, and its guide leads to each place a line names.
+    assert!(remaining_cost(&planned, &[]).is_empty());
+    let guide = &planned[0].guide;
+    assert!(guide.iter().any(|item| item.url == Some("https://portal.azure.com/") && item.control == Some("Access control (IAM) > Add > Add role assignment")), "{guide:?}");
+    assert!(guide.iter().any(|item| item.url == Some("https://entra.microsoft.com/") && item.control == Some("Entra ID > Sign-in logs")), "{guide:?}");
+    assert_eq!(guide.last().unwrap().action, "Come back here. The app checks it by itself.");
 }

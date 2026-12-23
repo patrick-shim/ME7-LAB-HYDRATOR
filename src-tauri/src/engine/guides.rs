@@ -106,6 +106,8 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         "perception-ready" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each line says what is missing and where. Open the Defender portal for Perception items") },
             GuideItem { url: Some("https://entra.microsoft.com/"), ..item("Agent identities and Conditional Access are in the Entra admin center") },
+            GuideItem { url: Some("https://entra.microsoft.com/"), control: Some("Entra ID > Sign-in logs"), ..item("For a sign-in of an agent that failed, read its reason in the Entra admin center under") },
+            GuideItem { url: Some("https://portal.azure.com/"), control: Some("Access control (IAM) > Add > Add role assignment"), ..item("For an agent's account that needs an Azure role, open the lab subscription in the Azure portal and click") },
             item("Come back here. The app checks it by itself."),
         ],
         "agent365" => vec![
