@@ -121,3 +121,18 @@ async fn a_profile_not_listed_yet_is_left_to_the_end_of_the_run_and_names_no_but
     assert!(!error.contains("Continue hydrating"), "the button is locked while the run is going: {error}");
     assert_eq!(api.calls_matching(Method::Patch, "forwardingProfiles/p1").len(), 1, "what is listed is still enabled");
 }
+
+/// A conflict on Activate means that the tenant is activated already, or
+/// that it is busy with something else: only the tenant's state tells.
+#[tokio::test]
+async fn a_conflict_on_activation_is_only_done_when_the_tenant_says_so() {
+    for (then, done) in [("onboardingInProgress", true), ("offboarded", false)] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        api.expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "offboarded"}))
+            .expect(Method::Post, "networkAccess", 409, json!({"error": {"code": "Conflict", "message": "Another operation is in progress."}}))
+            .expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": then}));
+        let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "gsa-tenant" };
+        assert_eq!(super::gsa::GsaTenant.apply(&ctx).await.is_ok(), done, "{then}");
+    }
+}

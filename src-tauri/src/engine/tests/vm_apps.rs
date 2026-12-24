@@ -338,3 +338,29 @@ async fn an_option_turned_off_says_when_its_intune_script_is_still_assigned() {
     assert!(said.contains("An earlier run assigned the Intune script") && said.contains("could not be read just now") && !said.contains("is still assigned") && said.contains("Dehydrate removes it too"), "{said}");
     assert_eq!(api.remaining(), 0);
 }
+
+/// Whoever was signed in has signed out since: the app restarts the VM now
+/// instead of still asking for it.
+#[tokio::test]
+async fn a_vm_everyone_left_is_restarted_for_the_waiting_platform() {
+    use super::ai_agents::{LocalAgents, PLATFORM_KEY};
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
+    let asked = chrono::Utc::now().to_rfc3339();
+    journal.set_output("abc123", PLATFORM_KEY, &format!("e7lab-abc123|{OLD_PLATFORM}|{asked}|package|restart")).unwrap();
+    expect_protection(&api, OLD_PLATFORM);
+    vm_running(&api);
+    expect_run(&api, "reading", &format!("BOOT 2026-01-01T00:00:00.0000000Z\nDESKTOPS 0\nPLATFORM {OLD_PLATFORM}"));
+    api.expect(Method::Post, "virtualMachines/e7lab-abc123/restart?", 200, json!({}));
+    vm_running(&api);
+    vm_running(&api);
+    expect_run(&api, "reading", "BOOT 2026-01-02T00:00:00.0000000Z\nDESKTOPS 0\nPLATFORM 4.18.26110.10");
+    expect_protection(&api, OLD_PLATFORM);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+    let message = LocalAgents.apply(&ctx).await.unwrap();
+    assert!(!message.contains("Someone is signed in"), "{message}");
+    assert_eq!(api.calls_matching(Method::Post, "/restart?").len(), 1);
+    assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().starts_with("e7lab-abc123|4.18.26110.10|"));
+}

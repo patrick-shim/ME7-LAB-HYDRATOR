@@ -341,7 +341,7 @@ pub enum PerceptionBilling {
     /// Not in a subscription you can read (Resource Graph lists only those),
     /// but Perception still answers with its playbooks: it bills somewhere.
     OutOfView,
-    /// Not found, and Perception does not answer (or could not be asked).
+    /// Not found, and Perception does not answer in this tenant.
     Off,
 }
 
@@ -349,12 +349,18 @@ pub async fn perception_billing_state(api: &dyn Api) -> Result<PerceptionBilling
     if let Some(where_) = perception_billing(api).await? {
         return Ok(PerceptionBilling::On(where_));
     }
-    Ok(match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
-        Ok(Some(answer)) if playbooks_listed(&answer) => PerceptionBilling::OutOfView,
-        // Only a positive answer keeps a reminder open: a refusal of this
-        // read says nothing about billing.
-        _ => PerceptionBilling::Off,
-    })
+    Ok(if perception_answers(api).await? { PerceptionBilling::OutOfView } else { PerceptionBilling::Off })
+}
+
+/// Whether Perception is on in the tenant, as it answers with its playbooks.
+/// Microsoft refuses a tenant without it. Any other failure is an error:
+/// nothing says that Perception is off.
+pub async fn perception_answers(api: &dyn Api) -> Result<bool, ApiError> {
+    match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+        Ok(answer) => Ok(answer.as_ref().is_some_and(playbooks_listed)),
+        Err(e) if e.status() == Some(403) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Where Perception pay-as-you-go is enabled: (subscription, resource group).

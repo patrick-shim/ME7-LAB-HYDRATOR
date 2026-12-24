@@ -79,7 +79,9 @@ pub fn account_body(lab_id: &str, tenant_id: &str, region: &str) -> Value {
 async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), String> {
     // A new Foundry resource can take 10 to 15 minutes to provision.
     for attempt in 0..120 {
-        let current = ctx.api.get(url).await?;
+        let Some(current) = ctx.api.get_opt(url).await? else {
+            return Err(format!("{what} was deleted by Azure while the app waited for it. Choose Continue hydrating in a few minutes: the app then makes it again."));
+        };
         match state(&current).as_str() {
             "Succeeded" => return Ok(()),
             "Failed" | "Canceled" => {
@@ -109,6 +111,7 @@ async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: Stri
     Ok(match found {
         Some(r) if state(&r) == "Succeeded" => Inspection::Done { evidence: done.into() },
         Some(r) if matches!(state(&r).as_str(), "Failed" | "Canceled") => Inspection::Needed { changes: vec![format!("{create} again (the last try ended as {})", state(&r))] },
+        Some(r) if super::mcp::deleting(&r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish deleting it, then: {create}")] },
         Some(r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish creating it ({})", state(&r))] },
         None => Inspection::Needed { changes: vec![create] },
     })

@@ -118,8 +118,11 @@ async fn a_vault_deleted_by_hand_is_made_again_under_a_new_name() {
     journal.set_output("abc123", "scenarioStorage", "ste7abc123old00001").unwrap();
     journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-old1").unwrap();
     // The vault GET is not scripted: Azure says it is not there (it sits in the recycle bin under its name).
+    let no_deployment = json!({"error": {"code": "DeploymentNotFound", "message": "not found"}});
     api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
-        .expect(Method::Get, "deployments/e7lab-scenario", 404, json!({"error": {"code": "DeploymentNotFound", "message": "not found"}}))
+        // Read to know that nothing is making the vault, then before the build.
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, no_deployment.clone())
+        .expect(Method::Get, "deployments/e7lab-scenario", 404, no_deployment)
         .expect(Method::Put, "deployments/e7lab-scenario", 201, json!({}))
         .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "new"));
     let lab = scenario_lab();
@@ -1338,4 +1341,54 @@ fn every_perception_agent_has_its_team() {
     assert_eq!(agent_team("Incident Remediation Agent"), Some("green"), "as the portal colours its tile");
     assert_eq!(PERCEPTION_AGENTS.len(), 12);
     assert_eq!(agent_team("Triage Agent (Security Copilot)"), None, "not Perception's agent");
+}
+
+/// A run that was cut short left Azure building the scenario: the vault is
+/// not there yet, and the one being made is the lab's.
+#[tokio::test]
+async fn a_vault_azure_is_still_making_keeps_its_name() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    scenario_providers(&api);
+    journal.set_output("abc123", "scenarioStorage", "ste7abc123old00001").unwrap();
+    journal.set_output("abc123", "scenarioVault", "kv-e7lab-abc123-old1").unwrap();
+    let running = json!({"properties": {"provisioningState": "Running"}});
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, running.clone())
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, running)
+        .expect(Method::Get, "deployments/e7lab-scenario", 200, built_scenario("ste7abc123old00001", "kv-e7lab-abc123-old1"));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+    scenarios::ScenarioCloud.apply(&ctx).await.unwrap();
+    assert_eq!(journal.output("abc123", "scenarioVault").unwrap().as_deref(), Some("kv-e7lab-abc123-old1"));
+    assert!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").is_empty(), "waited for, not sent again");
+}
+
+/// A run cut short after some signals went out sends only the others next
+/// time: no second set of sample alerts, no second test phish.
+#[tokio::test]
+async fn a_set_of_signals_cut_short_goes_on_with_the_ones_left() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", scenarios::SENT_SO_FAR, r#"{"at":"2026-12-24 09:00","sent":[["cloud","Asked Defender for Cloud for sample alerts (KeyVaults)."]]}"#).unwrap();
+    api.expect(Method::Post, "/v1.0/me/sendMail", 202, json!(null));
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::SIGNALS_STEP };
+    let message = scenarios::ScenarioSignals.apply(&ctx).await.unwrap();
+    assert!(message.starts_with("Asked Defender for Cloud for sample alerts (KeyVaults). Mailed a harmless test phish"), "{message}");
+    assert!(api.calls_matching(Method::Post, "simulate").is_empty(), "the sample alerts were asked for already");
+    assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("cloud,phish"));
+    assert_eq!(journal.output("abc123", scenarios::SIGNALS_AT).unwrap().as_deref(), Some("2026-12-24 09:00"), "its alerts are looked for from the first signal on");
+    assert!(journal.output("abc123", scenarios::SENT_SO_FAR).unwrap().is_none(), "the next set starts from nothing");
+
+    // Send the signals again asks for a whole new set.
+    journal.set_output("abc123", scenarios::SENT_SO_FAR, "{}").unwrap();
+    crate::commands::scenarios::scenario_prepare(&journal, "abc123", "signals").unwrap();
+    assert!(journal.output("abc123", scenarios::SENT_SO_FAR).unwrap().is_none());
+
+    // So does Save cost, which removed what the first ones were sent to.
+    journal.set_output("abc123", scenarios::SENT_SO_FAR, "{}").unwrap();
+    journal.set_step("abc123", scenarios::SIGNALS_STEP, StepState::Pending, "").unwrap();
+    scenarios::forget_signals(&journal, "abc123").unwrap();
+    assert!(journal.output("abc123", scenarios::SENT_SO_FAR).unwrap().is_none());
 }

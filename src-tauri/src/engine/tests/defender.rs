@@ -1084,3 +1084,14 @@ async fn a_final_check_that_no_longer_passes_shows_its_lines_and_promises_no_rep
     assert!(guide.iter().any(|item| item.url == Some("https://entra.microsoft.com/") && item.control == Some("Entra ID > Sign-in logs")), "{guide:?}");
     assert_eq!(guide.last().unwrap().action, "Come back here. The app checks it by itself.");
 }
+
+/// Perception is off only when Microsoft says so: a read that failed is
+/// said as such, never taken for a tenant without it.
+#[tokio::test]
+async fn a_perception_read_that_failed_is_not_perception_off() {
+    for (status, answers) in [(200, Some(true)), (404, Some(false)), (403, Some(false)), (503, None), (401, None)] {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/playbookDefinitions", status, json!({ "value": [{ "id": "p1" }] }));
+        assert_eq!(secops::perception_answers(&api).await.ok(), answers, "{status}");
+    }
+}

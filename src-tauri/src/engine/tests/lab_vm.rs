@@ -379,3 +379,23 @@ async fn the_desktop_card_reads_a_vm_being_deleted_and_a_vm_shut_down_inside_win
         .expect(Method::Get, "sessionHosts/", 200, json!({"properties": {"status": "Unavailable"}}));
     assert_eq!(steps::desktop_access(&api, &lab(), "e7lab-abc123").await.unwrap().power, "stopped", "still allocated, still billing");
 }
+
+/// A lab continued on another computer after its VM's deployment failed: the
+/// VM's own name is taken from the deployment, so no second VM is built.
+#[tokio::test]
+async fn a_failed_deployment_still_names_the_vm_on_another_computer() {
+    let failed = json!({"properties": {"provisioningState": "Failed", "parameters": {"vmName": {"value": "e7lab-abc123-2"}}}});
+    let mut lab = lab();
+    lab.options.include_vm = true;
+    for (recorded, name) in [(None, "e7lab-abc123-2"), (Some("e7lab-abc123-3"), "e7lab-abc123-3")] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        if let Some(recorded) = recorded {
+            journal.set_output("abc123", "vmName", recorded).unwrap();
+        }
+        api.expect(Method::Get, "deployments/e7lab-session-host", 200, failed.clone());
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "session-host" };
+        let _ = steps::SessionHost.inspect(&ctx).await.unwrap();
+        assert_eq!(journal.output("abc123", "vmName").unwrap().as_deref(), Some(name), "a rebuild's newer name stays");
+    }
+}

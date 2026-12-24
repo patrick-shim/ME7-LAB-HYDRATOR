@@ -597,6 +597,10 @@ pub fn home_app_url(subscription_id: &str) -> String {
     format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}/providers/Microsoft.App/containerApps/{APP_NAME}?{}", juice::HOME_RG, juice::APP_API)
 }
 
+pub fn shop_label() -> String {
+    format!("OWASP Juice Shop {APP_NAME}")
+}
+
 /// Front Door's profile in subscription `subscription_id`: what bills.
 pub fn home_profile_url(subscription_id: &str) -> String {
     format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{RG}/providers/Microsoft.Cdn/profiles/{PROFILE}?{CDN_API}")
@@ -695,6 +699,45 @@ async fn remove_for_new_tier(ctx: &StepCtx<'_>) -> Result<(), String> {
 }
 
 pub struct JuiceWaf;
+
+/// Runs the second Juice Shop in the Juice Shop home, for this lab. Its
+/// address in Azure.
+async fn second_shop(ctx: &StepCtx<'_>) -> Result<String, String> {
+    let id = &ctx.lab.lab_id;
+    let env = ctx
+        .api
+        .get_opt(&juice::environment_url(ctx))
+        .await?
+        .filter(|e| state(e) == "Succeeded")
+        .ok_or("Your Juice Shop home is not ready yet. Choose Continue hydrating: the Juice Shop step makes it first.")?;
+    let env_id = text(&env, "/id");
+    let region = Some(text(&env, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| ctx.lab.options.region.clone());
+    let url = app_url(ctx);
+    let existing = ctx.api.get_opt(&url).await?;
+    if let Some(app) = &existing {
+        if let Some(owner) = juice::owner_of(ctx, app, STEP).await? {
+            return Err(in_use_by(&owner));
+        }
+    }
+    let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == juice::IMAGE && text(app, "/tags/e7lab") == *id);
+    let app = if current && ctx.recorded(&url)? {
+        existing.expect("checked above")
+    } else {
+        let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: shop_label(), delete_url: url.clone(), purge_url: None })?) };
+        if let Err(e) = ctx.api.call(Method::Put, &url, Some(juice::app_body(id, &region, &env_id, &[]))).await {
+            if let Some(entry) = entry {
+                ctx.abandon(entry, &e)?;
+            }
+            return Err(e.to_string());
+        }
+        wait_ready(ctx, &url, "The second Juice Shop", 15).await?
+    };
+    let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
+    if fqdn.is_empty() {
+        return Err("The second Juice Shop has no Azure address yet. Choose Continue hydrating in a minute.".into());
+    }
+    Ok(fqdn)
+}
 
 #[async_trait]
 impl Step for JuiceWaf {
@@ -821,38 +864,7 @@ impl Step for JuiceWaf {
         }
 
         // 1. The second Juice Shop, in the Juice Shop home.
-        let env = ctx
-            .api
-            .get_opt(&juice::environment_url(ctx))
-            .await?
-            .filter(|e| state(e) == "Succeeded")
-            .ok_or("Your Juice Shop home is not ready yet. Choose Continue hydrating: the Juice Shop step makes it first.")?;
-        let env_id = text(&env, "/id");
-        let region = Some(text(&env, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| options.region.clone());
-        let url = app_url(ctx);
-        let existing = ctx.api.get_opt(&url).await?;
-        if let Some(app) = &existing {
-            if let Some(owner) = juice::owner_of(ctx, app, STEP).await? {
-                return Err(in_use_by(&owner));
-            }
-        }
-        let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == juice::IMAGE && text(app, "/tags/e7lab") == id);
-        let app = if current && ctx.recorded(&url)? {
-            existing.expect("checked above")
-        } else {
-            let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: format!("OWASP Juice Shop {APP_NAME}"), delete_url: url.clone(), purge_url: None })?) };
-            if let Err(e) = ctx.api.call(Method::Put, &url, Some(juice::app_body(&id, &region, &env_id, &[]))).await {
-                if let Some(entry) = entry {
-                    ctx.abandon(entry, &e)?;
-                }
-                return Err(e.to_string());
-            }
-            wait_ready(ctx, &url, "The second Juice Shop", 15).await?
-        };
-        let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
-        if fqdn.is_empty() {
-            return Err("The second Juice Shop has no Azure address yet. Choose Continue hydrating in a minute.".into());
-        }
+        let fqdn = second_shop(ctx).await?;
 
         // 2. Front Door's resource group, and Front Door made again when the tier changed.
         front_door_group(ctx).await?;

@@ -1,0 +1,193 @@
+//! What the window's pages show, as lines and JSON.
+
+use super::args::Args;
+use super::output::{juice_lines, print, print_queries, steps_json};
+use super::sign_in::save_rotated;
+use crate::engine;
+use crate::AppState;
+use serde_json::{json, Value};
+
+/// `cli permissions`.
+pub(super) async fn permissions(state: &AppState, id: String) -> Result<(), String> {
+    // Permissions added in later versions that this tenant's lab app lacks.
+    crate::signed_in(state, &id).await?;
+    // An error when they could not be read: that is not "OK". Its advice names commands here.
+    let gaps = crate::lab_app_gaps(state, None).await.map_err(|e| super::output::for_command_line(&e, Some(&id)))?;
+    // So does each gap's, in its line and in the JSON after the lines.
+    let gaps: Vec<String> = gaps.iter().map(|gap| super::output::for_command_line(gap, Some(&id))).collect();
+    for gap in &gaps {
+        println!("MISSING {gap}");
+    }
+    if gaps.is_empty() {
+        println!("LAB APP PERMISSIONS OK");
+    }
+    print(&json!(gaps));
+    Ok(())
+}
+
+/// `cli status`.
+pub(super) fn status(state: &AppState, id: String) -> Result<(), String> {
+    let outputs: serde_json::Map<String, Value> = state.journal.outputs(&id)?.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+    print(&json!({
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "running": crate::lablock::holder(&id),
+        "profile": state.profiles.get(&id)?,
+        "steps": steps_json(state, &id)?,
+        "openEntries": state.journal.open_entries(&id)?,
+        "outputs": outputs,
+    }));
+    Ok(())
+}
+
+/// `cli juice-dns`.
+pub(super) async fn juice_dns(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    // The Juice Shop DNS records the window lists with Copy buttons,
+    // with what public DNS shows for each; --wait checks every 20
+    // seconds until the required ones are there.
+    // --waf: the records of Juice Shop behind Azure WAF instead.
+    let ctx = crate::lab_context(state, &id).await?;
+    let api = crate::engine_api(state, &id, true);
+    let waf = args.flag("waf");
+    let step_id = if waf { engine::juice_waf::DNS_STEP } else { "juice-dns" };
+    let step = engine::StepCtx { lab: &ctx, api: &api, journal: &state.journal, step_id };
+    loop {
+        let records = if waf { engine::juice_waf::current_records(&step).await? } else { engine::juice::current_records(&step).await? };
+        if records.is_empty() {
+            println!("{}", if waf {
+                "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-domain <your domain> --juice-host <name> --juice-waf on."
+            } else {
+                "No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>."
+            });
+            break;
+        }
+        for line in juice_lines(&records) {
+            println!("{line}");
+        }
+        if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
+            println!("{}", if waf {
+                "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-waf-domain) waits for Front Door's certificate, from a few minutes up to an hour; the host name opens in a browser only once that step is done."
+            } else {
+                "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done."
+            });
+            break;
+        }
+        if !args.flag("wait") {
+            return Err(format!("Waiting for you on: {step_id}"));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    }
+    Ok(())
+}
+
+/// `cli queries`.
+pub(super) fn queries(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    // The advanced hunting queries the window shows with a Copy
+    // button, as plain text to paste into Defender.
+    let options = state.profiles.get(&id)?.options;
+    let include_vm = options.as_ref().map(|o| o.include_vm).unwrap_or(true);
+    let vms = if include_vm { Some(engine::hunting::LabVms::of(&state.journal, &id)?) } else { None };
+    let identity = options.as_ref().is_some_and(|o| o.identity).then_some(id.as_str());
+    print_queries(args.value("step"), vms.as_ref(), identity)?;
+    Ok(())
+}
+
+/// `cli scenarios`.
+pub(super) fn scenarios(state: &AppState, id: String) -> Result<(), String> {
+    let view = crate::scenario_view_for(state, &id)?;
+    print(&serde_json::to_value(&view).unwrap_or_default());
+    for line in engine::scenarios::view_lines(&view) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `cli identity`.
+pub(super) fn identity(state: &AppState, id: String) -> Result<(), String> {
+    // The lab's Active Directory and Defender for Identity, as the
+    // Perception scenarios page shows it: 0 when the sensor watches
+    // the domain, 3 while it waits, 1 when a step failed or it is off.
+    let options = state.profiles.get(&id)?.options;
+    if !options.as_ref().is_some_and(|o| o.identity) {
+        return Err("Active Directory and Defender for Identity is off in Lab options. Turn it on: options --identity on, then hydrate.".into());
+    }
+    let view = engine::identity::view(&state.journal, &id)?;
+    print(&serde_json::to_value(&view).unwrap_or_default());
+    for line in engine::identity::view_lines(&view) {
+        println!("{line}");
+    }
+    let steps = state.journal.steps(&id)?;
+    if let Some(failed) = steps.iter().find(|r| engine::identity::STEPS.contains(&r.step_id.as_str()) && r.state == engine::journal::StepState::Failed) {
+        return Err(format!("Failed: {}: {}", failed.step_id, failed.message));
+    }
+    if !view.watched {
+        let next = engine::identity::STEPS.iter().find(|s| !steps.iter().any(|r| r.step_id == **s && r.state == engine::journal::StepState::Done)).copied().unwrap_or(engine::identity::SENSOR_STEP);
+        return Err(format!("Waiting for you on: {next} (choose hydrate --yes; Microsoft can take up to an hour to switch the sensor on)"));
+    }
+    Ok(())
+}
+
+/// `cli exposure`.
+pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    match args.value("action") {
+        None => {
+            let view = crate::exposure_view_for(state, &id).await;
+            save_rotated(state, &id).await?;
+            for line in engine::exposure::lines(&view?) {
+                println!("{line}");
+            }
+        }
+        Some(action) => {
+            if ["pen-test", "protect"].contains(&action) && !args.flag("yes") {
+                return Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."));
+            }
+            let done = crate::exposure_action_for(state, &id, action, args.value("host"), args.value("session")).await;
+            save_rotated(state, &id).await?;
+            println!("{}", done?);
+        }
+    }
+    Ok(())
+}
+
+/// `cli scenario-alerts`.
+pub(super) async fn scenario_alerts(state: &AppState, id: String) -> Result<(), String> {
+    let alerts = crate::scenario_alerts_for(state, &id).await;
+    save_rotated(state, &id).await?;
+    for line in engine::scenario_alerts::lines(&alerts?) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `cli perception-cost`.
+pub(super) async fn perception_cost(state: &AppState, id: String) -> Result<(), String> {
+    let cost = crate::perception_cost_for(state, &id).await;
+    save_rotated(state, &id).await?;
+    for line in engine::perception_cost::cost_lines(&cost?) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `cli log`.
+pub(super) async fn log(args: &Args, id: String) -> Result<(), String> {
+    // The lab's activity log, as the app window shows it; --follow
+    // keeps printing new lines until stopped.
+    let since: Option<i64> = args.value("since").map(|m| m.trim_end_matches('m').parse().map_err(|_| "--since takes minutes, such as 30m.")).transpose()?;
+    let print_line = |v: &Value| println!("{} {:<9} {:<22} {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
+    let lines = crate::activitylog::read(&id, since);
+    lines.iter().for_each(print_line);
+    if args.flag("follow") {
+        let mut seen = crate::activitylog::read(&id, None).len();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let all = crate::activitylog::read(&id, None);
+            // A rotated file starts again from zero.
+            if all.len() < seen {
+                seen = 0;
+            }
+            all.iter().skip(seen).for_each(print_line);
+            seen = all.len();
+        }
+    }
+    Ok(())
+}

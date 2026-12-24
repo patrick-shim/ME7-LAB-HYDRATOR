@@ -741,3 +741,21 @@ async fn a_model_deployment_refused_for_quota_says_what_to_do() {
     let other = FoundryModel.apply(&ctx).await.unwrap_err();
     assert!(!other.contains("Quota page") && !other.contains("another region"), "{other}");
 }
+
+/// A Foundry resource Azure is deleting: waited for, then said to be gone.
+#[tokio::test]
+async fn a_foundry_resource_deleted_while_the_app_waits_says_to_continue_later() {
+    use super::foundry::FoundryAccount;
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let deleting = json!({"properties": {"provisioningState": "Deleting"}});
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-account" };
+    api.expect(Method::Get, "accounts/aif-e7lab-abc123", 200, deleting.clone());
+    let Inspection::Needed { changes } = FoundryAccount.inspect(&ctx).await.unwrap() else { panic!("expected Needed") };
+    assert!(changes[0].starts_with("Wait for Azure to finish deleting it, then: Create Foundry resource"), "{changes:?}");
+    api.expect(Method::Get, "providers/Microsoft.CognitiveServices?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, deleting.clone())
+        .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, deleting);
+    let error = FoundryAccount.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("was deleted by Azure while the app waited for it") && error.contains("Continue hydrating"), "{error}");
+}

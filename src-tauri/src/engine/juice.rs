@@ -58,6 +58,7 @@ pub const ADDRESS_TAG: &str = "e7lab-juice-address";
 /// The lab's record notes the home under this id. Dehydrate offers Remove or
 /// Keep for next time, and keeps it unless you choose Remove.
 pub const HOME_STEP: &str = "juice-home";
+pub const STEP: &str = "juice-shop";
 const RG_API: &str = "api-version=2021-04-01";
 
 /// Where 1.0.20 to 1.0.22 ran Juice Shop: its own environment in the lab
@@ -149,11 +150,21 @@ fn app_url(ctx: &StepCtx<'_>) -> String {
     format!("{}?{APP_API}", app_base(ctx))
 }
 
+/// The shared Juice Shop in subscription `subscription_id`, as a lab's
+/// record names it: its tag names the lab that runs it.
+pub fn shop_url(subscription_id: &str) -> String {
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{HOME_RG}/providers/Microsoft.App/containerApps/{APP_NAME}?{APP_API}")
+}
+
+pub fn shop_label() -> String {
+    format!("OWASP Juice Shop {APP_NAME}")
+}
+
 /// The other lab that still runs the shared Juice Shop app, if any: the lab
 /// its tag names, while that lab's resource group is there or this computer
 /// has its Juice Shop step done. A lab that is gone left it to be taken over.
 async fn live_owner(ctx: &StepCtx<'_>, app: &Value) -> Result<Option<String>, String> {
-    owner_of(ctx, app, "juice-shop").await
+    owner_of(ctx, app, STEP).await
 }
 
 /// The other lab that still uses a shared app this lab's `step` runs (see
@@ -787,7 +798,7 @@ pub struct JuiceShop;
 impl Step for JuiceShop {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: "juice-shop", stage: "Security operations", title: "Run OWASP Juice Shop for Perception's pen test",
+            id: STEP, stage: "Security operations", title: "Run OWASP Juice Shop for Perception's pen test",
             why: "Perception's Web App Pen Test Agent needs a web app on the internet that you own. OWASP Juice Shop is a shop app that is vulnerable on purpose, made for this kind of test. It runs in your Juice Shop home, its own Azure Container Apps environment outside the lab, always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home (free while empty), so the next Hydrate brings it back at the same address and your DNS records keep working.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: PEN_TEST_DOC,
@@ -819,14 +830,14 @@ impl Step for JuiceShop {
             changes.push(format!("Move Juice Shop out of {} into the home: its address changes one last time, so update the CNAME once", ctx.lab.resource_group()));
         }
         match &app {
-            Some(app) if state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") != IMAGE => {
-                changes.push(format!("Update Juice Shop {APP_NAME} to version {VERSION}"));
-            }
             Some(app) if state(app) == "Succeeded" && text(app, "/tags/e7lab") != ctx.lab.lab_id => {
                 if let Some(owner) = live_owner(ctx, app).await? {
                     return Ok(Inspection::Blocked { reason: in_use_by(&owner) });
                 }
                 changes.push(format!("Take over Juice Shop {APP_NAME}, left by an earlier lab, for this lab"));
+            }
+            Some(app) if state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") != IMAGE => {
+                changes.push(format!("Update Juice Shop {APP_NAME} to version {VERSION}"));
             }
             Some(app) if state(app) == "Succeeded" && !text(app, "/properties/configuration/ingress/fqdn").is_empty() => {
                 if changes.is_empty() {
@@ -865,7 +876,7 @@ impl Step for JuiceShop {
             // Recorded for this lab even when an earlier lab made it: this
             // lab's Dehydrate removes it.
             let entry = if !ctx.recorded(&url)? {
-                Some(ctx.record_first(&Change::Created { label: format!("OWASP Juice Shop {APP_NAME}"), delete_url: url.clone(), purge_url: None })?)
+                Some(ctx.record_first(&Change::Created { label: shop_label(), delete_url: url.clone(), purge_url: None })?)
             } else {
                 None
             };
@@ -936,7 +947,7 @@ impl Step for JuiceDns {
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: CUSTOM_DOMAINS_DOC,
             portal_url: Some("https://security.microsoft.com/"),
-            depends_on: &["juice-shop"], est_monthly_usd: 0,
+            depends_on: &[STEP], est_monthly_usd: 0,
         }
     }
 

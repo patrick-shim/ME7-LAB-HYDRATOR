@@ -6,8 +6,8 @@
 //! which Microsoft's own internal billing accounts refuse; the resource
 //! group's costs can be read wherever your account may read that group.
 
-use super::secops::{perception_entitlement_at, PerceptionEntitlement};
-use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use super::secops::{perception_answers, perception_entitlement_at, PerceptionEntitlement};
+use crate::api::{Api, ApiError, Method, ARM};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -167,12 +167,7 @@ fn refused(entitlement: &PerceptionEntitlement, e: &ApiError, portal_url: &str) 
 pub async fn perception_cost(api: &dyn Api, tenant: &str) -> Result<PerceptionCost, String> {
     let Some(entitlement) = perception_entitlement_at(api).await? else {
         // Perception may still be on, billed in a subscription this account cannot read.
-        let answers = match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
-            Ok(answer) => answer.as_ref().and_then(|a| a.get("value")).and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
-            // Microsoft refuses a tenant without Perception.
-            Err(e) if e.status() == Some(403) => false,
-            Err(e) => return Err(format!("The app could not read whether Perception is on in this tenant: {e}")),
-        };
+        let answers = perception_answers(api).await.map_err(|e| format!("The app could not read whether Perception is on in this tenant: {e}"))?;
         return Ok(if answers {
             PerceptionCost {
                 state: "out-of-view".into(),

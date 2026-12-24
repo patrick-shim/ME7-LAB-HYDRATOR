@@ -23,6 +23,14 @@ pub const MULTI_SESSION_REASON: &str = "Not chosen: the lab desktop is Windows 1
 
 pub struct GsaTenant;
 
+impl GsaTenant {
+    /// Whether the tenant is activated, or Microsoft is at it.
+    async fn requested(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
+        Ok(matches!(s(&status, "onboardingStatus").as_str(), "onboarded" | "onboardingInProgress"))
+    }
+}
+
 #[async_trait]
 impl Step for GsaTenant {
     fn info(&self) -> StepInfo {
@@ -56,12 +64,10 @@ impl Step for GsaTenant {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
-        let requested = matches!(s(&status, "onboardingStatus").as_str(), "onboarded" | "onboardingInProgress");
-        match if requested { Ok(Value::Null) } else { ctx.api.call(Method::Post, &format!("{GRAPH}/beta/networkAccess/microsoft.graph.networkaccess.onboard"), None).await } {
+        match if Self::requested(ctx).await? { Ok(Value::Null) } else { ctx.api.call(Method::Post, &format!("{GRAPH}/beta/networkAccess/microsoft.graph.networkaccess.onboard"), None).await } {
             Ok(_) => {}
-            // Already activated.
-            Err(ApiError::Failed(m)) if m.contains("409") => {}
+            // Activated meanwhile: a conflict can also mean that the tenant is busy.
+            Err(e) if e.status() == Some(409) && Self::requested(ctx).await? => {}
             Err(ApiError::Permission(_)) => {
                 return Err(format!(
                     "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Get started > Activate (needs Global Secure Access Administrator or Security Administrator), then choose Check now."

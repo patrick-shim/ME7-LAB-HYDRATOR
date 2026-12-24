@@ -558,11 +558,38 @@ pub(super) fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: 
     }
 }
 
+/// What the labs of a subscription share by name (the two Juice Shops, and
+/// Front Door before the second one) belongs to the lab a Juice Shop's tag
+/// names. The address of that Juice Shop, or None for anything else.
+fn shared_shop(url: &str) -> Option<String> {
+    use super::{juice, juice_waf};
+    let sub = url.split("/subscriptions/").nth(1)?.split('/').next()?;
+    if url == juice::shop_url(sub) {
+        Some(juice::shop_url(sub))
+    } else if url == juice_waf::home_app_url(sub) || url == juice_waf::home_group_url(sub) {
+        Some(juice_waf::home_app_url(sub))
+    } else {
+        None
+    }
+}
+
+/// Whether another lab uses `url` by now, as [`shared_shop`] says.
+async fn another_labs(api: &dyn Api, owner: &str, url: &str) -> Result<bool, String> {
+    let Some(shop) = shared_shop(url) else { return Ok(false) };
+    let app = super::get_opt_registered(api, &shop).await?;
+    Ok(app.as_ref().and_then(|a| a.pointer("/tags/e7lab")).and_then(Value::as_str).is_some_and(|lab| super::is_lab_id(lab) && lab != owner))
+}
+
 /// `at_end`: a slow Azure delete may come back as [`UndoOutcome::Deleting`],
 /// for the caller to check again at the end, instead of waiting 15 minutes.
 pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at_end: bool) -> Result<UndoOutcome, String> {
     match change {
         Change::Created { delete_url, purge_url, .. } => {
+            if let Some(owner) = owner {
+                if another_labs(api, owner, delete_url).await? {
+                    return Ok(UndoOutcome::Drifted("Left as is: another lab uses it now.".into()));
+                }
+            }
             // 404: already deleted (by the other computer, the leftover search
             // or an earlier run). Then only a copy still in the recycle bin
             // needs purging, and its absence there is final.

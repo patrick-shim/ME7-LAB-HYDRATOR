@@ -194,7 +194,7 @@ pub(super) fn adopted_lines(adopted: &engine::Adoption, lab: &str) -> Vec<String
         lines.push(format!("NOTE {} grant(s) this lab made on another computer are now on this computer's record.", adopted.grants));
     }
     if adopted.groups > 0 {
-        lines.push(format!("NOTE {} resource group(s) this lab built from another computer are now on this computer's record.", adopted.groups));
+        lines.push(format!("NOTE {} resource(s) this lab built from another computer are now on this computer's record.", adopted.groups));
     }
     // Advice in Microsoft's answer is said as a command here: no window, no buttons.
     lines.extend(adopted.warnings(SAME_COMMAND).into_iter().map(|warning| format!("WARN {}", reason_here(&warning, SAME_COMMAND, lab))));

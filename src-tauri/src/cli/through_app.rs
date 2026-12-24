@@ -128,7 +128,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         return Err("Save cost deletes the lab's billable resources. Pass --yes.".into());
     }
     if matches!(command, "remove-setup") && !args.flag("yes") {
-        return Err(super::run::REMOVE_SETUP_NEEDS_YES.into());
+        return Err(super::setup::REMOVE_SETUP_NEEDS_YES.into());
     }
     let request = json!({
         "lab": lab,
@@ -236,7 +236,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     if let (true, Some(kept)) = (command == "remove-setup", value.as_str()) {
         if kept.is_empty() {
             println!("Tenant setup removed.");
-            println!("{}", super::run::REMOVED_SETUP_NOTE);
+            println!("{}", super::setup::REMOVED_SETUP_NOTE);
         } else {
             println!("KEPT {kept}");
         }

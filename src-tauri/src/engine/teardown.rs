@@ -417,7 +417,8 @@ pub fn unread_group(label: &str, error: &str, again: &str) -> Residual {
 /// (or in a run this computer has no record of), recorded here too, so
 /// Save cost, Remove Active Directory and Dehydrate remove it and price it
 /// like on the computer that built it: the Active Directory group and the
-/// Perception scenario's group, the lab's by name and tag, and Front Door
+/// Perception scenario's group, the lab's by name and tag, the two Juice
+/// Shops with the lab's tag in the home they share, and Front Door
 /// while the second Juice Shop behind it carries this lab's tag.
 async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<(usize, Vec<(String, String)>), String> {
     if lab.subscription_id.is_empty() {
@@ -446,6 +447,21 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
             Ok(Some(group)) if there(&group) && group.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
             Ok(_) => {}
             Err(e) => unchecked.push((label, e.to_string())),
+        }
+    }
+    // The two Juice Shops live in a home the labs share: each is the lab's
+    // that its tag names.
+    for (step, url, label) in [
+        (super::juice::STEP, super::juice::shop_url(sub), super::juice::shop_label()),
+        (juice_waf::STEP, juice_waf::home_app_url(sub), juice_waf::shop_label()),
+    ] {
+        if recorded(&url) {
+            continue;
+        }
+        match super::get_opt_registered(api, &url).await {
+            Ok(Some(app)) if there(&app) && app.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
+            Ok(_) => {}
+            Err(e) => unchecked.push((label, e)),
         }
     }
     // Front Door is shared by name, not marked as one lab's: it is this

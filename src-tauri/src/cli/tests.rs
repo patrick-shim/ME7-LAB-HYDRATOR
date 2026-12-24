@@ -13,9 +13,17 @@ use super::until_ready::{is_refusal, summary, summary_line};
 use crate::engine;
 use crate::engine::journal::StepState;
 
+/// One function of a source file: from its name to the end of its body.
+fn function(source: &str, name: &str) -> String {
+    let source = source.replace("\r\n", "\n");
+    let from = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+    let end = source[from..].find("\n}\n").unwrap_or_else(|| panic!("the end of {name}"));
+    source[from..from + end].to_owned()
+}
+
 /// The command line's source, all its files.
 fn cli_source() -> String {
-    [include_str!("mod.rs"), include_str!("args.rs"), include_str!("help.rs"), include_str!("output.rs"), include_str!("run.rs"), include_str!("sign_in.rs"), include_str!("through_app.rs"), include_str!("until_ready.rs"), include_str!("updates.rs"), include_str!("tests.rs")].concat()
+    [include_str!("mod.rs"), include_str!("args.rs"), include_str!("help.rs"), include_str!("output.rs"), include_str!("run.rs"), include_str!("setup.rs"), include_str!("options.rs"), include_str!("runs.rs"), include_str!("cleanup.rs"), include_str!("pages.rs"), include_str!("sign_in.rs"), include_str!("through_app.rs"), include_str!("until_ready.rs"), include_str!("updates.rs"), include_str!("tests.rs")].concat()
 }
 
 #[test]
@@ -421,19 +429,19 @@ fn a_cleanup_that_runs_here_says_its_result_as_commands() {
 /// stayed through the same words, in their lines and in their result.
 #[test]
 fn removals_that_run_here_say_their_reasons_as_commands() {
-    let source = include_str!("run.rs");
-    let arm = |from: &str, to: &str| {
-        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
-        &body[..body.find(to).unwrap_or_else(|| panic!("{to}"))]
+    // Up to the command's last line, which says the verdict.
+    let arm = |name: &str, last: &str| {
+        let body = function(include_str!("cleanup.rs"), name);
+        body[..body.find(last).unwrap_or_else(|| panic!("{last}"))].to_owned()
     };
-    let other = arm("\"other-labs\" => {", "headlines(\"remove-lab\"");
+    let other = arm("other_labs", "headlines(\"remove-lab\"");
     assert!(other.contains("residual.reason = super::output::reason_here(&residual.reason, &again, &id)") && other.contains("println!(\"SWEEP {}\", super::output::reason_here(&m, &again, &id))"), "{other}");
     assert!(other.contains("format!(\"Remove lab {}'s objects again\", other.trim().to_ascii_lowercase())"), "the retry as Other labs names it, with the id as the removal words it: {other}");
-    let sweep = arm("\"sweep\" => {", "headlines(\"sweep\"");
+    let sweep = arm("sweep", "headlines(\"sweep\"");
     assert!(sweep.contains("*reason = super::output::reason_here(reason, again, &id)"), "{sweep}");
     // Dehydrate, Save cost and Remove Active Directory: the whole result, before it is printed and closed.
     for command in ["dehydrate", "remove-billable", "identity-remove"] {
-        let body = arm(&format!("\"{command}\" => {{"), &format!("headlines(\"{command}\""));
+        let body = arm(&command.replace('-', "_"), &format!("headlines(\"{command}\""));
         let said = body.find(&format!("super::output::cleanup_said_here(&mut report, \"{command}\", &id);")).unwrap_or_else(|| panic!("{command} says its result as commands: {body}"));
         let printed = body.find("let value = serde_json::to_value(report)").unwrap_or_else(|| panic!("{command} prints its result: {body}"));
         assert!(said < printed, "{command}: the result is said as commands before it is printed");
@@ -881,17 +889,12 @@ fn a_missing_permission_names_commands_when_the_command_runs_here() {
         assert_eq!(said, format!("The lab app in this tenant lacks {scope}: {why}. Run cli setup --lab 20261221-2100 and sign in as a Global Administrator; then run cli sign-in --lab 20261221-2100 --remember if a command asks for a sign-in."));
     }
     // Both commands print a gap through those words, and permissions prints its JSON from the same list.
-    let source = include_str!("run.rs");
-    let arm = |from: &str, to: &str| {
-        let body = &source[source.find(from).unwrap_or_else(|| panic!("{from}"))..];
-        &body[..body.find(to).unwrap_or_else(|| panic!("{to}"))]
-    };
-    let permissions = arm("\"permissions\" => {", "\"status\" => {");
+    let permissions = function(include_str!("pages.rs"), "permissions");
     let said = permissions.find("let gaps: Vec<String> = gaps.iter().map(|gap| super::output::for_command_line(gap, Some(&id))).collect();").unwrap_or_else(|| panic!("permissions says each gap as commands: {permissions}"));
     for printed in ["println!(\"MISSING {gap}\")", "print(&json!(gaps))"] {
         assert!(permissions.find(printed).is_some_and(|at| at > said), "{printed} comes after the gaps are said as commands: {permissions}");
     }
-    let dehydrate = arm("\"dehydrate\" => {", "headlines(\"dehydrate\"");
+    let dehydrate = function(include_str!("cleanup.rs"), "dehydrate");
     assert!(dehydrate.contains("println!(\"WARN {}\", super::output::for_command_line(&gap, Some(&id)))"), "{dehydrate}");
     // The activity log keeps the window's words: the window shows it.
     assert!(dehydrate.contains("crate::activitylog::write(&id, \"undo\", \"\", &gap);"), "{dehydrate}");
@@ -902,16 +905,14 @@ fn a_missing_permission_names_commands_when_the_command_runs_here() {
 /// The notes after it name commands, so they carry the id from then on.
 #[test]
 fn sign_in_names_the_lab_it_ended_on_in_the_commands_it_suggests() {
-    use super::run::kept_sign_in_note;
+    use super::setup::kept_sign_in_note;
     let note = kept_sign_in_note("20261221-2100", false, false).expect("a sign-in that is not kept says so");
     assert!(note.contains("run cli sign-in --lab 20261221-2100 --remember"), "{note}");
     let replaced = kept_sign_in_note("20261221-2100", true, true).expect("a kept sign-in that was replaced says so");
     assert!(replaced.contains("for lab 20261221-2100 was replaced"), "{replaced}");
     assert_eq!(kept_sign_in_note("20261221-2100", false, true), None);
     // The lab is continued before any line names a command, and each such line takes the id from then on.
-    let source = include_str!("run.rs");
-    let arm = &source[source.find("\"sign-in\" => {").expect("the sign-in command")..];
-    let arm = &arm[..arm.find("\"stop\" => {").expect("the command after it")];
+    let arm = function(include_str!("setup.rs"), "sign_in");
     let continued = arm.find("continue_tenant_lab(").expect("the tenant's lab is continued");
     for line in ["kept_sign_in_note(&now,", "for_command_line(&warning, Some(&now))"] {
         assert!(arm.find(line).is_some_and(|at| at > continued), "{line} must come after the lab is continued, with its id from then on");
@@ -972,7 +973,7 @@ fn a_missing_app_registration_names_the_two_commands() {
     // Any other line of the window's work stays as the window said it.
     let other = "Choose Sign in again on Connect.";
     assert_eq!(super::output::setup_line_for_command_line(other), other);
-    let run = include_str!("run.rs");
+    let run = include_str!("setup.rs");
     assert!(run.contains("|step| eprintln!(\"SETUP: {}\", super::output::for_command_line(&step, None))"), "setup's lines here");
     assert!(include_str!("through_app.rs").contains("super::output::setup_line_for_command_line(v[\"text\"].as_str().unwrap_or(\"\"))"), "setup's lines from the window");
     // A disabled app names no button, so nothing in it changes.
@@ -989,13 +990,11 @@ fn a_missing_app_registration_names_the_two_commands() {
 /// without --yes, and the line after a removal, say what that means there.
 #[test]
 fn remove_setup_says_what_it_means_for_other_computers() {
-    use super::run::REMOVE_SETUP_NEEDS_YES;
+    use super::setup::REMOVE_SETUP_NEEDS_YES;
     assert!(REMOVE_SETUP_NEEDS_YES.contains("Other computers that use the same tenant setup can no longer sign in to the lab until you run setup on each of them again."), "{REMOVE_SETUP_NEEDS_YES}");
     assert!(REMOVE_SETUP_NEEDS_YES.contains("--check-only") && REMOVE_SETUP_NEEDS_YES.ends_with("To remove it, pass --yes."));
-    let source = include_str!("run.rs");
-    let arm = &source[source.find("\"remove-setup\" => {").expect("the remove-setup command")..];
-    let arm = &arm[..arm.find("other => return Err").expect("the end of the commands")];
-    use super::run::REMOVED_SETUP_NOTE;
+    let arm = function(include_str!("setup.rs"), "remove_setup");
+    use super::setup::REMOVED_SETUP_NOTE;
     assert!(REMOVED_SETUP_NOTE.starts_with("NOTE Other computers that used this tenant setup can no longer sign in to this tenant.") && REMOVED_SETUP_NOTE.ends_with("run cli setup --lab <id> there once."), "{REMOVED_SETUP_NOTE}");
     let removed = arm.find("println!(\"Tenant setup removed.\");").expect("the removal's line");
     assert!(arm[removed..].contains("println!(\"{REMOVED_SETUP_NOTE}\");"), "{arm}");
@@ -1003,6 +1002,6 @@ fn remove_setup_says_what_it_means_for_other_computers() {
     let window = include_str!("through_app.rs");
     let removed = window.find("println!(\"Tenant setup removed.\");").expect("the removal's line through the window");
     let after = &window[removed..];
-    let note = after.find("println!(\"{}\", super::run::REMOVED_SETUP_NOTE);").expect("the note through the window");
+    let note = after.find("println!(\"{}\", super::setup::REMOVED_SETUP_NOTE);").expect("the note through the window");
     assert!(note < after.find("KEPT").expect("a registration that was kept"), "only when it was deleted");
 }

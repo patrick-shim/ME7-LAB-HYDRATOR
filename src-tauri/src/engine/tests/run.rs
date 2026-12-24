@@ -734,6 +734,11 @@ async fn a_step_left_running_by_a_stopped_app_is_shown_as_interrupted() {
     super::mark_interrupted(&journal, "abc123").unwrap();
     assert_eq!(journal.step_state("abc123", "lab-group").unwrap(), StepState::Failed);
     assert!(journal.steps("abc123").unwrap()[0].message.starts_with("Interrupted"));
+    // One Microsoft was still settling waits for you now, not for that run's end.
+    journal.set_step("abc123", "lab-group", StepState::Pending, "Defender is still turning on. The app asks again at the end of this run.").unwrap();
+    super::mark_interrupted(&journal, "abc123").unwrap();
+    let step = &journal.steps("abc123").unwrap()[0];
+    assert_eq!((&step.state, step.message.as_str()), (&StepState::Pending, "Defender is still turning on. Choose Continue hydrating to ask again."));
 }
 
 #[tokio::test]
@@ -1166,4 +1171,72 @@ async fn check_now_notes_what_a_run_notes_when_it_sees_a_step_done() {
     assert!(confirm_guided(&lab(), &api, &journal, &step, false).await.unwrap());
     assert_eq!(journal.step_state("abc123", "seen").unwrap(), StepState::Done);
     assert_eq!(noted.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A step that ends the run, as Stop does.
+struct EndsTheRun;
+
+#[async_trait::async_trait]
+impl Step for EndsTheRun {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "ends", mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        crate::engine::stop::request(&ctx.lab.lab_id)?;
+        crate::engine::stop::pause(&ctx.lab.lab_id, std::time::Duration::from_secs(5)).await?;
+        Ok("Not reached.".into())
+    }
+}
+
+/// A run that ends early never gets to its end, where it would ask again:
+/// the step's row says what does.
+#[tokio::test]
+async fn a_step_left_for_the_end_of_a_run_that_ended_early_says_to_continue() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    // Stop is kept per lab for the whole process: a lab of its own.
+    lab.lab_id = "early1".into();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Settles { asked: 0.into(), ready_after: 100 }), Box::new(EndsTheRun)];
+    hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    let row = journal.steps("early1").unwrap().into_iter().find(|r| r.step_id == "settles").unwrap();
+    assert_eq!(row.state, StepState::Pending);
+    assert_eq!(row.message, "The new deployment does not answer yet. Choose Continue hydrating to ask again.");
+}
+
+/// Finishes, with a Stop asked for meanwhile.
+struct StopsBehindIt;
+
+#[async_trait::async_trait]
+impl Step for StopsBehindIt {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "last", mode: StepMode::Auto, depends_on: &[], ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Needed { changes: vec![] })
+    }
+    async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        crate::engine::stop::request(&ctx.lab.lab_id)?;
+        Ok("Done.".into())
+    }
+    async fn verify(&self, _: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(true)
+    }
+}
+
+/// The same when Stop comes during the last step: the run is at its end,
+/// and the stop meets the step it was about to ask again.
+#[tokio::test]
+async fn a_stop_during_the_last_step_leaves_the_same_words() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.lab_id = "early2".into();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Settles { asked: 0.into(), ready_after: 100 }), Box::new(StopsBehindIt)];
+    hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
+    let row = journal.steps("early2").unwrap().into_iter().find(|r| r.step_id == "settles").unwrap();
+    assert_eq!(row.message, "The new deployment does not answer yet. Choose Continue hydrating to ask again.");
 }

@@ -172,3 +172,19 @@ async fn a_stale_intune_record_with_the_same_name_does_not_shadow_the_rebuilt_vm
     assert!(matches!(inspection, Inspection::Needed { .. }), "the recorded id is not yet set: {inspection:?}");
     assert_eq!(api.calls_matching(Method::Get, "deviceId%20eq%20'live'").len(), 1, "the live record was preferred");
 }
+
+/// No answer to the create is no refusal: the policy may be there, so it is
+/// neither copied nor asked of you, and the next run finds it.
+#[tokio::test]
+async fn an_edr_policy_whose_create_got_no_clear_answer_is_not_made_a_second_way() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    api.expect(Method::Get, "configurationPolicies", 200, json!({"value": []}))
+        .expect(Method::Post, "deviceManagement/configurationPolicies", 504, json!({"error": {"code": "GatewayTimeout", "message": "The gateway timed out."}}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "mde-onboarding" };
+    let error = MdeOnboardingPolicy.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("504") && !error.starts_with(NEEDS_PORTAL), "{error}");
+    assert_eq!(api.calls_matching(Method::Get, "configurationPolicies").len(), 1, "no copy is looked for");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "what may be there stays on record");
+}

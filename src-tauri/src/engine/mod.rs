@@ -299,6 +299,14 @@ pub struct StepCtx<'a> {
     pub step_id: &'static str,
 }
 
+/// As [`StepCtx::get_opt_registered`], outside a step.
+pub(crate) async fn get_opt_registered(api: &dyn Api, url: &str) -> Result<Option<serde_json::Value>, String> {
+    match api.get_opt(url).await {
+        Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => Ok(None),
+        other => other.map_err(|e| e.to_string()),
+    }
+}
+
 impl StepCtx<'_> {
     /// Records a change before it is made, so a crash between the call and
     /// the record cannot leave a change nobody undoes. Drop it with
@@ -390,10 +398,7 @@ impl StepCtx<'_> {
     /// MissingSubscriptionRegistration, which means it is not there (apply
     /// registers the provider first).
     pub async fn get_opt_registered(&self, url: &str) -> Result<Option<serde_json::Value>, String> {
-        match self.api.get_opt(url).await {
-            Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => Ok(None),
-            other => other.map_err(|e| e.to_string()),
-        }
+        get_opt_registered(self.api, url).await
     }
 
     pub fn output(&self, key: &str) -> Result<Option<String>, String> {

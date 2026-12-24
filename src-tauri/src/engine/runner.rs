@@ -36,11 +36,14 @@ pub fn blocked_steps(journal: &Journal, lab_id: &str) -> Result<Vec<(String, Str
 const INTERRUPTED: &str = "Interrupted: the app closed while this step ran. Choose Continue hydrating: it checks what already exists first, so nothing is made twice.";
 
 /// Steps left "running" by an app that stopped mid-step become failed, so
-/// they are retried instead of showing "Applying…" for ever.
+/// they are retried instead of showing "Applying…" for ever. Those that run
+/// was to ask again at its end say what asks now.
 pub fn mark_interrupted(journal: &Journal, lab_id: &str) -> Result<(), String> {
     for record in journal.steps(lab_id)? {
         if record.state == StepState::Running {
             journal.set_step(lab_id, &record.step_id, StepState::Failed, INTERRUPTED)?;
+        } else if let Some(said) = record.message.strip_suffix(ASK_AT_END) {
+            journal.set_step(lab_id, &record.step_id, record.state, &format!("{said}{ASK_ON_CONTINUE}"))?;
         }
     }
     Ok(())
@@ -205,32 +208,9 @@ where
     if !run.chosen(preflight::STEP_ID) && catalog.iter().any(|s| s.info().id == preflight::STEP_ID) {
         preflight::ask_about_tenant(&StepCtx { lab, api, journal, step_id: preflight::STEP_ID }).await?;
     }
-    for step in catalog {
-        if !run.chosen(step.info().id) {
-            continue;
-        }
-        // What you finished while the run worked: the steps that waited for
-        // it are built now, not at the next Continue hydrating.
-        run.look_back(false).await?;
-        run.step(step.as_ref(), true).await?;
-        if let Some(ended) = run.ended.take() {
-            return Err(ended);
-        }
-    }
-    // Before the run ends: the steps that can be built by now, and what
-    // Microsoft was still settling.
-    loop {
-        let built = run.look_back(false).await?;
-        let settling = std::mem::take(&mut run.later);
-        if !built && settling.is_empty() {
-            break;
-        }
-        for step in settling {
-            if let Some(failure) = settle(step, lab, api, journal, &mut *run.notify).await? {
-                run.failures.push(failure);
-            }
-        }
-    }
+    let ended = run.all(catalog).await;
+    run.leave_for_later()?;
+    ended?;
     match run.failures.len() {
         0 => Ok(()),
         1 => Err(run.failures.remove(0)),
@@ -242,6 +222,53 @@ impl<'a, F> Run<'a, F>
 where
     F: FnMut(StepUpdate) + Send,
 {
+    /// Every step in turn, then the ones that waited. Err when the run ends
+    /// before that: a stop, lost access or a blocked pre-flight.
+    async fn all(&mut self, catalog: &'a [Box<dyn Step>]) -> Result<(), String> {
+        for step in catalog {
+            if !self.chosen(step.info().id) {
+                continue;
+            }
+            // What you finished while the run worked: the steps that waited for
+            // it are built now, not at the next Continue hydrating.
+            self.look_back(false).await?;
+            self.step(step.as_ref(), true).await?;
+            if let Some(ended) = self.ended.take() {
+                return Err(ended);
+            }
+        }
+        // Before the run ends: the steps that can be built by now, and what
+        // Microsoft was still settling.
+        loop {
+            let built = self.look_back(false).await?;
+            let settling = self.later.len();
+            if !built && settling == 0 {
+                return Ok(());
+            }
+            for _ in 0..settling {
+                // Off the list once it is settled: a stop leaves it on.
+                let step = self.later[0];
+                if let Some(failure) = settle(step, self.lab, self.api, self.journal, &mut *self.notify).await? {
+                    self.failures.push(failure);
+                }
+                self.later.remove(0);
+            }
+        }
+    }
+
+    /// A run that ended early does not ask again what Microsoft was still
+    /// settling: those steps say what does.
+    fn leave_for_later(&mut self) -> Result<(), String> {
+        for step in std::mem::take(&mut self.later) {
+            let id = step.info().id;
+            let said = self.journal.steps(&self.lab.lab_id)?.into_iter().find(|r| r.step_id == id).map(|r| r.message).unwrap_or_default();
+            if let Some(said) = said.strip_suffix(ASK_AT_END) {
+                self.update(id, StepState::Pending, format!("{said}{ASK_ON_CONTINUE}"))?;
+            }
+        }
+        Ok(())
+    }
+
     fn update(&mut self, step_id: &str, state: StepState, message: String) -> Result<(), String> {
         record(self.journal, &self.lab.lab_id, self.notify, step_id, state, message)
     }

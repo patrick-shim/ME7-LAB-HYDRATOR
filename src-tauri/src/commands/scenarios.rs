@@ -96,7 +96,11 @@ pub(crate) fn scenario_ready(journal: &engine::journal::Journal, lab_id: &str, a
 /// again. The last set of signals stays on record until a new one is sent.
 pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str, action: &str) -> Result<(), String> {
     match action {
-        "signals" => journal.set_output(lab_id, engine::scenarios::SEND_AGAIN, "1"),
+        "signals" => {
+            // A whole new set, also after one that was cut short.
+            journal.delete_output(lab_id, engine::scenarios::SENT_SO_FAR)?;
+            journal.set_output(lab_id, engine::scenarios::SEND_AGAIN, "1")
+        }
         "waf-reset" => journal.set_output(lab_id, engine::juice_waf::RESET_KEY, "1"),
         "identity-signals" => journal.set_output(lab_id, engine::identity::SEND_AGAIN, "1"),
         "identity-reset" => journal.set_output(lab_id, engine::identity::RESET, "1"),

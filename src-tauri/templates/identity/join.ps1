@@ -5,8 +5,17 @@ param([string]$DomainName, [string]$NetbiosName, [string]$OuPath, [string]$JoinP
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $system = Get-CimInstance Win32_ComputerSystem
+# Written when this server is joined: until it restarts, Windows already
+# names the domain, but the server does not work as a member yet.
+$waiting = Join-Path $env:ProgramData 'e7lab-join-restart'
 if ($system.PartOfDomain) {
-    if ($system.Domain -ieq $DomainName) { "JOINED=$DomainName"; exit 0 }
+    if ($system.Domain -ieq $DomainName) {
+        $marker = Get-Item -LiteralPath $waiting -ErrorAction SilentlyContinue
+        if ($marker -and $marker.LastWriteTime -gt (Get-CimInstance Win32_OperatingSystem).LastBootUpTime) { 'JOINED=RESTART'; exit 0 }
+        if ($marker) { Remove-Item -LiteralPath $waiting -ErrorAction SilentlyContinue }
+        "JOINED=$DomainName"
+        exit 0
+    }
     "This server is in $($system.Domain), not $DomainName."
     exit 3
 }
@@ -22,4 +31,5 @@ if (-not (Resolve-DnsName -Name $DomainName -Type A -ErrorAction SilentlyContinu
 }
 $credential = New-Object System.Management.Automation.PSCredential("$NetbiosName\e7lab-join", (ConvertTo-SecureString $JoinPassword -AsPlainText -Force))
 Add-Computer -DomainName $DomainName -Credential $credential -OUPath $OuPath -Force
+Set-Content -LiteralPath $waiting -Value $DomainName
 'JOINED=RESTART'

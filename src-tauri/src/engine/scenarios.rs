@@ -27,7 +27,7 @@ use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, Step
 use crate::api::{ApiError, Method, ARM};
 use async_trait::async_trait;
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -42,6 +42,9 @@ pub const SIGNALS_AT: &str = "scenarioSignalsAt";
 /// window closed, say) leaves the record and its alerts as they were, and
 /// Continue hydrating sends the new set.
 pub const SEND_AGAIN: &str = "scenarioSendAgain";
+/// The set under way ([`SignalSet`]): a run cut short goes on with the
+/// signals left to send.
+pub const SENT_SO_FAR: &str = "scenarioSentSoFar";
 /// What was sent then, in whole sentences.
 pub const SIGNALS_SENT: &str = "scenarioSignals";
 /// What did not go then and why, in whole sentences; gone when all went.
@@ -355,6 +358,104 @@ impl ScenarioCloud {
         })
     }
 
+    /// The scenario's resource group, the lab's and on its record from here
+    /// on. False when it was not there and is new.
+    async fn own_group(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let rg = rg_url(ctx);
+        let id = &ctx.lab.lab_id;
+        let label = group_label(id);
+        let existing = ctx.api.get_opt(&rg).await?;
+        // Decided by what Azure has, not by the record: a group the record
+        // still lists may be gone (a run cut off before Azure made it, a
+        // delete in the portal, or a delete Azure finished later).
+        match &existing {
+            Some(group) if deleting(group) => {
+                // Going away: the findings of the build before it, a reset
+                // asked for it and a set-up left to do on its web server no
+                // longer say that the scenario is there (`still_there`).
+                // Kept, they would leave Reset the scenario open, and once
+                // Azure has finished the delete that reset would build a new
+                // scenario without Hydrate's cost dialog. The web server's
+                // SSH key and what Azure refused at the build stay: they
+                // still hold if Azure ends the delete with the group there.
+                for key in [findings::SERVER_KEY, findings::FINDINGS_KEY, RESET] {
+                    ctx.journal.delete_output(id, key)?;
+                }
+                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(id)));
+            }
+            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != *id => {
+                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(id)));
+            }
+            // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
+            Some(_) => ctx.adopt(&label, &rg, None)?,
+            None => {
+                // A new group: nothing of an earlier one is kept, and there is
+                // nothing in it to reset.
+                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY, RESET] {
+                    ctx.journal.delete_output(id, key)?;
+                }
+                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
+                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
+                    if let Some(entry) = entry {
+                        ctx.abandon(entry, &e)?;
+                    }
+                    return Err(e.to_string());
+                }
+            }
+        }
+        Ok(existing.is_some())
+    }
+
+    /// The names of the storage account and the key vault to build with.
+    async fn names_to_use(ctx: &StepCtx<'_>, had_group: bool) -> Result<(String, String), String> {
+        let id = &ctx.lab.lab_id;
+        // The names stay while the group stays; a new group gets new ones.
+        let (storage, mut vault) = match (had_group, ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
+            (false, _, _) => new_names(id),
+            (true, Some(storage), Some(vault)) => (storage, vault),
+            (true, _, _) => {
+                let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
+                Self::names(ctx, deployment.as_ref()).await?.unwrap_or_else(|| new_names(id))
+            }
+        };
+        // A key vault deleted by hand keeps its name for 7 days in Azure's
+        // recycle bin, so a vault made again takes a new name. One that is not
+        // there yet, while Azure still builds the scenario, keeps its name.
+        if had_group && ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await?.is_none() && !Self::being_built(ctx).await? {
+            vault = new_names(id).1;
+        }
+        Ok((storage, vault))
+    }
+
+    /// What the step did, for its row.
+    fn built_as(ctx: &StepCtx<'_>, storage: &str, vault: &str, list: &[findings::FindingView], blocked: usize, reset: bool, set_up_only: bool) -> Result<String, String> {
+        let id = &ctx.lab.lab_id;
+        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
+        let present = list.iter().filter(|f| f.state == findings::FindingState::Present).count();
+        let mut said = vec![if reset {
+            format!("The scenario in {} is set up wrong again, as at first: {present} findings.", rg_name(id))
+        } else if set_up_only {
+            format!("Set up web server {} of the scenario in {}: {present} findings for Defender for Cloud.", vm_name(id), rg_name(id))
+        } else {
+            format!(
+                "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.",
+                rg_name(id),
+                vm_name(id),
+                identity_name(id)
+            )
+        }];
+        if blocked > 0 {
+            said.push(format!("Another {blocked} could not be set up here, mostly because of the subscription's Azure Policy: Perception scenarios lists them with the reason."));
+        }
+        said.push(if reset { "Defender for Cloud shows them again after its next scan, within a few hours." } else { "Defender for Cloud lists them within a few hours." }.into());
+        Ok(said.join(" "))
+    }
+
+    /// Whether Azure still works on the scenario's deployment.
+    async fn being_built(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        Ok(ctx.api.get_opt(&deployment_url(ctx)).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating")))
+    }
+
     /// Keeps what the deployment made known: the server's address and its
     /// identity's ids.
     fn keep_outputs(ctx: &StepCtx<'_>, deployment: &Value) -> Result<(), String> {
@@ -420,8 +521,7 @@ impl ScenarioCloud {
         let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
         let url = deployment_url(ctx);
         // A deployment an earlier run started: see how it ends first.
-        let running = ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating"));
-        if running {
+        if Self::being_built(ctx).await? {
             match Self::finish(ctx, &url).await? {
                 Ok(deployment) => return Ok(deployment),
                 Err((code, message)) if !no_room(&format!("{code} {message}")) && !message.contains(PUBLIC_ACCESS_REFUSED) => return Err(Self::failure(ctx, &code, &message)),
@@ -571,68 +671,15 @@ impl Step for ScenarioCloud {
         for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
             super::secops::register_provider(ctx, namespace).await?;
         }
-        let rg = rg_url(ctx);
-        let label = group_label(&id);
-        let existing = ctx.api.get_opt(&rg).await?;
-        // Decided by what Azure has, not by the record: a group the record
-        // still lists may be gone (a run cut off before Azure made it, a
-        // delete in the portal, or a delete Azure finished later).
-        match &existing {
-            Some(group) if deleting(group) => {
-                // Going away: the findings of the build before it, a reset
-                // asked for it and a set-up left to do on its web server no
-                // longer say that the scenario is there (`still_there`).
-                // Kept, they would leave Reset the scenario open, and once
-                // Azure has finished the delete that reset would build a new
-                // scenario without Hydrate's cost dialog. The web server's
-                // SSH key and what Azure refused at the build stay: they
-                // still hold if Azure ends the delete with the group there.
-                for key in [findings::SERVER_KEY, findings::FINDINGS_KEY, RESET] {
-                    ctx.journal.delete_output(&id, key)?;
-                }
-                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(&id)));
-            }
-            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != id => {
-                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id)));
-            }
-            // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
-            Some(_) => ctx.adopt(&label, &rg, None)?,
-            None => {
-                // A new group: nothing of an earlier one is kept, and there is
-                // nothing in it to reset.
-                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY, RESET] {
-                    ctx.journal.delete_output(&id, key)?;
-                }
-                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
-                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
-                    }
-                    return Err(e.to_string());
-                }
-            }
-        }
-        // The names stay while the group stays; a new group gets new ones.
-        let (storage, mut vault) = match (&existing, ctx.output(STORAGE_KEY)?, ctx.output(VAULT_KEY)?) {
-            (None, _, _) => new_names(&id),
-            (Some(_), Some(storage), Some(vault)) => (storage, vault),
-            (Some(_), _, _) => {
-                let deployment = ctx.api.get_opt(&deployment_url(ctx)).await?;
-                Self::names(ctx, deployment.as_ref()).await?.unwrap_or_else(|| new_names(&id))
-            }
-        };
-        // A key vault deleted by hand keeps its name for 7 days in Azure's
-        // recycle bin, so a vault made again takes a new name.
-        if existing.is_some() && ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await?.is_none() {
-            vault = new_names(&id).1;
-        }
+        let had_group = Self::own_group(ctx).await?;
+        let (storage, vault) = Self::names_to_use(ctx, had_group).await?;
         ctx.set_output(STORAGE_KEY, &storage)?;
         ctx.set_output(VAULT_KEY, &vault)?;
         let reset = ctx.output(RESET)?.is_some();
         // Everything is built and only the web server's set-up did not run
         // through last time: that alone runs now. Building again would put
         // back what has been fixed since.
-        let set_up_only = existing.is_some() && !reset && Self::only_set_up_left(ctx, &storage, &vault).await?;
+        let set_up_only = had_group && !reset && Self::only_set_up_left(ctx, &storage, &vault).await?;
         if !set_up_only {
             let deployment = Self::deploy(ctx, &storage, &vault).await?;
             Self::keep_outputs(ctx, &deployment)?;
@@ -660,25 +707,7 @@ impl Step for ScenarioCloud {
         if let Some(run) = server.as_ref().filter(|run| run.vm_id.is_none()) {
             return Err(findings::not_set_up(&vm_name(&id), &run.library));
         }
-        let ip = ctx.output(IP_KEY)?.unwrap_or_default();
-        let present = list.iter().filter(|f| f.state == findings::FindingState::Present).count();
-        let mut said = vec![if reset {
-            format!("The scenario in {} is set up wrong again, as at first: {present} findings.", rg_name(&id))
-        } else if set_up_only {
-            format!("Set up web server {} of the scenario in {}: {present} findings for Defender for Cloud.", vm_name(&id), rg_name(&id))
-        } else {
-            format!(
-                "Built the scenario in {}: web server {} at {ip} with SSH open, managed identity {}, storage account {storage} and key vault {vault}, with {present} findings for Defender for Cloud.",
-                rg_name(&id),
-                vm_name(&id),
-                identity_name(&id)
-            )
-        }];
-        if !blocked.is_empty() {
-            said.push(format!("Another {} could not be set up here, mostly because of the subscription's Azure Policy: Perception scenarios lists them with the reason.", blocked.len()));
-        }
-        said.push(if reset { "Defender for Cloud shows them again after its next scan, within a few hours." } else { "Defender for Cloud lists them within a few hours." }.into());
-        Ok(said.join(" "))
+        Self::built_as(ctx, &storage, &vault, &list, blocked.len(), reset, set_up_only)
     }
 
     /// Built already, by another computer or before this record was cleared:
@@ -1034,6 +1063,10 @@ pub fn forget_resets(journal: &Journal, lab_id: &str) -> Result<(), String> {
 /// what it builds again.
 pub fn forget_signals(journal: &Journal, lab_id: &str) -> Result<(), String> {
     let gone = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? != StepState::Done) };
+    if gone(CLOUD_STEP)? {
+        // Also a set that was cut short, whose step is not done.
+        journal.delete_output(lab_id, SENT_SO_FAR)?;
+    }
     // A set sent before 1.0.29 named no kinds; it ran the detection test when there was a VM.
     let tested_vm = journal.output(lab_id, SIGNAL_KINDS)?.is_none_or(|kinds| kinds.split(',').any(|k| k == "endpoint"));
     if journal.step_state(lab_id, SIGNALS_STEP)? == StepState::Done && (gone(CLOUD_STEP)? || (tested_vm && gone("session-host")?)) {
@@ -1047,13 +1080,42 @@ pub fn forget_signals(journal: &Journal, lab_id: &str) -> Result<(), String> {
 /// nothing describes a set that is history: once what the set was sent to
 /// is gone.
 pub fn forget_signal_set(journal: &Journal, lab_id: &str) -> Result<(), String> {
-    for key in [SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SIGNAL_KINDS, SEND_AGAIN, scenario_phish::PHISH_TO, scenario_phish::PHISH_SUBJECT_KEY, scenario_phish::PHISH_AT] {
+    for key in [SIGNALS_AT, SIGNALS_SENT, SIGNALS_PROBLEMS, SIGNAL_KINDS, SEND_AGAIN, SENT_SO_FAR, scenario_phish::PHISH_TO, scenario_phish::PHISH_SUBJECT_KEY, scenario_phish::PHISH_AT] {
         journal.delete_output(lab_id, key)?;
     }
     Ok(())
 }
 
 pub struct ScenarioSignals;
+
+/// The signals of one set that went out.
+#[derive(Default, Serialize, Deserialize)]
+struct SignalSet {
+    /// When the first one went, as the pages show it: alerts are looked for
+    /// from then on.
+    at: String,
+    /// The kind (none for a test that raises no alert) and what to say about it.
+    sent: Vec<(String, String)>,
+}
+
+impl SignalSet {
+    /// What a run that was cut short sent already.
+    fn under_way(ctx: &StepCtx<'_>) -> Result<Self, String> {
+        Ok(ctx.output(SENT_SO_FAR)?.and_then(|kept| serde_json::from_str(&kept).ok()).unwrap_or_default())
+    }
+
+    fn has(&self, kind: &str) -> bool {
+        self.sent.iter().any(|(k, _)| k == kind)
+    }
+
+    fn went(&mut self, ctx: &StepCtx<'_>, kind: &str, said: String) -> Result<(), String> {
+        if self.sent.is_empty() {
+            self.at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+        }
+        self.sent.push((kind.to_owned(), said));
+        ctx.set_output(SENT_SO_FAR, &json!(self).to_string())
+    }
+}
 
 /// How long Defender must have heard from the lab VM before its detection test.
 const HEARD_FOR_MINUTES: i64 = 10;
@@ -1221,22 +1283,17 @@ impl Step for ScenarioSignals {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let mut sent: Vec<String> = Vec::new();
-        let mut kinds: Vec<&str> = Vec::new();
+        let mut set = SignalSet::under_way(ctx)?;
         let mut notes: Vec<String> = Vec::new();
-        match Self::sample_alerts(ctx).await {
-            Ok(bundles) => {
-                sent.push(format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", ")));
-                kinds.push("cloud");
-            }
+        match if set.has("cloud") { Ok(None) } else { Self::sample_alerts(ctx).await.map(Some) } {
+            Ok(None) => {}
+            Ok(Some(bundles)) => set.went(ctx, "cloud", format!("Asked Defender for Cloud for sample alerts ({}).", bundles.join(", ")))?,
             Err(e) if super::stop::is_stopped(&e) => return Err(e),
             Err(e) => notes.push(["Defender for Cloud did not take the request for sample alerts.".to_owned(), summarize_error(&e)].join(" ")),
         }
-        match scenario_phish::send(ctx).await {
-            Ok(sentence) => {
-                sent.push(sentence);
-                kinds.push("phish");
-            }
+        match if set.has("phish") { Ok(None) } else { scenario_phish::send(ctx).await.map(Some) } {
+            Ok(None) => {}
+            Ok(Some(sentence)) => set.went(ctx, "phish", sentence)?,
             Err(e) if super::stop::is_stopped(&e) => return Err(e),
             Err(e) => notes.push(["The test phish was not sent.".to_owned(), summarize_error(&e)].join(" ")),
         }
@@ -1248,10 +1305,8 @@ impl Step for ScenarioSignals {
             if Self::wait_until_heard(ctx, &vm).await? {
                 match Self::endpoint_test(ctx, &vm).await {
                     Ok(running) => {
-                        sent.push(format!("Ran Defender for Endpoint's detection test on {vm}."));
-                        if running {
-                            kinds.push("endpoint");
-                        } else {
+                        set.went(ctx, if running { "endpoint" } else { "" }, format!("Ran Defender for Endpoint's detection test on {vm}."))?;
+                        if !running {
                             notes.push(format!("The Defender for Endpoint sensor is not running on {vm} yet, so this test raises no alert until the VM is onboarded (step 'Onboard the VM to Defender with an Intune EDR policy'); then send the signals again."));
                         }
                     }
@@ -1264,12 +1319,13 @@ impl Step for ScenarioSignals {
         } else if ctx.lab.options.include_vm {
             notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());
         }
-        if sent.is_empty() {
+        if set.sent.is_empty() {
             notes.push("Choose Continue hydrating to try again.".into());
             return Err(notes.join(" "));
         }
         // Whole sentences, so the window can translate each one.
-        let went = sent.join(" ");
+        let went = set.sent.iter().map(|(_, said)| said.as_str()).collect::<Vec<_>>().join(" ");
+        let kinds: Vec<&str> = set.sent.iter().map(|(kind, _)| kind.as_str()).filter(|kind| !kind.is_empty()).collect();
         let problems = notes.join(" ");
         ctx.set_output(SIGNALS_SENT, &went)?;
         ctx.set_output(SIGNAL_KINDS, &kinds.join(","))?;
@@ -1278,8 +1334,9 @@ impl Step for ScenarioSignals {
         } else {
             ctx.set_output(SIGNALS_PROBLEMS, &problems)?;
         }
-        ctx.set_output(SIGNALS_AT, &chrono::Local::now().format("%Y-%m-%d %H:%M").to_string())?;
+        ctx.set_output(SIGNALS_AT, &set.at)?;
         ctx.journal.delete_output(&ctx.lab.lab_id, SEND_AGAIN)?;
+        ctx.journal.delete_output(&ctx.lab.lab_id, SENT_SO_FAR)?;
         Ok(if problems.is_empty() {
             [went.as_str(), "Alerts appear in the Defender portal in about 10 minutes."].join(" ")
         } else {

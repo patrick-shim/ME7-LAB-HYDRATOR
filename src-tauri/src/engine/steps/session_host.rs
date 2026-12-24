@@ -261,16 +261,21 @@ impl SessionHost {
             return Ok(Built::Absent);
         }
         let state = deployment.as_ref().and_then(|d| d.pointer("/properties/provisioningState")).and_then(Value::as_str).unwrap_or("").to_owned();
+        // A deployment that failed names the VM too: without it, a lab
+        // continued on another computer would build one under the default
+        // name. Only one that succeeded corrects a name on record, as a
+        // rebuild may have picked the next one since.
+        let recorded = ctx.output("vmName")?;
+        if let Some(name) = deployment.as_ref().and_then(|d| d.pointer("/properties/parameters/vmName/value")).and_then(Value::as_str).filter(|n| !n.is_empty()) {
+            if recorded.is_none() || (state == "Succeeded" && recorded.as_deref() != Some(name)) {
+                ctx.set_output("vmName", name)?;
+            }
+        }
         if state != "Succeeded" {
             return Ok(Built::No);
         }
         if Self::is_personal_pool(ctx).await? {
             return Ok(Built::WrongKind);
-        }
-        if let Some(name) = deployment.as_ref().and_then(|d| d.pointer("/properties/parameters/vmName/value")).and_then(Value::as_str) {
-            if !name.is_empty() && ctx.output("vmName")?.as_deref() != Some(name) {
-                ctx.set_output("vmName", name)?;
-            }
         }
         let vm = ctx.vm_name()?;
         let (available, registered) = Self::session_hosts(ctx, &vm).await?;
@@ -455,6 +460,161 @@ impl SessionHost {
     }
 }
 
+/// The sizes Azure had no room for in this build, and what it said about
+/// the last of them.
+#[derive(Default)]
+struct Tried {
+    sizes: Vec<String>,
+    said: String,
+}
+
+impl Tried {
+    fn no_room(&mut self, size: String, said: String) {
+        self.sizes.push(size);
+        self.said = said;
+    }
+}
+
+/// The build of the VM, one part each.
+impl SessionHost {
+    async fn change_shutdown(ctx: &StepCtx<'_>) -> Result<String, String> {
+        let vm = ctx.vm_name()?;
+        let url = Self::schedule_url(ctx, &vm);
+        let mut schedule = ctx.api.get(&url).await?;
+        schedule["properties"]["dailyRecurrence"]["time"] = json!(ctx.lab.options.shutdown_time);
+        schedule["properties"]["timeZoneId"] = json!(ctx.lab.options.time_zone);
+        ctx.api.call(Method::Put, &url, Some(json!({ "location": schedule["location"], "tags": schedule["tags"], "properties": schedule["properties"] }))).await?;
+        Ok(format!("{vm} now switches off every day at {} ({}).", clock(&ctx.lab.options.shutdown_time), ctx.lab.options.time_zone))
+    }
+
+    /// Whether Azure still works on the VM's deployment.
+    async fn being_deployed(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let deployment = ctx.api.get_opt(&Self::deployment_url(ctx)).await?;
+        let state = deployment.as_ref().and_then(|d| d.pointer("/properties/provisioningState")).and_then(Value::as_str);
+        Ok(matches!(state, Some("Running" | "Accepted" | "Creating")))
+    }
+
+    /// The size to build the VM as now: the one it has, else the first one
+    /// this build has not tried that Azure offers and has cores free for.
+    async fn next_size(ctx: &StepCtx<'_>, tried: &Tried) -> Result<VmSize, String> {
+        // A VM Azure never got running (no room for its size) is
+        // removed and built as another size. One that ran keeps its
+        // name, its size and its Entra device: the deployment below
+        // only finishes what failed on it.
+        let vm_name = ctx.vm_name()?;
+        let failed = ctx.api.get_opt(&Self::vm_url(ctx, &vm_name)).await?.is_some_and(|vm| vm.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Failed"));
+        if failed {
+            let view = Self::vm_url(ctx, &vm_name).replace("?api-version", "/instanceView?api-version");
+            if ctx.api.get_opt(&view).await?.is_none_or(|iv| never_ran(&iv)) {
+                Self::delete_vm(ctx, &vm_name).await?;
+            }
+        }
+        let size = match Self::existing_size(ctx).await? {
+            Some(size) => {
+                // A VM that ran keeps its size, so there is no other size to go on with.
+                if tried.sizes.iter().any(|tried| tried.eq_ignore_ascii_case(&size.name)) {
+                    let kept = format!(
+                        "Azure has no capacity for {} in {} right now. The lab VM already exists as that size and keeps it: try again later with Continue hydrating, or choose Save cost (it removes the VM), then Continue hydrating to build it as another size.",
+                        size.name, ctx.lab.options.region
+                    );
+                    return Err(format!("{} {kept}", tried.said).trim_start().to_owned());
+                }
+                if !size.name.eq_ignore_ascii_case(&ctx.lab.options.vm_size) {
+                    ctx.note(format!("The lab VM already exists as {}, so the build keeps that size (Lab options says {}). To change it, choose Save cost (it removes the VM), then Continue hydrating.", size.name, ctx.lab.options.vm_size));
+                }
+                size
+            }
+            None => match Self::size_skipping(ctx, &tried.sizes).await? {
+                (Some(size), _) => size,
+                (None, _) if tried.sizes.is_empty() => return Err(Self::no_size(ctx)),
+                // No size is left that Azure could have room for.
+                (None, over_quota) => return Err(no_room_everywhere(ctx, &tried.sizes, &tried.said, over_quota)),
+            },
+        };
+        // Never the same size twice in one build.
+        if tried.sizes.iter().any(|tried| tried.eq_ignore_ascii_case(&size.name)) {
+            return Err(no_room_everywhere(ctx, &tried.sizes, &tried.said, false));
+        }
+        Ok(size)
+    }
+
+    /// Sends the deployment. What Azure said when it has no room for the size.
+    async fn send_deployment(ctx: &StepCtx<'_>, size: &VmSize, tried: &Tried) -> Result<Option<String>, String> {
+        let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        if let Some(last) = tried.sizes.last() {
+            ctx.note(format!("Azure has no room for {last} in {} right now: building the VM as {} instead.", ctx.lab.options.region, size.name));
+        }
+        ctx.set_output("vmSize", &size.name)?;
+        let vm_name = Self::choose_vm_name(ctx).await?;
+        ctx.note(format!("Starting the Azure deployment for {vm_name} ({}).", size.name));
+        let sent = ctx
+            .api
+            .call(Method::Put, &Self::deployment_url(ctx), Some(json!({
+                "properties": { "mode": "Incremental", "template": template, "parameters": Self::parameters(ctx, &vm_name, size) }
+            })))
+            .await;
+        // Azure checks the size and the policies before it builds anything, and names the code.
+        if let Err(e) = sent {
+            let said = e.to_string();
+            let code = ["OverconstrainedZonalAllocationRequest", "OverconstrainedAllocationRequest", "ZonalAllocationFailed", "AllocationFailed", "SkuNotAvailable", "RequestDisallowedByPolicy", "QuotaExceeded"].into_iter().find(|code| said.contains(code));
+            let Some(code) = code else { return Err(said) };
+            if !no_room(code) {
+                // Microsoft's answer as one readable sentence first: the
+                // client's own wording would be cut to that sentence
+                // where it is shown, and the next step with it.
+                return Err(format!("{} {}", crate::engine::readable_message(&said), deployment_next_step(code, &said, ctx, &tried.sizes)));
+            }
+            return Ok(Some(format!("Azure refused the VM deployment ({code}).")));
+        }
+        Ok(None)
+    }
+
+    /// Waits until the deployment ends. The size Azure had no room for and
+    /// what it said, when it ended for that.
+    async fn wait_until_deployed(ctx: &StepCtx<'_>, tried: &Tried) -> Result<Option<(String, String)>, String> {
+        // Deployments take 15–30 minutes; poll without holding a token-bearing request open.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(50 * 60);
+        let started = tokio::time::Instant::now();
+        loop {
+            crate::engine::stop::pause(&ctx.lab.lab_id, DEPLOY_POLL).await?;
+            let doing = Self::deployment_activity(ctx).await;
+            ctx.note(format!("{doing} ({} min so far). Next check in 30 s.", started.elapsed().as_secs() / 60));
+            let deployment = ctx.api.get(&Self::deployment_url(ctx)).await?;
+            match deployment.pointer("/properties/provisioningState").and_then(Value::as_str) {
+                Some("Succeeded") => return Ok(None),
+                Some("Failed") | Some("Canceled") => {
+                    let all = deployment.pointer("/properties/error").map(Value::to_string).unwrap_or_default();
+                    if all.contains("hostname is already used") {
+                        return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into());
+                    }
+                    let Some((code, message)) = deployment.pointer("/properties/error").and_then(deployment_error) else {
+                        return Err("VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > e7lab-session-host in the Azure portal to read it, then choose Continue hydrating.".into());
+                    };
+                    // Two texts joined: what Azure said, closed as a sentence, and the next step.
+                    let failed = format!("VM deployment failed ({code}): {}", crate::engine::closed(&message));
+                    if !no_room(&code) {
+                        let next = deployment_next_step(&code, &message, ctx, &tried.sizes);
+                        return Err([failed, next].join(" ").trim_end().to_owned());
+                    }
+                    // No room for this size: the build goes on with another.
+                    // The size is the failed deployment's own: one this run
+                    // only joined may have no size on this computer's record.
+                    let size = deployment.pointer("/properties/parameters/vmSize/value").and_then(Value::as_str).map(str::to_owned).or(ctx.output("vmSize")?).filter(|size| !size.is_empty());
+                    let Some(size) = size else {
+                        // Which size it was is not known, so there is no other to go on with.
+                        return Err(no_room_everywhere(ctx, &tried.sizes, &failed, false));
+                    };
+                    return Ok(Some((size, failed)));
+                }
+                _ if tokio::time::Instant::now() > deadline => {
+                    return Err("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again.".into())
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl Step for SessionHost {
     fn info(&self) -> StepInfo {
@@ -471,8 +631,8 @@ impl Step for SessionHost {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !ctx.lab.options.include_vm {
             // Turned off after a build: the VM is still there and still bills.
-            let vm = ctx.vm_name()?;
-            let left = ctx.api.get_opt(&Self::vm_url(ctx, &vm)).await.ok().flatten().is_some();
+            let vm = super::lab_vm_name(ctx.api, ctx.lab, ctx.journal).await?;
+            let left = ctx.api.get_opt(&Self::vm_url(ctx, &vm)).await?.is_some();
             return Ok(Inspection::Done {
                 evidence: if left {
                     format!("Not chosen in Lab options. VM {vm} from an earlier run is still in the lab and costs money for its disk, and for compute while it runs: Save cost or Dehydrate removes it, or turn the option on again to use it.")
@@ -504,140 +664,27 @@ impl Step for SessionHost {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         // Built already: only the daily shutdown changed in Lab options.
         if let Built::Ready(_) = Self::built(ctx).await? {
-            let vm = ctx.vm_name()?;
-            let url = Self::schedule_url(ctx, &vm);
-            let mut schedule = ctx.api.get(&url).await?;
-            schedule["properties"]["dailyRecurrence"]["time"] = json!(ctx.lab.options.shutdown_time);
-            schedule["properties"]["timeZoneId"] = json!(ctx.lab.options.time_zone);
-            ctx.api.call(Method::Put, &url, Some(json!({ "location": schedule["location"], "tags": schedule["tags"], "properties": schedule["properties"] }))).await?;
-            return Ok(format!("{vm} now switches off every day at {} ({}).", clock(&ctx.lab.options.shutdown_time), ctx.lab.options.time_zone));
+            return Self::change_shutdown(ctx).await;
         }
-        let url = Self::deployment_url(ctx);
         // Azure often has no room for one size in a busy region: the build
         // then goes on with the next size by itself, as long as there is one
         // it has not tried in this run.
-        let mut no_room_for: Vec<String> = Vec::new();
-        // What Azure said about the last of them.
-        let mut no_room_said = String::new();
-        'build: loop {
-            let running = ctx
-                .api
-                .get_opt(&url)
-                .await?
-                .and_then(|d| d.pointer("/properties/provisioningState").and_then(Value::as_str).map(str::to_owned))
-                .is_some_and(|s| matches!(s.as_str(), "Running" | "Accepted" | "Creating"));
-            if !running && Self::is_personal_pool(ctx).await? {
-                Self::remove_personal_desktop(ctx).await?;
-            }
-            if !running {
-                let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
-                // A VM Azure never got running (no room for its size) is
-                // removed and built as another size. One that ran keeps its
-                // name, its size and its Entra device: the deployment below
-                // only finishes what failed on it.
-                let vm_name = ctx.vm_name()?;
-                let failed = ctx.api.get_opt(&Self::vm_url(ctx, &vm_name)).await?.is_some_and(|vm| vm.pointer("/properties/provisioningState").and_then(Value::as_str) == Some("Failed"));
-                if failed {
-                    let view = Self::vm_url(ctx, &vm_name).replace("?api-version", "/instanceView?api-version");
-                    if ctx.api.get_opt(&view).await?.is_none_or(|iv| never_ran(&iv)) {
-                        Self::delete_vm(ctx, &vm_name).await?;
-                    }
+        let mut tried = Tried::default();
+        loop {
+            // One an earlier run started is waited for, not sent again.
+            if !Self::being_deployed(ctx).await? {
+                if Self::is_personal_pool(ctx).await? {
+                    Self::remove_personal_desktop(ctx).await?;
                 }
-                let size = match Self::existing_size(ctx).await? {
-                    Some(size) => {
-                        // A VM that ran keeps its size, so there is no other size to go on with.
-                        if no_room_for.iter().any(|tried| tried.eq_ignore_ascii_case(&size.name)) {
-                            let kept = format!(
-                                "Azure has no capacity for {} in {} right now. The lab VM already exists as that size and keeps it: try again later with Continue hydrating, or choose Save cost (it removes the VM), then Continue hydrating to build it as another size.",
-                                size.name, ctx.lab.options.region
-                            );
-                            return Err(format!("{no_room_said} {kept}").trim_start().to_owned());
-                        }
-                        if !size.name.eq_ignore_ascii_case(&ctx.lab.options.vm_size) {
-                            ctx.note(format!("The lab VM already exists as {}, so the build keeps that size (Lab options says {}). To change it, choose Save cost (it removes the VM), then Continue hydrating.", size.name, ctx.lab.options.vm_size));
-                        }
-                        size
-                    }
-                    None => match Self::size_skipping(ctx, &no_room_for).await? {
-                        (Some(size), _) => size,
-                        (None, _) if no_room_for.is_empty() => return Err(Self::no_size(ctx)),
-                        // No size is left that Azure could have room for.
-                        (None, over_quota) => return Err(no_room_everywhere(ctx, &no_room_for, &no_room_said, over_quota)),
-                    },
-                };
-                // Never the same size twice in one build.
-                if no_room_for.iter().any(|tried| tried.eq_ignore_ascii_case(&size.name)) {
-                    return Err(no_room_everywhere(ctx, &no_room_for, &no_room_said, false));
-                }
-                if let Some(last) = no_room_for.last() {
-                    ctx.note(format!("Azure has no room for {last} in {} right now: building the VM as {} instead.", ctx.lab.options.region, size.name));
-                }
-                ctx.set_output("vmSize", &size.name)?;
-                let vm_name = Self::choose_vm_name(ctx).await?;
-                ctx.note(format!("Starting the Azure deployment for {vm_name} ({}).", size.name));
-                let sent = ctx
-                    .api
-                    .call(Method::Put, &url, Some(json!({
-                        "properties": { "mode": "Incremental", "template": template, "parameters": Self::parameters(ctx, &vm_name, &size) }
-                    })))
-                    .await;
-                // Azure checks the size and the policies before it builds anything, and names the code.
-                if let Err(e) = sent {
-                    let said = e.to_string();
-                    let code = ["OverconstrainedZonalAllocationRequest", "OverconstrainedAllocationRequest", "ZonalAllocationFailed", "AllocationFailed", "SkuNotAvailable", "RequestDisallowedByPolicy", "QuotaExceeded"].into_iter().find(|code| said.contains(code));
-                    let Some(code) = code else { return Err(said) };
-                    if !no_room(code) {
-                        // Microsoft's answer as one readable sentence first: the
-                        // client's own wording would be cut to that sentence
-                        // where it is shown, and the next step with it.
-                        return Err(format!("{} {}", crate::engine::readable_message(&said), deployment_next_step(code, &said, ctx, &no_room_for)));
-                    }
-                    no_room_for.push(size.name.clone());
-                    no_room_said = format!("Azure refused the VM deployment ({code}).");
-                    continue 'build;
+                let size = Self::next_size(ctx, &tried).await?;
+                if let Some(said) = Self::send_deployment(ctx, &size, &tried).await? {
+                    tried.no_room(size.name, said);
+                    continue;
                 }
             }
-            // Deployments take 15–30 minutes; poll without holding a token-bearing request open.
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(50 * 60);
-            let started = tokio::time::Instant::now();
-            loop {
-                crate::engine::stop::pause(&ctx.lab.lab_id, DEPLOY_POLL).await?;
-                let doing = Self::deployment_activity(ctx).await;
-                ctx.note(format!("{doing} ({} min so far). Next check in 30 s.", started.elapsed().as_secs() / 60));
-                let deployment = ctx.api.get(&url).await?;
-                match deployment.pointer("/properties/provisioningState").and_then(Value::as_str) {
-                    Some("Succeeded") => break 'build,
-                    Some("Failed") | Some("Canceled") => {
-                        let all = deployment.pointer("/properties/error").map(Value::to_string).unwrap_or_default();
-                        if all.contains("hostname is already used") {
-                            return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into());
-                        }
-                        let Some((code, message)) = deployment.pointer("/properties/error").and_then(deployment_error) else {
-                            return Err("VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > e7lab-session-host in the Azure portal to read it, then choose Continue hydrating.".into());
-                        };
-                        // Two texts joined: what Azure said, closed as a sentence, and the next step.
-                        let failed = format!("VM deployment failed ({code}): {}", crate::engine::closed(&message));
-                        if !no_room(&code) {
-                            let next = deployment_next_step(&code, &message, ctx, &no_room_for);
-                            return Err([failed, next].join(" ").trim_end().to_owned());
-                        }
-                        // No room for this size: the build goes on with another.
-                        // The size is the failed deployment's own: one this run
-                        // only joined may have no size on this computer's record.
-                        let size = deployment.pointer("/properties/parameters/vmSize/value").and_then(Value::as_str).map(str::to_owned).or(ctx.output("vmSize")?).filter(|size| !size.is_empty());
-                        let Some(size) = size else {
-                            // Which size it was is not known, so there is no other to go on with.
-                            return Err(no_room_everywhere(ctx, &no_room_for, &failed, false));
-                        };
-                        no_room_for.push(size);
-                        no_room_said = failed;
-                        continue 'build;
-                    }
-                    _ if tokio::time::Instant::now() > deadline => {
-                        return Err("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again.".into())
-                    }
-                    _ => {}
-                }
+            match Self::wait_until_deployed(ctx, &tried).await? {
+                None => break,
+                Some((size, said)) => tried.no_room(size, said),
             }
         }
         // Everything is inside the resource group, which dehydration deletes.

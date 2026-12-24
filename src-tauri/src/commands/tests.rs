@@ -675,10 +675,10 @@ async fn unread_lab_app_permissions_are_an_error_not_an_empty_list() {
     assert!(source.contains("timeout(PAGE_PATIENCE, lab_app_gaps(&state, page.as_deref())).await.unwrap_or_else(|_| Err(gaps_unread(NO_ANSWER)))\n"), "the window's command passes the error on");
     // The command line's permissions command stops at it, before LAB APP
     // PERMISSIONS OK, and says its advice as commands: no Connect page is there.
-    let cli = include_str!("../cli/run.rs");
-    let at = cli.find("\"permissions\" =>").unwrap();
+    let cli = include_str!("../cli/pages.rs");
+    let at = cli.find("fn permissions(").unwrap();
     let arm = &cli[at..at + cli[at..].find("LAB APP PERMISSIONS OK").unwrap()];
-    assert!(arm.contains("crate::lab_app_gaps(&state, None).await.map_err(|e| super::output::for_command_line(&e, Some(&id)))?;"), "{arm}");
+    assert!(arm.contains("crate::lab_app_gaps(state, None).await.map_err(|e| super::output::for_command_line(&e, Some(&id)))?;"), "{arm}");
     // No session: nothing to read and nothing to say.
     let (state, dir) = test_state();
     assert_eq!(lab_app_gaps(&state, None).await, Ok(vec![]));
@@ -735,14 +735,14 @@ fn a_missing_app_registration_stops_a_sign_in_before_the_browser_opens() {
     let fallback = access.find("auth::app_registration_state(&config).await").expect("asked before the browser fallback");
     assert!(access.find("browser.run(cancel.clone())").is_some_and(|at| at > fallback));
     // The command line's sign-in asks first too, and names commands.
-    let cli = include_str!("../cli/run.rs").replace("\r\n", "\n");
-    let arm = &cli[cli.find("\"sign-in\" => {").expect("the sign-in command")..];
-    let arm = &arm[..arm.find("\"stop\" => {").expect("the command after it")];
+    let cli = include_str!("../cli/setup.rs").replace("\r\n", "\n");
+    let arm = &cli[cli.find("fn sign_in(").expect("the sign-in command")..];
+    let arm = &arm[..arm.find("\n}\n").expect("its end")];
     let asked = arm.find("auth::app_registration_state(&config).await").expect("cli sign-in asks first");
     assert!(arm.find("Opening the browser for sign-in").is_some_and(|at| at > asked));
     assert!(arm[asked..].contains("return Err(super::output::for_command_line(&message, Some(&id)));"));
     // Setup records a registration that is new (made by it or a moment before it), so the next sign-in does not call it missing.
-    for (file, source) in [("labs.rs", include_str!("labs.rs")), ("cli/run.rs", include_str!("../cli/run.rs"))] {
+    for (file, source) in [("labs.rs", include_str!("labs.rs")), ("cli/setup.rs", include_str!("../cli/setup.rs"))] {
         let source = source.replace("\r\n", "\n");
         assert!(source.contains("if result.fresh {\n") && source.contains("auth::note_registration_made(&result.app_id);"), "{file}");
     }

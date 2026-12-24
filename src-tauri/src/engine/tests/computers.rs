@@ -233,18 +233,26 @@ async fn what_this_lab_built_outside_its_group_on_another_computer_is_recorded_b
             .expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "other1"}, "properties": {"provisioningState": "Succeeded"}}))
             .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}));
         if let Some(owner) = app {
-            api.expect(Method::Get, "containerApps/e7lab-juice-waf?", 200, json!({"tags": {"e7lab": owner}}));
+            // Read for the app itself, then for the Front Door in front of it.
+            for _ in 0..2 {
+                api.expect(Method::Get, "containerApps/e7lab-juice-waf?", 200, json!({"tags": {"e7lab": owner}}));
+            }
+            api.expect(Method::Get, "containerApps/e7lab-juice-shop?", 200, json!({"tags": {"e7lab": owner}}));
         }
         api
     };
     let journal = Journal::in_memory().unwrap();
     let adopted = crate::engine::adopt_lab_grants(&lab(), &scripted(Some("abc123")), &journal).await;
-    assert_eq!((adopted.grants, adopted.groups), (0, 2), "groups are counted apart from grants: {adopted:?}");
+    assert_eq!((adopted.grants, adopted.groups), (0, 4), "groups are counted apart from grants: {adopted:?}");
     assert!(adopted.unread_groups.is_empty(), "{adopted:?}");
     let entries = journal.open_entries("abc123").unwrap();
     assert!(entries.iter().any(|e| e.step_id == identity::SERVERS_STEP && matches!(&e.change, Change::Created { delete_url, label, .. } if *delete_url == identity::group_url(sub, "abc123") && *label == identity::group_label("abc123"))), "{entries:?}");
     assert!(entries.iter().any(|e| e.step_id == juice_waf::HOME_STEP && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == juice_waf::home_group_url(sub))), "{entries:?}");
     assert!(!entries.iter().any(|e| e.step_id == scenarios::CLOUD_STEP), "{entries:?}");
+    // Both Juice Shops bill until they are removed, wherever they were built.
+    for (step, url) in [(crate::engine::juice::STEP, crate::engine::juice::shop_url(sub)), (juice_waf::STEP, juice_waf::home_app_url(sub))] {
+        assert!(entries.iter().any(|e| e.step_id == step && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == url)), "{step}: {entries:?}");
+    }
     assert!(identity::on_record(&journal, "abc123").unwrap(), "Save cost removes the servers, and their sensor's record goes only with them");
     assert!(crate::engine::tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap().iter().any(|i| i.step_id == juice_waf::HOME_STEP), "Dehydrate offers Front Door: Remove or Keep");
     // Read again: nothing is recorded twice.
@@ -627,4 +635,35 @@ async fn a_grant_that_cannot_be_checked_is_reported_and_the_rest_go_on() {
     let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
     assert_eq!((found.count, found.unchecked.len()), (0, 0), "{found:?}");
     assert!(api.calls_matching(Method::Get, "roleDefinitions").is_empty());
+}
+
+/// A subscription that never used Container Apps holds no Juice Shop: that
+/// is an answer, not something that could not be checked.
+#[tokio::test]
+async fn a_subscription_without_container_apps_has_no_juice_shop_to_adopt() {
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": []}));
+    for app in ["e7lab-juice-shop", "e7lab-juice-waf"] {
+        api.expect(Method::Get, &format!("containerApps/{app}?"), 409, json!({"error": {"code": "MissingSubscriptionRegistration", "message": "The subscription is not registered to use namespace 'Microsoft.App'."}}));
+    }
+    let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &Journal::in_memory().unwrap()).await;
+    assert!(adopted.groups == 0 && adopted.unread_groups.is_empty(), "{adopted:?}");
+}
+
+/// The labs share the Juice Shops and Front Door by name: a record kept on
+/// this computer never removes the ones another lab uses by now.
+#[tokio::test]
+async fn what_another_lab_took_over_is_left_to_it() {
+    use crate::engine::{juice, juice_waf, undo::UndoOutcome};
+    let sub = "22222222-2222-2222-2222-222222222222";
+    for (app, url) in [("e7lab-juice-shop", juice::shop_url(sub)), ("e7lab-juice-waf", juice_waf::home_app_url(sub)), ("e7lab-juice-waf", juice_waf::home_group_url(sub))] {
+        for (user, deletes) in [("20261224-1313", 0), ("abc123", 1)] {
+            let api = FakeApi::lenient();
+            let change = Change::Created { label: "shared".into(), delete_url: url.clone(), purge_url: None };
+            api.expect(Method::Get, &format!("containerApps/{app}?"), 200, json!({"tags": {"e7lab": user}}));
+            let outcome = crate::engine::undo::undo(&api, Some("abc123"), &change, true).await.unwrap();
+            assert_eq!(api.calls_matching(Method::Delete, "").len(), deletes, "{user} {url}");
+            assert_eq!(matches!(outcome, UndoOutcome::Drifted(_)), deletes == 0, "said as it is: {user} {url}");
+        }
+    }
 }

@@ -385,7 +385,7 @@ impl LocalAgents {
             if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&record.at) {
                 if now.signed_duration_since(at) < chrono::Duration::hours(PLATFORM_RETRY_HOURS) {
                     if record.restart {
-                        return Self::after_restart(ctx, &vm, &record.at, at.with_timezone(&chrono::Utc)).await;
+                        return Self::after_restart(ctx, &vm, &record.at, at.with_timezone(&chrono::Utc), false).await;
                     }
                     return Ok(Some(format!("The app already asked Windows Update and Microsoft's platform package on {vm} for it today; neither brought a new enough platform yet.")));
                 }
@@ -443,7 +443,7 @@ impl LocalAgents {
 
     /// After a platform update that waits for a restart someone signed in to
     /// the VM has to allow: reads the VM, and keeps what it shows.
-    async fn after_restart(ctx: &StepCtx<'_>, vm: &str, asked: &str, asked_at: chrono::DateTime<chrono::Utc>) -> Result<Option<String>, String> {
+    async fn after_restart(ctx: &StepCtx<'_>, vm: &str, asked: &str, asked_at: chrono::DateTime<chrono::Utc>, restarted: bool) -> Result<Option<String>, String> {
         use super::vm_agents::VmAgents;
         VmAgents::ensure_running(ctx, vm, format!("Starting {vm} to read its Defender platform…")).await?;
         let output = match VmAgents::run_on_vm(ctx, vm, "Reading the Defender platform", PLATFORM_READ_SCRIPT, Duration::from_secs(5 * 60), "Choose Continue hydrating to try again.").await {
@@ -463,6 +463,11 @@ impl LocalAgents {
                 ctx.set_output(PLATFORM_KEY, &format!("{vm}|{version}|{asked}|{PACKAGE_TRIED}"))?;
             }
             return Ok(Some(format!("The lab VM {vm} restarted after Microsoft's Defender platform package, and Defender still reports {version}.")));
+        }
+        // Whoever was signed in has left: the app restarts it now, and reads it again.
+        if run.desktops() == 0 && !restarted {
+            VmAgents::restart(ctx, vm, format!("Restarting {vm} so the Defender platform update takes effect; nobody is signed in to it…")).await?;
+            return Box::pin(Self::after_restart(ctx, vm, asked, asked_at, true)).await;
         }
         Ok(Some(format!(
             "The Defender platform update is ready on {vm}; it takes effect after a restart. Someone is signed in to {vm}, so the app did not restart it: restart {vm} from its Start menu (Power > Restart)."

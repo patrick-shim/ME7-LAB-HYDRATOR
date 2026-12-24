@@ -449,15 +449,19 @@ pub(super) fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Ins
 }
 
 async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
+    held_key(ctx).await?.ok_or_else(|| format!("The weather server {} has no key. Choose Continue hydrating: the app sets a new one.", app_name(&ctx.lab.lab_id)))
+}
+
+/// The server's key, or None when it has none.
+async fn held_key(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
     let secrets = ctx.api.call(Method::Post, &format!("{}/listSecrets?{APP_API}", app_base(ctx)), None).await?;
-    secrets
+    Ok(secrets
         .get("value")
         .and_then(Value::as_array)
         .and_then(|list| list.iter().find(|s| text(s, "/name") == "mcp-key"))
         .map(|s| text(s, "/value"))
         .filter(|k| !k.is_empty())
-        .inspect(|k| crate::activitylog::hide(k))
-        .ok_or_else(|| format!("The weather server {} has no key. Choose Continue hydrating: the app sets a new one.", app_name(&ctx.lab.lab_id)))
+        .inspect(|k| crate::activitylog::hide(k)))
 }
 
 /// Where the lab keeps a fingerprint of the key it gave the gateway, to notice
@@ -632,10 +636,18 @@ impl Step for McpServer {
                         None
                     };
                     // A server written again keeps its key, so the gateway's copy stays valid.
-                    let key = match existing {
-                        Some(_) => read_key(ctx).await.unwrap_or_else(|_| new_key()),
-                        None => new_key(),
+                    let held = match existing {
+                        Some(_) if outdated => held_key(ctx).await?,
+                        // One that failed may never have had a key.
+                        Some(_) => held_key(ctx).await.unwrap_or_default(),
+                        None => None,
                     };
+                    if held.is_none() {
+                        // No longer what the gateway holds, if there is one:
+                        // its step gives it the new one.
+                        ctx.set_output(KEY_PRINT, "")?;
+                    }
+                    let key = held.unwrap_or_else(new_key);
                     // Never in a log line, even when Microsoft quotes the request back.
                     crate::activitylog::hide(&key);
                     if let Err(e) = ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &key))).await {
@@ -794,7 +806,9 @@ impl Step for McpGateway {
         let print = fingerprint(&key);
         let server_url = tool_server_url(ctx);
         let existing = ctx.api.get_opt(&server_url).await?;
-        let same_key = ctx.output(KEY_PRINT)?.is_none_or(|p| p == print);
+        // A computer without a record of the key cannot tell which one the
+        // gateway holds: it gives it the server's.
+        let same_key = ctx.output(KEY_PRINT)?.is_some_and(|p| p == print);
         let current = existing.as_ref().is_some_and(|t| {
             !matches!(state(t).as_str(), "Failed" | "Canceled")
                 && (held_url(t).is_empty() || same_url(&held_url(t), &server))

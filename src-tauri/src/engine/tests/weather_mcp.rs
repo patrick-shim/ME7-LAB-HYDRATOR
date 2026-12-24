@@ -442,3 +442,65 @@ fn the_gateway_step_states_the_limit_the_gateway_is_built_with() {
     let minutes = super::mcp::LIMIT_SECONDS / 60;
     assert!(why.contains(&format!("limited to {} every {minutes} minutes", super::mcp::CALL_LIMIT)), "{why}");
 }
+
+/// The running server's key could not be read: a new one would lock the
+/// gateway out, so the update waits.
+#[tokio::test]
+async fn a_key_that_cannot_be_read_is_never_replaced_on_a_running_server() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-server" };
+    api.expect(Method::Get, "providers/Microsoft.App?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"id": "/env", "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 503, json!({"error": {"code": "ServiceUnavailable", "message": "Try later."}}));
+    let error = super::mcp::McpServer.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("503"), "{error}");
+    assert!(api.calls_matching(Method::Put, "containerApps/").is_empty());
+}
+
+/// A lab continued on another computer has no record of the key the gateway
+/// holds: it gives it the server's, once.
+#[tokio::test]
+async fn a_gateway_whose_key_is_not_on_record_is_given_the_servers() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-gateway" };
+    ctx.set_output("groupId", "g1").unwrap();
+    for _ in 0..2 {
+        api.expect(Method::Get, "providers/Microsoft.ApiManagement?api-version", 200, json!({"registrationState": "Registered"}))
+            .expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}}))
+            .expect(Method::Get, "containerApps/e7lab-abc123-weather?", 200, json!({"properties": {"provisioningState": "Succeeded", "configuration": {"ingress": {"fqdn": "weather.example.io"}}}}))
+            .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": [{"name": "mcp-key", "value": "k1"}]}))
+            .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded", "endpoints": [{"mcp": {"endpoint": {"url": "https://weather.example.io/mcp"}}}]}}))
+            .expect(Method::Get, "/v1.0/me?", 200, json!({"id": "me1"}))
+            .expect(Method::Get, "roleAssignments/", 200, json!({}))
+            .expect(Method::Get, "roleAssignments/", 200, json!({}));
+    }
+    api.expect(Method::Put, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    // The first run writes the tool server and reads it back with what is scripted for the second.
+    super::mcp::McpGateway.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "toolServers/weather?").len(), 1);
+}
+
+/// A running server that has no key at all gets a new one with its update,
+/// and the gateway's step then sees that it holds another.
+#[tokio::test]
+async fn a_server_without_a_key_gets_one_and_the_gateway_is_told() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-server" };
+    ctx.set_output("mcpGatewayKeyPrint", "oldprint").unwrap();
+    api.expect(Method::Get, "providers/Microsoft.App?api-version", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "managedEnvironments/cae-e7lab-abc123", 200, json!({"id": "/env", "properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Post, "containerApps/e7lab-abc123-weather/listSecrets", 200, json!({"value": []}))
+        .expect(Method::Put, "containerApps/e7lab-abc123-weather", 400, json!({"error": {"code": "BadRequest", "message": "Stop here."}}));
+    super::mcp::McpServer.apply(&ctx).await.unwrap_err();
+    let put = api.calls_matching(Method::Put, "containerApps/e7lab-abc123-weather")[0].clone().unwrap();
+    assert!(put["properties"]["configuration"]["secrets"][0]["value"].as_str().is_some_and(|key| key.len() > 20));
+    assert_eq!(ctx.output("mcpGatewayKeyPrint").unwrap().as_deref(), Some(""));
+}

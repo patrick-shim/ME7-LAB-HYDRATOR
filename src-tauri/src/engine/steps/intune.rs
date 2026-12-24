@@ -415,6 +415,11 @@ impl Step for MdeOnboardingPolicy {
             }
             Err(e) => {
                 ctx.abandon(entry, &e)?;
+                // Only a refusal is a reason to make it another way. After a
+                // lost or late answer the policy may be there: the next run finds it.
+                if !e.definitely_refused() && e.status() != Some(500) {
+                    return Err(e.to_string());
+                }
                 e.to_string()
             }
         };

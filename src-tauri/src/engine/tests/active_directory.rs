@@ -1370,3 +1370,85 @@ async fn removing_the_juice_home_deletes_its_empty_group() {
     dehydrate(&lab(), &api, &journal, &[juice::HOME_STEP.to_owned()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Get, SHARED).is_empty() && api.calls_matching(Method::Delete, SHARED).is_empty());
 }
+
+/// A sensor Defender for Identity already lists, stopped, is activated too
+/// when its server is offered for it.
+#[tokio::test]
+async fn a_listed_sensor_that_does_not_run_is_activated() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    let listed = |service: &str| json!({ "value": [sensor("s-1", "e7dc-abc123", "e7lab-abc123.internal", service, "2026-12-21T00:00:00Z")] });
+    api.expect(Method::Get, SENSORS, 200, listed("stopped"))
+        .expect(Method::Get, CANDIDATES, 200, json!({ "value": [{ "id": "cand-1", "computerDnsName": "e7dc-abc123.e7lab-abc123.internal" }] }))
+        .expect(Method::Post, "sensorCandidates/activate", 200, json!({}))
+        .expect(Method::Get, SENSORS, 200, listed("stopped"))
+        .expect(Method::Get, SENSORS, 200, listed("running"));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    IdentitySensor.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, "sensorCandidates/activate").len(), 1, "once");
+}
+
+/// A server whose first build Azure had no room for keeps its size, so it is
+/// removed before the next size, also when a stopped run began it. One that
+/// was built before may hold the domain: it is never removed.
+#[tokio::test]
+async fn only_a_server_this_build_started_is_removed_before_the_next_size() {
+    let failed = json!({ "properties": { "provisioningState": "Failed", "hardwareProfile": { "vmSize": "Standard_D2as_v6" }, "storageProfile": { "diskControllerType": "NVMe" } } });
+    for (there_before, unfinished, domain, removed) in [(false, false, "", true), (true, false, "", false), (true, true, "", true), (true, true, "ws-1", false)] {
+        let mut failed = failed.clone();
+        failed["tags"] = json!({ "e7lab-domain": domain });
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        if unfinished {
+            journal.set_output("abc123", "identityDcUnfinished", "yes").unwrap();
+        }
+        expect_build_world(&api);
+        api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", if there_before { 200 } else { 404 }, failed.clone())
+            .expect(Method::Get, "deployments/e7lab-identity-dc?", 404, json!(null))
+            .expect(Method::Put, "deployments/e7lab-identity-dc?", 201, json!({}))
+            .expect(Method::Get, "deployments/e7lab-identity-dc?", 200, json!({ "properties": { "provisioningState": "Failed", "error": { "code": "AllocationFailed", "message": "No room." } } }))
+            .expect(Method::Put, "deployments/e7lab-identity-dc?", 400, json!({ "error": { "code": "InvalidTemplate", "message": "Stop here." } }));
+        if !there_before || unfinished {
+            api.expect(Method::Get, "virtualMachines/vm-e7lab-abc123-dc?", 200, failed.clone());
+        }
+        let lab = ad_lab();
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+        IdentityServers.apply(&ctx).await.unwrap_err();
+        let calls: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, u, _)| (*m == Method::Delete && u.contains("virtualMachines/")) || (*m == Method::Put && u.contains("deployments/"))).map(|(m, ..)| format!("{m:?}")).collect();
+        assert_eq!(calls, if removed { vec!["Put", "Delete", "Put"] } else { vec!["Put", "Put"] }, "{:?}", api.calls.lock().unwrap());
+    }
+}
+
+/// A sensor that is listed and starting by itself: a refused activation is
+/// no reason to stop waiting for it.
+#[tokio::test]
+async fn a_refused_activation_of_a_listed_sensor_goes_on_waiting() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    let listed = |service: &str| json!({ "value": [sensor("s-1", "e7dc-abc123", "e7lab-abc123.internal", service, "2026-12-21T00:00:00Z")] });
+    api.expect(Method::Get, SENSORS, 200, listed("starting"))
+        .expect(Method::Get, CANDIDATES, 200, json!({ "value": [{ "id": "cand-1", "computerDnsName": "e7dc-abc123.e7lab-abc123.internal" }] }))
+        .expect(Method::Post, "sensorCandidates/activate", 400, json!({ "error": { "code": "BadRequest", "message": "Already activated." } }))
+        .expect(Method::Get, SENSORS, 200, listed("running"));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    IdentitySensor.apply(&ctx).await.unwrap();
+}
+
+/// Built from another computer, with the option off here: still said to
+/// cost money, as Azure shows the lab's group.
+#[tokio::test]
+async fn a_domain_built_elsewhere_is_said_to_cost_money_when_the_option_is_off() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    for (owner, costs) in [("abc123", true), ("other1", false)] {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, RG, 200, json!({ "tags": { "e7lab": owner }, "properties": { "provisioningState": "Succeeded" } }));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SERVERS_STEP };
+        let Inspection::Done { evidence } = IdentityServers.inspect(&ctx).await.unwrap() else { panic!("expected Done") };
+        assert_eq!(evidence.contains("costs money"), costs, "{evidence}");
+    }
+}

@@ -29,6 +29,13 @@ async fn juice_shop_is_not_taken_from_a_lab_that_still_uses_it() {
         Inspection::Blocked { reason } => assert!(reason.contains("still used by lab xyz789") && reason.contains("Dehydrate lab xyz789 first"), "{reason}"),
         other => panic!("{other:?}"),
     }
+    // The same when its version is an earlier one: not this lab's to update.
+    let mut earlier = theirs.clone();
+    earlier["properties"]["template"]["containers"][0]["image"] = json!("bkimminich/juice-shop:v1.0.0");
+    api.expect(Method::Get, HOME_ENV_URL, 200, env.clone())
+        .expect(Method::Get, HOME_APP_URL, 200, earlier)
+        .expect(Method::Get, "resourcegroups/rg-e7lab-xyz789?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
+    assert!(matches!(super::juice::JuiceShop.inspect(&ctx).await.unwrap(), Inspection::Blocked { .. }));
     // A lab whose group is gone left it behind: it is taken over.
     api.expect(Method::Get, HOME_ENV_URL, 200, env)
         .expect(Method::Get, HOME_APP_URL, 200, theirs);

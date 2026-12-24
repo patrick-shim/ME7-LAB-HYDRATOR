@@ -182,6 +182,13 @@ impl Role {
             Role::Ws => WS_SIZE_KEY,
         }
     }
+    /// Set from the start of a server's first build until Azure has it built.
+    pub fn unfinished_key(self) -> &'static str {
+        match self {
+            Role::Dc => "identityDcUnfinished",
+            Role::Ws => "identityWsUnfinished",
+        }
+    }
 }
 
 pub fn chosen(options: &LabOptions) -> bool {
@@ -460,6 +467,13 @@ mod timing {
 pub struct IdentityServers;
 
 impl IdentityServers {
+    /// Whether the lab's Active Directory is in Azure while its option is
+    /// off: on this computer's record, or built from another computer.
+    async fn still_there(ctx: &StepCtx<'_>) -> Result<bool, String> {
+        let group = rg_url(ctx);
+        Ok(ctx.recorded(&group)? || ctx.api.get_opt(&group).await?.is_some_and(|g| !deleting(&g) && text(&g, "/tags/e7lab") == ctx.lab.lab_id))
+    }
+
     fn lines(ctx: &StepCtx<'_>, first: Option<(&str, &str)>, plan: Option<&str>) -> Vec<String> {
         let id = &ctx.lab.lab_id;
         let region = &ctx.lab.options.region;
@@ -529,6 +543,41 @@ impl IdentityServers {
         }
     }
 
+    /// Azure has the server built: its size goes on record.
+    fn finished(ctx: &StepCtx<'_>, role: Role, size: Option<&str>) -> Result<(), String> {
+        if let Some(size) = size {
+            ctx.set_output(role.size_key(), size)?;
+        }
+        ctx.journal.delete_output(&ctx.lab.lab_id, role.unfinished_key())
+    }
+
+    /// Removes a server whose first build Azure had no room for: it would
+    /// keep its size, so no other could be tried. Its disk and network card
+    /// go with it. Never one that was built before: its last start may have
+    /// failed the same way, and its disk holds the domain.
+    async fn remove_unbuilt(ctx: &StepCtx<'_>, role: Role) -> Result<(), String> {
+        if ctx.output(role.unfinished_key())?.is_none() {
+            return Ok(());
+        }
+        // The tag: another computer finished it and made the domain on it.
+        let unbuilt = |vm: Value| text(&vm, "/properties/provisioningState") == "Failed" && text(&vm, &format!("/tags/{DOMAIN_TAG}")).is_empty();
+        if !server(ctx, role).await?.is_some_and(unbuilt) {
+            return Ok(());
+        }
+        let url = vm_url(ctx, role);
+        let vm = vm_name(&ctx.lab.lab_id, role);
+        ctx.note(format!("Removing {vm}, which Azure never got running, before building it again."));
+        ctx.api.delete(&format!("{url}?forceDeletion=true&{VM_API}")).await?;
+        let started = tokio::time::Instant::now();
+        while server(ctx, role).await?.is_some() {
+            if started.elapsed() > Duration::from_secs(15 * 60) {
+                return Err(format!("{vm} is still being deleted after 15 minutes. Choose Continue hydrating later."));
+            }
+            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
+        }
+        Ok(())
+    }
+
     /// Builds one server unless Azure has it built: each size in turn until
     /// Azure has room for one and its policy allows it.
     async fn build(ctx: &StepCtx<'_>, role: Role, dns: &[String]) -> Result<String, String> {
@@ -537,9 +586,7 @@ impl IdentityServers {
         let vm = vm_name(id, role);
         let existing = server(ctx, role).await?;
         if let Some(found) = existing.as_ref().filter(|v| built(v)) {
-            if let Some(size) = size_of(found) {
-                ctx.set_output(role.size_key(), &size.name)?;
-            }
+            Self::finished(ctx, role, size_of(found).map(|s| s.name).as_deref())?;
             return Ok(format!("{vm} is built."));
         }
         let url = deployment_url(ctx, role);
@@ -547,7 +594,7 @@ impl IdentityServers {
             if let Ok(done) = Self::finish(ctx, &url, &vm).await? {
                 let _ = done;
                 if let Some(found) = server(ctx, role).await?.filter(built) {
-                    ctx.set_output(role.size_key(), &size_of(&found).map(|s| s.name).unwrap_or_default())?;
+                    Self::finished(ctx, role, size_of(&found).map(|s| s.name).as_deref())?;
                     return Ok(format!("{vm} is built."));
                 }
             }
@@ -556,6 +603,9 @@ impl IdentityServers {
         let sizes = Self::region_sizes(ctx, role, existing.as_ref()).await;
         if sizes.is_empty() {
             return Err(format!("Azure has none of the server sizes the lab's domain uses open to this subscription in {region}. Choose another region in Lab options, or turn Active Directory and Defender for Identity off."));
+        }
+        if existing.is_none() {
+            ctx.set_output(role.unfinished_key(), "yes")?;
         }
         let mut last = String::new();
         for (n, size) in sizes.iter().enumerate() {
@@ -571,7 +621,7 @@ impl IdentityServers {
             };
             match ended {
                 Ok(_) => {
-                    ctx.set_output(role.size_key(), &size.name)?;
+                    Self::finished(ctx, role, Some(&size.name))?;
                     return Ok(format!("Built {vm} as {}.", size.name));
                 }
                 Err((code, message)) => {
@@ -585,6 +635,7 @@ impl IdentityServers {
                         return Err([format!("The deployment of {vm} failed."), said, "Choose Continue hydrating to try again.".to_owned()].join(" "));
                     }
                     last = message;
+                    Self::remove_unbuilt(ctx, role).await?;
                     if let Some(next) = sizes.get(n + 1) {
                         ctx.note(format!("Azure has no room for {} or its policy refuses it for this subscription in {region}; trying {}.", size.name, next.name));
                     }
@@ -682,7 +733,7 @@ impl Step for IdentityServers {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
             return Ok(Inspection::Done {
-                evidence: if ctx.recorded(&rg_url(ctx))? {
+                evidence: if Self::still_there(ctx).await? {
                     "Not chosen in Lab options. The lab's Active Directory from an earlier run is still in the lab and costs money: Remove Active Directory on the Dehydrate page removes it, or choose the option again to use it.".into()
                 } else {
                     super::mcp::NOT_CHOSEN.into()
@@ -1276,7 +1327,9 @@ impl IdentitySensor {
                 Err(ApiError::Permission(_)) => return Self::without_api(ctx, &computer).await,
                 Err(e) => return Err(e.to_string()),
             };
-            if let Some(state) = find_sensor(&sensors, &ctx.lab.lab_id) {
+            let found = find_sensor(&sensors, &ctx.lab.lab_id);
+            let listed = found.is_some();
+            if let Some(state) = found {
                 ctx.set_output(SENSOR_ID_KEY, &state.id)?;
                 if state.service == "running" {
                     for stale in stale_sensors(&sensors, &ctx.lab.lab_id, &state.id) {
@@ -1285,7 +1338,10 @@ impl IdentitySensor {
                     }
                     return Ok(state);
                 }
-            } else if !asked {
+            }
+            // Not there, or there and not running: activated once, as soon as
+            // Defender for Identity offers the server for it.
+            if !asked {
                 let candidates = ctx.api.list(&format!("{GRAPH}{CANDIDATES_URL}")).await.unwrap_or_default();
                 let candidate = candidates.iter().find(|c| {
                     let name = text(c, "/computerDnsName").to_ascii_lowercase();
@@ -1296,6 +1352,11 @@ impl IdentitySensor {
                         Ok(_) => {
                             asked = true;
                             ctx.note(format!("Activated Defender for Identity's sensor on {computer}. The first activation in a tenant can take up to an hour to show as running."));
+                        }
+                        // Listed already: it may be starting by itself.
+                        Err(e) if listed => {
+                            asked = true;
+                            ctx.note(format!("Defender for Identity did not activate the sensor on {computer} ({e}). Waiting for it to start."));
                         }
                         Err(ApiError::Permission(_)) => return Self::without_api(ctx, &computer).await,
                         Err(e) => return Err(e.to_string()),

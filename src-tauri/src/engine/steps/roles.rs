@@ -33,11 +33,13 @@ async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<
     Ok(find_one(api, &url).await?.map(|d| s(&d, "id")))
 }
 
+/// Whether the principal holds the role in the whole tenant: a role held
+/// for one administrative unit only does not let the lab's steps through.
 async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
     let url = format!(
         "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
     );
-    Ok(!api.list(&url).await?.is_empty())
+    Ok(api.list(&url).await?.iter().any(|held| matches!(s(held, "directoryScopeId").as_str(), "/" | "")))
 }
 
 #[async_trait]
@@ -323,7 +325,7 @@ impl Step for OperatorRoles {
                         assigned = Some(duration);
                         break;
                     }
-                    Err(ApiError::Failed(m)) if m.contains("ExpirationRule") => continue,
+                    Err(ApiError::Failed(m)) if pim_duration_refused(&m) => continue,
                     Err(e) => {
                         ctx.abandon(entry, &e)?;
                         return Err(pim_rule_refusal(&e.to_string(), role, role).unwrap_or_else(|| format!("{role}: {e}")));
