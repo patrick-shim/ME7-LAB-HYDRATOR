@@ -40,7 +40,7 @@ async fn the_hosts_show_their_last_perception_run() {
     let lines = exposure::lines(&view);
     assert!(lines[0].starts_with("EASM NOT SET UP"), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("juice-waf.contoso.com [juice-waf]") && l.contains("running")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("ended at once without testing")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("ended within a minute, no report")), "{lines:?}");
 }
 
 #[tokio::test]

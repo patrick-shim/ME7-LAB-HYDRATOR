@@ -68,8 +68,8 @@ pub struct RunRow {
     pub status_detail: String,
     pub created: String,
     pub modified: String,
-    /// Done within a minute of starting: Perception ended it without testing,
-    /// as it does for a host it has not verified under Approved targets.
+    /// Done within a minute of starting: Perception ended it without testing
+    /// (its page in the Defender portal says why).
     #[serde(default)]
     pub ended_at_once: bool,
 }
@@ -355,7 +355,7 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
     }
     for row in &view.hosts {
         let run = row.last_run.as_ref().map(|r| if r.ended_at_once {
-            format!("{} ended at once without testing: check that {} is verified under Perception > Approved targets", r.name, row.host)
+            format!("{} ended within a minute, no report: open it in the Defender portal to see why", r.name)
         } else {
             format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))
         }).unwrap_or_else(|| "no Perception run yet".into());
