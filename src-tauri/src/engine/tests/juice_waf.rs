@@ -306,7 +306,7 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
-    let waf = |journal: &Journal| crate::engine::scenarios::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf;
+    let waf = |journal: &Journal| crate::engine::scenario_view::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf;
     assert_eq!(waf(&journal).map(|w| w.reset_unfinished), Some(false));
 
     // A Reset WAF that failed or was stopped leaves the step not done. Front
@@ -317,7 +317,7 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
         journal.set_step("abc123", juice_waf::STEP, state, "").unwrap();
         assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_ok());
         assert_eq!(waf(&journal).map(|w| w.reset_unfinished), Some(true));
-        assert!(crate::engine::scenarios::view_lines(&crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap()).iter().any(|l| l.starts_with("WAF      RESET NOT FINISHED")));
+        assert!(crate::engine::scenario_view::view_lines(&crate::engine::scenario_view::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap()).iter().any(|l| l.starts_with("WAF      RESET NOT FINISHED")));
     }
     // While it runs, the panel stays and nothing says it did not finish.
     journal.set_step("abc123", juice_waf::STEP, StepState::Running, "").unwrap();
@@ -371,7 +371,7 @@ async fn front_door_seen_gone_by_a_second_cleanup_starts_its_host_steps_over() {
     let cut_off_rebuild_is_not_built = |journal: &Journal| {
         journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
         journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
-        assert!(crate::engine::scenarios::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none(), "no WAF panel for a Front Door that is gone");
+        assert!(crate::engine::scenario_view::view(journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none(), "no WAF panel for a Front Door that is gone");
         assert!(crate::scenario_ready(journal, "abc123", "waf-reset").is_err(), "Reset WAF builds no Front Door without its cost shown");
     };
 
@@ -406,7 +406,7 @@ async fn front_door_seen_gone_by_a_second_cleanup_starts_its_host_steps_over() {
     assert_eq!([juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP].map(|step| journal.step_state("abc123", step).unwrap()), [StepState::Pending, StepState::Pending]);
     // The second Juice Shop is still there, and nothing is behind it.
     journal.set_step("abc123", juice_waf::STEP, StepState::Failed, "").unwrap();
-    assert!(crate::engine::scenarios::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none());
+    assert!(crate::engine::scenario_view::view(&journal, "abc123", &lab.subscription_id, &lab.options).unwrap().waf.is_none());
     assert!(crate::scenario_ready(&journal, "abc123", "waf-reset").is_err());
 }
 

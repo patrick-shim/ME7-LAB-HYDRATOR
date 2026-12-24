@@ -57,6 +57,24 @@ async fn after_dehydrate_a_group_being_deleted_is_not_still_billing_but_a_licens
     assert!(left.unchecked.is_empty(), "{:?}", left.unchecked);
 }
 
+/// Azure Resource Graph still lists what Azure has deleted already: it does
+/// not bill. An answer of its without a list says nothing is known.
+#[tokio::test]
+async fn what_azure_itself_no_longer_has_is_not_still_billing() {
+    let journal = Journal::in_memory().unwrap();
+    let group = json!({"data": [{"id": "/subscriptions/s/resourceGroups/rg-e7lab-abc123", "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": "rg-e7lab-abc123", "state": "Succeeded", "lab": "abc123"}]});
+    for (status, state, billing) in [(200, "Succeeded", 1), (200, "Deleting", 0), (404, "", 0), (503, "", 1)] {
+        let api = FakeApi::lenient();
+        api.expect(Method::Post, "Microsoft.ResourceGraph", 200, group.clone())
+            .expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", status, json!({"properties": {"provisioningState": state}}));
+        assert_eq!(super::sweep::still_billing(&lab(), &api, &journal).await.unwrap().leftovers.len(), billing, "{status} {state}");
+    }
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({}));
+    let unknown = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap().unchecked;
+    assert!(unknown.iter().any(|u| u.contains("held no list")), "{unknown:?}");
+}
+
 /// Front Door kept for next time bills its base fee: the billing check says
 /// so while the lab's record holds it, and only notes one that is not the lab's.
 #[tokio::test]
@@ -73,6 +91,20 @@ async fn front_door_on_the_labs_record_is_still_billing_while_it_stays() {
     front_door(&api, "Succeeded");
     let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
     assert!(left.leftovers.iter().any(|l| l.kind == "Azure Front Door" && l.name == juice_waf::home_label() && l.billable && l.delete_url.is_none()), "{:?}", left.leftovers);
+    // The lab moved to another subscription since: it is read where it is.
+    let api = FakeApi::lenient();
+    front_door(&api, "Succeeded");
+    let moved = crate::engine::LabContext { subscription_id: "33333333-3333-3333-3333-333333333333".into(), ..lab() };
+    assert_eq!(super::sweep::still_billing(&moved, &api, &journal).await.unwrap().leftovers.len(), 1);
+    assert_eq!(api.calls_matching(Method::Get, &format!("/subscriptions/{sub}/resourceGroups/rg-e7lab-juice-waf")).len(), 2);
+    // Built again there while the first was kept: both bill, and both are read.
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(&moved.subscription_id), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    front_door(&api, "Succeeded");
+    front_door(&api, "Succeeded");
+    assert_eq!(super::sweep::still_billing(&moved, &api, &journal).await.unwrap().leftovers.len(), 2);
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
     // Azure is deleting it: costs stop as it goes.
     let api = FakeApi::lenient();
     front_door(&api, "Deleting");

@@ -222,7 +222,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .state-running { background: color-mix(in srgb, var(--j-signals) 16%, transparent); color: var(--j-signals); }
 .state-waiting_for_user { background: var(--turn-soft); color: var(--turn); }
 .state-failed { background: var(--bad-soft); color: var(--bad); }
-.state-undone, .state-skipped, .state-pending { background: var(--hover); color: var(--muted); }
+.state-skipped, .state-pending { background: var(--hover); color: var(--muted); }
 .kind-created { background: var(--bad-soft); color: var(--bad); }
 .kind-patched { background: var(--info-soft); color: var(--info); }
 .kind-role_assigned { background: var(--ms-soft); color: var(--ms); }

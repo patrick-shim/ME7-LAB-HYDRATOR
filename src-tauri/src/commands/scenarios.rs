@@ -12,14 +12,14 @@ use tauri::State;
 /// Perception scenarios: the playbooks and what the lab gives each one.
 /// Reads only what the app recorded, so it needs no sign-in.
 #[tauri::command]
-pub(crate) fn scenario_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::scenarios::ScenarioView, String> {
+pub(crate) fn scenario_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::scenario_view::ScenarioView, String> {
     scenario_view_for(&state, &lab_id)
 }
 
-pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine::scenarios::ScenarioView, String> {
+pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine::scenario_view::ScenarioView, String> {
     let profile = state.profiles.get(lab_id)?;
     let options = profile.options.clone().unwrap_or_else(initial_options);
-    engine::scenarios::view(&state.journal, lab_id, &profile.subscription_id, &options)
+    engine::scenario_view::view(&state.journal, lab_id, &profile.subscription_id, &options)
 }
 
 /// Perception scenarios > Send the signals again ("signals") or Reset the

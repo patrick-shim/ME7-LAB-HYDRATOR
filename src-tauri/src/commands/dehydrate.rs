@@ -20,14 +20,17 @@ const SWEEP_REMOVE: &str = "sweep --remove --yes";
 /// ran the lab, or left by an interrupted run, removed the way Find
 /// leftovers removes it), then your own admin roles and subscription Owner,
 /// which the deletes before may need. What only the portal can remove is
-/// left to Find leftovers and the billing check.
-pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], progress: F) -> Result<DehydrateReport, String> {
+/// left to Find leftovers and the billing check. `unread`: what could not be
+/// read before it started. It may still hold something of the lab, so your
+/// roles wait for it too.
+pub(crate) async fn dehydrate_everything<F: FnMut(String) + Send + Copy>(lab: &LabContext, api: &dyn Api, journal: &Journal, keep: &[String], unread: Vec<engine::Residual>, progress: F) -> Result<DehydrateReport, String> {
     let mut notify = progress;
     let mut teardown = engine::Teardown::start(journal, &lab.lab_id)?;
     teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Lab).await?;
     if teardown.halted.is_none() {
         remove_unrecorded(lab, api, journal, &mut teardown.report, progress).await;
     }
+    teardown.report.residuals.extend(unread);
     teardown.undo(lab, api, journal, keep, &mut notify, engine::Pass::Operator).await?;
     teardown.finish(lab, api, journal).await
 }
@@ -147,19 +150,22 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
     for gap in lab_app_gaps(&state, Some("dehydrate")).await.unwrap_or_default() {
         progress(gap);
     }
-    let report = dehydrate_everything(&lab, &api, &state.journal, &keep, progress).await;
+    let report = dehydrate_everything(&lab, &api, &state.journal, &keep, unread_before(&adopted), progress).await;
     mark.end().await;
     let report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
-    after_dehydrate(&lab, &api, &state.journal, report, &adopted).await
+    after_dehydrate(&lab, &api, &state.journal, report).await
 }
 
-/// After a Dehydrate, in the window and on the command line alike: the
-/// grants it could not check, what still costs money, and what it could not
-/// remove, kept for Remove the tenant setup.
-pub(crate) async fn after_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, mut report: DehydrateReport, adopted: &engine::Adoption) -> Result<DehydrateReport, String> {
-    // Grants only you can check in Entra, and lab resource groups that
-    // could not be read (places not searched: the result is not Clean).
-    report.residuals.extend(adopted.residuals(engine::unchecked_grants, "Choose Dehydrate lab again."));
+/// Grants only you can check in Entra, and lab resource groups that could
+/// not be read (places not searched: the result is not Clean).
+pub(crate) fn unread_before(adopted: &engine::Adoption) -> Vec<engine::Residual> {
+    adopted.residuals(engine::unchecked_grants, "Choose Dehydrate lab again.")
+}
+
+/// After a Dehydrate, in the window and on the command line alike: what
+/// still costs money, and what it could not remove, kept for Remove the
+/// tenant setup.
+pub(crate) async fn after_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, mut report: DehydrateReport) -> Result<DehydrateReport, String> {
     nothing_billable_left(lab, api, journal, &mut report, false).await;
     engine::record_not_removed(journal, &lab.lab_id, &report)?;
     Ok(report)

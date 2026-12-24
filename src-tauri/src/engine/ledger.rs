@@ -214,14 +214,13 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
             return Err(list_unread(e));
         }
     };
-    let mut found = Adopted::default();
-    let mut retry: Vec<String> = Vec::new();
+    let mut adopting = Adopting { lab, api, journal, found: Adopted::default(), retry: vec![] };
     // The list was not read before the lab group went, and with the group gone
     // it never can be: say so each time, until a new build of the lab makes
     // the group again and its list is read.
     if unread && !group_found {
-        found.unchecked.push(format!("{} {}", "Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group.", "Every Dehydrate on this computer says so until you build this lab again."));
-        retry.push(LIST_UNREAD.into());
+        adopting.found.unchecked.push(format!("{} {}", "Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group.", "Every Dehydrate on this computer says so until you build this lab again."));
+        adopting.retry.push(LIST_UNREAD.into());
     }
     let known: Vec<String> = journal.open_entries(&lab.lab_id)?.iter().filter_map(key_of).collect();
     let mut list: Vec<String> = Vec::new();
@@ -231,7 +230,8 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
         }
     }
     let list: Vec<String> = list.into_iter().filter(|k| k != LIST_UNREAD).collect();
-    check(lab, api, journal, &list, &mut found, &mut retry).await?;
+    adopting.check(&list).await?;
+    let Adopting { found, retry, .. } = adopting;
     if retry.is_empty() {
         if !saved.is_empty() {
             journal.delete_output(&lab.lab_id, GRANTS_TO_CHECK)?;
@@ -242,171 +242,204 @@ pub async fn adopt(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result
     Ok(found)
 }
 
-async fn check(lab: &LabContext, api: &dyn Api, journal: &Journal, list: &[String], found: &mut Adopted, retry: &mut Vec<String>) -> Result<(), String> {
-    let mut me: Option<String> = None;
-    for key in list.iter().filter(|k| k.starts_with("o:")) {
-        // Both parts go into Graph addresses: anything but two ids is not the lab's.
-        let Some((role, principal)) = key[2..].split_once(':').filter(|(r, p)| is_id(r) && is_id(p)) else { continue };
-        match operator_role(lab, api, role, principal).await {
-            Ok(Check::Lab(name)) => {
-                let ctx = StepCtx { lab, api, journal, step_id: "operator-roles" };
-                if me.is_none() {
-                    me = steps::operator_id(&ctx).await.ok();
+/// Checks grants on the lab's list that this computer has no record of.
+struct Adopting<'a> {
+    lab: &'a LabContext,
+    api: &'a dyn Api,
+    journal: &'a Journal,
+    found: Adopted,
+    /// The keys to check again on the next run.
+    retry: Vec<String>,
+}
+
+impl Adopting<'_> {
+    async fn check(&mut self, list: &[String]) -> Result<(), String> {
+        self.operator_roles(list).await?;
+        self.borrowed_licenses(list).await?;
+        self.defender_plans(list).await?;
+        self.agent_grants(list).await
+    }
+
+    /// Admin roles the lab gave the admin who ran it.
+    async fn operator_roles(&mut self, list: &[String]) -> Result<(), String> {
+        let mut me: Option<String> = None;
+        for key in list.iter().filter(|k| k.starts_with("o:")) {
+            // Both parts go into Graph addresses: anything but two ids is not the lab's.
+            let Some((role, principal)) = key[2..].split_once(':').filter(|(r, p)| is_id(r) && is_id(p)) else { continue };
+            match operator_role(self.lab, self.api, role, principal).await {
+                Ok(Check::Lab(name)) => {
+                    let ctx = StepCtx { lab: self.lab, api: self.api, journal: self.journal, step_id: "operator-roles" };
+                    if me.is_none() {
+                        me = steps::operator_id(&ctx).await.ok();
+                    }
+                    let label = if me.as_deref() == Some(principal) { format!("{name} for you (operator)") } else { format!("{name} for {} (the admin who ran the lab)", display_name(self.api, principal).await) };
+                    ctx.note(format!("{label} was given by this lab on another computer: recorded here too."));
+                    self.journal.record(&self.lab.lab_id, "operator-roles", &Change::RoleAssigned { label, principal_id: principal.to_owned(), role_definition_id: role.to_owned() })?;
+                    self.found.count += 1;
                 }
-                let label = if me.as_deref() == Some(principal) { format!("{name} for you (operator)") } else { format!("{name} for {} (the admin who ran the lab)", display_name(api, principal).await) };
-                ctx.note(format!("{label} was given by this lab on another computer: recorded here too."));
-                journal.record(&lab.lab_id, "operator-roles", &Change::RoleAssigned { label, principal_id: principal.to_owned(), role_definition_id: role.to_owned() })?;
-                found.count += 1;
-            }
-            Ok(Check::NotLab) => {}
-            Ok(Check::CannotTell(why)) => found.unchecked.push(why),
-            Err(e) => {
-                found.unchecked.push(unread("Could not check a directory role of the admin who ran the lab.", &e));
-                retry.push(key.clone());
-            }
-        }
-    }
-    // A license borrowed on another computer, not given back yet: the user
-    // still lacks it. Recorded here so this Dehydrate gives it back.
-    let mut name: Option<String> = None;
-    for key in list.iter().filter(|k| k.starts_with("l:")) {
-        let Some((user, sku)) = key[2..].split_once(':').filter(|(u, k)| is_id(u) && is_id(k)) else { continue };
-        match api.get_opt(&format!("{GRAPH}/v1.0/users/{user}?$select=id,displayName,userPrincipalName,assignedLicenses")).await {
-            Ok(Some(found_user)) if !licenses::holds(&found_user, sku) => {
-                if name.is_none() {
-                    name = Some(licenses::name_of(api, sku).await);
+                Ok(Check::NotLab) => {}
+                Ok(Check::CannotTell(why)) => self.found.unchecked.push(why),
+                Err(e) => {
+                    self.found.unchecked.push(unread("Could not check a directory role of the admin who ran the lab.", &e));
+                    self.retry.push(key.clone());
                 }
-                let lender = Lender { id: user.to_owned(), display_name: s(&found_user, "displayName"), upn: s(&found_user, "userPrincipalName"), enabled: true, disabled_plans: vec![] };
-                let change = licenses::borrow_change(&lender, sku, name.as_deref().unwrap_or_default());
-                crate::engine::activity::note(&lab.lab_id, "licenses", &format!("{} was borrowed by this lab on another computer: recorded here too, so Dehydrate gives it back.", change.label()));
-                journal.record(&lab.lab_id, "licenses", &change)?;
-                found.count += 1;
-            }
-            // Given back already, or the user is gone.
-            Ok(_) => {}
-            Err(e) => {
-                found.unchecked.push(unread("Could not check a license this lab borrowed from a sample user.", &e));
-                retry.push(key.clone());
             }
         }
+        Ok(())
     }
-    // A Defender plan turned on for a subscription on another computer and
-    // still on: recorded here so Save cost and Dehydrate put its tier back.
-    for key in list.iter().filter(|k| k.starts_with("p:")) {
-        let mut parts = key[2..].splitn(3, ':');
-        let (Some(plan), Some(prior), Some(subscription)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        if !is_id(plan) || !is_id(prior) || !is_id(subscription) || prior == "Standard" {
-            continue;
-        }
-        let Some(change) = scenarios::plan_change(subscription, plan, prior) else { continue };
-        let url = scenarios::plan_url(subscription, plan);
-        if journal.open_entries(&lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Patched { url: recorded, .. } if *recorded == url)) {
-            continue;
-        }
-        match api.get_opt(&url).await {
-            Ok(current) if scenarios::tier(&current) == "Standard" => {
-                crate::engine::activity::note(&lab.lab_id, scenarios::PLANS_STEP, &format!("{} was turned on by this lab on another computer: recorded here too, so Save cost and Dehydrate turn it off again.", change.label()));
-                journal.record(&lab.lab_id, scenarios::PLANS_STEP, &change)?;
-                found.count += 1;
+
+    /// A license borrowed on another computer, not given back yet: the user
+    /// still lacks it. Recorded here so this Dehydrate gives it back.
+    async fn borrowed_licenses(&mut self, list: &[String]) -> Result<(), String> {
+        let mut name: Option<String> = None;
+        for key in list.iter().filter(|k| k.starts_with("l:")) {
+            let Some((user, sku)) = key[2..].split_once(':').filter(|(u, k)| is_id(u) && is_id(k)) else { continue };
+            match self.api.get_opt(&format!("{GRAPH}/v1.0/users/{user}?$select=id,displayName,userPrincipalName,assignedLicenses")).await {
+                Ok(Some(found_user)) if !licenses::holds(&found_user, sku) => {
+                    if name.is_none() {
+                        name = Some(licenses::name_of(self.api, sku).await);
+                    }
+                    let lender = Lender { id: user.to_owned(), display_name: s(&found_user, "displayName"), upn: s(&found_user, "userPrincipalName"), enabled: true, disabled_plans: vec![] };
+                    let change = licenses::borrow_change(&lender, sku, name.as_deref().unwrap_or_default());
+                    crate::engine::activity::note(&self.lab.lab_id, "licenses", &format!("{} was borrowed by this lab on another computer: recorded here too, so Dehydrate gives it back.", change.label()));
+                    self.journal.record(&self.lab.lab_id, "licenses", &change)?;
+                    self.found.count += 1;
+                }
+                // Given back already, or the user is gone.
+                Ok(_) => {}
+                Err(e) => {
+                    self.found.unchecked.push(unread("Could not check a license this lab borrowed from a sample user.", &e));
+                    self.retry.push(key.clone());
+                }
             }
-            // Back to its tier already.
-            Ok(_) => {}
-            Err(e) => {
-                found.unchecked.push(unread(&format!("Could not check {}.", change.label()), &e));
-                retry.push(key.clone());
-            }
         }
+        Ok(())
     }
-    let agent_keys: Vec<&String> = list.iter().filter(|k| k.starts_with("a:") || k.starts_with("d:")).collect();
-    if agent_keys.is_empty() {
-        return Ok(());
-    }
-    // Only grants held by Perception's agents, of the kinds the lab gives them.
-    let agents = match perception::agents(api).await {
-        Ok(agents) => agents,
-        Err(e) => {
-            found.unchecked.push(unread(&format!("Could not check {} grant(s) of Perception's agents.", agent_keys.len()), &e));
-            retry.extend(agent_keys.into_iter().cloned());
-            return Ok(());
-        }
-    };
-    let mut failed_kinds: Vec<&str> = Vec::new();
-    let graph = if agent_keys.iter().any(|k| k.starts_with("a:")) {
-        match perception::graph_app(api).await {
-            Ok(graph) => Some(graph),
-            Err(e) => {
-                found.unchecked.push(unread("Could not check the Microsoft Graph permissions of Perception's agents.", &e));
-                failed_kinds.push("a:");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let ctx = StepCtx { lab, api, journal, step_id: "perception-agents" };
-    // Each holder's grants are read once, whatever the number of grants checked.
-    let mut app_roles: HashMap<String, Option<Vec<Value>>> = HashMap::new();
-    let mut directory: HashMap<String, Option<Vec<Value>>> = HashMap::new();
-    let mut matched: Vec<String> = Vec::new();
-    for agent in &agents {
-        for (holder, grant) in perception::extra_grants(agent.agent) {
-            let holder_id = match holder {
-                Holder::Identity => agent.identity.id.clone(),
-                Holder::User => match &agent.user {
-                    Some(user) => user.id.clone(),
-                    None => continue,
-                },
-            };
-            let (kind, url, held) = match grant {
-                Grant::GraphPermission(_) => ("a:", format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments"), &mut app_roles),
-                Grant::Directory { .. } => ("d:", format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{holder_id}'"), &mut directory),
-                Grant::Azure { .. } | Grant::Workspace { .. } => continue,
-            };
-            if !agent_keys.iter().any(|k| k.starts_with(kind)) {
+
+    /// A Defender plan turned on for a subscription on another computer and
+    /// still on: recorded here so Save cost and Dehydrate put its tier back.
+    async fn defender_plans(&mut self, list: &[String]) -> Result<(), String> {
+        for key in list.iter().filter(|k| k.starts_with("p:")) {
+            let mut parts = key[2..].splitn(3, ':');
+            let (Some(plan), Some(prior), Some(subscription)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            if !is_id(plan) || !is_id(prior) || !is_id(subscription) || prior == "Standard" {
                 continue;
             }
-            if !held.contains_key(&holder_id) {
-                let read = match api.list(&url).await {
-                    Ok(list) => Some(list),
-                    Err(ApiError::NotFound(_)) => Some(vec![]),
-                    Err(e) => {
-                        // Each kind as a whole text: the window has one for each.
-                        let what = if kind == "a:" { format!("Could not check the permissions of Perception's {}.", agent.agent) } else { format!("Could not check the Entra roles of Perception's {}.", agent.agent) };
-                        found.unchecked.push(unread(&what, &e));
-                        failed_kinds.push(kind);
-                        None
-                    }
-                };
-                held.insert(holder_id.clone(), read);
+            let Some(change) = scenarios::plan_change(subscription, plan, prior) else { continue };
+            let url = scenarios::plan_url(subscription, plan);
+            if self.journal.open_entries(&self.lab.lab_id)?.iter().any(|e| matches!(&e.change, Change::Patched { url: recorded, .. } if *recorded == url)) {
+                continue;
             }
-            let Some(Some(assignments)) = held.get(&holder_id) else { continue };
-            let (wanted, prefix) = match grant {
-                Grant::GraphPermission(permission) => {
-                    let Some((graph_id, roles)) = &graph else { continue };
-                    let Some(app_role) = roles.iter().find(|(name, _)| name == permission).map(|(_, id)| id.clone()) else { continue };
-                    (assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
+            match self.api.get_opt(&url).await {
+                Ok(current) if scenarios::tier(&current) == "Standard" => {
+                    crate::engine::activity::note(&self.lab.lab_id, scenarios::PLANS_STEP, &format!("{} was turned on by this lab on another computer: recorded here too, so Save cost and Dehydrate turn it off again.", change.label()));
+                    self.journal.record(&self.lab.lab_id, scenarios::PLANS_STEP, &change)?;
+                    self.found.count += 1;
                 }
-                Grant::Directory { role, .. } => (assignments.iter().filter(|a| s(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
-                Grant::Azure { .. } | Grant::Workspace { .. } => continue,
-            };
-            for a in wanted {
-                let id = s(a, "id");
-                let key = format!("{kind}{id}");
-                if !agent_keys.iter().any(|k| **k == key) {
-                    continue;
-                }
-                matched.push(key);
-                let url = format!("{prefix}{id}");
-                if !ctx.recorded(&url)? {
-                    ctx.adopt(&perception::grant_label(agent.agent, holder, &grant), &url, None)?;
-                    found.count += 1;
+                // Back to its tier already.
+                Ok(_) => {}
+                Err(e) => {
+                    self.found.unchecked.push(unread(&format!("Could not check {}.", change.label()), &e));
+                    self.retry.push(key.clone());
                 }
             }
         }
+        Ok(())
     }
-    // A key of a kind whose read failed may be one of those not read: check it again later.
-    retry.extend(agent_keys.into_iter().filter(|k| failed_kinds.iter().any(|kind| k.starts_with(kind)) && !matched.contains(k)).cloned());
-    Ok(())
+
+    /// Permissions and roles of Perception's agents.
+    async fn agent_grants(&mut self, list: &[String]) -> Result<(), String> {
+        let agent_keys: Vec<&String> = list.iter().filter(|k| k.starts_with("a:") || k.starts_with("d:")).collect();
+        if agent_keys.is_empty() {
+            return Ok(());
+        }
+        // Only grants held by Perception's agents, of the kinds the lab gives them.
+        let agents = match perception::agents(self.api).await {
+            Ok(agents) => agents,
+            Err(e) => {
+                self.found.unchecked.push(unread(&format!("Could not check {} grant(s) of Perception's agents.", agent_keys.len()), &e));
+                self.retry.extend(agent_keys.into_iter().cloned());
+                return Ok(());
+            }
+        };
+        let mut failed_kinds: Vec<&str> = Vec::new();
+        let graph = if agent_keys.iter().any(|k| k.starts_with("a:")) {
+            match perception::graph_app(self.api).await {
+                Ok(graph) => Some(graph),
+                Err(e) => {
+                    self.found.unchecked.push(unread("Could not check the Microsoft Graph permissions of Perception's agents.", &e));
+                    failed_kinds.push("a:");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let ctx = StepCtx { lab: self.lab, api: self.api, journal: self.journal, step_id: "perception-agents" };
+        // Each holder's grants are read once, whatever the number of grants checked.
+        let mut app_roles: HashMap<String, Option<Vec<Value>>> = HashMap::new();
+        let mut directory: HashMap<String, Option<Vec<Value>>> = HashMap::new();
+        let mut matched: Vec<String> = Vec::new();
+        for agent in &agents {
+            for (holder, grant) in perception::extra_grants(agent.agent) {
+                let holder_id = match holder {
+                    Holder::Identity => agent.identity.id.clone(),
+                    Holder::User => match &agent.user {
+                        Some(user) => user.id.clone(),
+                        None => continue,
+                    },
+                };
+                let (kind, url, held) = match grant {
+                    Grant::GraphPermission(_) => ("a:", format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments"), &mut app_roles),
+                    Grant::Directory { .. } => ("d:", format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{holder_id}'"), &mut directory),
+                    Grant::Azure { .. } | Grant::Workspace { .. } => continue,
+                };
+                if !agent_keys.iter().any(|k| k.starts_with(kind)) {
+                    continue;
+                }
+                if !held.contains_key(&holder_id) {
+                    let read = match self.api.list(&url).await {
+                        Ok(list) => Some(list),
+                        Err(ApiError::NotFound(_)) => Some(vec![]),
+                        Err(e) => {
+                            // Each kind as a whole text: the window has one for each.
+                            let what = if kind == "a:" { format!("Could not check the permissions of Perception's {}.", agent.agent) } else { format!("Could not check the Entra roles of Perception's {}.", agent.agent) };
+                            self.found.unchecked.push(unread(&what, &e));
+                            failed_kinds.push(kind);
+                            None
+                        }
+                    };
+                    held.insert(holder_id.clone(), read);
+                }
+                let Some(Some(assignments)) = held.get(&holder_id) else { continue };
+                let (wanted, prefix) = match grant {
+                    Grant::GraphPermission(permission) => {
+                        let Some((graph_id, roles)) = &graph else { continue };
+                        let Some(app_role) = roles.iter().find(|(name, _)| name == permission).map(|(_, id)| id.clone()) else { continue };
+                        (assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
+                    }
+                    Grant::Directory { role, .. } => (assignments.iter().filter(|a| s(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
+                    Grant::Azure { .. } | Grant::Workspace { .. } => continue,
+                };
+                for a in wanted {
+                    let id = s(a, "id");
+                    let key = format!("{kind}{id}");
+                    if !agent_keys.iter().any(|k| **k == key) {
+                        continue;
+                    }
+                    matched.push(key);
+                    let url = format!("{prefix}{id}");
+                    if !ctx.recorded(&url)? {
+                        ctx.adopt(&perception::grant_label(agent.agent, holder, &grant), &url, None)?;
+                        self.found.count += 1;
+                    }
+                }
+            }
+        }
+        // A key of a kind whose read failed may be one of those not read: check it again later.
+        self.retry.extend(agent_keys.into_iter().filter(|k| failed_kinds.iter().any(|kind| k.starts_with(kind)) && !matched.contains(k)).cloned());
+        Ok(())
+    }
 }
 
 /// Whether a directory role on the list is the lab's.

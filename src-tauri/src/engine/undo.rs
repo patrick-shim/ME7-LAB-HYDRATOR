@@ -2,8 +2,7 @@
 //! deleted (Azure until it answers 404, the recycle bin purged), and an
 //! object an interrupted run may have made, found by its name.
 
-use super::journal::{Change, Journal};
-use super::teardown::{halt_reason, DehydrateReport, Residual};
+use super::journal::Change;
 use super::{ledger, licenses, sweep};
 use crate::api::{Api, ApiError, Method};
 use serde_json::Value;
@@ -95,7 +94,7 @@ const PURGE_AGAIN: &str = "Choose Dehydrate lab again to purge it.";
 pub const ENTRA_DEVICES: &str = "https://entra.microsoft.com/#view/Microsoft_AAD_Devices/DevicesMenuBlade/~/Devices";
 
 pub(super) fn device_delete_refused(error: &str) -> bool {
-    error.contains("/devices/") && error.contains("403")
+    error.contains("/devices/") && error.contains(" returned 403")
 }
 
 /// ARM resources (resource groups, VMs, Foundry accounts, workspaces) are
@@ -184,7 +183,7 @@ pub const STILL_DELETING: &str = "Still being deleted:";
 
 /// Azure is removing it: "Deleting", or "ScheduledForDelete" as a Container
 /// Apps environment says for its first minutes.
-fn is_deleting(body: &Value) -> bool {
+pub(super) fn is_deleting(body: &Value) -> bool {
     body.pointer("/properties/provisioningState").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("Deleting") || s.eq_ignore_ascii_case("ScheduledForDelete"))
 }
 
@@ -195,159 +194,6 @@ fn is_deleting(body: &Value) -> bool {
 fn can_wait_at_end(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default().to_ascii_lowercase();
     is_resource_group(url) || (path.matches("/providers/").count() == 1 && (path.contains("/microsoft.app/managedenvironments/") || path.contains("/microsoft.apimanagement/service/")))
-}
-
-/// An Azure delete still running, checked again at the end of the pass.
-pub(super) struct PendingDelete {
-    pub(super) entry_id: i64,
-    pub(super) step_id: String,
-    pub(super) label: String,
-    pub(super) url: String,
-}
-
-/// What a cleanup tells you to do about a delete Azure has not finished:
-/// each a whole sentence that names the cleanup's own button.
-pub(super) struct Again<'a> {
-    /// Azure is still deleting it.
-    pub(super) later: &'a str,
-    /// Azure stopped deleting it.
-    pub(super) stopped: &'a str,
-    /// The cleanup's own retry as it reads after "choose" ("Save cost
-    /// again"), for a delete Azure took and that could then not be read.
-    pub(super) button: &'a str,
-}
-
-/// Up to 25 minutes, for all the deletes still running together.
-const PENDING_POLLS: u32 = 150;
-/// Read back this many times in a row without Azure deleting it: the delete
-/// stopped (Azure puts a resource whose delete failed back as it was).
-const STOPPED_AFTER: u32 = 3;
-
-/// Waits for the Azure deletes still running, all together. Each one gone is
-/// removed; each one still there stays on the record, reported as still being
-/// deleted (not a failure: costs stop as Azure goes). One Azure stopped
-/// deleting is a failure: it still exists and still bills. One that could
-/// not be read (for a minute, or at all once the network or the sign-in is
-/// lost) is a failure too: nothing says whether it is gone, so it stays on
-/// the record and is said as not read. `say` holds what to do in each case.
-/// `lost`: the pass before this wait stopped because the network or the
-/// sign-in was lost, so nothing is read and nothing is waited for.
-/// Returns the ones gone.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn settle_deletes<F>(
-    lab_id: &str,
-    api: &dyn Api,
-    journal: &Journal,
-    mut pending: Vec<PendingDelete>,
-    report: &mut DehydrateReport,
-    notify: &mut F,
-    say: Again<'_>,
-    mut lost: bool,
-) -> Result<Vec<PendingDelete>, String>
-where
-    F: FnMut(String) + Send,
-{
-    let mut gone = vec![];
-    let mut stopped = vec![];
-    // Each with what Microsoft answered, or nothing when the network or the sign-in was lost.
-    let mut unread: Vec<(PendingDelete, Option<String>)> = vec![];
-    let mut idle: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
-    let mut failed: std::collections::HashMap<i64, u32> = std::collections::HashMap::new();
-    // The pass lost access: there is nothing to wait for, as for the
-    // leftovers. A read would not end the wait at once either: it asks
-    // Azure, and Azure's address not answering is not taken as access lost,
-    // so each item would be read for a minute, the first time after the
-    // client's own waits.
-    if lost {
-        unread.extend(pending.drain(..).map(|item| (item, None)));
-    }
-    for poll in 0..PENDING_POLLS {
-        if pending.is_empty() || halt_reason(lab_id, None).is_some() {
-            break;
-        }
-        let mut still = vec![];
-        for item in pending {
-            // A read just said that the network or the sign-in is gone: every further read fails the same way.
-            if lost {
-                still.push(item);
-                continue;
-            }
-            let read = api.get_opt(&item.url).await;
-            if read.is_ok() {
-                failed.remove(&item.entry_id);
-            }
-            match read {
-                Ok(None) => {
-                    journal.mark_undone(item.entry_id)?;
-                    report.removed.push(item.label.clone());
-                    gone.push(item);
-                }
-                Ok(Some(body)) if is_deleting(&body) => {
-                    idle.remove(&item.entry_id);
-                    still.push(item);
-                }
-                // There, and Azure is not deleting it (any more).
-                Ok(Some(_)) => {
-                    let seen = idle.entry(item.entry_id).or_default();
-                    *seen += 1;
-                    if *seen >= STOPPED_AFTER { stopped.push(item) } else { still.push(item) }
-                }
-                // A read that failed is asked again next time, for a minute. Then,
-                // or at once when access is lost, the wait for it ends, as for a
-                // leftover: 25 minutes of failing reads would only end in "still
-                // being deleted", which no read confirmed.
-                Err(e) => {
-                    let e = e.to_string();
-                    if super::access_lost(&e) {
-                        lost = true;
-                        still.push(item);
-                        continue;
-                    }
-                    let seen = failed.entry(item.entry_id).or_default();
-                    *seen += 1;
-                    if *seen >= UNREAD_AFTER { unread.push((item, Some(e))) } else { still.push(item) }
-                }
-            }
-        }
-        pending = still;
-        if lost {
-            unread.extend(pending.drain(..).map(|item| (item, None)));
-        }
-        if pending.is_empty() {
-            break;
-        }
-        if poll % 6 == 0 {
-            let names: Vec<&str> = pending.iter().map(|p| p.label.as_str()).collect();
-            notify(format!("Waiting for Azure to finish deleting {} (this can take up to 25 minutes)…", names.join(", ")));
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    for item in stopped {
-        crate::activitylog::write(lab_id, "error", &item.step_id, &format!("Azure stopped deleting {}: it still exists.", item.label));
-        note_undo(journal, lab_id, item.entry_id, true)?;
-        report.residuals.push(Residual {
-            label: item.label,
-            reason: format!("{} {}", "Azure stopped deleting it, so it still exists and still costs what it cost before.", say.stopped),
-            portal_url: None,
-        });
-    }
-    // Not known to be gone: it stays on the record, the same cleanup looks
-    // again, and until then the leftover search looks for it instead of
-    // trusting the record.
-    for (item, why) in unread {
-        crate::activitylog::write(lab_id, "error", &item.step_id, &format!("Azure took the delete of {}, but the app could not read whether it is gone.", item.label));
-        note_undo(journal, lab_id, item.entry_id, true)?;
-        report.residuals.push(Residual { label: item.label, reason: leftover_unread(why.as_deref(), say.button), portal_url: None });
-    }
-    for item in pending {
-        crate::activitylog::write(lab_id, "warn", &item.step_id, &format!("{} is still being deleted by Azure.", item.label));
-        report.residuals.push(Residual {
-            label: item.label,
-            reason: format!("{STILL_DELETING} {} {}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes.", say.later),
-            portal_url: None,
-        });
-    }
-    Ok(gone)
 }
 
 #[cfg(test)]
@@ -425,139 +271,6 @@ pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Op
     })
 }
 
-/// Why a leftover Azure is still deleting stays on the list, naming the
-/// button (or command) that looks again.
-pub(crate) fn leftover_still_deleting(again: &str) -> String {
-    format!("{STILL_DELETING} {} {}", "Azure is still deleting it; this can take half an hour, and costs stop as it goes.", named("Choose Dehydrate lab again in 15 minutes to confirm it is gone.", again))
-}
-
-/// One of Dehydrate's sentences with the button (or command) of another
-/// cleanup in it. The window knows the sentence in Dehydrate's wording and
-/// puts that button's name in, so it reads right in every language.
-fn named(sentence: &str, again: &str) -> String {
-    sentence.replace("Dehydrate lab again", again)
-}
-
-/// What became of the leftovers Azure was still deleting.
-#[derive(Default)]
-pub(crate) struct Settled {
-    pub(crate) gone: Vec<String>,
-    /// Label and why: Azure is still at it.
-    pub(crate) deleting: Vec<(String, String)>,
-    /// Label and why: Azure stopped, so it still exists.
-    pub(crate) stopped: Vec<(String, String)>,
-    /// Label and why: Azure took the delete, and then could not be read, so
-    /// nothing says whether it is gone.
-    pub(crate) unread: Vec<(String, String)>,
-}
-
-/// Failed reads in a row (a minute) after which a delete Azure took is no
-/// longer waited for: it is said as not read, never as still being deleted.
-pub(super) const UNREAD_AFTER: u32 = 6;
-
-/// Said of a leftover, or of a change on the lab's record, whose delete
-/// Azure took, when Azure could then not be read: not "still being
-/// deleted", which no read confirmed. `why`: what Microsoft said, or nothing
-/// when the network or the sign-in was lost (the item that lost it says
-/// what happened). Each sentence is its own text, with what Microsoft said
-/// closed as a sentence between them.
-pub(crate) fn leftover_unread(why: Option<&str>, again: &str) -> String {
-    let look = named("Choose Dehydrate lab again once Azure can be read: it looks again.", again);
-    match why {
-        None => format!("{} {look}", "Azure took the delete, but the network or your sign-in was lost before the app could read whether it is gone."),
-        // Advice that comes with Microsoft's answer names this cleanup's retry too, not Hydrate's.
-        Some(why) => format!("{} {} {look}", "Azure took the delete, but the app could not read whether it is gone.", super::closed(&crate::api::clip(&super::cleanup_reason(why, again), 300))),
-    }
-}
-
-/// Waits for the leftovers Azure is still deleting (label and address), all
-/// together, and says each minute what it waits for.
-pub(crate) async fn wait_for_leftovers<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, mut pending: Vec<(String, String)>, again: &str, notify: &mut F) -> Settled {
-    let mut settled = Settled::default();
-    let mut idle: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-    let mut unread: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
-    for poll in 0..PENDING_POLLS {
-        if pending.is_empty() || halt_reason(lab_id, None).is_some() {
-            break;
-        }
-        let mut still = vec![];
-        // The network or the sign-in is gone: every further read fails the same way.
-        let mut lost = false;
-        for (label, url) in pending {
-            if lost {
-                still.push((label, url));
-                continue;
-            }
-            let read = api.get_opt(&url).await;
-            if read.is_ok() {
-                unread.remove(&url);
-            }
-            match read {
-                Ok(None) => settled.gone.push(label),
-                Ok(Some(body)) if is_deleting(&body) => {
-                    idle.remove(&url);
-                    still.push((label, url));
-                }
-                // There, and Azure is not deleting it (any more).
-                Ok(Some(_)) => {
-                    let seen = idle.entry(url.clone()).or_default();
-                    *seen += 1;
-                    if *seen >= STOPPED_AFTER {
-                        let why = format!("{} {}", "Azure stopped deleting it, so it still exists and still costs what it cost before.", named("Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again.", again));
-                        settled.stopped.push((label, why));
-                    } else {
-                        still.push((label, url));
-                    }
-                }
-                // A read that failed is asked again next time, for a minute. Then,
-                // or at once when access is lost, the wait for it ends: 25
-                // minutes of failing reads would only end in "still being
-                // deleted", which no read confirmed.
-                Err(e) => {
-                    let e = e.to_string();
-                    if super::access_lost(&e) {
-                        lost = true;
-                        still.push((label, url));
-                        continue;
-                    }
-                    let seen = unread.entry(url.clone()).or_default();
-                    *seen += 1;
-                    if *seen >= UNREAD_AFTER {
-                        settled.unread.push((label, leftover_unread(Some(&e), again)));
-                    } else {
-                        still.push((label, url));
-                    }
-                }
-            }
-        }
-        pending = still;
-        if lost {
-            settled.unread.extend(pending.drain(..).map(|(label, _)| (label, leftover_unread(None, again))));
-        }
-        if pending.is_empty() {
-            break;
-        }
-        if poll % 6 == 0 {
-            let names: Vec<&str> = pending.iter().map(|(label, _)| label.as_str()).collect();
-            notify(format!("Waiting for Azure to finish deleting {} (this can take up to 25 minutes)…", names.join(", ")));
-        }
-        tokio::time::sleep(POLL).await;
-    }
-    settled.deleting = pending.into_iter().map(|(label, _)| (label, leftover_still_deleting(again))).collect();
-    settled
-}
-
-/// Remembers which undos failed, so the leftover search and the billing
-/// check look for those objects instead of trusting the record.
-pub(super) fn note_undo(journal: &Journal, lab_id: &str, entry_id: i64, failed: bool) -> Result<(), String> {
-    let key = sweep::undo_failed_key(entry_id);
-    if failed {
-        journal.set_output(lab_id, &key, &chrono::Utc::now().to_rfc3339())
-    } else {
-        journal.delete_output(lab_id, &key)
-    }
-}
-
 /// What the labs of a subscription share by name (the two Juice Shops, and
 /// Front Door before the second one) belongs to the lab a Juice Shop's tag
 /// names. The address of that Juice Shop, or None for anything else.
@@ -580,231 +293,256 @@ async fn another_labs(api: &dyn Api, owner: &str, url: &str) -> Result<bool, Str
     Ok(app.as_ref().and_then(|a| a.pointer("/tags/e7lab")).and_then(Value::as_str).is_some_and(|lab| super::is_lab_id(lab) && lab != owner))
 }
 
-/// `at_end`: a slow Azure delete may come back as [`UndoOutcome::Deleting`],
-/// for the caller to check again at the end, instead of waiting 15 minutes.
+/// Undoes one recorded change. `at_end`: a slow Azure delete may come back
+/// as [`UndoOutcome::Deleting`], for the caller to check again at the end,
+/// instead of waiting 15 minutes.
 pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at_end: bool) -> Result<UndoOutcome, String> {
     match change {
-        Change::Created { delete_url, purge_url, .. } => {
-            if let Some(owner) = owner {
-                if another_labs(api, owner, delete_url).await? {
-                    return Ok(UndoOutcome::Drifted("Left as is: another lab uses it now.".into()));
-                }
-            }
-            // 404: already deleted (by the other computer, the leftover search
-            // or an earlier run). Then only a copy still in the recycle bin
-            // needs purging, and its absence there is final.
-            let mut gone_already = false;
-            let deleted = match api.send(Method::Delete, delete_url, None).await {
-                Ok(r) if r.not_there() && crate::api::foundry_not_reached(delete_url, &r.body.to_string()) => return delete_foundry_agent_again(api, delete_url, r).await,
-                Ok(r) if r.not_there() => {
-                    gone_already = true;
-                    Ok(())
-                }
-                Ok(r) if r.ok() => Ok(()),
-                Ok(r) => crate::api::classify(Method::Delete, delete_url, r).map(|_| ()),
-                Err(e) => Err(e),
-            };
-            if gone_already {
-                if let Some(purge) = purge_url {
-                    if api.get_opt(purge).await?.is_none() {
-                        return Ok(UndoOutcome::Removed);
-                    }
-                }
-            }
-            match deleted {
-                Ok(()) => {}
-                // The account that held this agent is already gone (for
-                // example its resource group was deleted): so is the agent.
-                Err(ApiError::NotFound(_)) => return Ok(UndoOutcome::Removed),
-                // The agent's endpoint refuses (403) or no longer answers. That
-                // means the agent is gone only if its Foundry account is gone
-                // too, which Azure itself has to say: otherwise it is a real
-                // refusal and the agent stays on the list.
-                Err(ApiError::Permission(m)) if is_foundry_data_plane(delete_url) => {
-                    return if foundry_account_gone(api, delete_url).await { Ok(UndoOutcome::Removed) } else { Err(ApiError::Permission(m).to_string()) };
-                }
-                Err(ApiError::Failed(m)) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {
-                    return if foundry_account_gone(api, delete_url).await { Ok(UndoOutcome::Removed) } else { Err(m) };
-                }
-                // A persona that still holds an admin role (made active on
-                // another computer, so not on this one's record) can only be
-                // deleted by a token with more rights: take its roles off,
-                // then delete it again.
-                Err(ApiError::Permission(m)) if graph_user_id(delete_url).is_some() => {
-                    let user = graph_user_id(delete_url).expect("matched above");
-                    // This lab's own record names this user. A persona made
-                    // before 0.3.24 carries no marker; one that carries another
-                    // lab's marker is never stripped of its roles.
-                    if let Some(lab_id) = owner {
-                        if let Some(other) = persona_marker(api, user).await?.filter(|m| !m.is_empty() && *m != sweep::user_marker(lab_id)) {
-                            // The app's own sentence first, as below: after Microsoft's
-                            // answer it would be cut with it where that is summarised.
-                            return Err(format!("{} {}", format_args!("The user carries another lab's marker ({other}), so its admin roles were left as they are."), ApiError::Permission(m)));
-                        }
-                    }
-                    let released = release_directory_roles(api, user)
-                        .await
-                        .map_err(|e| format!("{} {}", format_args!("Taking the persona's admin roles off first failed too ({}).", crate::api::clip(super::readable_message(&e).trim_end_matches('.'), 200)), ApiError::Permission(m.clone())))?;
-                    if released == 0 {
-                        return Err(ApiError::Permission(m).to_string());
-                    }
-                    let mut last = m;
-                    let mut deleted = false;
-                    for _ in 0..5 {
-                        tokio::time::sleep(PURGE_WAIT).await;
-                        match api.delete(delete_url).await {
-                            Ok(()) | Err(ApiError::NotFound(_)) => {
-                                deleted = true;
-                                break;
-                            }
-                            Err(e) => last = e.to_string(),
-                        }
-                    }
-                    if !deleted {
-                        // What the app did and the way on come before Microsoft's
-                        // answer: after it they would read as the end of that
-                        // answer, and be cut with it where it is summarised.
-                        return Err(format!("{} {last}", format_args!("Its {released} admin role(s) were taken off; choose Dehydrate lab again in a few minutes.")));
-                    }
-                }
-                // The delete failed, but the object may already be gone (an
-                // Entra device goes with its Intune record): only call it left
-                // over if a read of the object itself says it is still there.
-                // A reference ($ref) cannot be read back that way.
-                Err(e) => {
-                    if !delete_url.ends_with("/$ref") && matches!(api.get_opt(delete_url).await, Ok(None)) {
-                        return Ok(UndoOutcome::Removed);
-                    }
-                    return Err(e.to_string());
-                }
-            }
-            if is_arm_resource(delete_url) {
-                // ARM accepts the delete (202) and removes it in the
-                // background; only a 404 proves it is gone. 15 minutes, or
-                // a minute and then on with the rest when it can wait.
-                if at_end && purge_url.is_none() && can_wait_at_end(delete_url) {
-                    match wait_until_gone(api, delete_url, 6, POLL).await {
-                        Ok(()) => {}
-                        Err(e) if e.starts_with(STILL_DELETING) => return Ok(UndoOutcome::Deleting(delete_url.clone())),
-                        Err(_) => wait_until_gone(api, delete_url, 84, POLL).await?,
-                    }
-                } else {
-                    wait_until_gone(api, delete_url, 90, POLL).await?;
-                }
-            }
-            if let Some(purge) = purge_url {
-                // The recycle bin can lag a few seconds behind the delete.
-                // The recycle bin can lag behind the delete: a 404 means "not
-                // listed yet", so only a 2xx proves the purge.
-                let mut purged = false;
-                for attempt in 0..20 {
-                    match api.send(crate::api::Method::Delete, purge, None).await {
-                        Ok(r) if r.ok() => {
-                            purged = true;
-                            break;
-                        }
-                        // Not listed yet: the soft delete is still settling.
-                        Ok(r) if r.not_there() && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
-                        Ok(r) if r.not_there() => {}
-                        // A 429 comes back only after the client's own waits
-                        // (a few minutes): try it twice more, not 19 times.
-                        Ok(r) if r.status == 429 && attempt < 2 => tokio::time::sleep(PURGE_WAIT).await,
-                        Ok(r) if r.status >= 500 && attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
-                        Ok(r) => return Err(format!("{} {PURGE_AGAIN}", format_args!("Deleted, but could not purge it (HTTP {}).", r.status))),
-                        Err(_) if attempt < 19 => tokio::time::sleep(PURGE_WAIT).await,
-                        Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
-                    }
-                }
-                // Two minutes of 404s: nothing left to purge (already purged
-                // by an earlier run, or Azure purged it itself).
-                if !purged && api.get_opt(purge).await?.is_some() {
-                    return Err(format!("{} {PURGE_AGAIN}", "Deleted, but it is still in the recycle bin."));
-                }
-            }
-            Ok(UndoOutcome::Removed)
-        }
+        Change::Created { delete_url, purge_url, .. } => delete_created(api, owner, delete_url, purge_url.as_deref(), at_end).await,
         Change::Patched { url, prior, .. } if licenses::is_borrow(change) => licenses::give_back(api, url, prior, true).await,
-        Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => {
-            let Some(current) = api.get_opt(url).await? else {
-                return Ok(UndoOutcome::Drifted("Left as is: this setting no longer exists in the tenant, so there is nothing to put back.".into()));
-            };
-            // A key that starts with / is a JSON pointer into the setting.
-            let at = |value: &'_ serde_json::Value, key: &str| if key.starts_with('/') { value.pointer(key).cloned() } else { value.get(key).cloned() };
-            let drifted = compare_keys.iter().any(|k| at(&current, k) != at(applied, k));
-            // Already back at the value from before the lab: an earlier run
-            // restored it, or the change was recorded but never made.
-            if drifted && compare_keys.iter().all(|k| at(&current, k) == at(prior, k)) {
-                return Ok(UndoOutcome::Removed);
-            }
-            if drifted {
-                return Ok(UndoOutcome::Drifted(format!(
-                    "Left as is: someone changed this setting after the lab did ({}).",
-                    compare_keys.join(", ")
-                )));
-            }
-            let method = if restore_method == "PUT" { Method::Put } else { Method::Patch };
-            if let Some(restore) = surgical_restore(api, url, prior, applied, &current).await? {
-                return Ok(restore);
-            }
-            api.call(method, url, Some(prior.clone())).await?;
-            Ok(UndoOutcome::Removed)
-        }
-        Change::RoleAssigned { principal_id, role_definition_id, .. } => {
-            // The lab's assignment may have ended and someone else given the
-            // same role since: that one is not the lab's to remove. Only a
-            // clear answer keeps it; when Microsoft cannot say, it is removed.
-            if let Some(lab_id) = owner {
-                if let Ok(notes) = ledger::given_by(api, principal_id, role_definition_id).await {
-                    let lab_note = format!("E7 lab {lab_id} ");
-                    if !notes.is_empty() && notes.iter().all(|n| n.as_deref().is_some_and(|n| !n.starts_with(&lab_note))) {
-                        return Ok(UndoOutcome::Drifted("Left as is: the lab's assignment has ended and someone else gave this role since.".into()));
-                    }
-                }
-            }
-            let body = serde_json::json!({
-                "action": "adminRemove",
-                "principalId": principal_id,
-                "roleDefinitionId": role_definition_id,
-                "directoryScopeId": "/",
-                "justification": "E7 lab dehydration"
-            });
-            match api
-                .call(Method::Post, &format!("{}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests", crate::api::GRAPH), Some(body))
-                .await
-            {
-                Ok(_) => Ok(UndoOutcome::Removed),
-                // Already gone, e.g. the user was deleted first or the grant expired.
-                Err(ApiError::NotFound(_)) => Ok(UndoOutcome::Removed),
-                Err(ApiError::Failed(m)) if ["RoleAssignmentDoesNotExist", "RoleAssignmentScheduleDoesNotExist", "\"code\":\"NotFound\"", "ResourceNotFound"].iter().any(|code| m.contains(code)) => Ok(UndoOutcome::Removed),
-                Err(e) => Err(e.to_string()),
-            }
-        }
+        Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => put_back(api, url, restore_method, prior, applied, compare_keys).await,
+        Change::RoleAssigned { principal_id, role_definition_id, .. } => take_role_back(api, owner, principal_id, role_definition_id).await,
         Change::Manual { undo_hint, portal_url, .. } => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
         Change::Pending { label, find_url, name_field, name, delete_url, purge_url } => {
-            // Find what the interrupted create may have made, by its name.
-            let Some(found) = api.get_opt(find_url).await? else { return Ok(UndoOutcome::Removed) };
-            let items: Vec<Value> = match found.get("value").and_then(Value::as_array) {
-                Some(list) => list.iter().filter(|item| match (name_field, name) {
-                    (Some(field), Some(name)) => item.get(field).and_then(Value::as_str) == Some(name.as_str()),
-                    _ => true,
-                }).cloned().collect(),
-                None => vec![found],
-            };
-            for item in items {
-                let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
-                if id.is_empty() {
-                    return Err(format!("{label}: found it, but without an id. Remove it in the portal."));
-                }
-                let created = Change::Created { label: label.clone(), delete_url: delete_url.replace("{id}", id), purge_url: purge_url.as_ref().map(|p| p.replace("{id}", id)) };
-                // A user found by name only: never another lab's or anyone else's.
-                if let (Some(lab_id), Some(user)) = (owner, graph_user_id(&delete_url.replace("{id}", id))) {
-                    if !persona_is_labs(api, user, lab_id).await? {
-                        return Ok(UndoOutcome::Drifted(format!("Left as is: a user named like {label} exists, but it does not carry this lab's marker, so it is not the lab's.")));
-                    }
-                }
-                Box::pin(undo(api, owner, &created, false)).await?;
-            }
-            Ok(UndoOutcome::Removed)
+            let named = name_field.as_deref().zip(name.as_deref());
+            delete_interrupted(api, owner, label, find_url, named, delete_url, purge_url.as_deref()).await
         }
     }
+}
+
+/// Deletes an object the lab made, until it is gone and its copy in the
+/// recycle bin is purged.
+async fn delete_created(api: &dyn Api, owner: Option<&str>, delete_url: &str, purge_url: Option<&str>, at_end: bool) -> Result<UndoOutcome, String> {
+    if let Some(owner) = owner {
+        if another_labs(api, owner, delete_url).await? {
+            return Ok(UndoOutcome::Drifted("Left as is: another lab uses it now.".into()));
+        }
+    }
+    let refused = match api.send(Method::Delete, delete_url, None).await {
+        Ok(r) if r.not_there() && crate::api::foundry_not_reached(delete_url, &r.body.to_string()) => return delete_foundry_agent_again(api, delete_url, r).await,
+        // Already deleted (by the other computer, the leftover search or an
+        // earlier run). Then only a copy still in the recycle bin needs
+        // purging, and its absence there is final.
+        Ok(r) if r.not_there() => match purge_url {
+            Some(purge) if api.get_opt(purge).await?.is_none() => return Ok(UndoOutcome::Removed),
+            _ => None,
+        },
+        Ok(r) if r.ok() => None,
+        Ok(r) => crate::api::classify(Method::Delete, delete_url, r).err(),
+        Err(e) => Some(e),
+    };
+    if let Some(refused) = refused {
+        if after_refused_delete(api, owner, delete_url, refused).await? == Refused::GoneAlready {
+            return Ok(UndoOutcome::Removed);
+        }
+    }
+    if is_arm_resource(delete_url) {
+        // ARM accepts the delete (202) and removes it in the background; only
+        // a 404 proves it is gone. 15 minutes, or a minute and then on with
+        // the rest when it can wait.
+        if at_end && purge_url.is_none() && can_wait_at_end(delete_url) {
+            match wait_until_gone(api, delete_url, 6, POLL).await {
+                Ok(()) => {}
+                Err(e) if e.starts_with(STILL_DELETING) => return Ok(UndoOutcome::Deleting(delete_url.to_owned())),
+                Err(_) => wait_until_gone(api, delete_url, 84, POLL).await?,
+            }
+        } else {
+            wait_until_gone(api, delete_url, 90, POLL).await?;
+        }
+    }
+    if let Some(purge) = purge_url {
+        purge_from_bin(api, purge).await?;
+    }
+    Ok(UndoOutcome::Removed)
+}
+
+/// What a refused delete turned out to be, when it was no failure.
+#[derive(PartialEq)]
+enum Refused {
+    /// The object was gone already.
+    GoneAlready,
+    /// It is deleted now, or Azure is deleting it: waited for and purged as usual.
+    Deleted,
+}
+
+/// A delete that was refused or got no answer: the object may be gone all
+/// the same, or go once what holds it is taken away. An error when it is
+/// still there.
+async fn after_refused_delete(api: &dyn Api, owner: Option<&str>, delete_url: &str, refused: ApiError) -> Result<Refused, String> {
+    match refused {
+        ApiError::NotFound(_) => Ok(Refused::GoneAlready),
+        // The agent's endpoint refuses (403) or no longer answers. That means
+        // the agent is gone only if its Foundry account is gone too (deleted
+        // with its resource group, say), which Azure itself has to say:
+        // otherwise it is a real refusal and the agent stays on the list.
+        ApiError::Permission(_) if is_foundry_data_plane(delete_url) => {
+            if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(refused.to_string()) }
+        }
+        ApiError::Failed(m) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {
+            if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(m) }
+        }
+        ApiError::Permission(m) if graph_user_id(delete_url).is_some() => {
+            let user = graph_user_id(delete_url).expect("matched above");
+            delete_persona_with_roles(api, owner, delete_url, user, m).await?;
+            Ok(Refused::Deleted)
+        }
+        // A reference ($ref) cannot be read back.
+        e if delete_url.ends_with("/$ref") => Err(e.to_string()),
+        // The object may already be gone (an Entra device goes with its Intune
+        // record): only call it left over if a read of the object itself says
+        // it is still there.
+        e => match api.get_opt(delete_url).await {
+            Ok(None) => Ok(Refused::GoneAlready),
+            // Refused because Azure is deleting it already.
+            Ok(Some(found)) if e.status() == Some(409) && is_arm_resource(delete_url) && is_deleting(&found) => Ok(Refused::Deleted),
+            _ => Err(e.to_string()),
+        },
+    }
+}
+
+/// Deletes a persona that still holds an admin role (made active on another
+/// computer, so not on this one's record). Only a token with more rights can
+/// delete such a user: its roles are taken off first. `refused`: what
+/// Microsoft said to the first delete.
+async fn delete_persona_with_roles(api: &dyn Api, owner: Option<&str>, delete_url: &str, user: &str, refused: String) -> Result<(), String> {
+    // This lab's own record names this user. A persona made before 0.3.24
+    // carries no marker; one that carries another lab's marker is never
+    // stripped of its roles. In each error the app's own sentence comes
+    // first: after Microsoft's answer it would read as the end of that
+    // answer, and be cut with it where it is summarised.
+    if let Some(lab_id) = owner {
+        if let Some(other) = persona_marker(api, user).await?.filter(|m| !m.is_empty() && *m != sweep::user_marker(lab_id)) {
+            return Err(format!("{} {}", format_args!("The user carries another lab's marker ({other}), so its admin roles were left as they are."), ApiError::Permission(refused)));
+        }
+    }
+    let released = release_directory_roles(api, user)
+        .await
+        .map_err(|e| format!("{} {}", format_args!("Taking the persona's admin roles off first failed too ({}).", crate::api::clip(super::readable_message(&e).trim_end_matches('.'), 200)), ApiError::Permission(refused.clone())))?;
+    if released == 0 {
+        return Err(ApiError::Permission(refused).to_string());
+    }
+    let mut last = refused;
+    for _ in 0..5 {
+        tokio::time::sleep(PURGE_WAIT).await;
+        match api.delete(delete_url).await {
+            Ok(()) | Err(ApiError::NotFound(_)) => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(format!("{} {last}", format_args!("Its {released} admin role(s) were taken off; choose Dehydrate lab again in a few minutes.")))
+}
+
+/// Purges a deleted object's copy from the recycle bin. The bin can lag
+/// behind the delete: a 404 means "not listed yet", so only a 2xx proves
+/// the purge.
+async fn purge_from_bin(api: &dyn Api, purge: &str) -> Result<(), String> {
+    for attempt in 0..20 {
+        let last = attempt == 19;
+        match api.send(Method::Delete, purge, None).await {
+            Ok(r) if r.ok() => return Ok(()),
+            Ok(r) if r.not_there() => {}
+            // A 429 comes back only after the client's own waits (a few
+            // minutes): tried twice more, not 19 times.
+            Ok(r) if (r.status == 429 && attempt < 2) || (r.status >= 500 && !last) => {}
+            Ok(r) => return Err(format!("{} {PURGE_AGAIN}", format_args!("Deleted, but could not purge it (HTTP {}).", r.status))),
+            Err(_) if !last => {}
+            Err(e) => return Err(format!("Deleted, but could not purge from the recycle bin: {e}")),
+        }
+        if !last {
+            tokio::time::sleep(PURGE_WAIT).await;
+        }
+    }
+    // Two minutes of 404s: nothing left to purge (already purged by an
+    // earlier run, or Azure purged it itself), unless it is still listed.
+    if api.get_opt(purge).await?.is_some() {
+        return Err(format!("{} {PURGE_AGAIN}", "Deleted, but it is still in the recycle bin."));
+    }
+    Ok(())
+}
+
+/// Puts a setting back as it was before the lab, unless someone changed it since.
+async fn put_back(api: &dyn Api, url: &str, restore_method: &str, prior: &Value, applied: &Value, compare_keys: &[String]) -> Result<UndoOutcome, String> {
+    let Some(current) = api.get_opt(url).await? else {
+        return Ok(UndoOutcome::Drifted("Left as is: this setting no longer exists in the tenant, so there is nothing to put back.".into()));
+    };
+    // A key that starts with / is a JSON pointer into the setting.
+    let at = |value: &'_ serde_json::Value, key: &str| if key.starts_with('/') { value.pointer(key).cloned() } else { value.get(key).cloned() };
+    let drifted = compare_keys.iter().any(|k| at(&current, k) != at(applied, k));
+    // Already back at the value from before the lab: an earlier run
+    // restored it, or the change was recorded but never made.
+    if drifted && compare_keys.iter().all(|k| at(&current, k) == at(prior, k)) {
+        return Ok(UndoOutcome::Removed);
+    }
+    if drifted {
+        return Ok(UndoOutcome::Drifted(format!(
+            "Left as is: someone changed this setting after the lab did ({}).",
+            compare_keys.join(", ")
+        )));
+    }
+    let method = if restore_method == "PUT" { Method::Put } else { Method::Patch };
+    if let Some(restore) = surgical_restore(api, url, prior, applied, &current).await? {
+        return Ok(restore);
+    }
+    api.call(method, url, Some(prior.clone())).await?;
+    Ok(UndoOutcome::Removed)
+}
+
+/// Takes an admin role back that the lab gave.
+async fn take_role_back(api: &dyn Api, owner: Option<&str>, principal_id: &str, role_definition_id: &str) -> Result<UndoOutcome, String> {
+    // The lab's assignment may have ended and someone else given the
+    // same role since: that one is not the lab's to remove. Only a
+    // clear answer keeps it; when Microsoft cannot say, it is removed.
+    if let Some(lab_id) = owner {
+        if let Ok(notes) = ledger::given_by(api, principal_id, role_definition_id).await {
+            let lab_note = format!("E7 lab {lab_id} ");
+            if !notes.is_empty() && notes.iter().all(|n| n.as_deref().is_some_and(|n| !n.starts_with(&lab_note))) {
+                return Ok(UndoOutcome::Drifted("Left as is: the lab's assignment has ended and someone else gave this role since.".into()));
+            }
+        }
+    }
+    let body = serde_json::json!({
+        "action": "adminRemove",
+        "principalId": principal_id,
+        "roleDefinitionId": role_definition_id,
+        "directoryScopeId": "/",
+        "justification": "E7 lab dehydration"
+    });
+    match api
+        .call(Method::Post, &format!("{}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests", crate::api::GRAPH), Some(body))
+        .await
+    {
+        Ok(_) => Ok(UndoOutcome::Removed),
+        // Already gone, e.g. the user was deleted first or the grant expired.
+        Err(ApiError::NotFound(_)) => Ok(UndoOutcome::Removed),
+        Err(ApiError::Failed(m)) if ["RoleAssignmentDoesNotExist", "RoleAssignmentScheduleDoesNotExist", "\"code\":\"NotFound\"", "ResourceNotFound"].iter().any(|code| m.contains(code)) => Ok(UndoOutcome::Removed),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Finds what an interrupted create may have made, by its name (field and
+/// value), and deletes it.
+async fn delete_interrupted(api: &dyn Api, owner: Option<&str>, label: &str, find_url: &str, named: Option<(&str, &str)>, delete_url: &str, purge_url: Option<&str>) -> Result<UndoOutcome, String> {
+    let Some(found) = api.get_opt(find_url).await? else { return Ok(UndoOutcome::Removed) };
+    let items: Vec<Value> = match found.get("value").and_then(Value::as_array) {
+        Some(list) => list.iter().filter(|item| match named {
+            Some((field, name)) => item.get(field).and_then(Value::as_str) == Some(name),
+            None => true,
+        }).cloned().collect(),
+        None => vec![found],
+    };
+    for item in items {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+        if id.is_empty() {
+            return Err(format!("{label}: found it, but without an id. Remove it in the portal."));
+        }
+        let created = Change::Created { label: label.to_owned(), delete_url: delete_url.replace("{id}", id), purge_url: purge_url.map(|p| p.replace("{id}", id)) };
+        // A user found by name only: never another lab's or anyone else's.
+        if let (Some(lab_id), Some(user)) = (owner, graph_user_id(&delete_url.replace("{id}", id))) {
+            if !persona_is_labs(api, user, lab_id).await? {
+                return Ok(UndoOutcome::Drifted(format!("Left as is: a user named like {label} exists, but it does not carry this lab's marker, so it is not the lab's.")));
+            }
+        }
+        Box::pin(undo(api, owner, &created, false)).await?;
+    }
+    Ok(UndoOutcome::Removed)
 }

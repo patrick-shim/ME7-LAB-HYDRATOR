@@ -130,7 +130,7 @@ impl Finding {
     /// The playbooks that work on it, by their names in the Defender portal.
     /// Every finding is also a recommendation for Plan for posture remediation.
     pub fn playbooks(self) -> &'static [&'static str] {
-        use super::scenarios::{ASSESS_IDENTITY, ATTACK_PATHS, EXPOSURES};
+        use super::scenario_view::{ASSESS_IDENTITY, ATTACK_PATHS, EXPOSURES};
         match self {
             // The attack path: from the web server open to the internet, through
             // its identity, to the vault's secret and the customer data.

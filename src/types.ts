@@ -346,7 +346,7 @@ export interface PersonaInfo {
 
 export type StepMode = "auto" | "guided" | "wait";
 export type Reversibility = "reversible" | "partial" | "irreversible";
-export type StepState = "pending" | "running" | "done" | "waiting_for_user" | "failed" | "skipped" | "undone";
+export type StepState = "pending" | "running" | "done" | "waiting_for_user" | "failed" | "skipped";
 
 export interface StepInfo {
   id: string;

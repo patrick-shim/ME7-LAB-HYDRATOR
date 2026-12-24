@@ -6,7 +6,8 @@ use super::errors::{access_lost, cleanup_reason, closed, readable_message};
 use super::journal::{self, Change, Journal, StepState};
 use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
-use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, DEVICE_KEPT_ON_LIST, ENTRA_DEVICES, STILL_DELETING};
+use super::removal::{Cleanup, Removal};
+use super::undo::{undo, UndoOutcome, DEVICE_KEPT_ON_LIST, STILL_DELETING};
 use super::{foundry, hunting, identity, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
@@ -139,8 +140,13 @@ pub const STILL_DELETING_KEY: &str = "lastDehydrateStillDeleting";
 /// failed to delete there, the listing itself was refused or timed out.
 pub const NOT_SEARCHED_KEY: &str = "lastDehydrateNotSearched";
 
+/// Set while a Dehydrate runs: one that was cut off found and said nothing
+/// of what is left, so it does not count as clean.
+pub const UNFINISHED_KEY: &str = "lastDehydrateUnfinished";
+
 /// Keeps what the last Dehydrate could not remove, for Remove the tenant setup.
 pub fn record_not_removed(journal: &Journal, lab_id: &str, report: &DehydrateReport) -> Result<(), String> {
+    journal.delete_output(lab_id, UNFINISHED_KEY)?;
     let deleting = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Pending).count();
     journal.set_output(lab_id, NOT_REMOVED_KEY, &not_removed(report).to_string())?;
     journal.set_output(lab_id, STILL_DELETING_KEY, &deleting.to_string())?;
@@ -245,6 +251,9 @@ pub fn setup_removal_blocker(journal: &Journal, lab_id: &str) -> Result<Option<S
 /// Why the tenant setup must stay: the last Dehydrate left items it could
 /// not remove, and removing the setup takes away the access that needs.
 pub fn not_clean(journal: &Journal, lab_id: &str) -> Result<Option<String>, String> {
+    if journal.output(lab_id, UNFINISHED_KEY)?.is_some() {
+        return Ok(Some("The last Dehydrate did not finish, so the lab may still have objects. Choose Dehydrate lab again; removing the tenant setup takes away the access that needs.".into()));
+    }
     let count = |key: &str| -> Result<usize, String> { Ok(journal.output(lab_id, key)?.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)) };
     let (left, deleting, unsearched) = (count(NOT_REMOVED_KEY)?, count(STILL_DELETING_KEY)?, count(NOT_SEARCHED_KEY)?);
     let failed = left.saturating_sub(deleting).saturating_sub(unsearched);
@@ -569,10 +578,131 @@ pub enum Pass {
 /// A kept Perception reminder that closed: billing is not found any more.
 const PERCEPTION_OFF: &str = "Perception pay-as-you-go is no longer billed in any subscription you can read (turned off, or its resource group was deleted)";
 
-/// Perception still answers, but its billing is not where you can read it.
 /// How [`PERCEPTION_OUT_OF_VIEW`] starts: what marks it as "could not check".
 pub const PERCEPTION_OUT_OF_VIEW_START: &str = "Could not find where Perception pay-as-you-go bills";
+/// Perception still answers, but its billing is not where you can read it.
 const PERCEPTION_OUT_OF_VIEW: &str = "Could not find where Perception pay-as-you-go bills (it may be a subscription you cannot read), and Perception still answers, so it may still cost money. Check Perception > Settings in the Defender portal; this reminder stays until Perception is off.";
+
+/// The line for your admin roles and Owner, held back while something above
+/// is not removed yet. Only waiting for Azure to finish, or a place that
+/// could not be searched, is no failure: the line is then a note. Only an
+/// item that failed makes it one, and then the count names the failed items
+/// alone.
+fn roles_held(report: &DehydrateReport) -> Residual {
+    let count = |kind| report.residuals.iter().filter(|r| r.kind() == kind).count();
+    let (failed, deleting, unsearched) = (count(ResidualKind::Failed), count(ResidualKind::Pending), not_searched(report));
+    let reason = match (failed, unsearched) {
+        (0, 0) => {
+            let left = not_removed(report);
+            format!("Left as is for now: Azure is still deleting the {left} item(s) above, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those are gone and removes these roles last.")
+        }
+        (0, _) if deleting == 0 => {
+            format!("Left as is for now: {unsearched} place(s) above could not be searched, and removing what the lab may still have there needs these roles. Choose Dehydrate lab again once those places can be read: it searches them and removes these roles last.")
+        }
+        (0, _) => {
+            format!("Left as is for now: Azure is still deleting {deleting} item(s) above and {unsearched} place(s) could not be searched, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those items are gone, searches those places and removes these roles last.")
+        }
+        (_, 0) => {
+            format!("Kept for now: removing the {failed} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
+        }
+        _ => {
+            format!("Kept for now: removing the {failed} item(s) above may still need them, and {unsearched} place(s) could not be searched. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
+        }
+    };
+    Residual { label: "Your admin roles and subscription Owner".into(), reason, portal_url: None }
+}
+
+/// A tenant-wide setting you chose to leave: it stays on the record, so it
+/// can still be undone later from Dehydrate, and the lab group is taken out
+/// of it.
+async fn keep_setting(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, report: &mut DehydrateReport) -> Result<(), String> {
+    let label = entry.change.label().to_owned();
+    if let Err(e) = drop_lab_group_target(lab, api, journal, entry).await {
+        crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not take the lab group out of {label}: {e}"));
+    }
+    // Perception keeps billing: its reminder stays open while it is
+    // enabled, and closes once you have turned it off.
+    if entry.step_id == "perception" {
+        match secops::perception_billing_state(api).await {
+            Ok(secops::PerceptionBilling::Off) => {
+                journal.mark_undone(entry.id)?;
+                report.removed.push(PERCEPTION_OFF.into());
+            }
+            Ok(secops::PerceptionBilling::OutOfView) => {
+                let portal_url = match &entry.change {
+                    Change::Manual { portal_url, .. } => Some(portal_url.clone()),
+                    _ => None,
+                };
+                report.residuals.push(Residual { label, reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url });
+            }
+            _ => report.residuals.push(Residual { label, reason: perception_kept(false), portal_url: None }),
+        }
+        return Ok(());
+    }
+    let reason = match entry.step_id.as_str() {
+        juice::HOME_STEP => juice::HOME_KEPT.to_owned(),
+        juice_waf::HOME_STEP => juice_waf::HOME_KEPT.to_owned(),
+        step => format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(step).0),
+    };
+    report.residuals.push(Residual { label, reason, portal_url: None });
+    Ok(())
+}
+
+/// What came of undoing one change in a Dehydrate.
+enum Undone {
+    As(Result<UndoOutcome, String>),
+    /// Perception, which only you can turn off, still bills or may: said, and
+    /// its reminder stays on the record.
+    StillBilling(Residual),
+}
+
+/// Undoes one change. The changes made in a portal have their own way back;
+/// everything else goes through [`undo`]. `all_gone`: everything before it
+/// was removed.
+async fn undo_for_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, entry: &journal::Entry, keep: &[String], all_gone: bool) -> Result<Undone, String> {
+    // Whether a home whose DNS records you added stays: you chose to keep it, and it is there.
+    let home_stays = |step: &str| Ok::<bool, String>(keep.iter().any(|s| s == step) && journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == step));
+    Ok(Undone::As(match (&entry.change, entry.step_id.as_str()) {
+        // A license borrowed from a sample user: given back once a seat is
+        // free. Until everything else is removed, a seat may still be held.
+        (Change::Patched { url, prior, .. }, _) if licenses::is_borrow(&entry.change) => licenses::give_back(api, url, prior, all_gone).await,
+        // The policy was made in the portal (the app lacked permission then),
+        // but it carries the lab's name: find it and delete it.
+        (Change::Manual { undo_hint, portal_url, .. }, "mde-onboarding") => match delete_named_edr_policy(api, &lab.lab_id).await {
+            Ok(true) => Ok(UndoOutcome::Removed),
+            Ok(false) => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
+            // Keep the entry open so the next dehydrate retries the delete.
+            Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", format_args!("E7 Lab {} EDR onboarding", lab.lab_id))),
+        },
+        // Labs recorded before 0.3.21 carry an older wording.
+        (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
+        // Juice Shop's DNS records keep working while its home stays.
+        (Change::Manual { label, portal_url, .. }, "juice-dns") => Ok(if home_stays(juice::HOME_STEP)? {
+            UndoOutcome::Drifted(juice::DNS_KEPT.into())
+        } else {
+            UndoOutcome::Manual(juice::dns_remove_hint(label), portal_url.clone())
+        }),
+        // The WAF host name's records keep working while Front Door stays;
+        // a new Front Door keeps the CNAME's value too.
+        (Change::Manual { label, portal_url, .. }, juice_waf::DNS_STEP) => Ok(if home_stays(juice_waf::HOME_STEP)? {
+            UndoOutcome::Drifted(juice_waf::DNS_KEPT.into())
+        } else {
+            UndoOutcome::Manual(juice_waf::dns_hint(label), portal_url.clone())
+        }),
+        // Perception bills until it is turned off in the portal: the entry
+        // stays open (a reminder) while pay-as-you-go is still enabled.
+        (Change::Manual { label, undo_hint, portal_url }, "perception") => {
+            let reason = match secops::perception_billing_state(api).await {
+                Ok(secops::PerceptionBilling::Off) => return Ok(Undone::As(Ok(UndoOutcome::Removed))),
+                Err(e) => return Ok(Undone::As(Err(format!("Could not check whether Perception still bills: {e}")))),
+                Ok(secops::PerceptionBilling::OutOfView) => PERCEPTION_OUT_OF_VIEW.into(),
+                Ok(secops::PerceptionBilling::On(where_)) => format!("Still costs money: Perception pay-as-you-go is still enabled ({where_}). {undo_hint}"),
+            };
+            return Ok(Undone::StillBilling(Residual { label: label.clone(), reason, portal_url: Some(portal_url.clone()) }));
+        }
+        _ => undo(api, Some(&lab.lab_id), &entry.change, true).await,
+    }))
+}
 
 /// One Dehydrate, in passes: `undo` for each pass, then `finish`.
 pub struct Teardown {
@@ -585,6 +715,7 @@ pub struct Teardown {
 
 impl Teardown {
     pub fn start(journal: &Journal, lab_id: &str) -> Result<Self, String> {
+        journal.set_output(lab_id, UNFINISHED_KEY, "yes")?;
         Ok(Self { touched: dehydrate_preview(journal, lab_id)?.into_iter().map(|e| e.step_id).collect(), report: DehydrateReport { removed: vec![], residuals: vec![] }, halted: None })
     }
 
@@ -609,189 +740,69 @@ impl Teardown {
         order.sort_by_key(|e| e.step_id == "perception");
         // Your roles go only once everything else is gone: a retried delete
         // or purge may still need them.
-        let left = not_removed(report);
-        if pass == Pass::Operator && left > 0 {
+        if pass == Pass::Operator && not_removed(report) > 0 {
             let before = order.len();
             order.retain(|e| keep.iter().any(|s| s == &e.step_id) || licenses::is_borrow(&e.change));
             if order.len() < before {
-                // Only waiting for Azure to finish: the roles wait with it, and
-                // that is no failure of its own. The same when a place could
-                // not be searched, or both at once: nothing failed, so the
-                // roles line is a note. Only an item that failed makes it a
-                // failure, and then the count names the failed items alone.
-                let unsearched = not_searched(report);
-                let failed = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Failed).count();
-                let deleting = report.residuals.iter().filter(|r| r.kind() == ResidualKind::Pending).count();
-                report.residuals.push(Residual {
-                    label: "Your admin roles and subscription Owner".into(),
-                    reason: if failed == 0 && unsearched == 0 {
-                        format!("Left as is for now: Azure is still deleting the {left} item(s) above, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those are gone and removes these roles last.")
-                    } else if failed == 0 && deleting == 0 {
-                        // Nothing failed to delete: a listing was refused or timed
-                        // out. A note, like the wait above, not a failed item.
-                        format!("Left as is for now: {unsearched} place(s) above could not be searched, and removing what the lab may still have there needs these roles. Choose Dehydrate lab again once those places can be read: it searches them and removes these roles last.")
-                    } else if failed == 0 {
-                        format!("Left as is for now: Azure is still deleting {deleting} item(s) above and {unsearched} place(s) could not be searched, and a retry may need these roles. Choose Dehydrate lab again in 15 minutes: it confirms those items are gone, searches those places and removes these roles last.")
-                    } else if unsearched > 0 {
-                        format!("Kept for now: removing the {failed} item(s) above may still need them, and {unsearched} place(s) could not be searched. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
-                    } else {
-                        format!("Kept for now: removing the {failed} item(s) above may still need them. They are removed last, by the Dehydrate that removes everything else: fix those items, then choose Dehydrate lab again.")
-                    },
-                    portal_url: None,
-                });
+                report.residuals.push(roles_held(report));
             }
         }
         // Records added before this lab (found by the DNS step, so not on its
         // record) still need removing once the Juice Shop home goes.
         let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
         let waf_dns_on_record = order.iter().any(|e| e.step_id == juice_waf::DNS_STEP);
-        let mut pending = vec![];
-        // The pass stopped because a delete lost the network or the sign-in.
-        let mut lost = false;
+        let mut removal = Removal::new(Cleanup::Dehydrate, &lab.lab_id, api, journal);
         for entry in order {
-        if let Some(why) = halt_reason(&lab.lab_id, None) {
-            report.residuals.push(not_tried(&why, "Dehydrate lab again"));
-            self.halted = Some(why);
-            break;
-        }
-        match keep_for_other_lab(lab, api, journal, &entry, report).await {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(e) => {
-                // Another lab may rely on it: leave it, say why, and go on with the rest.
-                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not hand {} to the other lab: {e}", entry.change.label()));
-                report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Not removed: another lab may still use it, and handing it over failed ({}). Dehydrate again to retry.", readable_message(&e)), portal_url: None });
-                continue;
+            if !removal.goes_on() {
+                break;
             }
-        }
-        if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
-            if let Err(e) = drop_lab_group_target(lab, api, journal, &entry).await {
-                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not take the lab group out of {}: {e}", entry.change.label()));
-            }
-            // Perception keeps billing: its reminder stays open while it is
-            // enabled, and closes once you have turned it off.
-            if entry.step_id == "perception" {
-                match secops::perception_billing_state(api).await {
-                    Ok(secops::PerceptionBilling::Off) => {
-                        journal.mark_undone(entry.id)?;
-                        report.removed.push(PERCEPTION_OFF.into());
-                    }
-                    Ok(secops::PerceptionBilling::OutOfView) => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url: match &entry.change { Change::Manual { portal_url, .. } => Some(portal_url.clone()), _ => None } }),
-                    _ => report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: perception_kept(false), portal_url: None }),
+            let other_labs = match keep_for_other_lab(lab, api, journal, &entry, report).await {
+                Ok(kept) => kept,
+                Err(e) => {
+                    // Another lab may rely on it: leave it, say why, and go on with the rest.
+                    crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not hand {} to the other lab: {e}", entry.change.label()));
+                    report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Not removed: another lab may still use it, and handing it over failed ({}). Dehydrate again to retry.", readable_message(&e)), portal_url: None });
+                    true
                 }
-                continue;
-            }
-            // Left open, so it can still be undone later from Dehydrate.
-            let reason = if entry.step_id == juice::HOME_STEP {
-                juice::HOME_KEPT.to_owned()
-            } else if entry.step_id == juice_waf::HOME_STEP {
-                juice_waf::HOME_KEPT.to_owned()
-            } else {
-                format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(&entry.step_id).0)
             };
-            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason, portal_url: None });
-            continue;
-        }
-        let label = entry.change.label().to_owned();
-        notify(format!("Removing {label}…"));
-        let outcome = match (&entry.change, entry.step_id.as_str()) {
-            // A license borrowed from a sample user: given back once a seat is
-            // free. Until everything else is removed, a seat may still be held.
-            (Change::Patched { url, prior, .. }, _) if licenses::is_borrow(&entry.change) => licenses::give_back(api, url, prior, not_removed(report) == 0).await,
-            // The policy was made in the portal (the app lacked permission then),
-            // but it carries the lab's name: find it and delete it.
-            (Change::Manual { undo_hint, portal_url, .. }, "mde-onboarding") => match delete_named_edr_policy(api, &lab.lab_id).await {
-                Ok(true) => Ok(UndoOutcome::Removed),
-                Ok(false) => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
-                // Keep the entry open so the next dehydrate retries the delete.
-                Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", format_args!("E7 Lab {} EDR onboarding", lab.lab_id))),
-            },
-            // Labs recorded before 0.3.21 carry an older wording.
-            (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
-            // Juice Shop's DNS records keep working while its home stays.
-            (Change::Manual { label, portal_url, .. }, "juice-dns") => {
-                let home_kept = keep.iter().any(|s| s == juice::HOME_STEP) && journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == juice::HOME_STEP);
-                Ok(if home_kept {
-                    UndoOutcome::Drifted(juice::DNS_KEPT.into())
-                } else {
-                    UndoOutcome::Manual(juice::dns_remove_hint(label), portal_url.clone())
-                })
+            if other_labs {
+                continue;
             }
-            // The WAF host name's records keep working while Front Door stays;
-            // a new Front Door keeps the CNAME's value too.
-            (Change::Manual { label, portal_url, .. }, juice_waf::DNS_STEP) => {
-                let kept = keep.iter().any(|s| s == juice_waf::HOME_STEP) && journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == juice_waf::HOME_STEP);
-                Ok(if kept { UndoOutcome::Drifted(juice_waf::DNS_KEPT.into()) } else { UndoOutcome::Manual(juice_waf::dns_hint(label), portal_url.clone()) })
+            if is_tenant_wide(&entry) && keep.iter().any(|s| s == &entry.step_id) {
+                keep_setting(lab, api, journal, &entry, report).await?;
+                continue;
             }
-            // Perception bills until it is turned off in the portal: the entry
-            // stays open (a reminder) while pay-as-you-go is still enabled.
-            (Change::Manual { undo_hint, portal_url, .. }, "perception") => match secops::perception_billing_state(api).await {
-                Ok(secops::PerceptionBilling::Off) => Ok(UndoOutcome::Removed),
-                Ok(secops::PerceptionBilling::OutOfView) => {
-                    report.residuals.push(Residual { label: label.clone(), reason: PERCEPTION_OUT_OF_VIEW.into(), portal_url: Some(portal_url.clone()) });
+            notify(format!("Removing {}…", entry.change.label()));
+            let outcome = match undo_for_dehydrate(lab, api, journal, &entry, keep, not_removed(report) == 0).await? {
+                Undone::As(outcome) => outcome,
+                Undone::StillBilling(residual) => {
+                    report.residuals.push(residual);
                     continue;
                 }
-                Ok(secops::PerceptionBilling::On(where_)) => {
-                    report.residuals.push(Residual { label: label.clone(), reason: format!("Still costs money: Perception pay-as-you-go is still enabled ({where_}). {undo_hint}"), portal_url: Some(portal_url.clone()) });
-                    continue;
-                }
-                Err(e) => Err(format!("Could not check whether Perception still bills: {e}")),
-            },
-            _ => undo(api, Some(&lab.lab_id), &entry.change, true).await,
-        };
-        note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
-        match outcome {
-            Ok(UndoOutcome::Removed) => {
-                journal.mark_undone(entry.id)?;
+            };
+            if removal.apply(&entry, outcome, report, notify)? {
                 // The lab group is gone, and the lab's list of grants with it:
                 // its id no longer stands for a list that can be read.
                 if matches!(&entry.change, Change::Created { delete_url, .. } if entry.step_id == "lab-group" && delete_url.contains("/groups/") && !delete_url.contains("/members")) {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
-                report.removed.push(if licenses::is_borrow(&entry.change) { format!("Gave back: {label}") } else { label });
                 remind_once(report, dns_reminder(&entry.step_id, lab, dns_on_record, waf_dns_on_record));
             }
-            Ok(UndoOutcome::Drifted(reason)) => {
-                journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason, portal_url: None });
-            }
-            Ok(UndoOutcome::Manual(hint, portal)) => {
-                journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
-            }
-            Ok(UndoOutcome::Deleting(url)) => {
-                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
-                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
-            }
-            // Kept open, so Dehydrate retries it after Set up this tenant again.
-            Err(e) if device_delete_refused(&e) => report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) }),
-            Err(e) => {
-                // Microsoft's full answer goes to the activity log; the line says what to do.
-                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Dehydrate lab again"), portal_url: None });
-                // Each further delete would wait and fail the same way.
-                if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
-                    crate::activitylog::note(&lab.lab_id, "", &format!("Dehydrate stopped: {why}."));
-                    report.residuals.push(not_tried(&why, "Dehydrate lab again"));
-                    self.halted = Some(why);
-                    lost = access_lost(&e);
-                    break;
-                }
-            }
         }
-        }
-        // Slow Azure deletes ran on meanwhile: wait for them together, unless
-        // access was lost (then they are said as taken and not read).
-        for item in settle_deletes(&lab.lab_id, api, journal, pending, report, notify, Again { later: "Choose Dehydrate lab again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Dehydrate lab again.", button: "Dehydrate lab again" }, lost).await? {
+        let finished = removal.finish(report, notify).await?;
+        for item in finished.gone {
             remind_once(report, dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
         }
+        self.halted = finished.halted;
         Ok(())
     }
 
     pub async fn finish(mut self, lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<DehydrateReport, String> {
         let touched = std::mem::take(&mut self.touched);
         let mut report = self.report;
-        check_agent_identity_gone(lab, api, journal, &mut report).await;
+        if self.halted.is_none() {
+            check_agent_identity_gone(lab, api, journal, &mut report, "Choose Dehydrate lab again.").await?;
+        }
         identity_gone(lab, api, journal, &mut report, "Choose Dehydrate lab again.").await?;
         home_group_gone(lab, api, &mut report).await;
         // Defender for Servers, turned on for the whole subscription because
@@ -898,7 +909,7 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
                 crate::activitylog::note(id, super::identity::SENSOR_STEP, "The lab's Active Directory servers are still in Azure, so Defender for Identity's record of the sensor stays.");
                 // Said once: a delete of the group that failed has its own line already.
                 if !names_identity_group(report, id) {
-                    report.residuals.push(Residual { label: identity_group_label(id), reason: format!("{IDENTITY_STILL_THERE} {again}"), portal_url: None });
+                    report.residuals.push(Residual { label: super::identity::group_label(id), reason: format!("{IDENTITY_STILL_THERE} {again}"), portal_url: None });
                 }
                 return Ok(());
             }
@@ -909,7 +920,7 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
                     let why = cleanup_reason(&e.to_string(), own_button(again));
                     let why = why.trim_end_matches('.');
                     let unread = format!("Not read ({why}), so the app did not delete Defender for Identity's record of the sensor: it stays while the lab's servers may still be in Azure.");
-                    report.residuals.push(Residual { label: format!("{UNCHECKED}{}", identity_group_label(id)), reason: format!("{unread} {again}"), portal_url: None });
+                    report.residuals.push(Residual { label: format!("{UNCHECKED}{}", super::identity::group_label(id)), reason: format!("{unread} {again}"), portal_url: None });
                 }
                 return Ok(());
             }
@@ -925,10 +936,6 @@ pub(super) async fn identity_gone(lab: &LabContext, api: &dyn Api, journal: &Jou
 /// computer's record does not hold it: the cleanup did not remove it.
 const IDENTITY_STILL_THERE: &str = "Not removed: it is still in Azure, and this computer's record does not hold it. Defender for Identity's record of the sensor stays with its domain controller until the servers are gone.";
 
-fn identity_group_label(lab_id: &str) -> String {
-    format!("Active Directory resource group {}", super::identity::rg_name(lab_id))
-}
-
 /// Whether the result already has a line about the lab's Active Directory group.
 fn names_identity_group(report: &DehydrateReport, lab_id: &str) -> bool {
     let group = super::identity::rg_name(lab_id);
@@ -937,29 +944,50 @@ fn names_identity_group(report: &DehydrateReport, lab_id: &str) -> bool {
 
 /// Once the lab's agent is deleted (with its Foundry resource or resource
 /// group), Microsoft still keeps its Teams copies and its Entra agent
-/// blueprints: Dehydrate deletes every one the lab's name is on (see
-/// published.rs), and names any it could not with where to delete it.
-pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport) {
-    // The agent goes with itself, its Foundry account or the resource group:
-    // on this computer's record, or found by the lab's marker when the lab
-    // was built on another computer (the leftover search's own labels).
-    let recorded = report.removed.iter().any(|r| r.starts_with("Foundry") || r.starts_with("Resource group"));
+/// blueprints: every one the lab's name is on is deleted (see published.rs),
+/// and one that could not be is named with where to delete it.
+///
+/// What this computer knows of the agent is kept until that is done, so a
+/// cleanup that was cut off, or could not read them, leaves it to the next.
+/// `again` is the running cleanup's own advice, a whole sentence.
+pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, again: &str) -> Result<(), String> {
+    const IDENTITY: &str = "agentIdentityId";
+    let id = &lab.lab_id;
+    let identity = journal.output(id, IDENTITY)?.filter(|i| !i.is_empty());
+    // Built on another computer, this one knows of no agent. When it removed
+    // that lab's group or Foundry account (found by the lab's marker, under
+    // the leftover search's own labels), it looks by the lab's name.
     let found_elsewhere = report.removed.iter().any(|r| r.starts_with("Azure resource group") || r.starts_with("Deleted Foundry account"));
-    if !recorded && !found_elsewhere {
-        return;
+    let made_here = identity.is_some() || journal.output(id, foundry::PUBLISHED_KEY)?.is_some();
+    if lab.subscription_id.is_empty() || !(made_here || found_elsewhere) {
+        return Ok(());
     }
-    let identity = journal.output(&lab.lab_id, "agentIdentityId").ok().flatten().filter(|i| !i.is_empty());
-    // A lab that never made its agent has nothing of it to look for. Built
-    // elsewhere, this computer cannot know: it looks, by the lab's name.
-    if !found_elsewhere && identity.is_none() && journal.output(&lab.lab_id, foundry::PUBLISHED_KEY).ok().flatten().is_none() {
-        return;
+    let button = own_button(again);
+    let unread = |label: String, error: &str| {
+        let why = cleanup_reason(error, button);
+        let why = why.trim_end_matches('.');
+        let said = format!("Not read ({why}), so copies of the lab's agent may still be listed there.");
+        Residual { label: format!("{UNCHECKED}{label}"), reason: format!("{said} {again}"), portal_url: None }
+    };
+    // They stay while the agent answers in them: Azure says whether it is gone.
+    match api.get_opt(&foundry::lab_account_url(lab)).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(()),
+        Err(e) => {
+            report.residuals.push(unread(format!("Foundry resource {}", foundry::account_name(id, &lab.tenant_id)), &e.to_string()));
+            return Ok(());
+        }
     }
-    let agent = foundry::lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| foundry::agent_name(&lab.lab_id));
-    let done = super::published::delete_after_agent(api, &lab.lab_id, &lab.tenant_id, identity.as_deref(), &agent).await;
+    let agent = foundry::lab_agent_name(journal, id).unwrap_or_else(|_| foundry::agent_name(id));
+    let done = super::published::delete_after_agent(api, id, &lab.tenant_id, identity.as_deref(), &agent).await;
+    if done.failed.is_empty() && done.unread.is_empty() {
+        journal.delete_output(id, IDENTITY)?;
+        journal.delete_output(id, foundry::PUBLISHED_KEY)?;
+    }
     report.removed.extend(done.removed);
-    for (label, reason, portal) in done.failed {
-        report.residuals.push(Residual { label, reason, portal_url: Some(portal.into()) });
-    }
+    report.residuals.extend(done.failed.into_iter().map(|(label, reason, portal)| Residual { label, reason, portal_url: Some(portal.into()) }));
+    report.residuals.extend(done.unread.into_iter().map(|(label, error)| unread(label, &error)));
+    Ok(())
 }
 
 /// Delete Intune EDR policies named for this lab. True when one was deleted.

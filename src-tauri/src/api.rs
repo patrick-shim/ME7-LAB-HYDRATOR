@@ -502,7 +502,19 @@ impl Api for HttpApi {
     }
 }
 
+/// Microsoft's answer as it came: its body still a text.
+struct RawAnswer {
+    status: u16,
+    /// Where a long-running operation is followed (202 only).
+    follow: Option<String>,
+    /// How many seconds Microsoft asks to wait.
+    retry_after: Option<u64>,
+    request_id: String,
+    text: String,
+}
+
 impl HttpApi {
+    /// Sends one request until it has an answer worth giving back.
     async fn send_with_retries(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         if let Some(query) = url.strip_prefix(PURVIEW_READ) {
             if method != Method::Get {
@@ -512,185 +524,62 @@ impl HttpApi {
             return crate::purview::read(self.tokens.as_ref(), org).await;
         }
         let audience = audience_for(url).ok_or_else(|| ApiError::Failed("Refusing to send a token to an unknown host.".into()))?;
+        let origin = origin_of(url);
         let mut token = self.tokens.token(audience).await?;
         let mut renewed = false;
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let mut request = match method {
-                Method::Get => self.client.get(url),
-                Method::Post => self.client.post(url),
-                Method::Put => self.client.put(url),
-                Method::Patch => self.client.patch(url),
-                Method::Delete => self.client.delete(url),
-            }
-            .bearer_auth(&token);
-            if audience == Audience::Perception {
-                request = request.header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", MCP_VERSION);
-                if let Some(id) = self.mcp_session.lock().ok().and_then(|s| s.clone()) {
-                    request = request.header("Mcp-Session-Id", id);
-                }
-            }
-            if let Some(body) = body.as_ref() {
-                request = request.json(body);
-            } else if matches!(method, Method::Post | Method::Put) {
-                request = request.header("Content-Length", "0");
-            }
-            let response = match request.send().await {
+            let response = match self.request(method, url, body.as_ref(), audience, &token).send().await {
                 Ok(response) => response,
                 Err(e) => {
-                    let kind = if e.is_timeout() { "timed out" } else if e.is_connect() { "could not connect" } else { "network error" };
-                    // No connection means the request never left this computer,
-                    // so even a create is safe to send again. A request that may
-                    // have reached Microsoft is sent again only when sending it
-                    // twice cannot create a second object. The waits (about a
-                    // minute) outlast Wi-Fi or VPN coming back after a sleep.
-                    let origin = origin_of(url);
-                    if (e.is_connect() || safe_to_resend(method, url)) && (attempt as usize) <= NETWORK_WAITS.len() && !self.known_unreachable(&origin) {
-                        let wait = NETWORK_WAITS[attempt as usize - 1];
-                        crate::activitylog::note(&self.lab_id, "", &format!("{} {}: {kind}; trying again in {wait} s (attempt {attempt}).", method.as_str(), origin_of(url)));
-                        if self.stoppable {
-                            crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
-                        } else {
-                            tokio::time::sleep(Duration::from_secs(wait)).await;
-                        }
-                        continue;
-                    }
-                    // Only after the waits ran out: a request that is not sent
-                    // twice failed once and says nothing about the address. A
-                    // new lab resource's own address (Foundry) is still
-                    // reaching DNS: its steps wait for it on purpose.
-                    if (attempt as usize) > NETWORK_WAITS.len() && !is_foundry_url(url) {
-                        self.set_unreachable(&origin, true);
-                    }
-                    crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
-                    // A change sent once (never twice) that got no answer
-                    // says little about the network: when Microsoft Graph
-                    // answers a read right after it, only this step fails
-                    // and the run goes on.
-                    let sent_once = attempt == 1 && !e.is_connect() && origin == GRAPH;
-                    if sent_once && self.graph_answers(&token).await {
-                        crate::activitylog::note(&self.lab_id, "", &format!("{} {GRAPH}: {kind}, but Microsoft Graph answers other requests: only this step stops.", method.as_str()));
-                        return Err(ApiError::Failed(no_answer(kind)));
-                    }
-                    return Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", origin_of(url), crate::computer::proxy_hint())));
+                    self.wait_for_network(method, url, &e, attempt, &token).await?;
+                    continue;
                 }
             };
-            self.set_unreachable(&origin_of(url), false);
-            let status = response.status().as_u16();
-            if audience == Audience::Perception {
-                if let (Some(id), Ok(mut kept)) = (response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()), self.mcp_session.lock()) {
-                    *kept = Some(id.to_owned());
-                }
-            }
-            let follow = (status == 202)
-                .then(|| ["azure-asyncoperation", "location"].iter().find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()).map(str::to_owned)))
-                .flatten();
-            // Cost Management names its wait in its own header.
-            let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"]
-                .iter()
-                .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()).and_then(retry_after_seconds));
-            let request_id = ["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]
-                .iter()
-                .find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()))
-                .unwrap_or("")
-                .to_owned();
-            let text = match response.text().await {
-                Ok(text) => text,
-                // A success whose answer was cut off must not be read as an empty
-                // answer: the object may exist, and its id would be lost.
-                Err(_) if (200..300).contains(&status) => {
-                    crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was cut off");
-                    return Err(ApiError::Failed(format!("Microsoft's answer from {} was cut off. Run it again: the app checks what exists first.", origin_of(url))));
-                }
-                Err(_) => String::new(),
-            };
-            // 401: the token was rejected (expired while the computer slept,
-            // or revoked, for example by Conditional Access). A fresh one
-            // from the saved sign-in usually works; try once more with it.
-            if status == 401 && !renewed {
+            self.set_unreachable(&origin, false);
+            let answer = self.read_answer(method, url, audience, response).await?;
+            let (status, request_id) = (answer.status, answer.request_id.as_str());
+            // A token that was rejected (expired while the computer slept, or
+            // revoked, for example by Conditional Access), or that was minted
+            // before a permission was granted (Set up this tenant again while
+            // the app was signed in): a fresh one from the saved sign-in
+            // usually works, so it is tried once more with it.
+            let not_authorized = app_not_authorized(status, &answer.text);
+            if !renewed && (status == 401 || missing_scope(status, &answer.text) || not_authorized) {
                 renewed = true;
-                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 401 (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
+                if status == 401 {
+                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 401 (request-id {request_id}); trying again with a fresh token.", method.as_str()));
+                } else if !not_authorized {
+                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 403 for a permission its token lacks (request-id {request_id}); trying again with a fresh token.", method.as_str()));
+                }
                 token = self.tokens.renew(audience, &token).await?;
                 continue;
             }
             if status == 401 {
-                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
-                let detail = serde_json::from_str::<Value>(&text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
-                // Each sentence is a text of its own, so the window knows them with and without Microsoft's detail.
-                let refused = if detail.is_empty() {
-                    format!("Microsoft refused the sign-in token for {}, also a fresh one.", origin_of(url))
-                } else {
-                    format!("Microsoft refused the sign-in token for {}, also a fresh one ({detail}).", origin_of(url))
-                };
-                let message = [
-                    refused.as_str(),
-                    "If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there.",
-                    "Then run it again.",
-                ]
-                .join(" ");
-                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "SignInRejected", "message": message } }), follow: None });
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, request_id, &crate::activitylog::claim_names(&token), "rejected a fresh token too");
+                return Ok(ApiResponse { status, body: error_body("SignInRejected", &sign_in_rejected(&origin, &answer.text)), follow: None });
             }
-            // A token minted before a permission was granted lacks it (Set up
-            // this tenant again while the app was signed in): a fresh one has it.
-            if missing_scope(status, &text) && !renewed {
-                renewed = true;
-                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 403 for a permission its token lacks (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
-                token = self.tokens.renew(audience, &token).await?;
-                continue;
-            }
-            if app_not_authorized(status, &text) {
-                // A cached token can predate a newly granted permission:
-                // mint a fresh one and try once more.
-                if !renewed {
-                    renewed = true;
-                    token = self.tokens.renew(audience, &token).await?;
-                    continue;
-                }
-                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
-                return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }), follow: None });
+            if not_authorized {
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
+                return Ok(ApiResponse { status, body: error_body("Forbidden", &token_summary(&token)), follow: None });
             }
             // A page that would end before the next try shows Microsoft's answer
             // now: "try again later" says more than "no answer".
             let in_time = |wait: &u64| self.until.is_none_or(|until| tokio::time::Instant::now() + Duration::from_secs(*wait) < until);
-            if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt).filter(in_time) {
-                crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str(), origin_of(url)));
-                if self.stoppable {
-                    // A busy or throttled answer means Microsoft refused this
-                    // try; after a server error a PUT or DELETE may have been
-                    // applied, and callers keep their record for that case.
-                    crate::engine::stop::pause(&self.lab_id, Duration::from_secs(wait)).await.map_err(ApiError::Failed)?;
-                } else {
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                }
+            if let Some(wait) = retry_wait(method, url, status, &answer.text, answer.retry_after, attempt).filter(in_time) {
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str()));
+                // A busy or throttled answer means Microsoft refused this try;
+                // after a server error a PUT or DELETE may have been applied,
+                // and callers keep their record for that case.
+                self.pause(wait).await?;
                 continue;
             }
-            let body = if text.trim().is_empty() {
-                Value::Null
-            } else {
-                let read = if audience == Audience::Perception { mcp_answer(&text).ok_or(()) } else { serde_json::from_str(&text).map_err(|_| ()) };
-                match read {
-                    Ok(body) => body,
-                    // A success that cannot be read could hide the new object's id.
-                    Err(_) if (200..300).contains(&status) => {
-                        crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was not JSON");
-                        return Err(ApiError::Failed(format!("{} {} returned {status} with an answer the app could not read. Run it again: the app checks what exists first.", method.as_str(), origin_of(url))));
-                    }
-                    // A web page without Microsoft's request id, refusing the
-                    // call: a proxy, firewall or TLS inspection on this network
-                    // answered, not Microsoft. Say so, not "a missing permission".
-                    Err(_) if (400..500).contains(&status) && request_id.is_empty() && text.trim_start().starts_with('<') => serde_json::json!({ "error": {
-                        "code": NOT_FROM_MICROSOFT,
-                        "message": format!("The answer came from this network, not from Microsoft (a web page without Microsoft's request id): a proxy, firewall or TLS inspection may be blocking {}. Try another network, or ask IT to allow it, then run it again.", origin_of(url)),
-                    } }),
-                    Err(_) => Value::Null,
-                }
-            };
-            let response = ApiResponse { status, body, follow };
+            let response = ApiResponse { status, body: self.parse(method, url, audience, &answer)?, follow: answer.follow };
             // 404 on a GET is how "not there yet" is read: not a failure,
             // unless this network answered it and not Microsoft.
             if status >= 400 && !(response.not_there() && method == Method::Get) {
-                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &error_message(&response.body));
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &answer.request_id, &crate::activitylog::claim_names(&token), &error_message(&response.body));
             }
             // Callers that read the status themselves take any 404 as "gone".
             if status == 404 && !response.not_there() {
@@ -699,6 +588,145 @@ impl HttpApi {
             return Ok(response);
         }
     }
+
+    fn request(&self, method: Method, url: &str, body: Option<&Value>, audience: Audience, token: &str) -> reqwest::RequestBuilder {
+        let mut request = match method {
+            Method::Get => self.client.get(url),
+            Method::Post => self.client.post(url),
+            Method::Put => self.client.put(url),
+            Method::Patch => self.client.patch(url),
+            Method::Delete => self.client.delete(url),
+        }
+        .bearer_auth(token);
+        if audience == Audience::Perception {
+            request = request.header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", MCP_VERSION);
+            if let Some(id) = self.mcp_session.lock().ok().and_then(|s| s.clone()) {
+                request = request.header("Mcp-Session-Id", id);
+            }
+        }
+        match body {
+            Some(body) => request.json(body),
+            None if matches!(method, Method::Post | Method::Put) => request.header("Content-Length", "0"),
+            None => request,
+        }
+    }
+
+    /// Waits before the next try; a stop the person asked for ends the wait.
+    async fn pause(&self, seconds: u64) -> Result<(), ApiError> {
+        if self.stoppable {
+            crate::engine::stop::pause(&self.lab_id, Duration::from_secs(seconds)).await.map_err(ApiError::Failed)?;
+        } else {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        }
+        Ok(())
+    }
+
+    /// After a request that got no answer: waits when it can be sent again,
+    /// or says why it is not.
+    async fn wait_for_network(&self, method: Method, url: &str, error: &reqwest::Error, attempt: u32, token: &str) -> Result<(), ApiError> {
+        let kind = if error.is_timeout() { "timed out" } else if error.is_connect() { "could not connect" } else { "network error" };
+        let origin = origin_of(url);
+        // No connection means the request never left this computer, so even a
+        // create is safe to send again. A request that may have reached
+        // Microsoft is sent again only when sending it twice cannot create a
+        // second object. The waits (about a minute) outlast Wi-Fi or VPN
+        // coming back after a sleep.
+        let wait = NETWORK_WAITS.get(attempt as usize - 1);
+        if let Some(wait) = wait.filter(|_| (error.is_connect() || safe_to_resend(method, url)) && !self.known_unreachable(&origin)) {
+            crate::activitylog::note(&self.lab_id, "", &format!("{} {origin}: {kind}; trying again in {wait} s (attempt {attempt}).", method.as_str()));
+            return self.pause(*wait).await;
+        }
+        // Only after the waits ran out: a request that is not sent twice
+        // failed once and says nothing about the address. A new lab
+        // resource's own address (Foundry) is still reaching DNS: its steps
+        // wait for it on purpose.
+        if wait.is_none() && !is_foundry_url(url) {
+            self.set_unreachable(&origin, true);
+        }
+        crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, 0, "", &[], kind);
+        // A change sent once (never twice) that got no answer says little
+        // about the network: when Microsoft Graph answers a read right after
+        // it, only this step fails and the run goes on.
+        let sent_once = attempt == 1 && !error.is_connect() && origin == GRAPH;
+        if sent_once && self.graph_answers(token).await {
+            crate::activitylog::note(&self.lab_id, "", &format!("{} {GRAPH}: {kind}, but Microsoft Graph answers other requests: only this step stops.", method.as_str()));
+            return Err(ApiError::Failed(no_answer(kind)));
+        }
+        Err(ApiError::Failed(format!("Microsoft could not be reached ({kind}) at {origin}. Check the network connection (Wi-Fi, VPN or proxy), then run it again.{}", crate::computer::proxy_hint())))
+    }
+
+    async fn read_answer(&self, method: Method, url: &str, audience: Audience, response: reqwest::Response) -> Result<RawAnswer, ApiError> {
+        let status = response.status().as_u16();
+        let header = |names: &[&str]| names.iter().find_map(|name| response.headers().get(*name).and_then(|v| v.to_str().ok()).map(str::to_owned));
+        if audience == Audience::Perception {
+            if let (Some(id), Ok(mut kept)) = (header(&["mcp-session-id"]), self.mcp_session.lock()) {
+                *kept = Some(id);
+            }
+        }
+        let follow = if status == 202 { header(&["azure-asyncoperation", "location"]) } else { None };
+        // Cost Management names its wait in its own header.
+        let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"].iter().find_map(|name| header(&[*name]).as_deref().and_then(retry_after_seconds));
+        let request_id = header(&["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]).unwrap_or_default();
+        let text = match response.text().await {
+            Ok(text) => text,
+            // A success whose answer was cut off must not be read as an empty
+            // answer: the object may exist, and its id would be lost.
+            Err(_) if (200..300).contains(&status) => {
+                crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &[], "the answer was cut off");
+                return Err(ApiError::Failed(format!("Microsoft's answer from {} was cut off. Run it again: the app checks what exists first.", origin_of(url))));
+            }
+            Err(_) => String::new(),
+        };
+        Ok(RawAnswer { status, follow, retry_after, request_id, text })
+    }
+
+    /// The answer's body. An error answer that is not JSON reads as nothing
+    /// (its status says enough), unless this network gave it.
+    fn parse(&self, method: Method, url: &str, audience: Audience, answer: &RawAnswer) -> Result<Value, ApiError> {
+        let (status, text) = (answer.status, answer.text.as_str());
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        let read = if audience == Audience::Perception { mcp_answer(text) } else { serde_json::from_str(text).ok() };
+        if let Some(body) = read {
+            return Ok(body);
+        }
+        let origin = origin_of(url);
+        // A success that cannot be read could hide the new object's id.
+        if (200..300).contains(&status) {
+            crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &answer.request_id, &[], "the answer was not JSON");
+            return Err(ApiError::Failed(format!("{} {origin} returned {status} with an answer the app could not read. Run it again: the app checks what exists first.", method.as_str())));
+        }
+        // A web page without Microsoft's request id, refusing the call: a
+        // proxy, firewall or TLS inspection on this network answered, not
+        // Microsoft. Say so, not "a missing permission".
+        if (400..500).contains(&status) && answer.request_id.is_empty() && text.trim_start().starts_with('<') {
+            return Ok(error_body(NOT_FROM_MICROSOFT, &format!("The answer came from this network, not from Microsoft (a web page without Microsoft's request id): a proxy, firewall or TLS inspection may be blocking {origin}. Try another network, or ask IT to allow it, then run it again.")));
+        }
+        Ok(Value::Null)
+    }
+}
+
+/// An error answer in Microsoft's own shape.
+fn error_body(code: &str, message: &str) -> Value {
+    serde_json::json!({ "error": { "code": code, "message": message } })
+}
+
+/// Said when Microsoft refused a fresh token too. Each sentence is a text of
+/// its own, so the window knows them with and without Microsoft's detail.
+fn sign_in_rejected(origin: &str, text: &str) -> String {
+    let detail = serde_json::from_str::<Value>(text).map(|b| error_message(&b).trim_start_matches([' ', ':']).to_owned()).unwrap_or_default();
+    let refused = if detail.is_empty() {
+        format!("Microsoft refused the sign-in token for {origin}, also a fresh one.")
+    } else {
+        format!("Microsoft refused the sign-in token for {origin}, also a fresh one ({detail}).")
+    };
+    [
+        refused.as_str(),
+        "If your sign-in expired or was revoked, choose Sign in again on Connect; if the lab app lacks a permission, choose Set up this tenant again there.",
+        "Then run it again.",
+    ]
+    .join(" ")
 }
 
 /// How long to wait before sending a request again, or None to give up and

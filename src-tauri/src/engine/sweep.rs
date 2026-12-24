@@ -70,14 +70,14 @@ pub struct Findings {
     pub notes: Vec<(String, String)>,
 }
 
-/// The users the lab creates carry this, so a sweep can tell them from
-/// anyone else's accounts with the same name.
 /// The lab group's description, set when the app creates it: a group with
 /// the lab's name but not this description is someone else's.
 pub fn group_marker(lab_id: &str) -> String {
     format!("E7 lab {lab_id} personas and devices. Managed by E7 Lab Hydrator.")
 }
 
+/// The users the lab creates carry this, so a sweep can tell them from
+/// anyone else's accounts with the same name.
 pub fn user_marker(lab_id: &str) -> String {
     format!("E7 Lab {lab_id}")
 }
@@ -102,6 +102,7 @@ pub fn key(url: &str) -> String {
 
 /// What the lab's record still holds and is not known to have failed to
 /// delete: those are Dehydrate's to remove, not leftovers.
+#[derive(Default)]
 struct Known {
     urls: HashSet<String>,
     /// Names covered by an open portal entry (the EDR policy made by hand).
@@ -112,7 +113,7 @@ struct Known {
 }
 
 fn known(journal: &Journal, lab_id: &str) -> Result<Known, String> {
-    let mut known = Known { urls: HashSet::new(), names: HashSet::new(), live_device: false };
+    let mut known = Known::default();
     for entry in journal.open_entries(lab_id)? {
         if journal.output(lab_id, &undo_failed_key(entry.id))?.is_some() {
             continue;
@@ -141,22 +142,6 @@ fn quote(value: &str) -> String {
     value.replace('\'', "''")
 }
 
-/// A listing that failed: nothing there (404), or a provider the
-/// subscription never registered (409 MissingSubscriptionRegistration: it
-/// can hold nothing), is an empty answer; anything else is a source that
-/// could not be checked.
-fn read<T: Default>(result: Result<T, ApiError>, source: &str, unchecked: &mut Vec<String>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(ApiError::NotFound(_)) => T::default(),
-        Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => T::default(),
-        Err(e) => {
-            unchecked.push(format!("{source}: {e}"));
-            T::default()
-        }
-    }
-}
-
 /// Reads; never changes anything. Lists what the record does not cover.
 pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Findings, String> {
     search(lab, api, journal, true).await
@@ -169,28 +154,73 @@ fn home_certificate(row: &Value) -> bool {
         && s(row, "id").to_ascii_lowercase().contains(&format!("/managedenvironments/{}/", super::juice::HOME_ENV.to_ascii_lowercase()))
 }
 
-async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: bool) -> Result<Findings, String> {
-    let known = if skip_known { known(journal, &lab.lab_id)? } else { Known { urls: HashSet::new(), names: HashSet::new(), live_device: false } };
-    let mut found: Vec<Leftover> = Vec::new();
-    let mut unchecked: Vec<String> = Vec::new();
-    let id = &lab.lab_id;
-    let rg = lab.resource_group();
-    // The lab's own groups: the lab's, the Perception scenario's and the
-    // Active Directory's.
-    let scenario_rg = super::scenarios::rg_name(id);
-    let identity_rg = super::identity::rg_name(id);
-    let mut add = |item: Leftover| {
-        let is_known = item.delete_url.as_deref().is_some_and(|u| known.urls.contains(&key(u))) || known.names.contains(&item.name);
-        if !is_known && !found.contains(&item) {
-            found.push(item);
-        }
-    };
+/// A search for what the lab left: a place that could not be read is named
+/// in `unchecked`, never taken as empty.
+struct Search<'a> {
+    lab: &'a LabContext,
+    api: &'a dyn Api,
+    known: Known,
+    found: Vec<Leftover>,
+    unchecked: Vec<String>,
+}
 
-    // Azure: the lab's resource group (deleting it removes everything in it),
-    // and anything tagged for the lab elsewhere.
+async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: bool) -> Result<Findings, String> {
+    let known = if skip_known { known(journal, &lab.lab_id)? } else { Known::default() };
+    let mut search = Search { lab, api, known, found: vec![], unchecked: vec![] };
     if !lab.subscription_id.is_empty() {
+        search.azure().await;
+        search.deleted_foundry_accounts().await;
+    }
+    search.entra_diagnostics().await;
+    search.entra_groups().await;
+    // The lab's personas keep the domain they were made in, which may no
+    // longer be the tenant's default.
+    let kept = journal.output(&lab.lab_id, super::steps::PERSONA_DOMAIN)?;
+    let mut domains = vec![lab.default_domain.clone()];
+    domains.extend(kept.filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(&lab.default_domain)));
+    search.personas(&domains).await;
+    search.deleted_personas().await;
+    search.intune().await;
+    // While the lab's group or VM is recorded, the device records are the
+    // running lab's, whatever URL they were recorded under.
+    if !search.known.live_device {
+        search.devices().await;
+    }
+    Ok(Findings { leftovers: search.found, unchecked: search.unchecked, notes: vec![] })
+}
+
+impl Search<'_> {
+    /// Adds what was found, unless the lab's record covers it.
+    fn add(&mut self, item: Leftover) {
+        let is_known = item.delete_url.as_deref().is_some_and(|u| self.known.urls.contains(&key(u))) || self.known.names.contains(&item.name);
+        if !is_known && !self.found.contains(&item) {
+            self.found.push(item);
+        }
+    }
+
+    /// A listing that failed: nothing there (404), or a provider the
+    /// subscription never registered (409 MissingSubscriptionRegistration: it
+    /// can hold nothing), is an empty answer; anything else is a source that
+    /// could not be checked.
+    fn read<T: Default>(&mut self, result: Result<T, ApiError>, source: &str) -> T {
+        match result {
+            Ok(value) => value,
+            Err(ApiError::NotFound(_)) => T::default(),
+            Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => T::default(),
+            Err(e) => {
+                self.unchecked.push(format!("{source}: {e}"));
+                T::default()
+            }
+        }
+    }
+
+    /// The lab's resource groups (deleting one removes everything in it), and
+    /// anything tagged for the lab elsewhere.
+    async fn azure(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let rg = self.lab.resource_group();
         let query = json!({
-            "subscriptions": [lab.subscription_id],
+            "subscriptions": [self.lab.subscription_id],
             "query": format!(
                 "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (name =~ '{rg}' or tags['e7lab'] =~ '{id}') | project id, name, type, resourceGroup = name, state = tostring(properties.provisioningState), lab = tostring(tags['e7lab']) \
                  | union (resources | where tags['e7lab'] =~ '{id}' or resourceGroup =~ '{rg}' | project id, name, type, resourceGroup, state = tostring(properties.provisioningState), lab = tostring(tags['e7lab'])) | limit 500",
@@ -198,72 +228,90 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
                 id = quote(id)
             )
         });
-        match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
-            Ok(result) => {
-                let rows = result.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
-                let is_group = |r: &Value| s(r, "type").eq_ignore_ascii_case("microsoft.resources/subscriptions/resourcegroups");
-                let groups: Vec<String> = rows.iter().filter(|r| is_group(r)).map(|r| s(r, "name").to_ascii_lowercase()).collect();
-                for row in &rows {
-                    let kind = s(row, "type");
-                    let deleting = s(row, "state").eq_ignore_ascii_case("deleting");
-                    if is_group(row) {
-                        // Deleted only when both the name and the tag say it is this lab's.
-                        let name = s(row, "name");
-                        let ours = [&rg, &scenario_rg, &identity_rg].iter().any(|g| name.eq_ignore_ascii_case(g)) && s(row, "lab").eq_ignore_ascii_case(id);
-                        add(Leftover {
-                            kind: if deleting {
-                                "Azure resource group (being deleted)".into()
-                            } else if ours {
-                                "Azure resource group (and everything in it)".into()
-                            } else {
-                                "Azure resource group (named or tagged for the lab, not both: check it and delete it in the portal)".into()
-                            },
-                            name: s(row, "name"),
-                            delete_url: (ours && !deleting).then(|| format!("{ARM}{}?api-version=2021-04-01", s(row, "id"))),
-                            purge_url: None,
-                            billable: !deleting,
-                            held: false,
-                        });
-                    } else if home_certificate(row) {
-                        // The Juice Shop home's certificate (tagged for the lab before
-                        // 1.0.30): free, kept with the home so the custom domain keeps
-                        // working, and removed with it. Not a lab's leftover.
-                    } else if !groups.contains(&s(row, "resourceGroup").to_ascii_lowercase()) {
-                        // Outside a lab group: listed, removed in the portal (each type has its own API version),
-                        // except this lab's Juice Shop in the Juice Shop home, which the app removes.
-                        let juice = kind.eq_ignore_ascii_case("microsoft.app/containerapps")
-                            && (s(row, "name").eq_ignore_ascii_case(super::juice::APP_NAME) || s(row, "name").eq_ignore_ascii_case(super::juice_waf::APP_NAME))
-                            && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
-                            && s(row, "lab").eq_ignore_ascii_case(id);
-                        add(Leftover {
-                            kind: if deleting { format!("Azure resource ({kind}, being deleted)") } else { format!("Azure resource ({kind})") },
-                            name: s(row, "name"),
-                            delete_url: (juice && !deleting).then(|| format!("{ARM}{}?api-version=2024-03-01", s(row, "id"))),
-                            purge_url: None,
-                            billable: !deleting,
-                            held: false,
-                        });
-                    }
-                }
-            }
-            Err(e) => unchecked.push(format!("Azure resources: {e}")),
+        let answer = match self.api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
+            Ok(answer) => answer,
+            Err(e) => return self.unchecked.push(format!("Azure resources: {e}")),
+        };
+        let Some(rows) = answer.get("data").and_then(Value::as_array) else {
+            return self.unchecked.push("Azure resources: Azure Resource Graph's answer held no list.".into());
+        };
+        let (groups, resources): (Vec<&Value>, Vec<&Value>) = rows.iter().partition(|r| s(r, "type").eq_ignore_ascii_case("microsoft.resources/subscriptions/resourcegroups"));
+        for group in &groups {
+            self.azure_group(group);
         }
-        // A deleted Foundry account stays in the recycle bin and keeps its name.
-        let deleted = read(
-            api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2024-10-01", lab.subscription_id)).await,
+        for resource in resources {
+            // What is in a listed group goes with it. The Juice Shop home's
+            // certificate (tagged for the lab before 1.0.30) is free and stays
+            // with the home, so the custom domain keeps working.
+            let in_group = groups.iter().any(|g| s(g, "name").eq_ignore_ascii_case(&s(resource, "resourceGroup")));
+            if !in_group && !home_certificate(resource) {
+                self.azure_resource(resource);
+            }
+        }
+    }
+
+    fn azure_group(&mut self, row: &Value) {
+        let id = self.lab.lab_id.as_str();
+        // The lab's own groups: the lab's, the Perception scenario's and the
+        // Active Directory's. Deleted only when both the name and the tag say
+        // it is this lab's.
+        let own = [self.lab.resource_group(), super::scenarios::rg_name(id), super::identity::rg_name(id)];
+        let name = s(row, "name");
+        let ours = own.iter().any(|g| name.eq_ignore_ascii_case(g)) && s(row, "lab").eq_ignore_ascii_case(id);
+        let deleting = s(row, "state").eq_ignore_ascii_case("deleting");
+        self.add(Leftover {
+            kind: if deleting {
+                "Azure resource group (being deleted)".into()
+            } else if ours {
+                "Azure resource group (and everything in it)".into()
+            } else {
+                "Azure resource group (named or tagged for the lab, not both: check it and delete it in the portal)".into()
+            },
+            name,
+            delete_url: (ours && !deleting).then(|| format!("{ARM}{}?api-version=2021-04-01", s(row, "id"))),
+            purge_url: None,
+            billable: !deleting,
+            held: false,
+        });
+    }
+
+    /// A resource outside a lab group: listed, removed in the portal (each
+    /// type has its own API version), except this lab's Juice Shop in the
+    /// Juice Shop home, which the app removes.
+    fn azure_resource(&mut self, row: &Value) {
+        let (kind, name) = (s(row, "type"), s(row, "name"));
+        let deleting = s(row, "state").eq_ignore_ascii_case("deleting");
+        let juice = kind.eq_ignore_ascii_case("microsoft.app/containerapps")
+            && [super::juice::APP_NAME, super::juice_waf::APP_NAME].iter().any(|app| name.eq_ignore_ascii_case(app))
+            && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
+            && s(row, "lab").eq_ignore_ascii_case(&self.lab.lab_id);
+        self.add(Leftover {
+            kind: if deleting { format!("Azure resource ({kind}, being deleted)") } else { format!("Azure resource ({kind})") },
+            name,
+            delete_url: (juice && !deleting).then(|| format!("{ARM}{}?api-version=2024-03-01", s(row, "id"))),
+            purge_url: None,
+            billable: !deleting,
+            held: false,
+        });
+    }
+
+    /// A deleted Foundry account stays in the recycle bin and keeps its name.
+    async fn deleted_foundry_accounts(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let deleted = self.read(
+            self.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2024-10-01", self.lab.subscription_id)).await,
             "Deleted Foundry accounts",
-            &mut unchecked,
         );
         for account in deleted.iter().filter(|a| s(a, "name").to_ascii_lowercase().contains(&format!("e7lab-{}", id.to_ascii_lowercase()))) {
             // A purge cannot be undone, so only the lab's own account is
             // purged: its exact name, in the lab's resource group, and not
             // tagged for anything else. A look-alike is listed for the portal.
             let path = s(account, "id");
-            let own = s(account, "name") == super::foundry::account_name(id, &lab.tenant_id)
+            let own = s(account, "name") == super::foundry::account_name(id, &self.lab.tenant_id)
                 && path.to_ascii_lowercase().contains(&format!("/resourcegroups/rg-e7lab-{}/deletedaccounts/", id.to_ascii_lowercase()))
-                && path.starts_with(&format!("/subscriptions/{}/", lab.subscription_id))
+                && path.starts_with(&format!("/subscriptions/{}/", self.lab.subscription_id))
                 && account.pointer("/tags/e7lab").and_then(Value::as_str).is_none_or(|tag| tag == id);
-            add(Leftover {
+            self.add(Leftover {
                 kind: if own { "Deleted Foundry account (recycle bin; purged so the name is free)".into() } else { "Deleted Foundry account (recycle bin; purge it in the portal if it is the lab's)".into() },
                 name: s(account, "name"),
                 delete_url: own.then(|| format!("{ARM}{path}?api-version=2024-10-01")),
@@ -274,113 +322,124 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
         }
     }
 
-    // The tenant's diagnostic setting that streams Entra logs to the lab
-    // workspace: named for the lab, outside any resource group.
-    let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{id}?api-version=2017-04-01");
-    if read(api.get_opt(&diagnostics).await, "Entra diagnostic settings", &mut unchecked).is_some() {
-        add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false, held: false });
+    /// The tenant's diagnostic setting that streams Entra logs to the lab
+    /// workspace: named for the lab, outside any resource group.
+    async fn entra_diagnostics(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{id}?api-version=2017-04-01");
+        if self.read(self.api.get_opt(&diagnostics).await, "Entra diagnostic settings").is_some() {
+            self.add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false, held: false });
+        }
     }
 
-    // Entra: the lab group, the lab's users (and deleted ones still holding
-    // their names), the VM's device.
-    let groups = read(api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName eq '{}'&$select=id,displayName,description", quote(&lab.group_name()))).await, "Entra groups", &mut unchecked);
-    for g in groups {
-        let gid = s(&g, "id");
-        if known.urls.contains(&key(&format!("{GRAPH}/v1.0/groups/{gid}"))) {
-            continue; // On the record: Dehydrate removes it.
+    /// Groups with the lab's name.
+    async fn entra_groups(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let groups = self.read(self.api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName eq '{}'&$select=id,displayName,description", quote(&self.lab.group_name()))).await, "Entra groups");
+        for g in groups {
+            let gid = s(&g, "id");
+            if self.known.urls.contains(&key(&format!("{GRAPH}/v1.0/groups/{gid}"))) {
+                continue; // On the record: Dehydrate removes it.
+            }
+            // Only a group the app marked when it made it is removed (and purged).
+            let ours = s(&g, "description") == group_marker(id);
+            self.add(Leftover {
+                kind: if ours { "Entra group".into() } else { "Entra group (has the lab's name but not its marker: check it and delete it yourself)".into() },
+                name: s(&g, "displayName"),
+                delete_url: ours.then(|| format!("{GRAPH}/v1.0/groups/{gid}")),
+                purge_url: ours.then(|| format!("{GRAPH}/v1.0/directory/deletedItems/{gid}")),
+                billable: false,
+                held: false,
+            });
         }
-        // Only a group the app marked when it made it is removed (and purged).
-        let ours = s(&g, "description") == group_marker(id);
-        add(Leftover {
-            kind: if ours { "Entra group".into() } else { "Entra group (has the lab's name but not its marker: check it and delete it yourself)".into() },
-            name: s(&g, "displayName"),
-            delete_url: ours.then(|| format!("{GRAPH}/v1.0/groups/{gid}")),
-            purge_url: ours.then(|| format!("{GRAPH}/v1.0/directory/deletedItems/{gid}")),
-            billable: false,
-            held: false,
-        });
     }
-    // The lab's personas keep the domain they were made in, which may no
-    // longer be the tenant's default.
-    let kept = journal.output(id, super::steps::PERSONA_DOMAIN)?;
-    let mut domains = vec![lab.default_domain.clone()];
-    domains.extend(kept.filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(&lab.default_domain)));
-    let upns: Vec<String> = super::steps::PERSONAS.iter().flat_map(|p| domains.iter().map(|d| format!("{}@{d}", p.alias)).collect::<Vec<_>>()).collect();
-    for upn in upns {
-        let user = read(api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,userPrincipalName,employeeType,assignedLicenses,licenseAssignmentStates")).await, &format!("Entra user {upn}"), &mut unchecked);
-        if let Some(user) = user {
-            // Only users this lab marked as its own: never anyone else's account with the same name.
-            if s(&user, "employeeType") == user_marker(id) {
-                let uid = s(&user, "id");
-                let skus: Vec<String> = user.get("assignedLicenses").and_then(Value::as_array).into_iter().flatten().map(|l| s(l, "skuId")).collect();
-                let licensed = !skus.is_empty();
-                // Every license comes from a group: the seat is taken while the
-                // user exists, but no license here is one to take back.
-                let from_group = licensed && skus.iter().all(|sku| super::licenses::only_from_group(&user, sku));
-                add(Leftover {
-                    kind: if from_group { LICENSED_BY_GROUP.into() } else if licensed { "Entra user (holds a license)".into() } else { "Entra user".into() },
-                    name: upn,
-                    delete_url: Some(format!("{GRAPH}/v1.0/users/{uid}")),
-                    purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{uid}")),
-                    billable: licensed,
-                    held: false,
-                });
+
+    /// The lab's users, in the domains they may have been made in.
+    async fn personas(&mut self, domains: &[String]) {
+        let id = self.lab.lab_id.as_str();
+        let upns: Vec<String> = super::steps::PERSONAS.iter().flat_map(|p| domains.iter().map(|d| format!("{}@{d}", p.alias)).collect::<Vec<_>>()).collect();
+        for upn in upns {
+            let user = self.read(self.api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,userPrincipalName,employeeType,assignedLicenses,licenseAssignmentStates")).await, &format!("Entra user {upn}"));
+            if let Some(user) = user {
+                // Only users this lab marked as its own: never anyone else's account with the same name.
+                if s(&user, "employeeType") == user_marker(id) {
+                    let uid = s(&user, "id");
+                    let skus: Vec<String> = user.get("assignedLicenses").and_then(Value::as_array).into_iter().flatten().map(|l| s(l, "skuId")).collect();
+                    let licensed = !skus.is_empty();
+                    // Every license comes from a group: the seat is taken while the
+                    // user exists, but no license here is one to take back.
+                    let from_group = licensed && skus.iter().all(|sku| super::licenses::only_from_group(&user, sku));
+                    self.add(Leftover {
+                        kind: if from_group { LICENSED_BY_GROUP.into() } else if licensed { "Entra user (holds a license)".into() } else { "Entra user".into() },
+                        name: upn,
+                        delete_url: Some(format!("{GRAPH}/v1.0/users/{uid}")),
+                        purge_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{uid}")),
+                        billable: licensed,
+                        held: false,
+                    });
+                }
             }
         }
     }
-    // A soft-deleted user keeps its name for 30 days, so the next lab's
-    // personas cannot be created: purge the ones this lab marked.
-    let deleted_users = read(
-        api.list(&format!("{GRAPH}/v1.0/directory/deletedItems/microsoft.graph.user?$select=id,userPrincipalName,employeeType")).await,
-        "Deleted Entra users",
-        &mut unchecked,
-    );
-    for user in deleted_users.iter().filter(|u| s(u, "employeeType") == user_marker(id)) {
-        add(Leftover {
-            kind: "Deleted Entra user (recycle bin; keeps the persona name taken)".into(),
-            name: s(user, "userPrincipalName"),
-            delete_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{}", s(user, "id"))),
-            purge_url: None,
-            billable: false,
-            held: false,
-        });
+
+    /// A soft-deleted user keeps its name for 30 days, so the next lab's
+    /// personas cannot be created: the ones this lab marked are purged.
+    async fn deleted_personas(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let deleted_users = self.read(
+            self.api.list(&format!("{GRAPH}/v1.0/directory/deletedItems/microsoft.graph.user?$select=id,userPrincipalName,employeeType")).await,
+            "Deleted Entra users",
+        );
+        for user in deleted_users.iter().filter(|u| s(u, "employeeType") == user_marker(id)) {
+            self.add(Leftover {
+                kind: "Deleted Entra user (recycle bin; keeps the persona name taken)".into(),
+                name: s(user, "userPrincipalName"),
+                delete_url: Some(format!("{GRAPH}/v1.0/directory/deletedItems/{}", s(user, "id"))),
+                purge_url: None,
+                billable: false,
+                held: false,
+            });
+        }
     }
 
-    // Intune: the lab's scripts and policies, and the VM's device record.
-    let prefix = format!("E7 Lab {id} ");
-    let scripts = read(api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await, "Intune scripts", &mut unchecked);
-    for x in scripts.iter().filter(|x| s(x, "displayName").starts_with(&prefix)) {
-        add(Leftover {
-            kind: "Intune platform script".into(),
-            name: s(x, "displayName"),
-            delete_url: Some(format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(x, "id"))),
-            purge_url: None,
-            billable: false,
-            held: false,
-        });
+    /// The lab's scripts and policies.
+    async fn intune(&mut self) {
+        let id = self.lab.lab_id.as_str();
+        let prefix = format!("E7 Lab {id} ");
+        let scripts = self.read(self.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await, "Intune scripts");
+        for x in scripts.iter().filter(|x| s(x, "displayName").starts_with(&prefix)) {
+            self.add(Leftover {
+                kind: "Intune platform script".into(),
+                name: s(x, "displayName"),
+                delete_url: Some(format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(x, "id"))),
+                purge_url: None,
+                billable: false,
+                held: false,
+            });
+        }
+        let policies = self.read(self.api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await, "Intune policies");
+        for p in policies.iter().filter(|p| s(p, "name").starts_with(&prefix)) {
+            self.add(Leftover {
+                kind: "Intune policy".into(),
+                name: s(p, "name"),
+                delete_url: Some(format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id"))),
+                purge_url: None,
+                billable: false,
+                held: false,
+            });
+        }
     }
-    let policies = read(api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await, "Intune policies", &mut unchecked);
-    for p in policies.iter().filter(|p| s(p, "name").starts_with(&prefix)) {
-        add(Leftover {
-            kind: "Intune policy".into(),
-            name: s(p, "name"),
-            delete_url: Some(format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id"))),
-            purge_url: None,
-            billable: false,
-            held: false,
-        });
-    }
-    // While the lab's group or VM is recorded, the device records are the
-    // running lab's, whatever URL they were recorded under.
-    if !known.live_device {
+
+    /// The device records of the lab's VM.
+    async fn devices(&mut self) {
         // A rebuilt VM may carry another name (base-2 to base-9, see
         // SessionHost::choose_vm_name): Entra is searched by the name's
         // start, and only those names count.
-        let vm = lab.vm_name();
+        let vm = self.lab.vm_name();
         let base: String = vm.chars().take(12).collect();
         let mut candidates = vec![vm.clone(), base.clone()];
         candidates.extend((2..=9).map(|n| format!("{base}-{n}")));
-        let entra = read(api.list(&format!("{GRAPH}/v1.0/devices?$filter=startswith(displayName,'{}')&$select=id,displayName", quote(&base))).await, "Entra devices", &mut unchecked);
+        let entra = self.read(self.api.list(&format!("{GRAPH}/v1.0/devices?$filter=startswith(displayName,'{}')&$select=id,displayName", quote(&base))).await, "Entra devices");
         let entra: Vec<Value> = entra.into_iter().filter(|d| candidates.contains(&s(d, "displayName"))).collect();
         let mut names = vec![vm.clone()];
         for d in &entra {
@@ -390,13 +449,12 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             }
         }
         for name in &names {
-            let devices = read(
-                api.list(&format!("{GRAPH}/beta/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(name))).await,
+            let devices = self.read(
+                self.api.list(&format!("{GRAPH}/beta/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(name))).await,
                 "Intune devices",
-                &mut unchecked,
             );
             for d in devices {
-                add(Leftover {
+                self.add(Leftover {
                     kind: "Intune device record".into(),
                     name: s(&d, "deviceName"),
                     delete_url: Some(format!("{GRAPH}/beta/deviceManagement/managedDevices/{}", s(&d, "id"))),
@@ -407,7 +465,7 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             }
         }
         for d in entra {
-            add(Leftover {
+            self.add(Leftover {
                 kind: "Entra device".into(),
                 name: s(&d, "displayName"),
                 delete_url: Some(format!("{GRAPH}/v1.0/devices/{}", s(&d, "id"))),
@@ -417,7 +475,6 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
             });
         }
     }
-    Ok(Findings { leftovers: found, unchecked, notes: vec![] })
 }
 
 /// After Dehydrate or Save cost: what of the lab still costs money, read
@@ -426,23 +483,41 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
 /// what could not be read: then the answer is "could not check", not clean.
 pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<Findings, String> {
     let all = search(lab, api, journal, false).await?;
-    let mut leftovers: Vec<Leftover> = all.leftovers.into_iter().filter(|l| l.billable).collect();
+    let mut leftovers = vec![];
+    for item in all.leftovers.into_iter().filter(|l| l.billable) {
+        // Azure Resource Graph lags behind Azure: what was deleted a moment
+        // ago can still be listed. Azure itself says whether it is there.
+        let gone = match item.delete_url.as_deref().filter(|url| url.starts_with(ARM)) {
+            Some(url) => api.get_opt(url).await.is_ok_and(|found| found.is_none_or(|f| super::undo::is_deleting(&f))),
+            None => false,
+        };
+        if !gone {
+            leftovers.push(item);
+        }
+    }
     // Only a place that can hold something billable leaves the bill
     // unanswered: Azure resources and licensed persona users (Perception
     // below). Groups, policies, devices and the recycle bin cost nothing;
     // Dehydrate names those it could not search separately.
-    let mut unchecked: Vec<String> = all.unchecked.into_iter().filter(|u| u.starts_with("Azure resources") || u.starts_with("Entra user ")).collect();
-    let mut notes = vec![];
+    let unchecked: Vec<String> = all.unchecked.into_iter().filter(|u| u.starts_with("Azure resources") || u.starts_with("Entra user ")).collect();
+    let mut bill = Findings { leftovers, unchecked, notes: vec![] };
+    perception_bill(lab, api, journal, &mut bill).await?;
+    defender_plans_bill(api, journal, &lab.lab_id, &mut bill).await?;
+    front_door_bill(lab, api, journal, &mut bill).await?;
+    Ok(bill)
+}
+
+/// Perception is tenant-wide and may have been on before the lab: it is the
+/// lab's only when billed to the lab's resource group or the lab recorded
+/// turning it on.
+async fn perception_bill(lab: &LabContext, api: &dyn Api, journal: &Journal, bill: &mut Findings) -> Result<(), String> {
     match super::secops::perception_billing_at(api).await {
         Ok(Some((subscription, group))) => {
             let place = format!("subscription {subscription}, resource group {group}");
-            // Perception is tenant-wide and may have been on before the lab:
-            // it is the lab's only when billed to the lab's resource group or
-            // the lab recorded turning it on.
             let ours = group.eq_ignore_ascii_case(&lab.resource_group())
                 || journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == "perception");
             if ours {
-                leftovers.push(Leftover {
+                bill.leftovers.push(Leftover {
                     kind: "Microsoft Perception pay-as-you-go (enabled; charges while agents run)".into(),
                     name: place,
                     delete_url: None,
@@ -451,23 +526,27 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
                     held: false,
                 });
             } else {
-                notes.push((
+                bill.notes.push((
                     "Microsoft Perception pay-as-you-go".into(),
                     format!("Left as is: it is turned on and billed to {place}, which is not this lab's, so it may serve more than the lab. If you turned it on for this lab, turn it off in the Defender portal (Perception > Settings); otherwise leave it."),
                 ));
             }
         }
         Ok(None) => {}
-        Err(e) => unchecked.push(format!("Perception billing: {e}")),
+        Err(e) => bill.unchecked.push(format!("Perception billing: {e}")),
     }
-    // A Defender plan the lab turned on for the whole subscription carries no
-    // mark Azure can search for: the lab's record names it (also when made on
-    // another computer: Save cost and Dehydrate read the lab's list first).
-    for entry in journal.open_entries(&lab.lab_id)?.iter().filter(|e| e.step_id == super::scenarios::PLANS_STEP) {
+    Ok(())
+}
+
+/// A Defender plan the lab turned on for the whole subscription carries no
+/// mark Azure can search for: the lab's record names it (also when made on
+/// another computer: Save cost and Dehydrate read the lab's list first).
+async fn defender_plans_bill(api: &dyn Api, journal: &Journal, lab_id: &str, bill: &mut Findings) -> Result<(), String> {
+    for entry in journal.open_entries(lab_id)?.iter().filter(|e| e.step_id == super::scenarios::PLANS_STEP) {
         let Change::Patched { url, prior, label, .. } = &entry.change else { continue };
         let before = prior.pointer("/properties/pricingTier").and_then(Value::as_str).unwrap_or("Free");
         match api.get_opt(url).await {
-            Ok(current) if super::scenarios::tier(&current) == "Standard" && before != "Standard" => leftovers.push(Leftover {
+            Ok(current) if super::scenarios::tier(&current) == "Standard" && before != "Standard" => bill.leftovers.push(Leftover {
                 kind: "Defender for Cloud plan".into(),
                 name: label.clone(),
                 delete_url: None,
@@ -476,35 +555,41 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
                 held: false,
             }),
             Ok(_) => {}
-            Err(e) => unchecked.push(format!("{label}: {e}")),
+            Err(e) => bill.unchecked.push(format!("{label}: {e}")),
         }
     }
-    // Front Door lives in a resource group of its own, marked as the app's
-    // but not as one lab's, so the search above does not see it. It bills
-    // its base fee while it stays: the lab's while the lab's record holds it
-    // (kept by your choice, or a delete that did not finish).
-    if !lab.subscription_id.is_empty() {
-        let label = super::juice_waf::home_label();
-        let on_record = journal.open_entries(&lab.lab_id)?.iter().any(|e| e.step_id == super::juice_waf::HOME_STEP);
-        let group = api.get_opt(&super::juice_waf::home_group_url(&lab.subscription_id)).await;
-        let front_door = match group {
-            Ok(Some(group)) if super::juice_waf::is_home_group(&group) && group.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting") => {
-                api.get_opt(&super::juice_waf::home_profile_url(&lab.subscription_id)).await.map(|profile| profile.is_some())
-            }
-            Ok(_) => Ok(false),
-            Err(e) => Err(e),
-        };
-        match front_door {
-            Ok(true) if on_record => leftovers.push(Leftover {
+    Ok(())
+}
+
+/// Front Door lives in a resource group of its own, marked as the app's but
+/// not as one lab's, so the search does not see it. It bills its base fee
+/// while it stays: the lab's while the lab's record holds it (kept by your
+/// choice, or a delete that did not finish).
+async fn front_door_bill(lab: &LabContext, api: &dyn Api, journal: &Journal, bill: &mut Findings) -> Result<(), String> {
+    // Where the record has it: a kept one stays behind when the lab moves
+    // to another subscription, which may then have one of its own.
+    let mut recorded: Vec<String> = vec![];
+    for entry in journal.open_entries(&lab.lab_id)?.iter().filter(|e| e.step_id == super::juice_waf::HOME_STEP) {
+        let subscription = super::tenant_wide::subscription_of(entry).unwrap_or_else(|| lab.subscription_id.clone());
+        if !recorded.iter().any(|s| s.eq_ignore_ascii_case(&subscription)) {
+            recorded.push(subscription);
+        }
+    }
+    let on_record = !recorded.is_empty();
+    let subscriptions = if on_record { recorded } else { vec![lab.subscription_id.clone()] };
+    let label = super::juice_waf::home_label();
+    for subscription in subscriptions.iter().filter(|s| !s.is_empty()) {
+        match front_door_in(api, subscription).await {
+            Ok(true) if on_record => bill.leftovers.push(Leftover {
                 kind: FRONT_DOOR.into(),
-                name: label,
+                name: label.clone(),
                 delete_url: None,
                 purge_url: None,
                 billable: true,
                 held: false,
             }),
-            Ok(true) => notes.push((
-                label,
+            Ok(true) => bill.notes.push((
+                label.clone(),
                 format!(
                     "Left as is: it is not on this lab's record (another lab's Juice Shop is behind it, or this lab's options leave Juice Shop behind Azure WAF out). Front Door bills its base fee while it stays; if no lab uses it, delete resource group {} in the Azure portal.",
                     super::juice_waf::RG
@@ -512,11 +597,19 @@ pub async fn still_billing(lab: &LabContext, api: &dyn Api, journal: &Journal) -
             )),
             Ok(false) => {}
             // Only a lab that has Front Door on record leaves the bill unanswered.
-            Err(e) if on_record => unchecked.push(format!("Azure resources ({label}): {e}")),
+            Err(e) if on_record => bill.unchecked.push(format!("Azure resources ({label}): {e}")),
             Err(_) => {}
         }
     }
-    Ok(Findings { leftovers, unchecked, notes })
+    Ok(())
+}
+
+/// Whether the app's Front Door is in a subscription, and not being deleted.
+async fn front_door_in(api: &dyn Api, subscription: &str) -> Result<bool, ApiError> {
+    match api.get_opt(&super::juice_waf::home_group_url(subscription)).await? {
+        Some(group) if super::juice_waf::is_home_group(&group) && !super::undo::is_deleting(&group) => Ok(api.get_opt(&super::juice_waf::home_profile_url(subscription)).await?.is_some()),
+        _ => Ok(false),
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -587,14 +680,9 @@ pub async fn remove<F: FnMut(String) + Send>(api: &dyn Api, lab_id: &str, leftov
             }
         }
     }
-    // With access lost there is nothing to wait for: every read would fail
-    // for 25 minutes. What Azure took is said as not read, not as still
+    // With access lost, what Azure took is said as not read, not as still
     // being deleted.
-    let settled = if lost {
-        super::undo::Settled { unread: deleting.into_iter().map(|(label, _)| (label, super::undo::leftover_unread(None, again))).collect(), ..Default::default() }
-    } else {
-        super::wait_for_leftovers(api, lab_id, deleting, again, &mut notify).await
-    };
+    let settled = super::wait_for_leftovers(api, lab_id, deleting, again, lost, &mut notify).await;
     report.removed.extend(settled.gone);
     report.left.extend(settled.stopped);
     report.left.extend(settled.unread);

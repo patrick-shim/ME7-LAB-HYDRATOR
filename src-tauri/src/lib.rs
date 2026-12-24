@@ -26,9 +26,9 @@ mod state;
 
 // What the command line, the updater and the engine use of the app's state
 // and of the window's actions.
-pub(crate) use commands::dehydrate::{after_dehydrate, dehydrate_everything, drop_after_setup_removal, nothing_billable_left, refuse_if_not_clean};
+pub(crate) use commands::dehydrate::{after_dehydrate, dehydrate_everything, drop_after_setup_removal, nothing_billable_left, refuse_if_not_clean, unread_before};
 pub(crate) use commands::labs::forget_here;
-pub(crate) use commands::leftovers::{hold_live_lab, remove_other};
+pub(crate) use commands::leftovers::{hold_live_lab, other_labs, remove_other};
 pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_options, persona_catalog, validate_options};
 pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};

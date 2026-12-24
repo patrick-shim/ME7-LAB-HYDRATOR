@@ -60,7 +60,6 @@ pub enum StepState {
     WaitingForUser,
     Failed,
     Skipped,
-    Undone,
 }
 
 impl StepState {
@@ -72,7 +71,6 @@ impl StepState {
             StepState::WaitingForUser => "waiting_for_user",
             StepState::Failed => "failed",
             StepState::Skipped => "skipped",
-            StepState::Undone => "undone",
         }
     }
 
@@ -83,7 +81,6 @@ impl StepState {
             "waiting_for_user" => StepState::WaitingForUser,
             "failed" => StepState::Failed,
             "skipped" => StepState::Skipped,
-            "undone" => StepState::Undone,
             _ => StepState::Pending,
         }
     }
@@ -306,6 +303,14 @@ impl Journal {
         let conn = self.conn();
         let mut stmt = conn.prepare("SELECT key, value FROM outputs WHERE lab_id = ?1 ORDER BY key").map_err(db)?;
         let rows = stmt.query_map(params![lab_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db)
+    }
+
+    /// The labs that have output `key`, with its value.
+    pub fn labs_with_output(&self, key: &str) -> Result<Vec<(String, String)>, String> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT lab_id, value FROM outputs WHERE key = ?1 ORDER BY lab_id").map_err(db)?;
+        let rows = stmt.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(db)
     }
 

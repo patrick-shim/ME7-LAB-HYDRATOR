@@ -596,6 +596,26 @@ pub struct OtherLabs {
     pub unchecked: Vec<String>,
 }
 
+impl OtherLabs {
+    /// Adds what was seen of lab `id`: once per lab, and each thing once.
+    pub fn add(&mut self, id: &str, seen: String, subscription: &str) {
+        let known = self.labs.iter().position(|l| l.lab_id.eq_ignore_ascii_case(id));
+        let lab = match known {
+            Some(i) => &mut self.labs[i],
+            None => {
+                self.labs.push(OtherLab { lab_id: id.to_owned(), seen: vec![], subscription_id: String::new(), running: None });
+                self.labs.last_mut().expect("just pushed")
+            }
+        };
+        if !lab.seen.contains(&seen) {
+            lab.seen.push(seen);
+        }
+        if lab.subscription_id.is_empty() {
+            lab.subscription_id = subscription.to_owned();
+        }
+    }
+}
+
 fn lab_of_marker(marker: &str) -> Option<String> {
     marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| crate::engine::is_lab_id(id)).map(str::to_owned)
 }
@@ -605,24 +625,6 @@ fn lab_of_marker(marker: &str) -> Option<String> {
 /// resource groups in every subscription the account can read. Read only.
 pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> OtherLabs {
     let mut found = OtherLabs::default();
-    let add = |labs: &mut Vec<OtherLab>, id: &str, seen: String, subscription: &str| {
-        if id.eq_ignore_ascii_case(current) {
-            return;
-        }
-        let lab = match labs.iter_mut().position(|l| l.lab_id.eq_ignore_ascii_case(id)) {
-            Some(i) => &mut labs[i],
-            None => {
-                labs.push(OtherLab { lab_id: id.to_owned(), seen: vec![], subscription_id: String::new(), running: None });
-                labs.last_mut().expect("just pushed")
-            }
-        };
-        if !lab.seen.contains(&seen) {
-            lab.seen.push(seen);
-        }
-        if lab.subscription_id.is_empty() {
-            lab.subscription_id = subscription.to_owned();
-        }
-    };
     let (me, _) = machine();
     match find(api).await {
         Ok(groups) => {
@@ -632,7 +634,7 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
                 } else {
                     format!("lab group LAB-E7-{}, last run on {}", lab.lab_id, lab.last_machine)
                 };
-                add(&mut found.labs, &lab.lab_id, seen, &lab.subscription_id);
+                found.add(&lab.lab_id, seen, &lab.subscription_id);
                 match read(api, &lab.group_id).await {
                     Ok(extension) => {
                         let busy = extension.and_then(|e| busy_elsewhere(&e, &me, Utc::now()));
@@ -652,7 +654,7 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
             match api.get_opt(&format!("{GRAPH}/v1.0/users/{upn}?$select=id,employeeType")).await {
                 Ok(Some(user)) => {
                     if let Some(id) = lab_of_marker(&s(&user, "employeeType")) {
-                        add(&mut found.labs, &id, format!("persona {upn}"), "");
+                        found.add(&id, format!("persona {upn}"), "");
                     }
                 }
                 Ok(None) => {}
@@ -667,7 +669,7 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
         Ok(users) => {
             for user in users {
                 if let Some(id) = lab_of_marker(&s(&user, "employeeType")) {
-                    add(&mut found.labs, &id, format!("deleted persona {} (recycle bin)", s(&user, "userPrincipalName")), "");
+                    found.add(&id, format!("deleted persona {} (recycle bin)", s(&user, "userPrincipalName")), "");
                 }
             }
         }
@@ -683,12 +685,13 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
             for row in rows.into_iter().flatten() {
                 let id = s(row, "lab");
                 if crate::engine::is_lab_id(&id) {
-                    add(&mut found.labs, &id, format!("Azure resource group {}", s(row, "name")), &s(row, "subscriptionId"));
+                    found.add(&id, format!("Azure resource group {}", s(row, "name")), &s(row, "subscriptionId"));
                 }
             }
         }
         Err(e) => found.unchecked.push(format!("Azure resource groups: {e}")),
     }
+    found.labs.retain(|l| !l.lab_id.eq_ignore_ascii_case(current));
     found
 }
 

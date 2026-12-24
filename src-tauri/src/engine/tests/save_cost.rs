@@ -221,8 +221,14 @@ async fn save_cost_returns_every_license_the_lab_gave_and_gives_borrowed_ones_ba
     api.expect(Method::Get, "users/u1?$select=userPrincipalName,assignedLicenses", 200, json!({"userPrincipalName": "lab-user1@contoso.onmicrosoft.com", "assignedLicenses": [{"skuId": "sku-a"}]}))
         .expect(Method::Post, "users/u1/assignLicense", 200, json!({}))
         .expect(Method::Get, "users/megan?", 200, json!({"id": "megan", "assignedLicenses": []}))
-        .expect(Method::Post, "users/megan/assignLicense", 200, json!({}));
+        .expect(Method::Post, "users/megan/assignLicense", 200, json!({}))
+        .expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "groups/g1/extensions/", 200, json!({"made": "l:megan:sku-a o:role-ai:me1"}))
+        .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
+    journal.set_output("abc123", "groupId", "g1").unwrap();
     let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
+    // Off the lab's list too: a later cleanup must not give it a second time.
+    assert_eq!(api.calls_matching(Method::Patch, "com.e7labhydrator.grants")[0].as_ref().unwrap()["made"], "o:role-ai:me1");
     let posted = api.calls_matching(Method::Post, "users/u1/assignLicense");
     assert_eq!(posted[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
     assert!(report.removed.iter().any(|r| r.contains("Megan Bowen")), "{report:?}");

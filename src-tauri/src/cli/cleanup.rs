@@ -45,7 +45,7 @@ pub(super) async fn other_labs(state: &AppState, args: &Args, id: String) -> Res
         headlines("remove-lab", &value)?;
     } else {
         let api = crate::engine_api(state, &id, false);
-        let found = crate::tenantlab::others(&api, &id, &ctx.default_domain).await;
+        let found = crate::other_labs(&ctx, &api, &state.journal).await?;
         for lab in &found.labs {
             println!("OTHER LAB {}{}: {}", lab.lab_id, if lab.running.is_some() { " (in use)" } else { "" }, lab.seen.join("; "));
         }
@@ -168,11 +168,11 @@ pub(super) async fn dehydrate(state: &AppState, args: &Args, id: String) -> Resu
         crate::activitylog::write(&id, "undo", "", &m);
         println!("UNDO {m}")
     };
-    let report = crate::dehydrate_everything(&ctx, &api, &state.journal, &keep, progress).await;
+    let report = crate::dehydrate_everything(&ctx, &api, &state.journal, &keep, crate::unread_before(&adopted), progress).await;
     mark.end().await;
     save_rotated(state, &id).await?;
     let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
-    let mut report = crate::after_dehydrate(&ctx, &api, &state.journal, report, &adopted).await?;
+    let mut report = crate::after_dehydrate(&ctx, &api, &state.journal, report).await?;
     // The engine words each reason for the window: here the way on is a command, in the result and in the closing lines.
     super::output::cleanup_said_here(&mut report, "dehydrate", &id);
     let value = serde_json::to_value(report).unwrap_or_default();

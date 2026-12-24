@@ -510,7 +510,7 @@ async fn an_azure_resource_scheduled_for_delete_counts_as_still_being_deleted() 
     // The leftover search gives it a minute, then waits for it with the rest.
     let address = super::remove_object(&api, env, None).await.unwrap().expect("still being deleted after the first minute");
     let mut lines = vec![];
-    let settled = super::wait_for_leftovers(&api, "abc123", vec![("Juice Shop home".into(), address)], "Remove leftovers again", &mut |m| lines.push(m)).await;
+    let settled = super::wait_for_leftovers(&api, "abc123", vec![("Juice Shop home".into(), address)], "Remove leftovers again", false, &mut |m| lines.push(m)).await;
     assert!(settled.gone.is_empty() && settled.stopped.is_empty());
     assert_eq!(settled.deleting.len(), 1);
     assert!(settled.deleting[0].1.starts_with(super::STILL_DELETING), "{:?}", settled.deleting);
@@ -587,7 +587,7 @@ async fn a_leftover_that_cannot_be_read_after_its_delete_is_not_called_still_del
     let pending = || vec![("Resource group rg-e7lab-abc123".to_owned(), address.to_owned()), ("Resource group rg-e7lab-abc123-identity".to_owned(), address.replace("abc123?", "abc123-identity?"))];
     // The network is lost: one failed read ends the wait for both.
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: NETWORK_LOST, reads: 0.into(), reads_at_break: 0.into() };
-    let settled = super::wait_for_leftovers(&api, "abc123", pending(), "Remove leftovers again", &mut |_| {}).await;
+    let settled = super::wait_for_leftovers(&api, "abc123", pending(), "Remove leftovers again", false, &mut |_| {}).await;
     assert_eq!(api.reads.load(std::sync::atomic::Ordering::SeqCst), 1, "no 25 minutes of reads that all fail");
     assert!(settled.deleting.is_empty() && settled.gone.is_empty() && settled.stopped.is_empty());
     assert_eq!(settled.unread.len(), 2, "{:?}", settled.unread);
@@ -599,7 +599,7 @@ async fn a_leftover_that_cannot_be_read_after_its_delete_is_not_called_still_del
 
     // Azure itself answers with an error for a minute: the same, for that item.
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: "500", reads: 0.into(), reads_at_break: 0.into() };
-    let settled = super::wait_for_leftovers(&api, "abc123", pending(), "Remove leftovers again", &mut |_| {}).await;
+    let settled = super::wait_for_leftovers(&api, "abc123", pending(), "Remove leftovers again", false, &mut |_| {}).await;
     assert_eq!(api.reads.load(std::sync::atomic::Ordering::SeqCst), 12, "six reads each, then no more");
     assert!(settled.deleting.is_empty() && settled.unread.len() == 2, "{:?} {:?}", settled.deleting, settled.unread);
     let why = &settled.unread[0].1;
@@ -609,7 +609,7 @@ async fn a_leftover_that_cannot_be_read_after_its_delete_is_not_called_still_del
     let throttled = "GET /subscriptions/s/resourceGroups/rg-e7lab-abc123 returned 429 (TooManyRequests): Too many requests. Microsoft is throttling requests to this tenant: wait a few minutes, then run it again.";
     for again in RETRIES {
         assert_eq!(
-            super::undo::leftover_unread(Some(throttled), again),
+            super::removal::leftover_unread(Some(throttled), again),
             format!("Azure took the delete, but the app could not read whether it is gone. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose {again}. Choose {again} once Azure can be read: it looks again.")
         );
     }
@@ -622,7 +622,7 @@ async fn a_leftover_that_cannot_be_read_after_its_delete_is_not_called_still_del
 /// for that retry. It is never "still being deleted", and never removed.
 #[tokio::test]
 async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
-    use super::undo::{settle_deletes, Again, PendingDelete, UNREAD_AFTER};
+    use super::removal::{settle_deletes, Cleanup, PendingDelete, UNREAD_AFTER};
     let reads = |api: &TakenThenLost| api.reads.load(std::sync::atomic::Ordering::SeqCst);
     // Two groups whose delete Azure took, on the lab's record.
     let recorded = |journal: &Journal| -> Vec<PendingDelete> {
@@ -635,7 +635,6 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
             })
             .collect()
     };
-    let say = || Again { later: "Choose Save cost again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Save cost again.", button: "Save cost again" };
     let nothing = || super::DehydrateReport { removed: vec![], residuals: vec![] };
     // Not gone as far as anyone knows: on the record, and looked for by the leftover search.
     let kept_open = |journal: &Journal, report: &super::DehydrateReport| {
@@ -651,7 +650,7 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
     let journal = Journal::in_memory().unwrap();
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: NETWORK_LOST, reads: 0.into(), reads_at_break: 0.into() };
     let mut report = nothing();
-    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, say(), false).await.unwrap();
+    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, Cleanup::SaveCost, false).await.unwrap();
     assert_eq!(reads(&api), 1, "no 25 minutes of reads that all fail");
     assert!(gone.is_empty());
     assert_eq!(report.residuals.len(), 2, "{report:?}");
@@ -666,7 +665,7 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
     let journal = Journal::in_memory().unwrap();
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: NO_ANSWER, reads: 0.into(), reads_at_break: 0.into() };
     let (mut report, mut said) = (nothing(), vec![]);
-    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |line| said.push(line), say(), true).await.unwrap();
+    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |line| said.push(line), Cleanup::SaveCost, true).await.unwrap();
     assert_eq!(reads(&api), 0, "not one read");
     assert!(gone.is_empty() && said.is_empty(), "no \"Waiting for Azure\": {said:?}");
     assert_eq!(report.residuals.len(), 2, "{report:?}");
@@ -679,7 +678,7 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
     let journal = Journal::in_memory().unwrap();
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: "500", reads: 0.into(), reads_at_break: 0.into() };
     let mut report = nothing();
-    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, say(), false).await.unwrap();
+    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, Cleanup::SaveCost, false).await.unwrap();
     assert_eq!(reads(&api), 2 * UNREAD_AFTER, "a minute of reads each, then no more");
     assert!(gone.is_empty());
     assert_eq!(report.residuals.len(), 2, "{report:?}");
@@ -695,7 +694,7 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
     let journal = Journal::in_memory().unwrap();
     let api = TakenThenLost { breaks: "", reads_work: 0, read_error: NO_ANSWER, reads: 0.into(), reads_at_break: 0.into() };
     let mut report = nothing();
-    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, say(), false).await.unwrap();
+    let gone = settle_deletes("abc123", &api, &journal, recorded(&journal), &mut report, &mut |_| {}, Cleanup::SaveCost, false).await.unwrap();
     assert_eq!(reads(&api), 2 * UNREAD_AFTER);
     assert!(gone.is_empty());
     for line in &report.residuals {
@@ -718,7 +717,7 @@ async fn a_recorded_delete_that_cannot_be_read_is_not_called_still_deleting() {
     }
     api.expect(Method::Get, "rg-e7lab-abc123", 404, json!(null));
     let mut report = nothing();
-    let gone = settle_deletes("abc123", &api, &journal, pending, &mut report, &mut |_| {}, say(), false).await.unwrap();
+    let gone = settle_deletes("abc123", &api, &journal, pending, &mut report, &mut |_| {}, Cleanup::SaveCost, false).await.unwrap();
     assert_eq!((gone.len(), api.remaining()), (1, 0));
     assert_eq!(report.removed, ["Resource group rg-e7lab-abc123"]);
     assert!(report.residuals.is_empty(), "{report:?}");

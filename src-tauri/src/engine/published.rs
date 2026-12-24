@@ -293,6 +293,8 @@ async fn delete_blueprint(api: &dyn Api, blueprint: &Blueprint) -> Result<(), Ap
 pub struct Deleted {
     pub removed: Vec<String>,
     pub failed: Vec<(String, String, &'static str)>,
+    /// Lists Microsoft did not give this time: what, and its answer.
+    pub unread: Vec<(String, String)>,
     /// Microsoft refused one for lack of a permission or role.
     pub refused: bool,
     /// When Microsoft refused a Teams copy: whether the lab app's token had
@@ -551,6 +553,12 @@ pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, id
     let mut done = Deleted::default();
     let copies = match teams_copies(api, lab_id).await {
         Ok(copies) => copies,
+        // Refused, the next try is refused too: where to look yourself.
+        // Anything else can be read later.
+        Err(e) if !e.definitely_refused() => {
+            done.unread.push((format!("Teams app '{}'", published_name(lab_id)), e.to_string()));
+            vec![]
+        }
         Err(e) => {
             done.failed.push((
                 format!("Teams app '{}'", published_name(lab_id)),
@@ -562,6 +570,10 @@ pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, id
     };
     let found = match blueprints(api, &lab_prefix(lab_id, tenant_id)).await {
         Ok(found) => found,
+        Err(e) if !e.definitely_refused() => {
+            done.unread.push((format!("Entra agent blueprints of lab {lab_id}"), e.to_string()));
+            vec![]
+        }
         Err(e) => {
             done.failed.push((
                 format!("Entra agent blueprints of lab {lab_id}"),

@@ -4,9 +4,10 @@
 use super::errors::cleanup_reason;
 use super::journal::{Change, Journal, StepState};
 use super::plan::built_steps;
-use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone, halt_reason, not_tried, DehydrateReport, Residual};
+use super::removal::{Cleanup, Removal};
+use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone, DehydrateReport, Residual};
 use super::tenant_wide::still_used_by;
-use super::undo::{device_delete_refused, Again, note_undo, settle_deletes, undo, PendingDelete, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES};
+use super::undo::UndoOutcome;
 use super::{identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
@@ -86,178 +87,125 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
     Ok(BillablePreview { items, licensed_personas, monthly_usd })
 }
 
-/// Undo only the billable resources (newest first) and optionally take the
-/// lab's licenses back from the personas. Tenant configuration stays.
-/// Affected steps go back to Pending so the next hydrate rebuilds them.
-pub async fn remove_billable<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, persona_user_ids: &[String], mut notify: F) -> Result<DehydrateReport, String>
+/// Whether another lab in the tenant recorded the same persona users: they
+/// are shared by name across labs, and so are their licenses.
+fn personas_shared(lab: &LabContext, journal: &Journal, persona_user_ids: &[String]) -> Result<bool, String> {
+    for other in &lab.other_labs {
+        if journal.outputs(&other.lab_id)?.iter().any(|(key, value)| key.starts_with("user:") && persona_user_ids.contains(value)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Takes the lab's licenses back from its personas, then gives the ones
+/// borrowed from sample users back to them. `halted`: Save cost stopped
+/// early, so nothing more is tried.
+#[allow(clippy::too_many_arguments)]
+async fn return_licenses<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, persona_user_ids: &[String], halted: bool, report: &mut DehydrateReport, put_back: &mut Vec<String>, notify: &mut F) -> Result<(), String>
 where
     F: FnMut(String) + Send,
 {
-    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
-    let mut halted = None;
-    // The pass stopped because a delete lost the network or the sign-in.
-    let mut lost = false;
-    let mut pending = vec![];
-    // Settings put back here leave the lab's list in the tenant, which stays
-    // with the lab group for the next Hydrate.
-    let mut put_back: Vec<String> = vec![];
-    // The steps something was recorded for when Save cost started.
-    let mut recorded: Vec<String> = vec![];
-    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
-        recorded.push(entry.step_id.clone());
-        if let Some(other) = still_used_by(lab, journal, &entry)? {
-            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off."), portal_url: None });
-            continue;
+    if persona_user_ids.is_empty() {
+        return Ok(());
+    }
+    if personas_shared(lab, journal, persona_user_ids)? {
+        report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
+        return Ok(());
+    }
+    if halted {
+        return Ok(());
+    }
+    let (mut returned_all, mut returned_any) = (true, false);
+    for id in persona_user_ids {
+        match return_license(lab, api, journal, id, report, notify).await? {
+            Some(true) => returned_any = true,
+            Some(false) => returned_all = false,
+            None => {}
         }
-        if let Some(why) = halt_reason(&lab.lab_id, None) {
-            halted = Some(why);
-            break;
-        }
-        let label = entry.change.label().to_owned();
-        notify(format!("Removing {label}…"));
-        let outcome = undo(api, Some(&lab.lab_id), &entry.change, true).await;
-        note_undo(journal, &lab.lab_id, entry.id, outcome.is_err())?;
-        match outcome {
+    }
+    // The seats are free again: the licenses borrowed from sample users go
+    // back to them now, before their mailboxes are at risk.
+    if returned_all {
+        give_back_borrowed(lab, api, journal, report, put_back, notify).await?;
+    }
+    if returned_any && returned_all {
+        journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Continue hydrating gives them back.")?;
+    }
+    Ok(())
+}
+
+/// Takes back the licenses the lab gave one persona (also under an earlier
+/// license option) and the one its options name now. True when Microsoft took
+/// them, false when it refused, None when the persona holds none of them: a
+/// second Save cost, or one that never got a license, has nothing to return.
+async fn return_license<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, id: &str, report: &mut DehydrateReport, notify: &mut F) -> Result<Option<bool>, String>
+where
+    F: FnMut(String) + Send,
+{
+    let skus = licenses::to_take_back(journal, &lab.lab_id, id, &lab.options.license_sku_id)?;
+    if skus.is_empty() {
+        return Ok(None);
+    }
+    // A persona that cannot be read is asked for all of them.
+    let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses,licenseAssignmentStates")).await {
+        Ok(Some(user)) => Some(user),
+        Ok(None) => return Ok(None),
+        Err(_) => None,
+    };
+    let name = user.as_ref().and_then(|u| u.get("userPrincipalName")).and_then(serde_json::Value::as_str).unwrap_or(id).to_owned();
+    let held = skus.iter().filter(|sku| user.as_ref().is_none_or(|u| licenses::holds(u, sku)));
+    // A license a group gives the persona is not the lab's, and Microsoft
+    // refuses to take it from the user: said, never tried.
+    let (inherited, held): (Vec<&String>, Vec<&String>) = held.partition(|sku| user.as_ref().is_some_and(|u| licenses::only_from_group(u, sku)));
+    if !inherited.is_empty() {
+        report.residuals.push(Residual { label: format!("License of {name}"), reason: licenses::FROM_GROUP.into(), portal_url: None });
+    }
+    if held.is_empty() {
+        journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
+        return Ok(None);
+    }
+    notify(format!("Returning the license of {name} to the pool…"));
+    let taken = api.call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": held }))).await;
+    if let Err(e) = taken {
+        crate::activitylog::write(&lab.lab_id, "error", "licenses", &format!("Save cost: could not return the license of {name}: {e}"));
+        report.residuals.push(Residual { label: format!("License of {name}"), reason: cleanup_reason(&e.to_string(), "Save cost again"), portal_url: None });
+        return Ok(Some(false));
+    }
+    journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
+    report.removed.push(format!("License of {name}"));
+    Ok(Some(true))
+}
+
+/// Gives the licenses borrowed from sample users back to them.
+async fn give_back_borrowed<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, report: &mut DehydrateReport, put_back: &mut Vec<String>, notify: &mut F) -> Result<(), String>
+where
+    F: FnMut(String) + Send,
+{
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| licenses::is_borrow(&e.change)) {
+        let Change::Patched { url, prior, label, .. } = &entry.change else { continue };
+        notify(format!("Giving back {label}…"));
+        match licenses::give_back(api, url, prior, true).await {
             Ok(UndoOutcome::Removed) => {
                 journal.mark_undone(entry.id)?;
                 put_back.extend(ledger::key_of(&entry));
-                report.removed.push(label);
+                report.removed.push(label.clone());
             }
-            Ok(UndoOutcome::Deleting(url)) => {
-                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
-                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
-            }
-            Ok(UndoOutcome::Drifted(reason)) => {
+            Ok(UndoOutcome::Drifted(reason)) | Ok(UndoOutcome::Manual(reason, _)) => {
                 journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason, portal_url: None });
+                report.residuals.push(Residual { label: label.clone(), reason, portal_url: None });
             }
-            Ok(UndoOutcome::Manual(hint, portal)) => {
-                journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
-            }
-            // A stale Entra device record costs nothing. Deleting it needs the
-            // lab app's Directory.AccessAsUser.All permission (added in 1.0.8)
-            // and a device admin role. Kept open: the next run retries.
-            Err(e) if device_delete_refused(&e) => {
-                report.residuals.push(Residual { label, reason: DEVICE_DELETE_REFUSED.into(), portal_url: Some(ENTRA_DEVICES.into()) });
-            }
-            Err(e) => {
-                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Save cost: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Save cost again"), portal_url: None });
-                if let Some(why) = halt_reason(&lab.lab_id, Some(&e)) {
-                    halted = Some(why);
-                    lost = super::access_lost(&e);
-                    break;
-                }
-            }
+            Ok(UndoOutcome::Deleting(_)) => {}
+            Err(e) => report.residuals.push(Residual { label: label.clone(), reason: format!("Not given back: {e} Choose Save cost again; Microsoft deletes a mailbox about 30 days after its license is removed."), portal_url: None }),
         }
     }
-    // Slow Azure deletes ran on meanwhile: wait for them together, unless
-    // access was lost (then they are said as taken and not read).
-    settle_deletes(&lab.lab_id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Save cost again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Save cost again.", button: "Save cost again" }, lost).await?;
-    if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
-        crate::activitylog::write(&lab.lab_id, "error", "", &e);
-    }
-    if let Some(why) = &halted {
-        crate::activitylog::note(&lab.lab_id, "", &format!("Save cost stopped: {why}."));
-        report.residuals.push(not_tried(why, "Choose Save cost again"));
-    }
-    // The workspace goes with the resource group: the portal reminders that
-    // belong to it (disconnect it from the Defender portal) are shown now, and
-    // closed only once nothing billable of the lab is left open.
-    let billable_left = dehydrate_preview(journal, &lab.lab_id)?.iter().any(|e| BILLABLE_STEPS.contains(&e.step_id.as_str()));
-    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
-        if let Change::Manual { label, portal_url, .. } = &entry.change {
-            if !billable_left {
-                journal.mark_undone(entry.id)?;
-            }
-            report.residuals.push(Residual { label: label.clone(), reason: secops::DEFENDER_PORTAL_UNDO.into(), portal_url: Some(portal_url.clone()) });
-        }
-    }
-    let sku = &lab.options.license_sku_id;
-    // Personas are shared by name across labs in a tenant: keep their licenses
-    // while another lab still has them assigned.
-    // Licenses are shared only if another lab recorded the same persona users.
-    let mut licenses_shared = false;
-    for other in &lab.other_labs {
-        let theirs = journal.outputs(&other.lab_id)?;
-        if theirs.iter().any(|(key, value)| key.starts_with("user:") && persona_user_ids.iter().any(|id| id == value)) {
-            licenses_shared = true;
-        }
-    }
-    if licenses_shared && !persona_user_ids.is_empty() {
-        report.residuals.push(Residual { label: "Persona licenses".into(), reason: "Kept: another lab in this tenant still uses these personas.".into(), portal_url: None });
-    }
-    if !licenses_shared && halted.is_none() {
-        let mut returned_all = true;
-        let mut returned_any = false;
-        for id in persona_user_ids {
-            // The licenses the lab gave this persona (also under an earlier
-            // license option) and the one its options name now.
-            let skus = licenses::to_take_back(journal, &lab.lab_id, id, sku)?;
-            if skus.is_empty() {
-                continue;
-            }
-            // Only a persona that holds one gives it back: a second Save
-            // cost, or a persona that never got one, has nothing to return.
-            let user = match api.get_opt(&format!("https://graph.microsoft.com/v1.0/users/{id}?$select=userPrincipalName,assignedLicenses,licenseAssignmentStates")).await {
-                Ok(Some(user)) => user,
-                Ok(None) => continue,
-                Err(e) => serde_json::json!({ "userPrincipalName": id, "readError": e.to_string() }),
-            };
-            let name = user.get("userPrincipalName").and_then(serde_json::Value::as_str).unwrap_or(id).to_owned();
-            let held: Vec<&String> = if user.get("readError").is_some() { skus.iter().collect() } else { skus.iter().filter(|s| licenses::holds(&user, s)).collect() };
-            // A license a group gives the persona is not the lab's, and
-            // Microsoft refuses to take it from the user: said, never tried.
-            let (inherited, held): (Vec<&String>, Vec<&String>) = held.into_iter().partition(|sku| licenses::only_from_group(&user, sku));
-            if !inherited.is_empty() {
-                report.residuals.push(Residual { label: format!("License of {name}"), reason: licenses::FROM_GROUP.into(), portal_url: None });
-            }
-            if held.is_empty() {
-                journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
-                continue;
-            }
-            notify(format!("Returning the license of {name} to the pool…"));
-            match api
-                .call(Method::Post, &format!("https://graph.microsoft.com/v1.0/users/{id}/assignLicense"), Some(serde_json::json!({ "addLicenses": [], "removeLicenses": held })))
-                .await
-            {
-                Ok(_) => {
-                    journal.delete_output(&lab.lab_id, &licenses::assigned_key(id))?;
-                    returned_any = true;
-                    report.removed.push(format!("License of {name}"));
-                }
-                Err(e) => {
-                    returned_all = false;
-                    crate::activitylog::write(&lab.lab_id, "error", "licenses", &format!("Save cost: could not return the license of {name}: {e}"));
-                    report.residuals.push(Residual { label: format!("License of {name}"), reason: cleanup_reason(&e.to_string(), "Save cost again"), portal_url: None });
-                }
-            }
-        }
-        // The seats are free again: the licenses borrowed from sample users
-        // go back to them now, before their mailboxes are at risk.
-        if returned_all && !persona_user_ids.is_empty() {
-            for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| licenses::is_borrow(&e.change)) {
-                let Change::Patched { url, prior, label, .. } = &entry.change else { continue };
-                notify(format!("Giving back {label}…"));
-                match licenses::give_back(api, url, prior, true).await {
-                    Ok(UndoOutcome::Removed) => {
-                        journal.mark_undone(entry.id)?;
-                        report.removed.push(label.clone());
-                    }
-                    Ok(UndoOutcome::Drifted(reason)) | Ok(UndoOutcome::Manual(reason, _)) => {
-                        journal.mark_undone(entry.id)?;
-                        report.residuals.push(Residual { label: label.clone(), reason, portal_url: None });
-                    }
-                    Ok(UndoOutcome::Deleting(_)) => {}
-                    Err(e) => report.residuals.push(Residual { label: label.clone(), reason: format!("Not given back: {e} Choose Save cost again; Microsoft deletes a mailbox about 30 days after its license is removed."), portal_url: None }),
-                }
-            }
-        }
-        if returned_any && returned_all {
-            journal.set_step(&lab.lab_id, "licenses", StepState::Pending, "Licenses returned to save cost. Continue hydrating gives them back.")?;
-        }
-    }
+    Ok(())
+}
+
+/// The steps whose resources Save cost removed start over, so the next
+/// Hydrate builds them again. `recorded`: the steps something was recorded
+/// for when Save cost started.
+fn start_over_what_went(lab: &LabContext, journal: &Journal, recorded: &[String]) -> Result<(), String> {
     // A step is shown as removed only when nothing it recorded is still open.
     let still_open: Vec<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
     // What was learned about the old workspace does not hold for a new one.
@@ -290,6 +238,54 @@ where
             "Removed to save cost. Continue hydrating builds it again.",
         )?;
     }
+    Ok(())
+}
+
+/// Undo only the billable resources (newest first) and optionally take the
+/// lab's licenses back from the personas. Tenant configuration stays.
+/// Affected steps go back to Pending so the next hydrate rebuilds them.
+pub async fn remove_billable<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, persona_user_ids: &[String], mut notify: F) -> Result<DehydrateReport, String>
+where
+    F: FnMut(String) + Send,
+{
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    // Settings put back here leave the lab's list in the tenant, which stays
+    // with the lab group for the next Hydrate.
+    let mut put_back: Vec<String> = vec![];
+    // The steps something was recorded for when Save cost started.
+    let mut recorded: Vec<String> = vec![];
+    let mut removal = Removal::new(Cleanup::SaveCost, &lab.lab_id, api, journal);
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
+        recorded.push(entry.step_id.clone());
+        if let Some(other) = still_used_by(lab, journal, &entry)? {
+            report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off."), portal_url: None });
+            continue;
+        }
+        if !removal.goes_on() {
+            break;
+        }
+        if removal.remove(&entry, &mut report, &mut notify).await? {
+            put_back.extend(ledger::key_of(&entry));
+        }
+    }
+    let halted = removal.finish(&mut report, &mut notify).await?.halted;
+    // The workspace goes with the resource group: the portal reminders that
+    // belong to it (disconnect it from the Defender portal) are shown now, and
+    // closed only once nothing billable of the lab is left open.
+    let billable_left = dehydrate_preview(journal, &lab.lab_id)?.iter().any(|e| BILLABLE_STEPS.contains(&e.step_id.as_str()));
+    for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| e.step_id == "defender-portal") {
+        if let Change::Manual { label, portal_url, .. } = &entry.change {
+            if !billable_left {
+                journal.mark_undone(entry.id)?;
+            }
+            report.residuals.push(Residual { label: label.clone(), reason: secops::DEFENDER_PORTAL_UNDO.into(), portal_url: Some(portal_url.clone()) });
+        }
+    }
+    return_licenses(lab, api, journal, persona_user_ids, halted.is_some(), &mut report, &mut put_back, &mut notify).await?;
+    if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
+        crate::activitylog::write(&lab.lab_id, "error", "", &e);
+    }
+    start_over_what_went(lab, journal, &recorded)?;
     // Defender for Servers, turned on for the whole subscription because
     // the lab's servers needed it, bills the other servers there: said with
     // the lab's servers gone, while the plan is on. The reminder stays on
@@ -307,7 +303,7 @@ where
         journal.set_step(&lab.lab_id, "perception", StepState::Pending, "Check Perception billing again after saving cost.")?;
     }
     if halted.is_none() {
-        check_agent_identity_gone(lab, api, journal, &mut report).await;
+        check_agent_identity_gone(lab, api, journal, &mut report, "Choose Save cost again.").await?;
     }
     identity_gone(lab, api, journal, &mut report, "Choose Save cost again.").await?;
     Ok(report)
@@ -345,55 +341,16 @@ where
             }
         }
     }
-    let mut halted = None;
-    // The pass stopped because a delete lost the network or the sign-in.
-    let mut lost = false;
-    let mut pending = vec![];
     // The reminder about Defender for Servers is said at the end and stays
     // on the record: the Dehydrate that ends the lab says it again.
+    let mut removal = Removal::new(Cleanup::RemoveIdentity, id, api, journal);
     for entry in dehydrate_preview(journal, id)?.into_iter().filter(|e| identity::STEPS.contains(&e.step_id.as_str()) && !identity::is_plan_reminder(e)) {
-        if let Some(why) = halt_reason(id, None) {
-            halted = Some(why);
+        if !removal.goes_on() {
             break;
         }
-        let label = entry.change.label().to_owned();
-        notify(format!("Removing {label}…"));
-        let outcome = undo(api, Some(id), &entry.change, true).await;
-        note_undo(journal, id, entry.id, outcome.is_err())?;
-        match outcome {
-            Ok(UndoOutcome::Removed) => {
-                journal.mark_undone(entry.id)?;
-                report.removed.push(label);
-            }
-            Ok(UndoOutcome::Deleting(url)) => {
-                notify(format!("Azure is deleting {label}; the app checks it again at the end."));
-                pending.push(PendingDelete { entry_id: entry.id, step_id: entry.step_id.clone(), label, url });
-            }
-            Ok(UndoOutcome::Drifted(reason)) => {
-                journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason, portal_url: None });
-            }
-            Ok(UndoOutcome::Manual(hint, portal)) => {
-                journal.mark_undone(entry.id)?;
-                report.residuals.push(Residual { label, reason: hint, portal_url: Some(portal) });
-            }
-            Err(e) => {
-                crate::activitylog::write(id, "error", &entry.step_id, &format!("Remove Active Directory: could not remove {label}: {e}"));
-                report.residuals.push(Residual { label, reason: cleanup_reason(&e, "Remove Active Directory again"), portal_url: None });
-                if let Some(why) = halt_reason(id, Some(&e)) {
-                    halted = Some(why);
-                    lost = super::access_lost(&e);
-                    break;
-                }
-            }
-        }
+        removal.remove(&entry, &mut report, &mut notify).await?;
     }
-    // As in Save cost: no wait for Azure once access was lost.
-    settle_deletes(id, api, journal, pending, &mut report, &mut notify, Again { later: "Choose Remove Active Directory again in 15 minutes to confirm it is gone.", stopped: "Look at it in the Azure portal (its activity log says why the delete failed), then choose Remove Active Directory again.", button: "Remove Active Directory again" }, lost).await?;
-    if let Some(why) = &halted {
-        crate::activitylog::note(id, "", &format!("Remove Active Directory stopped: {why}."));
-        report.residuals.push(not_tried(why, "Choose Remove Active Directory again"));
-    }
+    removal.finish(&mut report, &mut notify).await?;
     // The servers are gone: the sensor's record goes too, and the domain,
     // the sensor and the signals are done again on the next build.
     if !identity::on_record(journal, id)? {

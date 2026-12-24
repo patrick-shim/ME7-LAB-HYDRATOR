@@ -5,7 +5,7 @@ use crate::engine::LabOptions;
 use crate::profiles::LabProfile;
 use super::dehydrate::remove_unrecorded;
 use super::labs::{forget_here, setting_up, SettingUp};
-use super::leftovers::{hold_live_lab, remove_other};
+use super::leftovers::{hold_live_lab, other_labs, remove_other};
 use super::options::{default_options, initial_options, license_rank, validate_options};
 use super::preferences::{is_a_labs_site, validate_external_url};
 use super::runs::portal_result;
@@ -357,7 +357,7 @@ async fn a_place_that_could_not_be_searched_is_not_said_as_an_item_that_failed()
     journal.record("abc123", "operator-roles", &Change::Created { label: "Your Owner role on the subscription".into(), delete_url: owner.into(), purge_url: None }).unwrap();
     let api = FakeApi::lenient();
     api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": []})).expect(Method::Get, "/groups?$filter", 503, json!({"error": {"code": "ServiceUnavailable"}}));
-    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], vec![], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, "roleAssignments/ra1").is_empty(), "the roles stay for the next Dehydrate");
     let held = report.residuals.iter().find(|r| r.label == "Your admin roles and subscription Owner").expect("a line for the roles");
     assert!(held.reason.contains("1 place(s) above could not be searched") && !held.reason.contains("item(s)"), "{held:?}");
@@ -365,6 +365,24 @@ async fn a_place_that_could_not_be_searched_is_not_said_as_an_item_that_failed()
     engine::record_not_removed(&journal, "abc123", &report).unwrap();
     let refused = super::dehydrate::refuse_if_not_clean(&journal, "abc123").unwrap_err();
     assert!(refused.starts_with("The last Dehydrate could not search 1 place(s)"), "{refused}");
+}
+
+/// A group of the lab that could not be read before Dehydrate started may
+/// still be there: your roles stay for the Dehydrate that can remove it.
+#[tokio::test]
+async fn your_roles_wait_for_a_group_that_could_not_be_read() {
+    use crate::api::FakeApi;
+    use engine::journal::Change;
+    let journal = Journal::in_memory().unwrap();
+    let owner = "https://management.azure.com/subscriptions/sub-1/providers/Microsoft.Authorization/roleAssignments/ra1?api-version=2022-04-01";
+    journal.record("abc123", "operator-roles", &Change::Created { label: "Your Owner role on the subscription".into(), delete_url: owner.into(), purge_url: None }).unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({"data": []}));
+    let adopted = engine::Adoption { unread_groups: vec![("Azure Front Door".into(), "Microsoft answered 503".into())], ..Default::default() };
+    let report = super::dehydrate::dehydrate_everything(&contoso_lab(), &api, &journal, &[], super::dehydrate::unread_before(&adopted), |_| {}).await.unwrap();
+    assert!(api.calls_matching(Method::Delete, "roleAssignments/ra1").is_empty());
+    assert_eq!(engine::not_searched(&report), 1, "{:?}", report.residuals);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -383,7 +401,7 @@ async fn dehydrate_removes_the_labs_changes_then_its_unrecorded_objects_then_you
         .expect(Method::Delete, "/groups/g5", 204, json!(null))
         .expect(Method::Delete, "deletedItems/g5", 204, json!(null))
         .expect(Method::Delete, "roleAssignments/ra1", 200, json!(null));
-    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], |_| {}).await.unwrap();
+    let report = super::dehydrate::dehydrate_everything(&lab, &api, &journal, &[], vec![], |_| {}).await.unwrap();
     assert!(report.removed.iter().any(|r| r.contains("LAB-E7-abc123")), "{:?}", report.removed);
     assert_eq!(engine::not_removed(&report), 0, "{:?}", report.residuals);
     let calls = api.calls.lock().unwrap();
@@ -500,6 +518,127 @@ async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_
         assert_eq!(body["subscriptionId"], "sub-9", "{body}");
         assert!(!body["options"].as_str().unwrap_or_default().is_empty(), "{body}");
     }
+}
+
+/// A lab only another computer ran: what it left on its list in the tenant
+/// is undone when it costs money, before the group with that list goes. One
+/// that could not be undone is tried again, though the lab is not found any more.
+#[tokio::test]
+async fn another_labs_defender_plan_is_turned_off_with_its_objects() {
+    use crate::api::FakeApi;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let world = |api: &FakeApi, plan: u16| {
+        let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+        api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone());
+        for _ in 0..4 {
+            api.expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group.clone());
+        }
+        api.expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group)
+            .expect(Method::Get, "/groups/g2?$select=id", 200, json!({"id": "g2"}))
+            .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": format!("p:CloudPosture:Free:{sub}")}))
+            .expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Standard"}}))
+            .expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Standard"}}))
+            .expect(Method::Put, "pricings/CloudPosture", plan, json!({"error": {"code": "x", "message": "No."}}))
+            .expect(Method::Delete, "/groups/g2", 204, json!(null))
+            .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
+    };
+    let api = Arc::new(FakeApi::lenient());
+    world(&api, 403);
+    let report = remove_other(&lab, api.clone(), &journal, &[], None, "old999", |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "pricings/CloudPosture").len(), 1, "{report:?}");
+    assert!(engine::not_removed(&report) >= 1 && report.removed.iter().any(|r| r.contains("LAB-E7-old999")), "{report:?}");
+    assert!(report.residuals.iter().all(|r| !r.reason.contains("Dehydrate") && !r.reason.contains("Save cost")), "its own retry: {report:?}");
+    // The lab itself is gone from the tenant; its record here is not.
+    let api = Arc::new(FakeApi::lenient());
+    for _ in 0..4 {
+        api.expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, json!({"value": []}));
+    }
+    api.expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Standard"}}))
+        .expect(Method::Put, "pricings/CloudPosture", 200, json!({}));
+    let report = remove_other(&lab, api.clone(), &journal, &[], None, "old999", |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "pricings/CloudPosture").len(), 1, "{report:?}");
+    assert!(journal.open_entries("old999").unwrap().is_empty(), "{report:?}");
+}
+
+/// What lab old999 left on its list could not be read before its group, and
+/// the list with it, went: its removal is not over, and choosing it again
+/// reads what is left, though nothing of the lab is found any more.
+#[tokio::test]
+async fn a_change_that_could_not_be_read_is_read_again_after_the_other_lab_is_gone() {
+    use crate::api::FakeApi;
+    use engine::journal::GRANTS_TO_CHECK;
+    let lab = contoso_lab();
+    let journal = Journal::in_memory().unwrap();
+    let sub = "22222222-2222-2222-2222-222222222222";
+    let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+    let api = Arc::new(FakeApi::lenient());
+    api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone());
+    for _ in 0..4 {
+        api.expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group.clone());
+    }
+    api.expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group)
+        .expect(Method::Get, "/groups/g2?$select=id", 200, json!({"id": "g2"}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": format!("p:CloudPosture:Free:{sub}")}))
+        .expect(Method::Get, "pricings/CloudPosture", 503, json!({"error": {"code": "ServiceUnavailable", "message": "Later."}}))
+        .expect(Method::Delete, "/groups/g2", 204, json!(null))
+        .expect(Method::Delete, "deletedItems/g2", 204, json!(null));
+    let report = remove_other(&lab, api.clone(), &journal, &[], None, "old999", |_| {}).await.unwrap();
+    assert!(report.removed.iter().any(|r| r.contains("LAB-E7-old999")), "{report:?}");
+    assert!(engine::not_searched(&report) >= 1, "{report:?}");
+    assert!(journal.output("old999", GRANTS_TO_CHECK).unwrap().is_some());
+    // It stays on the list to choose again, in this tenant only.
+    let listed = other_labs(&lab, &FakeApi::lenient(), &journal).await.unwrap().labs;
+    assert!(listed.len() == 1 && listed[0].lab_id == "old999" && listed[0].seen == ["its removal from this computer did not finish"], "{listed:?}");
+    let elsewhere = LabContext { tenant_id: "99999999-9999-9999-9999-999999999999".into(), ..lab.clone() };
+    assert!(other_labs(&elsewhere, &FakeApi::lenient(), &journal).await.unwrap().labs.is_empty());
+
+    let api = Arc::new(FakeApi::lenient());
+    for _ in 0..4 {
+        api.expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, json!({"value": []}));
+    }
+    for _ in 0..2 {
+        api.expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Standard"}}));
+    }
+    for _ in 0..6 {
+        api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []})).expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": []}));
+    }
+    api.expect(Method::Put, "pricings/CloudPosture", 200, json!({}));
+    let report = remove_other(&lab, api.clone(), &journal, &[], None, "old999", |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "pricings/CloudPosture").len(), 1, "{report:?}");
+    assert!(journal.output("old999", GRANTS_TO_CHECK).unwrap().is_none() && journal.open_entries("old999").unwrap().is_empty(), "{report:?}");
+    // Nothing is left to come back for.
+    assert!(other_labs(&lab, &FakeApi::lenient(), &journal).await.unwrap().labs.is_empty(), "{report:?}");
+    assert!(remove_other(&lab, Arc::new(FakeApi::lenient()), &journal, &[], None, "old999", |_| {}).await.unwrap_err().contains("No lab old999"));
+}
+
+/// Front Door for Juice Shop is one per subscription. With no Juice Shop
+/// behind it now, it belongs to the lab whose options use it: removing
+/// another lab leaves this lab's alone, and says nothing of its host names.
+#[tokio::test]
+async fn removing_another_lab_leaves_this_labs_front_door_alone() {
+    use crate::api::FakeApi;
+    let mut lab = contoso_lab();
+    lab.options.juice_shop = true;
+    lab.options.juice_waf = true;
+    lab.options.juice_domain = "contoso.com".into();
+    let journal = Journal::in_memory().unwrap();
+    let group = json!({"value": [{"id": "g2", "displayName": "LAB-E7-old999", "description": engine::sweep::group_marker("old999")}]});
+    let api = Arc::new(FakeApi::lenient());
+    api.expect(Method::Get, "/groups?$filter=startswith", 200, group.clone());
+    for _ in 0..4 {
+        api.expect(Method::Get, "/groups?$filter=displayName%20eq%20'LAB-E7-old999'", 200, group.clone());
+    }
+    api.expect(Method::Get, "/groups?$filter=displayName eq 'LAB-E7-old999'", 200, group).expect(Method::Get, "/groups/g2?$select=id", 200, json!({"id": "g2"}));
+    for _ in 0..4 {
+        api.expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}));
+    }
+    api.expect(Method::Delete, "/groups/g2", 204, json!(null)).expect(Method::Delete, "deletedItems/g2", 204, json!(null));
+    let report = remove_other(&lab, api.clone(), &journal, &[], None, "old999", |_| {}).await.unwrap();
+    assert!(!api.calls_matching(Method::Get, "resourceGroups/rg-e7lab-juice-waf?").is_empty(), "it was looked at");
+    assert!(api.calls_matching(Method::Delete, "rg-e7lab-juice-waf").is_empty(), "{report:?}");
+    assert!(report.residuals.iter().all(|r| !r.label.contains("contoso.com") && !r.reason.contains("contoso.com")), "{report:?}");
 }
 
 /// A device record Microsoft refused to delete is a removal that failed

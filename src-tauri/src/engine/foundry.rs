@@ -42,6 +42,11 @@ fn account_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.CognitiveServices/accounts/{}", ctx.lab.rg_url(), account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id))
 }
 
+/// Where to read the lab's Foundry resource.
+pub fn lab_account_url(lab: &super::LabContext) -> String {
+    format!("{}/providers/Microsoft.CognitiveServices/accounts/{}?{API}", lab.rg_url(), account_name(&lab.lab_id, &lab.tenant_id))
+}
+
 pub fn deleted_account_url(ctx: &StepCtx<'_>) -> String {
     format!(
         "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/rg-e7lab-{}/deletedAccounts/{}?{API}",

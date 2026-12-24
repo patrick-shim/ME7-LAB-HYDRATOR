@@ -48,6 +48,7 @@ pub mod scenarios;
 pub mod scenario_alerts;
 pub mod scenario_findings;
 pub mod scenario_phish;
+pub mod scenario_view;
 pub mod gsa;
 pub mod identity;
 pub mod secops;
@@ -61,6 +62,7 @@ pub mod vm_agents;
 mod billable;
 mod errors;
 mod plan;
+mod removal;
 mod runner;
 mod teardown;
 mod tenant_wide;
@@ -79,7 +81,8 @@ pub use teardown::{
     kept_and_billing, kept_by_choice, perception_kept, ResidualKind, Teardown, KEPT_BILLING, LEFT_ON, NOT_REMOVED_KEY, NOT_SEARCHED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
 };
 pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, not_shown, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
-use undo::{leftover_still_deleting, remove_object, wait_for_leftovers, UndoOutcome, POLL};
+use removal::{leftover_still_deleting, wait_for_leftovers};
+use undo::{remove_object, UndoOutcome, POLL};
 pub use undo::{DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 
 use crate::api::{Api, ApiError};
@@ -310,7 +313,7 @@ pub(crate) async fn get_opt_registered(api: &dyn Api, url: &str) -> Result<Optio
 impl StepCtx<'_> {
     /// Records a change before it is made, so a crash between the call and
     /// the record cannot leave a change nobody undoes. Drop it with
-    /// `forget` when the call fails.
+    /// `abandon` when the call fails.
     pub fn record_first(&self, change: &Change) -> Result<i64, String> {
         self.journal.record(&self.lab.lab_id, self.step_id, change)
     }

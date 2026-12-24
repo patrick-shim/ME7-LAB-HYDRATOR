@@ -345,6 +345,18 @@ fn remove_the_tenant_setup_waits_for_a_clean_dehydrate() {
     assert!(crate::refuse_if_not_clean(&journal, "abc123").is_ok());
 }
 
+/// The app closed while a Dehydrate ran: with only your roles left on the
+/// record, nothing else says that the lab may still have objects.
+#[test]
+fn a_dehydrate_that_was_cut_off_does_not_count_as_clean() {
+    let journal = Journal::in_memory().unwrap();
+    let teardown = super::Teardown::start(&journal, "abc123").unwrap();
+    let why = super::setup_removal_blocker(&journal, "abc123").unwrap().unwrap();
+    assert!(why.starts_with("The last Dehydrate did not finish"), "{why}");
+    super::record_not_removed(&journal, "abc123", &teardown.report).unwrap();
+    assert_eq!(super::setup_removal_blocker(&journal, "abc123").unwrap(), None);
+}
+
 fn lab_group_rg_entry(journal: &Journal) {
     journal.record("abc123", "resource-group", &Change::Created {
         label: "Resource group rg-e7lab-abc123".into(),
@@ -622,7 +634,8 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     let lab = lab();
     journal.set_output("abc123", "agentIdentityId", "agent-sp").unwrap();
     journal.set_output("abc123", super::foundry::PUBLISHED_KEY, "Tenant|agent-sp|T_1|1.20261219.60803").unwrap();
-    api.expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
+    api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
+        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
             {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]},
             // Only sent for approval: Microsoft takes it back by its version.
@@ -641,7 +654,7 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
         // Its blueprint is deleted: the identity goes with it.
         .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 404, json!(null));
     let mut report = DehydrateReport { removed: vec!["Foundry resource aif-e7lab-abc123".into()], residuals: vec![] };
-    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.remaining(), 0);
     for removed in [
         "Entra agent blueprint aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint",
@@ -661,7 +674,8 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     assert_eq!(not_removed(&report), 0);
 
     // An identity still listed after its blueprint is deleted: Entra is still at it.
-    api.expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
+    api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
+        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": []}))
         .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
@@ -669,21 +683,51 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
         .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))
         .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 200, json!({"id": "agent-sp"}));
     let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
-    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.remaining(), 0);
     let [identity] = report.residuals.as_slice() else { panic!("{:?}", report.residuals) };
     assert!(identity.label.starts_with("Entra agent identity of e7lab-abc123-helpdesk") && identity.reason.contains("which Dehydrate deleted"), "{identity:?}");
 
-    // Nothing deleted the agent in this run: nothing to look for.
-    let mut report = DehydrateReport { removed: vec!["Entra group LAB-E7-abc123".into()], residuals: vec![] };
-    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report).await;
+    // A run that was cut off after the agent's group was deleted: the next
+    // one looks again, though it deletes no group itself. A list it could not
+    // read is a place not searched: the result is not Clean, and it looks once more.
+    let nothing_left = |api: &FakeApi, blueprints: u16| {
+        api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
+            .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 404, json!(null))
+            .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": []}))
+            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", blueprints, json!({"value": []}));
+    };
+    for (status, unsearched) in [(503, 1), (200, 0)] {
+        nothing_left(&api, status);
+        let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+        super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
+        assert_eq!((super::not_searched(&report), report.residuals.len()), (unsearched, unsearched), "{:?}", report.residuals);
+        assert_eq!(journal.output("abc123", "agentIdentityId").unwrap().is_some(), status == 503, "known until it is done");
+    }
+    // A list Microsoft refuses is refused again: it is for a portal, not for another try.
+    journal.set_output("abc123", "agentIdentityId", "agent-sp").unwrap();
+    nothing_left(&api, 400);
+    let mut report = DehydrateReport { removed: vec![], residuals: vec![] };
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
+    assert_eq!((super::not_searched(&report), super::not_removed(&report), report.residuals.len()), (0, 0, 1), "{:?}", report.residuals);
+    assert!(report.residuals[0].portal_url.is_some(), "{:?}", report.residuals);
+    journal.delete_output("abc123", "agentIdentityId").unwrap();
+    // Done: nothing to look for any more.
+    let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert!(report.residuals.is_empty() && report.removed.len() == 1);
+
+    // The agent's Foundry resource is still there: what it answers in stays.
+    journal.set_output("abc123", "agentIdentityId", "agent-sp").unwrap();
+    api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 200, json!({"name": "aif-e7lab-abc123"}));
+    super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
+    assert!(report.residuals.is_empty() && api.remaining() == 0);
 
     // A lab built on another computer: this one has no record of its agent,
     // and its group went as found by the lab's marker. It still looks for
     // the Teams copies and blueprints by the lab's name, and removes them.
     let elsewhere = Journal::in_memory().unwrap();
-    api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
+    api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null)).expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
         {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]}
     ]}))
         .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
@@ -692,12 +736,12 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
         .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))
         .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a1", 204, json!(null));
     let mut report = DehydrateReport { removed: vec!["Azure resource group (and everything in it) rg-e7lab-abc123".into()], residuals: vec![] };
-    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report).await;
+    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.remaining(), 0);
     assert!(report.removed.iter().any(|r| r.starts_with("Teams app 'E7 Lab helpdesk abc123'")) && report.removed.iter().any(|r| r.starts_with("Entra agent blueprint")), "{:?}", report.removed);
     assert!(report.residuals.is_empty(), "{:?}", report.residuals);
     // On this computer's record with no agent ever made: still nothing to look for.
     let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
-    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report).await;
+    super::teardown::check_agent_identity_gone(&lab, &api, &elsewhere, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert!(report.residuals.is_empty() && report.removed.len() == 1);
 }

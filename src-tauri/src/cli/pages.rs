@@ -95,7 +95,7 @@ pub(super) fn queries(state: &AppState, args: &Args, id: String) -> Result<(), S
 pub(super) fn scenarios(state: &AppState, id: String) -> Result<(), String> {
     let view = crate::scenario_view_for(state, &id)?;
     print(&serde_json::to_value(&view).unwrap_or_default());
-    for line in engine::scenarios::view_lines(&view) {
+    for line in engine::scenario_view::view_lines(&view) {
         println!("{line}");
     }
     Ok(())

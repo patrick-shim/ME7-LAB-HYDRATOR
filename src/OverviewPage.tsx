@@ -10,7 +10,7 @@ import type { DesktopAccess, LabProfile, LabStatus, Operation, StepState } from 
 import { Heading, NeedSignIn, BrandChip, ReadProblem } from "./components/PageParts";
 
 const stateLabels: Record<StepState, string> = {
-  pending: mark("To do"), running: mark("Working"), done: mark("Done"), waiting_for_user: mark("Your turn"), failed: mark("Failed"), skipped: mark("Skipped"), undone: mark("Removed"),
+  pending: mark("To do"), running: mark("Working"), done: mark("Done"), waiting_for_user: mark("Your turn"), failed: mark("Failed"), skipped: mark("Skipped"),
 };
 
 /** Copies a pass. The app clears it from the clipboard after a minute if it

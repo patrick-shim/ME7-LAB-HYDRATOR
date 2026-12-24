@@ -86,12 +86,23 @@ pub(crate) fn hold_live_lab(state: &AppState, lab_id: &str, findings: &mut engin
 #[tauri::command]
 pub(crate) async fn find_other_labs(lab_id: String, state: State<'_, AppState>) -> Result<tenantlab::OtherLabs, String> {
     let lab = lab_context(&state, &lab_id).await?;
-    let api = page_api(&state, &lab_id);
-    Ok(tenantlab::others(&api, &lab_id, &lab.default_domain).await)
+    other_labs(&lab, &page_api(&state, &lab_id), &state.journal).await
 }
 
-/// Removes what carries another lab's marker, the way Find leftovers does
-/// for this lab. Never implied: the window asks, the command line needs --yes.
+/// The other labs found in the tenant, and those whose removal this computer
+/// started and did not finish: nothing in the tenant may show those any more.
+pub(crate) async fn other_labs(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<tenantlab::OtherLabs, String> {
+    let mut found = tenantlab::others(api, &lab.lab_id, &lab.default_domain).await;
+    for (id, tenant) in journal.labs_with_output(REMOVING_IN)? {
+        if tenant.eq_ignore_ascii_case(&lab.tenant_id) && !id.eq_ignore_ascii_case(&lab.lab_id) {
+            found.add(&id, "its removal from this computer did not finish".into(), "");
+        }
+    }
+    Ok(found)
+}
+
+/// Removes another lab the way its own Dehydrate would, apart from its
+/// tenant-wide settings that cost nothing. Never implied: the window asks, the command line needs --yes.
 #[tauri::command]
 pub(crate) async fn remove_other_lab(lab_id: String, other_lab_id: String, confirmed: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
     if confirmed != Some(true) {
@@ -130,13 +141,19 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     if saved.iter().any(|s| s.eq_ignore_ascii_case(other)) {
         return Err(format!("Lab {other} is saved on this computer. Open it under Labs and use Dehydrate: that also undoes its tenant-wide changes."));
     }
-    let recorded = !journal.open_entries(other)?.is_empty();
+    // An earlier try that did not get everything counts too: what is left may
+    // be a change it could not read, with nothing of the lab found any more.
+    let unfinished = journal.output(other, REMOVING_IN)?;
+    let recorded = !journal.open_entries(other)?.is_empty() || unfinished.is_some();
     let found = tenantlab::others(api.as_ref(), &lab.lab_id, &lab.default_domain).await;
     let target = found.labs.iter().find(|l| l.lab_id.eq_ignore_ascii_case(other));
     if target.is_none() && !recorded {
         return Err(format!("No lab {other} was found in this tenant."));
     }
-    if target.is_none() && !forgotten_tenant.is_some_and(|t| !t.is_empty() && t.eq_ignore_ascii_case(&lab.tenant_id)) {
+    // The tenant the lab was in: saved with it, or noted by an earlier try to
+    // remove it that did not get everything.
+    let was_in = forgotten_tenant.map(str::to_owned).or(unfinished);
+    if target.is_none() && !was_in.is_some_and(|t| !t.is_empty() && t.eq_ignore_ascii_case(&lab.tenant_id)) {
         return Err(format!(
             "Lab {other} was forgotten on this computer, but it is not in this tenant: its record belongs to another tenant (or one this computer cannot tell). Nothing was removed. Add that tenant again under Labs: it brings lab {other} back, and its Dehydrate removes it there."
         ));
@@ -145,64 +162,74 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
         return Err(format!("Lab {other} is in use, so nothing was removed. {busy}"));
     }
     let subscription_id = target.map(|t| t.subscription_id.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| lab.subscription_id.clone());
-    let ctx = LabContext { lab_id: other.to_owned(), subscription_id, other_labs: vec![], ..lab.clone() };
+    // The labs saved here keep what they share with it.
+    let other_labs = std::iter::once(engine::OtherLab { lab_id: lab.lab_id.clone(), subscription_id: lab.subscription_id.clone() }).chain(lab.other_labs.iter().cloned()).collect();
+    // The options are this lab's: they must not claim a Front Door that is
+    // this lab's for the other one, nor name this lab's host names.
+    let options = engine::LabOptions { juice_shop: false, juice_waf: false, juice_domain: String::new(), ..lab.options.clone() };
+    let ctx = LabContext { lab_id: other.to_owned(), subscription_id, other_labs, options, ..lab.clone() };
     // Marked as running for the whole removal, so that no computer starts
     // that lab while its objects are being deleted.
     let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|why| format!("Nothing of lab {other} was removed. {why}"))?;
-    if recorded {
-        // Forgotten on this computer, its record kept: what the record lists
-        // goes as in Dehydrate (with what the record misses), and as a
-        // Dehydrate where nobody chooses: its tenant-wide changes that cost
-        // money (Defender plans on the subscription, Front Door) are undone,
-        // its tenant-wide settings that cost nothing stay. The labs saved
-        // here keep what they share.
-        notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide changes that cost money are undone too; its tenant-wide settings that cost nothing stay as they are."));
-        let keep = engine::kept_steps(&engine::tenant_wide_items(journal, other, &engine::steps::catalog())?, None);
-        let others: Vec<engine::OtherLab> = std::iter::once(engine::OtherLab { lab_id: lab.lab_id.clone(), subscription_id: lab.subscription_id.clone() }).chain(lab.other_labs.iter().cloned()).collect();
-        let ctx = LabContext { other_labs: others, ..ctx };
-        let report = dehydrate_everything(&ctx, api.as_ref(), journal, &keep, notify).await;
-        mark.end().await;
-        let mut report = report?;
-        // Dehydrate's words, said for this action: nothing was chosen here,
-        // and its retry is this button, not a Dehydrate this lab has no more.
-        let again = format!("Remove lab {other}'s objects again");
-        for residual in &mut report.residuals {
-            residual.reason = residual
-                .reason
-                .replace("Kept: you chose to leave it.", "Kept: tenant-wide settings stay when a lab is removed from Other labs.")
-                .replace("You can undo it later from Dehydrate.", &format!("To undo it, add this tenant again under Labs (lab {other} comes back with it) and Dehydrate it."))
-                .replace("Dehydrate lab again", &again)
-                .replace("Dehydrate again", &again);
-        }
-        notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
-        return Ok(report);
-    }
-    let findings = match engine::sweep::find(&ctx, api.as_ref(), journal).await {
-        Ok(findings) => findings,
-        Err(e) => {
-            mark.end().await;
-            return Err(e);
-        }
-    };
-    notify(format!("Removing {} object(s) of lab {}…", findings.leftovers.len(), ctx.lab_id));
-    let swept = engine::sweep::remove(api.as_ref(), &ctx.lab_id, &findings.leftovers, &format!("Remove lab {}'s objects again", ctx.lab_id), &mut notify).await;
+    let report = remove_as_dehydrate(&ctx, api.as_ref(), journal, recorded && forgotten_tenant.is_some(), notify).await;
     mark.end().await;
-    let mut report = DehydrateReport { removed: swept.removed, residuals: vec![] };
-    for (label, reason) in swept.left.into_iter().chain(swept.deleting) {
-        report.residuals.push(engine::Residual { label, reason, portal_url: None });
-    }
-    // A place the search could not read: that lab's objects may still be there.
-    for why in findings.unchecked {
-        let (source, error) = why.split_once(": ").unwrap_or((why.as_str(), "no answer"));
-        report.residuals.push(engine::Residual {
-            label: format!("{}{source}", engine::UNCHECKED),
-            reason: format!("Not searched ({error}), so objects of lab {other} may still be there. Choose Remove lab {other}'s objects again."),
-            portal_url: None,
-        });
-    }
+    let report = report?;
     for r in &report.residuals {
         notify(format!("Not removed: {}: {}", r.label, r.reason));
     }
     notify(format!("Lab {}: removed {}, left {}.", ctx.lab_id, report.removed.len(), report.residuals.len()));
+    Ok(report)
+}
+
+/// Where the tenant a lab is being removed from is noted, until all of it is
+/// gone: with the lab's group deleted, only this says that there is more.
+const REMOVING_IN: &str = "removingInTenant";
+
+/// Removes lab `ctx` as a Dehydrate where nobody chooses: what it recorded
+/// here (`kept_record`) or left on its list in the tenant, then what carries
+/// its marker. Its tenant-wide changes that cost money (Defender plans on
+/// the subscription, Front Door) are undone, its tenant-wide settings that
+/// cost nothing stay.
+async fn remove_as_dehydrate<F: FnMut(String) + Send + Copy>(ctx: &LabContext, api: &dyn Api, journal: &Journal, kept_record: bool, mut notify: F) -> Result<DehydrateReport, String> {
+    let other = ctx.lab_id.as_str();
+    // This action's own retry: this lab has no Dehydrate here.
+    let again = format!("Remove lab {other}'s objects again");
+    if kept_record {
+        notify(format!("Lab {other} was forgotten on this computer, which kept its record: removing what that record lists, as Dehydrate does. Its tenant-wide changes that cost money are undone too; its tenant-wide settings that cost nothing stay as they are."));
+    }
+    journal.set_output(other, REMOVING_IN, &ctx.tenant_id)?;
+    let adopted = engine::adopt_lab_grants(ctx, api, journal).await;
+    let keep = engine::kept_steps(&engine::tenant_wide_items(journal, other, &engine::steps::catalog())?, None);
+    let unread = adopted.residuals(engine::unchecked_billing, "Choose Save cost again.");
+    let mut report = dehydrate_everything(ctx, api, journal, &keep, unread, notify).await?;
+    engine::record_not_removed(journal, other, &report)?;
+    // A Dehydrate clears the lab's outputs, this note too, also when a place
+    // could not be searched: the lab can be chosen again until nothing is left.
+    if engine::not_removed(&report) == 0 {
+        journal.delete_output(other, REMOVING_IN)?;
+    } else {
+        journal.set_output(other, REMOVING_IN, &ctx.tenant_id)?;
+    }
+    // Dehydrate's words, said for this action: nothing was chosen here.
+    let later = if kept_record { format!(" To undo it, add this tenant again under Labs (lab {other} comes back with it) and Dehydrate it.") } else { String::new() };
+    for residual in &mut report.residuals {
+        residual.reason = residual
+            .reason
+            .replace("Kept: you chose to leave it.", "Kept: tenant-wide settings stay when a lab is removed from Other labs.")
+            .replace(" You can undo it later from Dehydrate.", &later)
+            .replace("Dehydrate lab again", &again)
+            .replace("Dehydrate again", &again)
+            .replace("Save cost again", &again);
+    }
+    // A lab this computer never had does not come back here: what stays by
+    // that rule has been said, and is nobody's to undo from its record.
+    if !kept_record {
+        for entry in journal.open_entries(other)?.iter().filter(|e| keep.contains(&e.step_id)) {
+            // One that was tried and failed is not one that stays by that rule.
+            if journal.output(other, &engine::sweep::undo_failed_key(entry.id))?.is_none() {
+                journal.mark_undone(entry.id)?;
+            }
+        }
+    }
     Ok(report)
 }

@@ -163,7 +163,7 @@ async fn a_scenario_group_azure_is_still_deleting_waits_instead_of_failing_the_b
 async fn a_scenario_whose_group_is_being_deleted_is_not_shown_as_built_and_is_not_reset() {
     use crate::engine::scenario_findings as findings;
     let lab = scenario_lab();
-    let view = |journal: &Journal| scenarios::view(journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = |journal: &Journal| scenario_view::view(journal, "abc123", "sub-1", &lab.options).unwrap();
     let deleting = json!({"tags": {"e7lab": "abc123"}, "properties": {"provisioningState": "Deleting"}});
     let listed = r#"[{"id":"storage-http","text":"The storage account accepts plain HTTP.","state":"present","note":""}]"#;
     let set_up_failed = r#"{"vmId":null,"library":"Azure could not be reached.","data":"Azure could not be reached.","vault":"Azure could not be reached."}"#;
@@ -492,17 +492,17 @@ async fn a_scenario_policy_keeps_private_is_built_within_it_and_says_what_was_no
     assert!(script.contains("ade7402a70667a727635d5c4c29495f4ff96f061f12539763f6f123973b465b0"), "the library is checked against its published checksum");
     // The build ran through, so the page lists the scenario already while
     // the check after it runs (and still, should that check fail).
-    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     assert!(!view.findings.is_empty() && !view.resources.is_empty(), "built, though the step is not marked Done yet");
     // The page shows what policy kept out as not set up, never as fixed.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
     use crate::engine::scenario_findings::FindingState as S;
     assert_eq!((state("ssh-open"), state("vulnerable-library"), state("sensitive-data"), state("storage-http")), (S::Present, S::Present, S::Present, S::Present));
     assert_eq!((state("public-container"), state("storage-open"), state("shared-key"), state("vault-open")), (S::Blocked, S::Blocked, S::Blocked, S::Blocked));
     assert!(view.findings.iter().filter(|f| f.state == S::Blocked).all(|f| f.note.contains("Azure Policy")));
-    assert!(scenarios::view_lines(&view).iter().any(|l| l.starts_with("FINDING  NOT SET UP") && l.contains("reachable from the whole internet")));
+    assert!(scenario_view::view_lines(&view).iter().any(|l| l.starts_with("FINDING  NOT SET UP") && l.contains("reachable from the whole internet")));
 
     // Later Perception turns HTTPS-only on: that one is fixed; the blocked ones stay blocked.
     api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
@@ -621,13 +621,13 @@ async fn a_set_up_that_fails_ends_the_step_with_its_reason_and_runs_alone_next_t
     // The scenario is built and billing, so the page keeps showing it and
     // says what is left; a reset is not refused as "not built".
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Failed, &error).unwrap();
-    let shown = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let shown = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     assert!(shown.set_up_unfinished && !shown.reset_unfinished && !shown.resources.is_empty() && !shown.findings.is_empty(), "{shown:?}");
-    assert!(scenarios::view_lines(&shown).iter().any(|l| l.starts_with("SERVER   NOT SET UP")));
+    assert!(scenario_view::view_lines(&shown).iter().any(|l| l.starts_with("SERVER   NOT SET UP")));
     assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok());
     // While the set-up runs again the scenario is shown, with nothing said about it yet.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Running, "").unwrap();
-    let shown = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let shown = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     assert!(!shown.set_up_unfinished && !shown.resources.is_empty());
 
     // Perception turns HTTPS-only on, then Continue hydrating: the set-up alone.
@@ -643,7 +643,7 @@ async fn a_set_up_that_fails_ends_the_step_with_its_reason_and_runs_alone_next_t
     assert!(message.starts_with("Set up web server vm-e7lab-abc123-web of the scenario in rg-e7lab-abc123-scenario: 7 findings"), "{message}");
     assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").len(), 1, "nothing is built again");
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     assert!(!view.set_up_unfinished);
     let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
     assert_eq!((state("vulnerable-library"), state("sensitive-data")), (S::Present, S::Present));
@@ -683,7 +683,7 @@ async fn a_set_up_alone_needs_the_builds_record_of_what_azure_refused() {
     assert!(message.starts_with("Built the scenario in rg-e7lab-abc123-scenario"), "{message}");
     assert_eq!(api.calls_matching(Method::Put, "deployments/e7lab-scenario").len(), 1, "built again, so what Azure refused is judged again");
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &lab.options).unwrap();
     let state = |id: &str| view.findings.iter().find(|f| f.id == id).map(|f| f.state).unwrap();
     assert_eq!((state("public-container"), state("shared-key")), (S::Blocked, S::Blocked), "refused by Azure Policy, not fixed by someone");
 }
@@ -697,7 +697,7 @@ fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
     use crate::engine::identity;
     let journal = Journal::in_memory().unwrap();
     let lab = scenario_lab();
-    let view = |journal: &Journal| scenarios::view(journal, "abc123", "sub-1", &lab.options).unwrap();
+    let view = |journal: &Journal| scenario_view::view(journal, "abc123", "sub-1", &lab.options).unwrap();
     let entry = journal.record("abc123", scenarios::CLOUD_STEP, &Change::Created { label: "Resource group rg-e7lab-abc123-scenario".into(), delete_url: "https://management.azure.com/subscriptions/sub-1/resourceGroups/rg-e7lab-abc123-scenario?api-version=2021-04-01".into(), purge_url: None }).unwrap();
     journal.set_output("abc123", "scenarioStorage", "ste7abc123aaaa").unwrap();
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Done, "").unwrap();
@@ -707,7 +707,7 @@ fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
     assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok());
     let shown = view(&journal);
     assert!(shown.reset_unfinished && !shown.resources.is_empty(), "the scenario is still shown");
-    assert!(scenarios::view_lines(&shown).iter().any(|l| l.starts_with("RESET    NOT FINISHED | The last scenario-reset did not finish: run scenario-reset again")));
+    assert!(scenario_view::view_lines(&shown).iter().any(|l| l.starts_with("RESET    NOT FINISHED | The last scenario-reset did not finish: run scenario-reset again")));
     // While the reset runs (in this window or on the command line) the
     // scenario is shown, and nothing says it did not finish.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Running, "").unwrap();
@@ -932,9 +932,9 @@ async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() 
     let mut options = lab.options.clone();
     options.include_vm = false;
     journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert_eq!(view.signal_problems.as_deref(), Some(problems.as_str()));
-    assert!(scenarios::view_lines(&view).iter().any(|l| l.starts_with("SIGNALS  NOT ALL SENT | Defender for Cloud did not take")));
+    assert!(scenario_view::view_lines(&view).iter().any(|l| l.starts_with("SIGNALS  NOT ALL SENT | Defender for Cloud did not take")));
     // Only the phish went: triage starts from the reported phish.
     let triage = view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap();
     assert!(triage.how.starts_with("In Outlook as admin@contoso.onmicrosoft.com, open the test phish \"Action needed: confirm your payroll details"), "{}", triage.how);
@@ -1088,7 +1088,7 @@ fn signals_sent_to_a_removed_scenario_are_sent_again_after_the_next_build() {
     for (key, _) in set {
         assert!(journal.output("abc123", key).unwrap().is_none(), "{key} forgotten");
     }
-    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
     assert_eq!((view.signals_at, view.signals, view.signal_problems), (None, None, None));
 }
 
@@ -1103,7 +1103,7 @@ fn a_set_that_raised_no_alert_leaves_the_alert_playbooks_waiting() {
     journal.set_output("abc123", scenarios::SIGNALS_SENT, "Ran Defender for Endpoint's detection test on vm-e7lab-abc123.").unwrap();
     journal.set_output("abc123", scenarios::SIGNALS_PROBLEMS, "The test phish was not sent.").unwrap();
     journal.set_output("abc123", scenarios::SIGNAL_KINDS, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
     for name in ["Triage alert", "Investigate attack"] {
         let playbook = view.playbooks.iter().find(|p| p.name == name).unwrap();
         assert_eq!(playbook.state, "waiting", "{name}");
@@ -1112,7 +1112,7 @@ fn a_set_that_raised_no_alert_leaves_the_alert_playbooks_waiting() {
     assert!(view.signal_problems.is_some(), "what did not go out still shows");
     // A set from before 1.0.29 named no kinds and counts as the test alert and sample alerts.
     journal.delete_output("abc123", scenarios::SIGNAL_KINDS).unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
     assert_eq!(view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap().state, "ready");
 }
 
@@ -1124,9 +1124,9 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert_eq!(view.playbooks.len(), 13);
-    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
+    let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
     assert_eq!(get(&view, "Identify attack paths").state, "ready");
     assert_eq!(get(&view, "Identify attack paths").value, "sub-1");
     assert_eq!(get(&view, "Assess identity risks").value, "sub-1 / id-e7lab-abc123-web");
@@ -1141,12 +1141,12 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
     options.juice_domain = "contoso.com".into();
     options.juice_host = "juice".into();
     journal.set_step("abc123", "juice-domain", StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert_eq!((get(&view, "Run web pen test").state, get(&view, "Run web pen test").value.as_str()), ("ready", "juice.contoso.com"));
     assert_eq!(get(&view, "Protect web app").state, "partly");
     // Before Perception is set up, everything the lab could give waits for it.
     journal.set_step("abc123", "perception-ready", StepState::Pending, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert!(view.playbooks.iter().all(|p| p.state == "waiting" || p.state == "unavailable"));
     // Every line reads as whole sentences the window can translate.
     assert!(view.playbooks.iter().all(|p| p.how.ends_with('.')));
@@ -1163,24 +1163,24 @@ fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
     for step in ["perception-ready", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
-    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap().how;
+    let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap().how;
     let finding = |id: &str, state: FindingState| FindingView { id: id.into(), text: String::new(), state, note: String::new(), resource: String::new(), short: String::new(), playbooks: vec![] };
     let keep = |list: Vec<FindingView>| journal.set_output("abc123", FINDINGS_KEY, &serde_json::to_string(&list).unwrap()).unwrap();
     // As built.
     keep(vec![finding("ssh-open", FindingState::Present), finding("storage-http", FindingState::Present)]);
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert!(get(&view, "Identify attack paths").contains("open to the internet with a critically vulnerable library"));
     assert!(get(&view, "Reduce exposures risk").ends_with("such as the open SSH port or the storage account that accepts plain HTTP."));
     // SSH closed since.
     keep(vec![finding("ssh-open", FindingState::Fixed), finding("storage-http", FindingState::Present)]);
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     let paths = get(&view, "Identify attack paths");
     assert!(paths.contains("no longer has SSH open to the internet") && paths.contains("may find no path"), "{paths}");
     assert_eq!(view.playbooks.iter().find(|p| p.name == "Identify attack paths").unwrap().state, "partly");
     assert!(get(&view, "Reduce exposures risk").ends_with("such as the storage account that accepts plain HTTP."));
     // Nothing of the examples left.
     keep(vec![finding("ssh-open", FindingState::Blocked), finding("storage-http", FindingState::Fixed)]);
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert!(get(&view, "Reduce exposures risk").ends_with("that the scenario's findings list as present."));
 }
 
@@ -1201,7 +1201,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
     let stored: Vec<serde_json::Value> = stored.as_array().unwrap().iter().map(|f| serde_json::json!({"id": f["id"], "text": f["text"], "state": f["state"], "note": ""})).collect();
     journal.set_output("abc123", findings::FINDINGS_KEY, &serde_json::to_string(&stored).unwrap()).unwrap();
 
-    let view = scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
     let kinds: Vec<(&str, &str, &str)> = view.resources.iter().map(|r| (r.kind, r.name.as_str(), r.address.as_str())).collect();
     assert_eq!(kinds, [("web-server", "vm-e7lab-abc123-web", "20.1.2.3"), ("identity", "id-e7lab-abc123-web", ""), ("vault", "kv-e7lab-abc123-1a2b", ""), ("storage", "ste7abc123x", "")]);
     assert!(view.defender_plans);
@@ -1230,7 +1230,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
     assert_eq!(view.playbooks.iter().find(|p| p.name == "Protect web app").unwrap().agents, ["Web App Pen Test Agent", "Web App Risk Reduction Agent"]);
 
     // The command line prints the same tree.
-    let lines = scenarios::view_lines(&view);
+    let lines = scenario_view::view_lines(&view);
     assert!(lines.contains(&"RESOURCE web-server  vm-e7lab-abc123-web 20.1.2.3".to_owned()), "{lines:#?}");
     let ssh = lines.iter().position(|l| l.starts_with("FINDING  PRESENT") && l.contains("t.")).unwrap();
     assert_eq!(lines[ssh + 1], "  USED BY Identify attack paths, Reduce exposures risk");
@@ -1241,7 +1241,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
 
     // Before the scenario is built, it names no resources.
     journal.set_step("abc123", scenarios::CLOUD_STEP, StepState::Pending, "").unwrap();
-    assert!(scenarios::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap().resources.is_empty());
+    assert!(scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap().resources.is_empty());
 }
 
 #[test]
@@ -1326,7 +1326,7 @@ fn every_perception_agent_has_its_team() {
     for agent in PERCEPTION_AGENTS {
         assert!(agent_team(agent).is_some(), "{agent} has no team");
     }
-    for (playbook, agents, _) in scenarios::PLAYBOOK_AGENTS {
+    for (playbook, agents, _) in scenario_view::PLAYBOOK_AGENTS {
         for agent in *agents {
             assert!(agent_team(agent).is_some(), "{playbook}: {agent} has no team");
         }

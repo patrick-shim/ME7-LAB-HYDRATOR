@@ -694,7 +694,9 @@ async fn the_billing_checks_log_line_names_defender_for_servers_left_on() {
     assert_eq!(report.residuals.len(), said, "the check found nothing to add: {:?}", report.residuals);
     // Something of the lab still costs money as well: a line for each, never the two joined into one.
     let group = json!([{ "id": format!("/subscriptions/{}/resourceGroups/rg-e7lab-abc123", lab.subscription_id), "name": "rg-e7lab-abc123", "type": "microsoft.resources/subscriptions/resourcegroups", "state": "Succeeded", "lab": "abc123" }]);
-    let lines = billing_check(&lab, &finds(group), &journal, &mut report, false).await;
+    let api = finds(group);
+    api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123?", 200, json!({ "properties": { "provisioningState": "Succeeded" } }));
+    let lines = billing_check(&lab, &api, &journal, &mut report, false).await;
     assert_eq!(lines, ["Still costs money: Azure resource group (and everything in it) rg-e7lab-abc123", identity::PLAN_LEFT_ON]);
     // Each of them is an entry of its own in the lab's activity log: what follows Save cost and Dehydrate writes them one by one, never joined.
     let source = include_str!("../../commands/dehydrate.rs");
@@ -940,32 +942,32 @@ fn watched(journal: &Journal) {
 fn the_playbooks_take_what_the_lab_domain_gives() {
     let journal = Journal::in_memory().unwrap();
     let options = ad_lab().options;
-    let get = |v: &scenarios::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
+    let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
     journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
-    let paths = get(&view, scenarios::IDENTITY_PATHS);
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let paths = get(&view, scenario_view::IDENTITY_PATHS);
     assert_eq!(paths.state, "waiting");
     assert!(paths.how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"), "{}", paths.how);
-    assert!(get(&view, scenarios::TRIAGE).how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"));
+    assert!(get(&view, scenario_view::TRIAGE).how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"));
     assert!(view.identity.as_ref().is_some_and(|i| !i.watched && i.domain == "e7lab-abc123.internal"));
 
     watched(&journal);
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
-    assert_eq!(get(&view, scenarios::IDENTITY_PATHS).state, "ready");
-    assert!(get(&view, scenarios::IDENTITY_PATHS).how.contains("member server e7ws-abc123 trusted for unconstrained delegation"));
-    assert_eq!(get(&view, scenarios::POSTURE).state, "ready");
-    assert!(get(&view, scenarios::EXPOSURES).how.starts_with("Choose recommendations about domain e7lab-abc123.internal"));
-    assert_eq!(get(&view, scenarios::TRIAGE).state, "waiting", "no alert before the signals");
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
+    assert_eq!(get(&view, scenario_view::IDENTITY_PATHS).state, "ready");
+    assert!(get(&view, scenario_view::IDENTITY_PATHS).how.contains("member server e7ws-abc123 trusted for unconstrained delegation"));
+    assert_eq!(get(&view, scenario_view::POSTURE).state, "ready");
+    assert!(get(&view, scenario_view::EXPOSURES).how.starts_with("Choose recommendations about domain e7lab-abc123.internal"));
+    assert_eq!(get(&view, scenario_view::TRIAGE).state, "waiting", "no alert before the signals");
 
     journal.set_output("abc123", identity::SIGNALS_AT, "2026-12-21 13:00").unwrap();
     journal.set_output("abc123", identity::SIGNALS_SENT, "Listed the domain's users.").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &options).unwrap();
-    let triage = get(&view, scenarios::TRIAGE);
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
+    let triage = get(&view, scenario_view::TRIAGE);
     assert_eq!(triage.state, "ready");
     assert!(triage.how.starts_with("Choose an alert Defender for Identity raised about domain e7lab-abc123.internal"), "{}", triage.how);
-    assert!(get(&view, scenarios::INVESTIGATE).how.starts_with("Choose the incident Defender made from an alert Defender for Identity raised"));
+    assert!(get(&view, scenario_view::INVESTIGATE).how.starts_with("Choose the incident Defender made from an alert Defender for Identity raised"));
     assert!(view.playbooks.iter().all(|p| p.how.ends_with('.')), "whole sentences the window translates");
-    let lines = scenarios::view_lines(&view);
+    let lines = scenario_view::view_lines(&view);
     assert!(lines.iter().any(|l| l.starts_with("IDENTITY domain e7lab-abc123.internal (E7LABABC123)")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("SENSOR   DONE")));
     assert!(view.identity.as_ref().unwrap().queries.iter().any(|q| q.text.contains("Microsoft Defender for Identity")));
@@ -974,13 +976,13 @@ fn the_playbooks_take_what_the_lab_domain_gives() {
     let mut both = options.clone();
     both.perception_scenarios = true;
     journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-21 12:00").unwrap();
-    let view = scenarios::view(&journal, "abc123", "sub-1", &both).unwrap();
-    assert!(get(&view, scenarios::TRIAGE).how.contains("Or choose an alert Defender for Identity raised about domain e7lab-abc123.internal"));
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &both).unwrap();
+    assert!(get(&view, scenario_view::TRIAGE).how.contains("Or choose an alert Defender for Identity raised about domain e7lab-abc123.internal"));
 
     // Off: the page has no Active Directory part, and the playbook says how to get one.
-    let view = scenarios::view(&journal, "abc123", "sub-1", &lab().options).unwrap();
+    let view = scenario_view::view(&journal, "abc123", "sub-1", &lab().options).unwrap();
     assert!(view.identity.is_none());
-    assert!(get(&view, scenarios::IDENTITY_PATHS).how.starts_with("Turn on Active Directory and Defender for Identity in Lab options"));
+    assert!(get(&view, scenario_view::IDENTITY_PATHS).how.starts_with("Turn on Active Directory and Defender for Identity in Lab options"));
 }
 
 #[test]
