@@ -188,6 +188,20 @@ if ($foundrySp -and -not $foundryScope) {
     Write-Step 'Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.'
 }
 
+# Microsoft Defender EASM data plane, for the lab's EASM option. Optional: skipped if the tenant lacks it.
+$easmAppId = 'b7faa489-a4c8-4b39-bb0c-842c3de2de6a'
+$easmWanted = @('Workspace.Read.All', 'DiscoveryGroup.ReadWrite.All', 'DiscoveryRun.ReadWrite.All', 'AssetResource.ReadWrite.All', 'Task.Read.All')
+$easmSp = Get-Sp $easmAppId
+if (-not $easmSp) {
+    try {
+        $easmSp = Add-Sp $easmAppId
+    } catch { Write-Step 'Microsoft Defender EASM is not available in this tenant; skipping its permission.' }
+}
+$easmScopes = if ($easmSp) { @(foreach ($name in $easmWanted) { @($easmSp.oauth2PermissionScopes) | Where-Object { $_.value -eq $name } | Select-Object -First 1 }) } else { @() }
+if ($easmSp -and $easmScopes.Count -eq 0) {
+    Write-Step 'Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.'
+}
+
 # Office 365 Exchange Online, Exchange.Manage: read-only checks of the audit
 # log and the Purview DSPM policies. Optional: skipped if the tenant lacks it.
 $exchangeAppId = '00000002-0000-0ff1-ce00-000000000000'
@@ -230,6 +244,9 @@ if ($exchangeScope) {
 }
 if ($foundryScope) {
     $body.requiredResourceAccess += @{ resourceAppId = $foundryAppId; resourceAccess = @(@{ id = $foundryScope.id; type = 'Scope' }) }
+}
+if ($easmScopes.Count -gt 0) {
+    $body.requiredResourceAccess += @{ resourceAppId = $easmAppId; resourceAccess = @($easmScopes | ForEach-Object { @{ id = $_.id; type = 'Scope' } }) }
 }
 
 # BEGIN Select-LabApp
@@ -357,6 +374,7 @@ $grantScopes = @($wanted | Where-Object { $known.ContainsKey($_) }) + @('offline
 Set-Grant $graphSp.id (($grantScopes | Select-Object -Unique) -join ' ')
 Set-Grant $armSp.id 'user_impersonation'
 if ($foundryScope) { Set-Grant $foundrySp.id 'user_impersonation' }
+if ($easmScopes.Count -gt 0) { Set-Grant $easmSp.id (@($easmScopes | ForEach-Object { $_.value }) -join ' ') }
 if ($exchangeScope) { Set-Grant $exchangeSp.id 'Exchange.Manage' }
 
 # The tenant's name is only shown; without it the tenant ID from the sign-in does.

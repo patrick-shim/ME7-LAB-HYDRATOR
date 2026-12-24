@@ -119,6 +119,7 @@ fn resource_audience(resource: Resource) -> Option<Audience> {
         Resource::Graph | Resource::GraphWrite => Audience::Graph,
         Resource::Azure => Audience::Arm,
         Resource::Foundry => Audience::Foundry,
+        Resource::Easm => Audience::Easm,
         Resource::Exchange => Audience::Exchange,
         Resource::Compliance => Audience::Compliance,
     })
@@ -138,6 +139,7 @@ impl TokenSource for SessionTokens {
             (Audience::Graph, false) => Resource::Graph,
             (Audience::Arm, _) => Resource::Azure,
             (Audience::Foundry, _) => Resource::Foundry,
+            (Audience::Easm, _) => Resource::Easm,
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
@@ -174,7 +176,7 @@ impl TokenSource for SessionTokens {
         {
             let mut guard = self.session.lock().await;
             if let Some(session) = guard.as_mut().filter(|s| s.lab_id == self.lab_id) {
-                for resource in [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange, Resource::Compliance] {
+                for resource in Resource::ALL {
                     if resource_audience(resource) == Some(audience) {
                         session.auth.forget(resource);
                     }

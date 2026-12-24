@@ -178,6 +178,7 @@ export function optionProblems(options: LabOptions): string[] {
   if (!options.personas.length) problems.push(t("Pick at least one persona."));
   problems.push(...juiceProblems(options));
   problems.push(...juiceWafProblems(options));
+  if (options.easm && !(options.juiceShop && (options.juiceDomain ?? "").trim() && (options.juiceHost ?? "").trim())) problems.push(t("Defender EASM starts from the lab's own host names, so it needs Juice Shop with your domain: turn Juice Shop on with your domain and host name, or turn Defender EASM off."));
   return problems;
 }
 

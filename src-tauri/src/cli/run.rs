@@ -403,6 +403,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             if let Some(t) = args.value("juice-waf-token") {
                 options.juice_waf_token = cleared(t);
             }
+            match args.value("easm") {
+                Some("on") => options.easm = true,
+                Some("off") => options.easm = false,
+                Some(_) => return Err("--easm must be on or off.".into()),
+                None => {}
+            }
             // The sample users who may lend their license: the ones listed,
             // none, or (auto) those licenses --lenders suggests.
             let mut borrow_note = None;
@@ -859,6 +865,26 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 return Err(format!("Waiting for you on: {next} (choose hydrate --yes; Microsoft can take up to an hour to switch the sensor on)"));
             }
         }
+        "exposure" => {
+            let id = lab_id()?;
+            match args.value("action") {
+                None => {
+                    let view = crate::exposure_view_for(&state, &id).await;
+                    save_rotated(&state, &id).await?;
+                    for line in engine::exposure::lines(&view?) {
+                        println!("{line}");
+                    }
+                }
+                Some(action) => {
+                    if matches!(action, "pen-test" | "protect") && !args.flag("yes") {
+                        return Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."));
+                    }
+                    let done = crate::exposure_action_for(&state, &id, action, args.value("host"), args.value("session")).await;
+                    save_rotated(&state, &id).await?;
+                    println!("{}", done?);
+                }
+            }
+        }
         "scenario-alerts" => {
             let id = lab_id()?;
             let alerts = crate::scenario_alerts_for(&state, &id).await;
@@ -1149,7 +1175,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
-    "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
+    "exposure", "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
 ];

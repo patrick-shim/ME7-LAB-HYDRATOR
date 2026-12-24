@@ -1,0 +1,336 @@
+//! The Perception scenarios page's External attack surface panel (1.0.50):
+//! what Defender EASM found of the lab, whether Perception may test each
+//! host, its last Perception run, and the WAF in front of it. From there the
+//! person starts Perception's Run web pen test or Protect web app on a host.
+//!
+//! Perception's sessions are started through Microsoft Graph
+//! (security/agenticSecurity/sessions), the same API the app reads
+//! Perception's playbooks with. Starting one needs Perception.Manage.All.
+
+use super::easm::{self, Discovery};
+use super::juice::{self, DnsRecord, RecordStatus};
+use super::juice_waf;
+use super::mcp::text;
+use super::LabContext;
+use crate::api::{Api, Method, ARM, GRAPH};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Perception's playbooks the panel starts, by their unique names.
+pub const PEN_TEST: &str = "red-web-pentest";
+pub const PROTECT: &str = "find-fix-web-app-security-risks";
+const SESSIONS: &str = "beta/security/agenticSecurity/sessions";
+/// The newest sessions read for the hosts' last runs.
+const RECENT: usize = 15;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExposureView {
+    /// The workspace exists (Hydrate made it).
+    pub workspace: bool,
+    pub discovery: Option<Discovery>,
+    /// A problem reading EASM, said in plain words.
+    pub easm_problem: Option<String>,
+    pub hosts: Vec<HostRow>,
+    /// Perception's sessions could not be read (no consent, not set up).
+    pub perception_problem: Option<String>,
+    /// The Azure portal page of the workspace.
+    pub portal_url: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostRow {
+    pub host: String,
+    /// juice, juice-waf or found (by EASM only).
+    pub origin: String,
+    /// EASM confirmed it.
+    pub seen: bool,
+    /// verified: the _msft-verify TXT record holds Perception's token;
+    /// missing: no token yet, or the record is not there; unchecked: DNS
+    /// could not be asked, or a host EASM found (Perception checks it).
+    pub owner: String,
+    /// The TXT record to add, for Show TXT record.
+    #[serde(skip_deserializing)]
+    pub record: Option<DnsRecord>,
+    pub last_run: Option<RunRow>,
+    /// The WAF policy in front of it, in plain words; none without a WAF.
+    pub waf: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunRow {
+    pub id: String,
+    pub name: String,
+    /// notStarted, running, succeeded or failed.
+    pub status: String,
+    pub status_detail: String,
+    pub created: String,
+    pub modified: String,
+}
+
+impl RunRow {
+    pub fn running(&self) -> bool {
+        self.status == "running"
+    }
+}
+
+fn session_row(session: &Value) -> RunRow {
+    RunRow {
+        id: text(session, "/id"),
+        name: text(session, "/displayName"),
+        status: text(session, "/status"),
+        status_detail: text(session, "/statusDetail"),
+        created: text(session, "/createdDateTime"),
+        modified: text(session, "/lastModifiedDateTime"),
+    }
+}
+
+/// The record that proves to Perception you own a host: _msft-verify.<host>
+/// holding the token Perception showed under Approved targets.
+fn owner_record(options: &super::LabOptions, host: &str) -> DnsRecord {
+    let token = if Some(host) == juice::host_name(options).as_deref() {
+        options.juice_token.trim()
+    } else if Some(host) == juice_waf::host_name(options).as_deref() {
+        options.juice_waf_token.trim()
+    } else {
+        ""
+    };
+    let domain = options.juice_domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    let label = host.strip_suffix(&format!(".{domain}")).unwrap_or(host);
+    let mut record = DnsRecord {
+        kind: "TXT",
+        name: format!("_msft-verify.{label}"),
+        fqdn: format!("_msft-verify.{host}"),
+        value: token.to_owned(),
+        required: true,
+        status: RecordStatus::Waiting,
+        seen: Vec::new(),
+        note: String::new(),
+    };
+    record.note = juice::note(&record);
+    record
+}
+
+fn owner_state(record: &DnsRecord) -> &'static str {
+    match record.status {
+        RecordStatus::Found if !record.value.is_empty() => "verified",
+        RecordStatus::Unchecked => "unchecked",
+        _ => "missing",
+    }
+}
+
+/// The lab's hosts, then those EASM found under them.
+fn host_list(options: &super::LabOptions, discovery: Option<&Discovery>) -> Vec<(String, &'static str)> {
+    let mut hosts: Vec<(String, &'static str)> = Vec::new();
+    if let Some(host) = juice::host_name(options) {
+        hosts.push((host, "juice"));
+    }
+    if options.juice_waf {
+        if let Some(host) = juice_waf::host_name(options) {
+            hosts.push((host, "juice-waf"));
+        }
+    }
+    for found in discovery.map(|d| d.hosts.as_slice()).unwrap_or_default() {
+        if !hosts.iter().any(|(h, _)| *h == found.name) {
+            hosts.push((found.name.clone(), "found"));
+        }
+    }
+    hosts
+}
+
+/// The newest session of each host, from Perception's recent sessions.
+async fn last_runs(api: &dyn Api, hosts: &[String]) -> Result<Vec<(String, RunRow)>, String> {
+    let page = api.get(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}")).await?;
+    let mut sessions: Vec<Value> = page.get("value").and_then(Value::as_array).cloned().unwrap_or_default();
+    sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
+    let mut found: Vec<(String, RunRow)> = Vec::new();
+    for session in sessions.iter().take(RECENT) {
+        if found.len() == hosts.len() {
+            break;
+        }
+        let id = text(session, "/id");
+        let Ok(inputs) = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/inputs")).await else { continue };
+        let target = inputs
+            .get("value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|i| text(i, "/kind") == "target")
+            .map(|i| text(i, "/value").trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase());
+        if let Some(host) = target.filter(|t| hosts.contains(t) && !found.iter().any(|(h, _)| h == t)) {
+            found.push((host, session_row(session)));
+        }
+    }
+    Ok(found)
+}
+
+async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
+    let url = format!("{ARM}/subscriptions/{}/resourceGroups/{}/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/{}?api-version=2024-02-01", lab.subscription_id, juice_waf::RG, juice_waf::POLICY);
+    api.get_opt(&url).await.ok().flatten().map(|policy| juice_waf::policy_summary(&policy))
+}
+
+/// Everything the panel shows. Reads only.
+pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> ExposureView {
+    let mut view = ExposureView { portal_url: easm::portal_url(lab), ..Default::default() };
+    match easm::lab_endpoint(api, lab, endpoint).await {
+        Ok(Some(endpoint)) => {
+            view.workspace = true;
+            match easm::discovery(api, lab, &endpoint).await {
+                Ok(discovery) => view.discovery = Some(discovery),
+                Err(e) => view.easm_problem = Some(format!("Defender EASM could not be read: {e}")),
+            }
+        }
+        Ok(None) => {}
+        Err(e) => view.easm_problem = Some(format!("Defender EASM could not be read: {e}")),
+    }
+    let hosts = host_list(&lab.options, view.discovery.as_ref());
+    let mut records: Vec<DnsRecord> = hosts.iter().map(|(h, _)| owner_record(&lab.options, h)).collect();
+    // Only a record with a token is worth asking public DNS about.
+    let mut asked: Vec<DnsRecord> = records.iter().filter(|r| !r.value.is_empty()).cloned().collect();
+    juice::look_up(&mut asked).await;
+    for record in records.iter_mut() {
+        if let Some(seen) = asked.iter().find(|a| a.fqdn == record.fqdn) {
+            *record = seen.clone();
+        }
+    }
+    let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
+    let runs = match last_runs(api, &names).await {
+        Ok(runs) => runs,
+        Err(e) => {
+            view.perception_problem = Some(format!("Perception's sessions could not be read: {e}"));
+            Vec::new()
+        }
+    };
+    let waf = if lab.options.juice_waf { waf_summary(api, lab).await } else { None };
+    let seen: Vec<String> = view.discovery.as_ref().map(|d| d.hosts.iter().map(|h| h.name.clone()).collect()).unwrap_or_default();
+    view.hosts = hosts
+        .into_iter()
+        .zip(records)
+        .map(|((host, origin), record)| HostRow {
+            seen: seen.contains(&host),
+            // The app knows Perception's token for the lab's two hosts only;
+            // for a host EASM found, Perception checks the record itself.
+            owner: if origin == "found" { "unchecked".to_owned() } else { owner_state(&record).to_owned() },
+            last_run: runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone()),
+            waf: (origin == "juice-waf").then(|| waf.clone()).flatten(),
+            record: Some(record),
+            origin: origin.to_owned(),
+            host,
+        })
+        .collect();
+    view
+}
+
+/// Perception's playbook id for its unique name.
+async fn playbook_id(api: &dyn Api, unique: &str) -> Result<String, String> {
+    let page = api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await?;
+    page.get("value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|p| text(p, "/uniqueName") == unique)
+        .map(|p| text(p, "/id"))
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| format!("Perception does not offer the playbook {} in this tenant. Check Perception > Playbooks in the Defender portal.", playbook_title(unique)))
+}
+
+pub fn playbook_title(unique: &str) -> &'static str {
+    if unique == PROTECT { "Protect web app" } else { "Run web pen test" }
+}
+
+/// Which hosts Perception may be started on from the panel: the lab's own,
+/// and those EASM found under them.
+pub fn allowed_host(lab: &LabContext, discovery: Option<&Discovery>, host: &str) -> bool {
+    host_list(&lab.options, discovery).iter().any(|(h, _)| h == host)
+}
+
+/// Starts a Perception session on one host: Run web pen test, or Protect
+/// web app (which also prepares WAF rules for you to approve). Only the
+/// target is given: Perception asks for everything else itself.
+pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {
+    if ![PEN_TEST, PROTECT].contains(&playbook) {
+        return Err("The playbook must be pen-test or protect.".into());
+    }
+    if !allowed_host(lab, discovery, host) {
+        return Err(format!("{host} is not one of the lab's host names or those Defender EASM found under them."));
+    }
+    if playbook == PROTECT && !(lab.options.juice_waf && juice_waf::host_name(&lab.options).as_deref() == Some(host)) {
+        return Err(format!("Protect web app changes Azure Front Door WAF policies only, and {host} is not behind the lab's Front Door. Choose Pen test for it."));
+    }
+    let record = {
+        let mut one = [owner_record(&lab.options, host)];
+        if !one[0].value.is_empty() {
+            juice::look_up(&mut one).await;
+        }
+        one[0].clone()
+    };
+    let lab_host = host_list(&lab.options, None).iter().any(|(h, _)| h == host);
+    if lab_host && owner_state(&record) == "missing" {
+        return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
+    }
+    let id = playbook_id(api, playbook).await?;
+    let body = json!({
+        "playbookDefinition@odata.bind": format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions/{id}"),
+        "inputs": [{ "kind": "target", "value": host }],
+    });
+    let session = api.call(Method::Post, &format!("{GRAPH}/{SESSIONS}"), Some(body)).await.map_err(|e| {
+        let said = e.to_string();
+        if said.contains("403") || said.to_ascii_lowercase().contains("forbidden") {
+            format!("Perception refused to start {}: {said} The lab app needs Perception.Manage.All: choose Set up this tenant again on Connect, then Sign in again there.", playbook_title(playbook))
+        } else {
+            format!("Perception did not start {}: {said}", playbook_title(playbook))
+        }
+    })?;
+    Ok(session_row(&session))
+}
+
+/// One session's status now. Reads only.
+pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("That is not a Perception session id.".into());
+    }
+    Ok(session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?))
+}
+
+/// The lines the command line prints for the panel.
+pub fn lines(view: &ExposureView) -> Vec<String> {
+    let mut out = Vec::new();
+    if !view.workspace {
+        out.push("EASM NOT SET UP: turn on Defender EASM in Lab options (needs Juice Shop with your domain), then hydrate.".to_owned());
+    }
+    if let Some(problem) = &view.easm_problem {
+        out.push(format!("EASM PROBLEM {problem}"));
+    }
+    if let Some(d) = &view.discovery {
+        let state = if d.state.is_empty() { "not run yet" } else { d.state.as_str() };
+        out.push(format!("DISCOVERY {state} (submitted {}, completed {})", or_dash(&d.submitted), or_dash(&d.completed)));
+        if let Some(n) = d.billable {
+            out.push(format!("BILLED BY EASM {n} assets (US$0.011 each a day after the 30-day trial)"));
+        }
+        for asset in &d.outside {
+            out.push(format!("NOT THE LAB'S {} {} (billed until set aside: exposure --set-aside)", asset.kind, asset.name));
+        }
+    }
+    for row in &view.hosts {
+        let run = row.last_run.as_ref().map(|r| format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))).unwrap_or_else(|| "no Perception run yet".into());
+        out.push(format!(
+            "HOST {} [{}] easm:{} owner:{} last run: {}{}",
+            row.host,
+            row.origin,
+            if row.seen { "seen" } else { "not yet" },
+            row.owner,
+            run,
+            row.waf.as_ref().map(|w| format!(" WAF: {w}")).unwrap_or_default()
+        ));
+    }
+    if let Some(problem) = &view.perception_problem {
+        out.push(format!("PERCEPTION PROBLEM {problem}"));
+    }
+    out
+}
+
+fn or_dash(value: &str) -> &str {
+    if value.is_empty() { "-" } else { value }
+}

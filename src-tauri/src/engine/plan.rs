@@ -67,6 +67,7 @@ pub const AZURE_STEPS: &[&str] = &[
     "mcp-server", "mcp-gateway", "mcp-agent-tool", "juice-shop", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain",
     "scenario-cloud", "scenario-defender", "scenario-signals",
     "identity-servers", "identity-domain", "identity-sensor", "identity-signals",
+    "easm-workspace", "easm-discovery",
 ];
 
 /// Evidence of a step that Lab options turned off.

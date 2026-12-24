@@ -275,6 +275,8 @@ pub enum Audience {
     Arm,
     /// Microsoft Foundry project endpoints (https://<resource>.services.ai.azure.com/api/projects/...).
     Foundry,
+    /// Microsoft Defender EASM's data plane (https://<region>.easm.defender.microsoft.com/...).
+    Easm,
     /// Exchange Online PowerShell (reads only).
     Exchange,
     /// Security & Compliance PowerShell (reads only).
@@ -330,9 +332,20 @@ pub fn audience_for(url: &str) -> Option<Audience> {
         Some(Audience::Arm)
     } else if is_foundry_url(url) {
         Some(Audience::Foundry)
+    } else if is_easm_url(url) {
+        Some(Audience::Easm)
     } else {
         None
     }
+}
+
+/// Defender EASM's regional data plane: https://<region>.easm.defender.microsoft.com/...
+pub(crate) fn is_easm_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    host.strip_suffix(".easm.defender.microsoft.com")
+        .is_some_and(|region| !region.is_empty() && region.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        && rest.len() > host.len()
 }
 
 /// A Foundry project endpoint on a lab resource: https://<name>.services.ai.azure.com/...
@@ -858,6 +871,10 @@ mod tests {
         assert_eq!(audience_for("https://graph.microsoft.com.evil.test/x"), None);
         assert_eq!(audience_for("https://evil.test/https://graph.microsoft.com/"), None);
         assert_eq!(audience_for("https://aif-e7lab-x.services.ai.azure.com/api/projects/p/agents"), Some(Audience::Foundry));
+        assert_eq!(audience_for("https://eastus.easm.defender.microsoft.com/subscriptions/s/resourceGroups/r/workspaces/w/assets"), Some(Audience::Easm));
+        assert_eq!(audience_for("https://evil.example/eastus.easm.defender.microsoft.com/x"), None);
+        assert_eq!(audience_for("https://a.b.easm.defender.microsoft.com/x"), None);
+        assert_eq!(audience_for("https://eastus.easm.defender.microsoft.com"), None);
         assert_eq!(audience_for("https://a.b.services.ai.azure.com/x"), None);
         assert_eq!(audience_for("https://x.services.ai.azure.com.evil.test/x"), None);
         assert_eq!(audience_for("https://evil.test/x.services.ai.azure.com/"), None);

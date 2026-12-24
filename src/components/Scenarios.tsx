@@ -9,6 +9,7 @@ import { gapsUnread, type CommandResult, type LabGaps } from "../lab-view";
 import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
 import { ScenarioTree } from "./ScenarioTree";
 import { IdentityPanel } from "./IdentityPanel";
+import { ExposurePanel } from "./ExposurePanel";
 import { ALERT_KINDS, STATES, playbookId, sortedPlaybooks } from "./scenario-states";
 
 export { ALERT_KINDS, FINDING_STATES, STATES, playbookId, sortedFindings, sortedPlaybooks } from "./scenario-states";
@@ -87,6 +88,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   </div></div>;
 
   const waf = view?.waf && <WafPanel lab={lab} waf={view.waf} locked={locked} why={why} runOperation={runOperation} onDone={read} onError={onError} />;
+  const exposure = lab.options?.easm && <ExposurePanel lab={lab} signedIn={signedIn} locked={locked} why={why} onSignIn={onSignIn} onError={onError} />;
   const identity = view?.identity && <IdentityPanel lab={lab} identity={view.identity} locked={locked} why={why} groupUrl={group => groupUrl(lab, group)} runOperation={runOperation} onDone={read} onError={onError} />;
 
   if (!chosen) return <>
@@ -97,6 +99,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     </div></div>
     {identity}
     {waf}
+    {exposure}
     {view && <PlaybookList view={view} shown={shown} onError={onError} />}
   </>;
 
@@ -136,6 +139,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
 
     {identity}
     {waf}
+    {exposure}
     {view && view.resources.length > 0 && <section className="panel form-panel"><ScenarioTree view={view} heading="h2" onPlaybook={show} /></section>}
     {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;

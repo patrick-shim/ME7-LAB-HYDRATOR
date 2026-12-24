@@ -251,6 +251,7 @@ pub(crate) fn initial_options() -> LabOptions {
         agent_org_share: false,
         perception_scenarios: false,
         identity: false,
+        easm: false,
     }
 }
 
@@ -287,7 +288,8 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
         return Err("Budget must be between 10 and 5000 US dollars.".into());
     }
     engine::juice::check_options(options)?;
-    engine::juice_waf::check_options(options)
+    engine::juice_waf::check_options(options)?;
+    engine::easm::check_options(options)
 }
 
 #[tauri::command]

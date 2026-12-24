@@ -50,6 +50,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "agent-chat" => "agent-chat",
         "perception-cost" => "perception-cost",
         "scenario-alerts" => "scenario-alerts",
+        "exposure" => "exposure",
         "permissions" => "permissions",
         // Dehydrate > Remove tenant setup and forget this lab, with the window's sign-in.
         "remove-setup" if !args.flag("check-only") => "remove-setup",
@@ -144,6 +145,8 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "changes": command == "plan",
         "message": args.value("message"),
         "conversation": args.value("conversation"),
+        "host": args.value("host"),
+        "session": args.value("session"),
     });
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), super::output::setup_line_for_command_line(v["text"].as_str().unwrap_or("")));
@@ -262,6 +265,17 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         let reply: engine::agentchat::AgentReply = serde_json::from_value(value).map_err(|e| e.to_string())?;
         for line in agent_lines(&reply) {
             println!("{line}");
+        }
+        return Ok(());
+    }
+    if command == "exposure" {
+        if args.value("action").is_none() {
+            let view: engine::exposure::ExposureView = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            for line in engine::exposure::lines(&view) {
+                println!("{line}");
+            }
+        } else {
+            println!("{value}");
         }
         return Ok(());
     }

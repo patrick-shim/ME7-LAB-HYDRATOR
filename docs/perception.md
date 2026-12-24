@@ -113,6 +113,23 @@ Then add the WAF host name under **Perception > Agents > Web App Pen Test Agent 
 
 Front Door bills its base fee every month while it exists, plus traffic. **Save cost** removes the second Juice Shop and Front Door with its WAF policy; the next Hydrate makes them again. **Dehydrate** removes the second Juice Shop and, unless you choose **Keep for next time**, Front Door with its WAF policy (from the command line, `dehydrate --undo-tenant-wide juice-waf-home` removes it; `--keep-all` keeps it). A new Front Door gets the same `…azurefd.net` address, so the CNAME can stay; only the `_dnsauth` value changes. Changing the tier in Lab options makes Front Door again. On the command line: `options --juice-waf on [--juice-waf-host <label>] [--juice-waf-tier standard|premium] [--juice-waf-token <token>]`, and `juice-dns --waf` prints the records and their state.
 
+## Defender EASM (lab option)
+
+Microsoft Defender External Attack Surface Management (EASM) looks at the lab from the internet, the way an attacker would: its host names, their addresses and certificates. This option, on top of Juice Shop with your domain, lets EASM find what the lab shows and hands it to Perception: the **Perception scenarios** page lists each host with its owner check, its last Perception run and the WAF in front of it, and starts Perception's **Run web pen test** or **Protect web app** on it.
+
+| Step | How | What the app does |
+| --- | --- | --- |
+| Make a Defender EASM workspace | Automatic | Registers the `Microsoft.Easm` provider on the lab subscription if needed, and makes the workspace `easm-e7lab-<lab id>` in the lab's resource group, in a region EASM offers (East US for East US 2, the nearest one elsewhere) |
+| Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `e7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, and the WAF host name with that option), never your whole domain, runs it, and runs it again every week. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
+
+The panel **External attack surface** on the **Perception scenarios** page shows the last discovery, the hosts, what EASM confirmed that is not the lab's, and what EASM bills today. For each host:
+
+- **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. For Juice Shop's two host names, paste the token in Lab options and the app checks the record; for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
+- **Last Perception run**: the newest Perception session whose target is the host, read from Microsoft Graph.
+- **Pen test** starts Perception's **Run web pen test** on the host; **Protect web app** (the Front Door host name only) starts the playbook that also prepares WAF rules for you to approve. The app asks first: Perception bills each run to its pay-as-you-go plan. It sends only the target; Perception uses its own defaults for the rest.
+
+Buttons below the list run the discovery again, set aside what is not the lab's, and open the EASM inventory in the Azure portal. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The lab app needs Defender EASM's permissions and Microsoft Graph Perception.Manage.All: choose **Set up this tenant again** on Connect after updating to 1.0.50. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|pen-test|protect|session]`.
+
 ## Perception scenarios (lab option)
 
 Perception's playbooks need something to work on: an alert to triage, misconfigurations to prioritize, an attack path to close. A new lab has none. This option gives them a small, fixed scenario, so your team spends its time running and explaining the playbooks, not building a target. The playbooks themselves are Microsoft's and cannot be changed; the scenario was matched to the 13 playbooks a tenant lists under **Perception > Playbooks** in December 2026.

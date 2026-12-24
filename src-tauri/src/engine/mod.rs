@@ -32,6 +32,8 @@ pub mod agentchat;
 pub mod ai_agents;
 pub mod foundry;
 pub mod governance;
+pub mod easm;
+pub mod exposure;
 pub mod juice;
 pub mod juice_waf;
 pub mod licenses;
@@ -219,6 +221,11 @@ pub struct LabOptions {
     /// identity scenarios (1.0.40).
     #[serde(default)]
     pub identity: bool,
+    /// Lab option: Microsoft Defender EASM looks at the lab from the
+    /// internet, starting from Juice Shop's host names, and the Perception
+    /// scenarios page starts Perception's web playbooks on what it found (1.0.50).
+    #[serde(default)]
+    pub easm: bool,
 }
 
 impl LabOptions {

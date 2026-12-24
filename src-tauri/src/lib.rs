@@ -33,7 +33,7 @@ pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_optio
 pub(crate) use commands::preferences::{open_external, save_ui_language, saved_ui_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::turn_identity_off;
-pub(crate) use commands::scenarios::{agent_chat_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
+pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::vm_power_error;
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
@@ -264,7 +264,7 @@ pub fn run() {
             commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_access_sign_in, commands::session::cancel_setup, commands::session::sign_out, commands::session::stop_operation,
             commands::options::list_subscriptions, commands::options::select_subscription, commands::options::list_license_skus, commands::options::license_plan, commands::options::persona_catalog, commands::options::default_options, commands::options::time_zones, commands::options::save_options, commands::options::scan_readiness,
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
-            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
+            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
             commands::status::vm_access, commands::status::lab_status, commands::status::issue_access_pass, commands::status::vm_power,
             commands::dehydrate::tenant_wide_preview, commands::dehydrate::dehydrate_preview, commands::dehydrate::dehydrate_lab, commands::dehydrate::remove_tenant_setup, commands::dehydrate::setup_removal_blocker, commands::dehydrate::grants_checked,
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,

@@ -104,7 +104,7 @@ fn is_arm_resource(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or_default();
     path.starts_with(crate::api::ARM)
         && (is_resource_group(url)
-            || ["/Microsoft.Compute/", "/Microsoft.CognitiveServices/", "/Microsoft.OperationalInsights/workspaces/", "/Microsoft.DesktopVirtualization/", "/Microsoft.Network/", "/Microsoft.App/", "/Microsoft.ApiManagement/"]
+            || ["/Microsoft.Compute/", "/Microsoft.CognitiveServices/", "/Microsoft.OperationalInsights/workspaces/", "/Microsoft.DesktopVirtualization/", "/Microsoft.Network/", "/Microsoft.App/", "/Microsoft.ApiManagement/", "/Microsoft.Easm/"]
                 .iter()
                 .any(|p| path.to_ascii_lowercase().contains(&p.to_ascii_lowercase()))
             // the resource itself, not an extension resource under it

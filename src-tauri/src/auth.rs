@@ -42,6 +42,9 @@ pub const GRAPH_SCOPES: &[&str] = &[
 pub const GRAPH_WRITE_SCOPES: &[&str] = &[
     // Read only: the Perception readiness step reads playbook definitions.
     "Perception.Read.All",
+    // Perception scenarios > External attack surface starts Perception's
+    // web playbooks on the lab's host names (security/agenticSecurity/sessions).
+    "Perception.Manage.All",
     "User.ReadWrite.All",
     "Group.ReadWrite.All",
     "LicenseAssignment.ReadWrite.All",
@@ -86,6 +89,10 @@ pub const GRAPH_WRITE_SCOPES: &[&str] = &[
 pub const AZURE_SCOPE: &str = "https://management.azure.com/user_impersonation";
 /// Microsoft Foundry data plane (agents), resource app "Azure Machine Learning Services".
 pub const FOUNDRY_SCOPE: &str = "https://ai.azure.com/user_impersonation";
+/// Microsoft Defender EASM data plane (discovery groups and assets of the
+/// lab's EASM workspace), resource app "EASM API". `.default` asks for what
+/// tenant setup granted.
+pub const EASM_SCOPE: &str = "https://easm.defender.microsoft.com/.default";
 /// Office 365 Exchange Online, delegated Exchange.Manage. Used only for reads
 /// (the PowerShell sessions are limited to Get-* cmdlets).
 pub const EXCHANGE_SCOPE: &str = "https://outlook.office365.com/Exchange.Manage";
@@ -145,6 +152,8 @@ pub enum Resource {
     GraphWrite,
     Azure,
     Foundry,
+    /// Microsoft Defender EASM's data plane.
+    Easm,
     /// Exchange Online PowerShell, for one read: is the unified audit log on.
     Exchange,
     /// Security & Compliance PowerShell, for reads of the Purview DSPM policies.
@@ -152,7 +161,7 @@ pub enum Resource {
 }
 
 impl Resource {
-    pub const ALL: [Resource; 6] = [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange, Resource::Compliance];
+    pub const ALL: [Resource; 7] = [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Easm, Resource::Exchange, Resource::Compliance];
 }
 
 struct CachedToken {
@@ -170,6 +179,7 @@ pub struct AuthSession {
     graph_write: Option<CachedToken>,
     azure: Option<CachedToken>,
     foundry: Option<CachedToken>,
+    easm: Option<CachedToken>,
     exchange: Option<CachedToken>,
     compliance: Option<CachedToken>,
     refresh_token: Option<RefreshToken>,
@@ -223,6 +233,7 @@ impl AuthSession {
             graph_write: None,
             azure: None,
             foundry: None,
+            easm: None,
             exchange: None,
             compliance: None,
             refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
@@ -237,6 +248,7 @@ impl AuthSession {
             Resource::GraphWrite => self.graph_write = None,
             Resource::Azure => self.azure = None,
             Resource::Foundry => self.foundry = None,
+            Resource::Easm => self.easm = None,
             Resource::Exchange => self.exchange = None,
             Resource::Compliance => self.compliance = None,
         }
@@ -249,6 +261,7 @@ impl AuthSession {
             Resource::GraphWrite => self.graph_write.as_ref(),
             Resource::Azure => self.azure.as_ref(),
             Resource::Foundry => self.foundry.as_ref(),
+            Resource::Easm => self.easm.as_ref(),
             Resource::Exchange => self.exchange.as_ref(),
             Resource::Compliance => self.compliance.as_ref(),
         };
@@ -273,6 +286,7 @@ impl AuthSession {
             Resource::GraphWrite => self.graph_write = Some(token),
             Resource::Azure => self.azure = Some(token),
             Resource::Foundry => self.foundry = Some(token),
+            Resource::Easm => self.easm = Some(token),
             Resource::Exchange => self.exchange = Some(token),
             Resource::Compliance => self.compliance = Some(token),
         }
@@ -421,6 +435,7 @@ pub fn resource_name(resource: Resource) -> &'static str {
         Resource::GraphWrite => "Microsoft Graph (write)",
         Resource::Azure => "Azure",
         Resource::Foundry => "Microsoft Foundry",
+        Resource::Easm => "Microsoft Defender EASM",
         Resource::Exchange | Resource::Compliance => "Exchange Online",
     }
 }
@@ -496,6 +511,7 @@ impl RefreshError {
                     Resource::Graph => "Sign in again and check the app's delegated permissions, admin consent, and Conditional Access requirements.",
                     Resource::GraphWrite => "Choose Set up this tenant again on Connect so the lab app has its write permissions, then Sign in again there.",
                     Resource::Foundry => "Choose Set up this tenant again on Connect so the lab app can create Foundry agents, then Sign in again there.",
+                    Resource::Easm => "Choose Set up this tenant again on Connect so the lab app can run Defender EASM discovery, then Sign in again there.",
                     Resource::Exchange | Resource::Compliance => "Choose Set up this tenant again on Connect so the lab app can read the audit and Purview settings, then Sign in again there.",
                 }
                 .to_owned(),
@@ -662,6 +678,7 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
     ("Mail.Send", "Perception scenarios need it to mail you the harmless test phish (added in 1.0.29)", "scenarios"),
     ("AppCatalog.ReadWrite.All", "Hydrate and Dehydrate need it to delete the Teams copies the lab's sample agent leaves behind (added in 1.0.31)", "dehydrate"),
     ("SecurityIdentitiesSensors.ReadWrite.All", "Active Directory and Defender for Identity need it to activate and check the domain controller's sensor, and Dehydrate to delete its record (added in 1.0.40)", "scenarios"),
+    ("Perception.Manage.All", "Perception scenarios > External attack surface needs it to start Perception's pen test or Protect web app on a lab host (added in 1.0.50)", "scenarios"),
 ];
 
 async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
@@ -718,6 +735,7 @@ where
         graph_write: None,
         azure: None,
         foundry: None,
+        easm: None,
         exchange: None,
         compliance: None,
         refresh_token: response.refresh_token().cloned(),
@@ -839,6 +857,7 @@ fn resource_scopes(resource: Resource) -> Vec<String> {
         Resource::GraphWrite => vec!["https://graph.microsoft.com/.default".to_owned()],
         Resource::Azure => vec![AZURE_SCOPE.to_owned()],
         Resource::Foundry => vec![FOUNDRY_SCOPE.to_owned()],
+        Resource::Easm => vec![EASM_SCOPE.to_owned()],
         Resource::Exchange => vec![EXCHANGE_SCOPE.to_owned()],
         Resource::Compliance => vec![COMPLIANCE_SCOPE.to_owned()],
     }
@@ -1647,11 +1666,11 @@ mod tests {
         use base64::Engine;
         let token = |claims: serde_json::Value| format!("h.{}.s", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string()));
         let wanted: Vec<&'static str> = LATER_WRITE_SCOPES.iter().map(|(s, _, _)| *s).collect();
-        let later = ["AppCatalog.ReadWrite.All", "SecurityIdentitiesSensors.ReadWrite.All"];
+        let later = ["AppCatalog.ReadWrite.All", "SecurityIdentitiesSensors.ReadWrite.All", "Perception.Manage.All"];
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Device.ReadWrite.All" })), &wanted), [&["Directory.AccessAsUser.All", "Mail.Send"][..], &later].concat());
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All" })), &wanted), [&["Mail.Send"][..], &later].concat());
         assert_eq!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send" })), &wanted), later);
-        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send AppCatalog.ReadWrite.All SecurityIdentitiesSensors.ReadWrite.All" })), &wanted).is_empty());
+        assert!(missing_scopes(&token(serde_json::json!({ "scp": "User.ReadWrite.All Directory.AccessAsUser.All Mail.Send AppCatalog.ReadWrite.All SecurityIdentitiesSensors.ReadWrite.All Perception.Manage.All" })), &wanted).is_empty());
         assert!(later.contains(&crate::engine::published::TEAMS_DELETE_SCOPE));
         assert!(LATER_WRITE_SCOPES.iter().all(|(_, _, page)| ["dehydrate", "scenarios"].contains(page)));
         assert!(missing_scopes("opaque-token", &wanted).is_empty());

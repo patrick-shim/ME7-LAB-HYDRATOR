@@ -17,6 +17,12 @@ const GRAPH_APP: &str = "00000003-0000-0000-c000-000000000000";
 const ARM_APP: &str = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
 const FOUNDRY_APP: &str = "18a66f5f-dbdf-4c17-9dd7-1634712a9cbe";
 const EXCHANGE_APP: &str = "00000002-0000-0ff1-ce00-000000000000";
+/// "EASM API", the Microsoft Defender EASM data plane (https://easm.defender.microsoft.com).
+const EASM_APP: &str = "b7faa489-a4c8-4b39-bb0c-842c3de2de6a";
+/// What the lab's EASM steps do on the data plane: read the workspace, set
+/// up and run the discovery group, read and dismiss assets, read the tasks
+/// a dismissal makes. bootstrap.ps1 keeps the same list.
+pub(crate) const EASM_SCOPES: [&str; 5] = ["Workspace.Read.All", "DiscoveryGroup.ReadWrite.All", "DiscoveryRun.ReadWrite.All", "AssetResource.ReadWrite.All", "Task.Read.All"];
 const APP_SELECT: &str = "id,appId,displayName,createdDateTime,tags,passwordCredentials,keyCredentials,publicClient,web,spa";
 
 /// The admin's setup token, for Microsoft Graph only.
@@ -369,6 +375,22 @@ where
         progress("Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.".into());
     }
 
+    // Microsoft Defender EASM's data plane, for the lab's EASM option. Optional.
+    let easm_sp = match get_sp(api, EASM_APP).await? {
+        Some(sp) => Some(sp),
+        None => match add_sp(api, EASM_APP, pause).await {
+            Ok(sp) => Some(sp),
+            Err(_) => {
+                progress("Microsoft Defender EASM is not available in this tenant; skipping its permission.".into());
+                None
+            }
+        },
+    };
+    let easm_scopes: Vec<&Value> = EASM_SCOPES.iter().filter_map(|name| scope(easm_sp.as_ref(), name)).collect();
+    if easm_sp.is_some() && easm_scopes.is_empty() {
+        progress("Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.".into());
+    }
+
     // Office 365 Exchange Online, Exchange.Manage: read-only checks of the
     // audit log and the Purview DSPM policies. Optional.
     let exchange_sp = get_sp(api, EXCHANGE_APP).await?;
@@ -414,6 +436,10 @@ where
     }
     if let Some(s) = &foundry_scope {
         access.push(json!({ "resourceAppId": FOUNDRY_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
+    }
+    if !easm_scopes.is_empty() {
+        let easm_access: Vec<Value> = easm_scopes.iter().map(|s| json!({ "id": text(s, "id"), "type": "Scope" })).collect();
+        access.push(json!({ "resourceAppId": EASM_APP, "resourceAccess": easm_access }));
     }
     let body = json!({
         "displayName": "E7 Lab Hydrator",
@@ -540,6 +566,10 @@ where
     if let (Some(sp), Some(_)) = (&foundry_sp, &foundry_scope) {
         set_grant(api, &sp_id, &text(sp, "id"), me, "user_impersonation").await?;
     }
+    if let (Some(sp), false) = (&easm_sp, easm_scopes.is_empty()) {
+        let names: Vec<String> = easm_scopes.iter().map(|s| text(s, "value")).collect();
+        set_grant(api, &sp_id, &text(sp, "id"), me, &names.join(" ")).await?;
+    }
     if let (Some(sp), Some(_)) = (&exchange_sp, &exchange_scope) {
         set_grant(api, &sp_id, &text(sp, "id"), me, "Exchange.Manage").await?;
     }
@@ -604,7 +634,7 @@ mod tests {
     /// yet, and every grant made.
     fn defaults(api: &FakeApi) {
         api.expect(Method::Get, "tags/any", 200, json!({ "value": [] }));
-        for _ in 0..4 {
+        for _ in 0..5 {
             api.expect(Method::Get, "federatedIdentityCredentials", 200, json!({ "value": [] }))
                 .expect(Method::Get, "oauth2PermissionGrants?$filter", 200, json!({ "value": [] }))
                 .expect(Method::Post, "/v1.0/oauth2PermissionGrants", 201, json!({ "id": "new-grant" }));
@@ -616,6 +646,7 @@ mod tests {
             .expect(Method::Get, &format!("appId eq '{ARM_APP}'"), 200, sp("arm-sp", &[("user_impersonation", "a1")]))
             .expect(Method::Get, &format!("appId eq '{FOUNDRY_APP}'"), 200, sp("foundry-sp", &[("user_impersonation", "f1")]))
             .expect(Method::Get, &format!("appId eq '{EXCHANGE_APP}'"), 200, sp("exo-sp", &[("Exchange.Manage", "e1")]))
+            .expect(Method::Get, &format!("appId eq '{EASM_APP}'"), 200, sp("easm-sp", &[("Workspace.Read.All", "w1"), ("DiscoveryGroup.ReadWrite.All", "d1"), ("Tag.ReadWrite.All", "t1")]))
             .expect(Method::Get, "organization", 200, json!({ "value": [{ "id": "tenant-1", "displayName": "Contoso" }] }));
     }
 
@@ -636,9 +667,12 @@ mod tests {
         let created = api.calls_matching(Method::Post, "/v1.0/applications")[0].clone().unwrap();
         assert_eq!(created["tags"], json!([TAG]));
         assert_eq!(created["publicClient"]["redirectUris"], json!(["http://localhost"]));
-        assert_eq!(created["requiredResourceAccess"].as_array().unwrap().len(), 4, "Graph, Azure, Exchange and Foundry");
+        assert_eq!(created["requiredResourceAccess"].as_array().unwrap().len(), 5, "Graph, Azure, Exchange, Foundry and EASM");
+        let easm = created["requiredResourceAccess"].as_array().unwrap().iter().find(|r| r["resourceAppId"] == EASM_APP).unwrap();
+        assert_eq!(easm["resourceAccess"], json!([{ "id": "w1", "type": "Scope" }, { "id": "d1", "type": "Scope" }]), "only the scopes the lab uses");
         let grants = api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants");
-        assert_eq!(grants.len(), 4);
+        assert_eq!(grants.len(), 5);
+        assert!(grants.iter().flatten().any(|g| g["scope"] == "Workspace.Read.All DiscoveryGroup.ReadWrite.All"), "{grants:?}");
         for grant in grants.iter().flatten() {
             assert_eq!(grant["consentType"], "Principal");
             assert_eq!(grant["principalId"], ME);
@@ -660,7 +694,7 @@ mod tests {
         defaults(&api);
         set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |_| {}).await.unwrap();
         assert_eq!(api.calls_matching(Method::Patch, "oauth2PermissionGrants/grant-1").len(), 1);
-        assert_eq!(api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants").len(), 3);
+        assert_eq!(api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants").len(), 4);
     }
 
     #[tokio::test]
@@ -1018,10 +1052,12 @@ mod tests {
             "was changed after tenant setup made it",
             "Microsoft Foundry was just added to this tenant",
             "Exchange Online is not available in this tenant",
+            "Microsoft Defender EASM was just added to this tenant",
+            "Microsoft Defender EASM is not available in this tenant",
         ] {
             assert!(script.contains(reason), "bootstrap.ps1 lost: {reason}");
         }
-        for scope in ["Exchange.Manage", "user_impersonation", GRAPH_APP, ARM_APP, FOUNDRY_APP, EXCHANGE_APP] {
+        for scope in ["Exchange.Manage", "user_impersonation", GRAPH_APP, ARM_APP, FOUNDRY_APP, EXCHANGE_APP, EASM_APP].into_iter().chain(EASM_SCOPES) {
             assert!(script.contains(scope), "bootstrap.ps1 lost {scope}");
         }
         let app = json!({ "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] }, "web": { "redirectUris": ["https://evil.test"] } });

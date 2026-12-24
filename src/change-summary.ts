@@ -164,6 +164,7 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
       facts.push({ icon: "shield", text: t("A second Juice Shop behind Azure Front Door's WAF at {address} (Front Door {tier})", { address: `${label}.${domain}`.toLowerCase(), tier: options.juiceWafTier === "premium" ? "Premium" : "Standard" }) });
     }
   }
+  if (options.easm && options.juiceShop) facts.push({ icon: "globe", text: t("Defender EASM looks at the lab's host names from the internet") });
   if (options.identity) facts.push({ icon: "shield", text: t("An Active Directory domain watched by Defender for Identity") });
   facts.push({ icon: "billing", text: t("Budget alert at US${amount} a month", { amount: options.budgetUsd }) });
   return facts;

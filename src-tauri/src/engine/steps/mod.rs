@@ -56,6 +56,8 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::juice_waf::JuiceWaf),
         Box::new(super::juice_waf::JuiceWafDns),
         Box::new(super::juice_waf::JuiceWafDomain),
+        Box::new(super::easm::EasmWorkspace),
+        Box::new(super::easm::EasmDiscovery),
         Box::new(super::scenarios::ScenarioCloud),
         Box::new(super::scenarios::ScenarioDefender),
         Box::new(super::scenarios::ScenarioSignals),

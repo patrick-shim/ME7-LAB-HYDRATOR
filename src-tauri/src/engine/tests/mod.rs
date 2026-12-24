@@ -14,6 +14,8 @@ mod computers;
 mod active_directory;
 mod defender;
 mod dehydrate;
+mod easm;
+mod exposure;
 mod foundry_steps;
 mod governance_steps;
 mod identity;
@@ -68,6 +70,7 @@ fn lab() -> LabContext {
             agent_org_share: false,
             perception_scenarios: false,
             identity: false,
+            easm: false,
         },
         other_labs: vec![],
     }

@@ -84,6 +84,8 @@ export interface LabOptions {
   juiceWafTier?: string;
   /** The token Perception shows for the WAF host name under Approved targets. */
   juiceWafToken?: string;
+  /** Lab option: Defender EASM looks at the lab from the internet, from the Juice Shop host names (1.0.50). */
+  easm?: boolean;
   /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
   licenseLenders?: string[];
   /** Lab option: publish the sample agent to everyone in the organization (after your approval), not only for you. */
@@ -598,4 +600,47 @@ export interface OtherLabs {
   labs: OtherLab[];
   /** Places that could not be read: the list may be incomplete. */
   unchecked: string[];
+}
+
+/** Perception scenarios > External attack surface (engine/exposure.rs ExposureView). */
+export interface ExposureView {
+  workspace: boolean;
+  discovery?: EasmDiscovery | null;
+  easmProblem?: string | null;
+  hosts: ExposureHost[];
+  perceptionProblem?: string | null;
+  portalUrl: string;
+}
+
+/** What Defender EASM knows about the lab (engine/easm.rs Discovery). */
+export interface EasmDiscovery {
+  /** pending, running, completed or failed; empty when it never ran. */
+  state: string;
+  submitted: string;
+  completed: string;
+  hosts: { name: string; addresses: string[]; firstSeen: string }[];
+  /** Confirmed but not the lab's: billed until set aside. */
+  outside: { kind: string; name: string }[];
+  billable?: number | null;
+}
+
+export interface ExposureHost {
+  host: string;
+  origin: "juice" | "juice-waf" | "found";
+  seen: boolean;
+  owner: "verified" | "missing" | "unchecked";
+  record?: DnsRecord | null;
+  lastRun?: PerceptionRun | null;
+  waf?: string | null;
+}
+
+/** One Perception session (Microsoft Graph security/agenticSecurity/sessions). */
+export interface PerceptionRun {
+  id: string;
+  name: string;
+  /** notStarted, running, succeeded or failed. */
+  status: string;
+  statusDetail: string;
+  created: string;
+  modified: string;
 }

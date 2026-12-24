@@ -11,7 +11,7 @@ export const JOURNEY_STEPS: Record<Exclude<JourneyId, "isoc">, readonly string[]
   signals: ["log-analytics", "entra-diagnostics", "sentinel"],
   defender: ["defender-portal", "defender-urbac"],
   ai: ["defender-ai-protection", "foundry-account", "foundry-project", "foundry-model", "foundry-access", "foundry-agent", "mcp-server", "mcp-gateway", "mcp-agent-tool", "agent-publish", "agent-approval", "agent365", "mcp-agent365", "vm-agents", "local-agents"],
-  perception: ["perception-readiness", "perception", "perception-agents", "perception-ready", "juice-shop", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain", "scenario-cloud", "scenario-defender", "scenario-signals", "identity-servers", "identity-domain", "identity-sensor", "identity-signals"],
+  perception: ["perception-readiness", "perception", "perception-agents", "perception-ready", "juice-shop", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain", "easm-workspace", "easm-discovery", "scenario-cloud", "scenario-defender", "scenario-signals", "identity-servers", "identity-domain", "identity-sensor", "identity-signals"],
 };
 
 /** iSOC lights up once these areas are complete. */

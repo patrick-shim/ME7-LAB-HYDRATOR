@@ -1,0 +1,172 @@
+import { useCallback, useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { dateLocale, t } from "../i18n";
+import { useConfirmFocus } from "../confirm-focus";
+import { Icon, copyText, errorText, openLink } from "../ui";
+import { BrandChip } from "./PageParts";
+import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../types";
+
+/** The Defender portal, where Perception's sessions show. */
+const DEFENDER_URL = "https://security.microsoft.com/";
+
+type Playbook = "pen-test" | "protect";
+
+/** Which way a Perception run went, for its row. */
+export function runTone(run?: PerceptionRun | null): "run" | "ok" | "bad" | "none" {
+  if (!run) return "none";
+  const status = run.status.toLowerCase();
+  if (status === "running" || status === "notstarted") return "run";
+  if (status === "succeeded" || status === "completed") return "ok";
+  return "bad";
+}
+
+function when(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
+}
+
+function runText(run?: PerceptionRun | null): string {
+  const tone = runTone(run);
+  if (!run || tone === "none") return t("Not tested yet");
+  const name = run.name || t("Perception session");
+  if (tone === "run") return run.statusDetail === "waitingForInput" ? t("{name} waits for you in the Defender portal", { name }) : t("{name} running", { name });
+  if (tone === "ok") return t("{name} done {time}", { name, time: when(run.modified || run.created) });
+  return t("{name} stopped {time}", { name, time: when(run.modified || run.created) });
+}
+
+function originText(origin: ExposureHost["origin"]): string {
+  if (origin === "juice-waf") return t("Azure Front Door with WAF");
+  if (origin === "juice") return t("Juice Shop, no WAF");
+  return t("Found by EASM only");
+}
+
+function discoveryText(view: ExposureView): { value: string; note: string } {
+  const d = view.discovery;
+  if (!view.workspace) return { value: t("Not set up"), note: t("Continue hydrating makes it") };
+  if (!d || !d.state) return { value: t("Not run yet"), note: t("Runs weekly once started") };
+  if (d.state === "completed") return { value: when(d.completed) || t("Done"), note: t("Runs again every week") };
+  if (d.state === "failed") return { value: t("Did not finish"), note: t("Choose Run discovery again") };
+  return { value: t("Running"), note: t("Can take a few hours") };
+}
+
+/**
+ * Perception scenarios > External attack surface: what Defender EASM found
+ * of the lab, whether Perception may test each host, its last Perception
+ * run and the WAF in front of it, and the buttons that start Perception.
+ */
+export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }: {
+  lab: LabProfile; signedIn: boolean; locked: boolean; why?: string;
+  onSignIn: () => void; onError: (value: unknown) => void;
+}) {
+  const [view, setView] = useState<ExposureView | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
+  const [asking, setAsking] = useState<{ host: string; playbook: Playbook } | null>(null);
+  const [record, setRecord] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const question = useConfirmFocus<HTMLDivElement>(!!asking);
+
+  const read = useCallback(async () => {
+    setBusy("read"); setProblem(null);
+    try { setView(await invoke<ExposureView>("exposure_view", { labId: lab.labId })); } catch (value) { setProblem(errorText(value)); } finally { setBusy(null); }
+  }, [lab.labId]);
+
+  useEffect(() => { if (signedIn) void read(); }, [signedIn, read]);
+
+  async function act(action: "discover" | "set-aside" | Playbook, host?: string) {
+    setAsking(null); setBusy(action); setProblem(null); setDone(null);
+    try {
+      await invoke("exposure_action", { labId: lab.labId, action, host: host ?? null, session: null });
+      setDone(action === "discover" ? t("Defender EASM started its discovery again. It can take a few hours; this page shows the result once it is done.")
+        : action === "set-aside" ? t("Set aside what EASM confirmed that is not the lab's, so EASM stops billing it.")
+        : t("Perception started {playbook} on {host}. Follow it here and in the Defender portal.", { playbook: action === "protect" ? t("Protect web app") : t("Run web pen test"), host: host ?? "" }));
+      await read();
+    } catch (value) { setProblem(errorText(value)); } finally { setBusy(null); }
+  }
+
+  async function copy(key: string, text: string) {
+    setCopied((await copyText(text)) ? key : `${key}:no`);
+  }
+
+  const heading = <div className="panel-title"><BrandChip brand="security" icon="globe" /><h2>{t("External attack surface")}</h2></div>;
+  const intro = <p className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from its own host names. Below is what it found. Pick a host and let Perception test it: Pen test finds weaknesses, Protect web app also prepares WAF rules for you to approve.")}</p>;
+
+  if (!signedIn) return <section className="panel form-panel">{heading}{intro}
+    <div className="notice turn"><Icon name="key" size={17} /><div>{t("Sign in on Connect to see what Defender EASM found.")} <button className="button small" onClick={onSignIn}>{t("Open Connect")}</button></div></div>
+  </section>;
+
+  const discovery = view ? discoveryText(view) : null;
+  const outside = view?.discovery?.outside.length ?? 0;
+  const starting = busy === "pen-test" || busy === "protect";
+  return <section className="panel form-panel">
+    {heading}
+    {intro}
+    {!view && busy === "read" && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what Defender EASM found…")}</span></div>}
+    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
+    {done && <div className="notice ok" role="status"><Icon name="check" size={17} /><div>{done}</div></div>}
+    {view && !view.workspace && <div className="notice turn"><Icon name="hand" size={17} /><div>{t("Hydrate has not made the Defender EASM workspace yet. Choose Continue hydrating on Hydrate, which shows its cost first.")}</div></div>}
+    {view?.easmProblem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{view.easmProblem}</div></div>}
+    {view?.perceptionProblem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{view.perceptionProblem}</div></div>}
+    {view && discovery && <div className="exposure-summary">
+      <div><span>{t("Last discovery")}</span><strong>{discovery.value}</strong><small>{discovery.note}</small></div>
+      <div><span>{t("Web hosts")}</span><strong>{view.hosts.length}</strong><small>{t("{count} found by EASM", { count: view.hosts.filter(h => h.seen).length })}</small></div>
+      <div><span>{t("Not the lab's")}</span><strong>{outside}</strong><small>{outside > 0 ? t("Billed until set aside") : t("Nothing to set aside")}</small></div>
+      <div><span>{t("Billed by EASM")}</span><strong>{view.discovery?.billable ?? "–"}</strong><small>{t("US$0.011 each a day, after the first 30 days")}</small></div>
+    </div>}
+    {view && view.hosts.length > 0 && <div className="exposure-rows" role="table" aria-label={t("Hosts EASM found")}>
+      <div className="exposure-row head" role="row"><span>{t("Host")}</span><span>{t("Owner check")}</span><span>{t("Last Perception run")}</span><span>{t("WAF")}</span><span /></div>
+      {view.hosts.map(row => {
+        const tone = runTone(row.lastRun);
+        const showRecord = record === row.host && row.record;
+        return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="row">
+          <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
+            {row.origin === "found" && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
+            {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
+          <span>{row.owner === "verified" ? <span className="chip ok"><Icon name="check" size={12} />{t("Verified")}</span>
+            : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" ? t("Perception checks") : t("DNS not checked")}</span>
+            : <span className="chip turn"><Icon name="key" size={12} />{t("Add TXT record")}</span>}</span>
+          <span className={`exposure-run ${tone}`}><Icon name={tone === "run" ? "refresh" : tone === "ok" ? "check" : tone === "bad" ? "warning" : "clock"} size={13} spin={tone === "run"} />{runText(row.lastRun)}</span>
+          <span className="exposure-waf">{row.waf ?? <span className="faint">{t("No WAF")}</span>}</span>
+          <span className="exposure-actions">
+            {row.owner === "missing" ? <button className="button small" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>
+              : tone === "run" ? <button className="button small ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open in Defender")}<Icon name="external" size={12} /></button>
+              : <>
+                {row.origin === "found" && <button className="button small ghost" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>}
+                <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "pen-test" })} disabled={locked || !!busy} title={why}>{t("Pen test")}</button>
+                {row.origin === "juice-waf" && <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "protect" })} disabled={locked || !!busy} title={why}>{t("Protect web app")}</button>}
+              </>}
+          </span>
+          {showRecord && row.record && <div className="notice turn exposure-confirm"><Icon name="key" size={17} /><div>
+            {row.origin === "found"
+              ? t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Add this TXT record at your DNS provider with that token as its value.", { host: row.host })
+              : t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Add this TXT record at your DNS provider, and paste the token in Lab options so the app checks it.", { host: row.host })}
+            <div className="record-line"><code>{row.record.kind} {row.record.name}</code> <code>{row.record.value || t("(the token Perception shows)")}</code></div>
+            <div className="form-actions">
+              <button className="button small" onClick={() => copy(row.host, row.record?.name ?? "")}>{copied === row.host ? t("Copied") : t("Copy the record name")}</button>
+              {copied === `${row.host}:no` && <span className="faint">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
+            </div>
+          </div></div>}
+          {asking?.host === row.host && <div ref={question} tabIndex={-1} className="notice turn exposure-confirm" role="alertdialog" aria-label={asking.playbook === "protect" ? t("Start Protect web app") : t("Start pen test")}><Icon name="hand" size={17} /><div>
+            <strong>{asking.playbook === "protect" ? t("Start Perception's Protect web app on {host}?", { host: row.host }) : t("Start Perception's pen test on {host}?", { host: row.host })}</strong>{" "}
+            {asking.playbook === "protect"
+              ? t("It finds the host's weaknesses and prepares WAF rules for you to approve in the Defender portal; nothing changes in the WAF until you approve. It runs for about 30 to 60 minutes. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.")
+              : t("It runs for about 30 to 60 minutes and changes nothing. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far. You can follow the run here and in the Defender portal.")}
+            <div className="form-actions">
+              <button className="button primary small" onClick={() => act(asking.playbook, row.host)} disabled={locked || !!busy}><Icon name="play" size={13} />{asking.playbook === "protect" ? t("Start Protect web app") : t("Start pen test")}</button>
+              <button className="button ghost small" onClick={() => setAsking(null)}>{t("Cancel")}</button>
+            </div>
+          </div></div>}
+        </div>;
+      })}
+    </div>}
+    {view && <div className="form-actions">
+      <button className="button" onClick={() => act("discover")} disabled={locked || !!busy || !view.workspace} title={why ?? (view.workspace ? t("Asks Defender EASM to look at the lab's host names again") : t("Continue hydrating makes the EASM workspace first"))}><Icon name="refresh" size={15} spin={busy === "discover"} />{t("Run discovery again")}</button>
+      {outside > 0 && <button className="button" onClick={() => act("set-aside")} disabled={locked || !!busy} title={why ?? t("Marks them dismissed in EASM, so they are not billed. You can bring them back in the EASM inventory.")}><Icon name="undo" size={15} />{t("Set aside what is not the lab's")}</button>}
+      <button className="button ghost" onClick={() => read()} disabled={!!busy}><Icon name="refresh" size={15} spin={busy === "read" || starting} />{t("Read again")}</button>
+      {view.workspace && <button className="button ghost" onClick={() => openLink(view.portalUrl).catch(onError)}>{t("Open EASM inventory")}<Icon name="external" size={13} /></button>}
+      <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>
+    </div>}
+    <span className="field-hint">{t("A new host EASM found is tested only after you prove you own it: Show TXT record gives the _msft-verify record to add at your DNS provider, and the app checks it for you.")}</span>
+  </section>;
+}

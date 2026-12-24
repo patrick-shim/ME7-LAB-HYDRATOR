@@ -159,3 +159,66 @@ pub(crate) async fn perception_cost_for(state: &AppState, lab_id: &str) -> Resul
     let tenant = if info.default_domain.is_empty() { info.tenant_id } else { info.default_domain };
     engine::perception_cost::perception_cost(&api, &tenant).await
 }
+
+/// Perception scenarios > External attack surface: what Defender EASM
+/// found, who may be tested, the last Perception runs. Reads only.
+#[tauri::command]
+pub(crate) async fn exposure_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::exposure::ExposureView, String> {
+    exposure_view_for(&state, &lab_id).await
+}
+
+pub(crate) async fn exposure_view_for(state: &AppState, lab_id: &str) -> Result<engine::exposure::ExposureView, String> {
+    let lab = super::runs::lab_context(state, lab_id).await?;
+    if !engine::easm::chosen(&lab.options) {
+        return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
+    }
+    let api = engine_api(state, lab_id, false);
+    let endpoint = state.journal.output(lab_id, engine::easm::ENDPOINT_KEY)?;
+    Ok(engine::exposure::view(&api, &lab, endpoint).await)
+}
+
+/// Perception scenarios > External attack surface's buttons: discover (Run
+/// discovery again), set-aside (set aside what is not the lab's), pen-test
+/// or protect on one host (starts a Perception session, billed), session
+/// (one session's status now).
+#[tauri::command]
+pub(crate) async fn exposure_action(lab_id: String, action: String, host: Option<String>, session: Option<String>, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    exposure_action_for(&state, &lab_id, &action, host.as_deref(), session.as_deref()).await
+}
+
+pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: &str, host: Option<&str>, session: Option<&str>) -> Result<serde_json::Value, String> {
+    let lab = super::runs::lab_context(state, lab_id).await?;
+    if !engine::easm::chosen(&lab.options) {
+        return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
+    }
+    let api = engine_api(state, lab_id, true);
+    let recorded = state.journal.output(lab_id, engine::easm::ENDPOINT_KEY)?;
+    let endpoint = || async {
+        engine::easm::lab_endpoint(&api, &lab, recorded.clone()).await?.ok_or_else(|| "The Defender EASM workspace is not made yet: choose Continue hydrating on Hydrate, which shows its cost first.".to_owned())
+    };
+    match action {
+        "discover" => {
+            engine::easm::run(&api, &lab, &endpoint().await?).await?;
+            activitylog::write(lab_id, "decision", "", "Started Defender EASM's discovery again.");
+            Ok(serde_json::json!({ "started": true }))
+        }
+        "set-aside" => {
+            let count = engine::easm::set_aside_outside(&api, &lab, &endpoint().await?).await?;
+            activitylog::write(lab_id, "decision", "", &format!("Set aside {count} assets Defender EASM confirmed that are not the lab's."));
+            Ok(serde_json::json!({ "setAside": count }))
+        }
+        "pen-test" | "protect" => {
+            let host = host.map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).ok_or("Name the host to test.")?;
+            let discovery = match engine::easm::lab_endpoint(&api, &lab, recorded.clone()).await? {
+                Some(endpoint) => engine::easm::discovery(&api, &lab, &endpoint).await.ok(),
+                None => None,
+            };
+            let playbook = if action == "protect" { engine::exposure::PROTECT } else { engine::exposure::PEN_TEST };
+            let run = engine::exposure::start(&api, &lab, playbook, &host, discovery.as_ref()).await?;
+            activitylog::write(lab_id, "decision", "", &format!("Started Perception's {} on {host} (session {}).", engine::exposure::playbook_title(playbook), run.id));
+            serde_json::to_value(run).map_err(|e| e.to_string())
+        }
+        "session" => serde_json::to_value(engine::exposure::session(&api, session.unwrap_or_default()).await?).map_err(|e| e.to_string()),
+        _ => Err("The action must be discover, set-aside, pen-test, protect or session.".into()),
+    }
+}
