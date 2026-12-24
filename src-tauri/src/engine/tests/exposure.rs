@@ -25,22 +25,23 @@ async fn the_hosts_show_their_last_perception_run() {
     ]}));
     api.expect(Method::Get, "sessions/s-new/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice-waf.contoso.com" }] }));
     api.expect(Method::Get, "sessions/s-old/inputs", 200, json!({ "value": [{ "kind": "target", "value": "https://Juice.contoso.com/" }] }));
+    api.expect(Method::Get, "sessions/s-old/outputs", 200, json!({ "value": [] }));
     let view = exposure::view(&api, &lab, None).await;
     assert!(!view.workspace);
     let hosts: Vec<&str> = view.hosts.iter().map(|h| h.host.as_str()).collect();
     assert_eq!(hosts, ["juice.contoso.com", "juice-waf.contoso.com"]);
     assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-old");
     assert!(view.hosts[1].last_run.as_ref().unwrap().running());
-    // Done 4 seconds after it started: Perception did not test.
-    assert!(view.hosts[0].last_run.as_ref().unwrap().ended_at_once);
-    assert!(!view.hosts[1].last_run.as_ref().unwrap().ended_at_once);
+    // Finished with no output: Perception did not test.
+    assert!(view.hosts[0].last_run.as_ref().unwrap().no_report);
+    assert!(!view.hosts[1].last_run.as_ref().unwrap().no_report);
     // No token pasted: the app cannot check the record, Perception does.
     assert!(view.hosts.iter().all(|h| h.owner == "unchecked"));
     assert_eq!(view.hosts[1].record.as_ref().unwrap().fqdn, "_msft-verify.juice-waf.contoso.com");
     let lines = exposure::lines(&view);
     assert!(lines[0].starts_with("EASM NOT SET UP"), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("juice-waf.contoso.com [juice-waf]") && l.contains("running")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.contains("ended within a minute, no report")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("finished with no report")), "{lines:?}");
 }
 
 #[tokio::test]

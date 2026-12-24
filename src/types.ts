@@ -643,6 +643,6 @@ export interface PerceptionRun {
   statusDetail: string;
   created: string;
   modified: string;
-  /** Done within a minute of starting: Perception ended it without testing. */
-  endedAtOnce?: boolean;
+  /** Finished with no output: Perception ended it without testing. */
+  noReport?: boolean;
 }

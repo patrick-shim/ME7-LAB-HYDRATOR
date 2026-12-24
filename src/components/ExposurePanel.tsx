@@ -16,7 +16,7 @@ export function runTone(run?: PerceptionRun | null): "run" | "ok" | "bad" | "non
   if (!run) return "none";
   const status = run.status.toLowerCase();
   if (status === "running" || status === "notstarted") return "run";
-  if (run.endedAtOnce) return "bad";
+  if (run.noReport) return "bad";
   if (status === "succeeded" || status === "completed") return "ok";
   return "bad";
 }
@@ -31,7 +31,7 @@ function runText(run?: PerceptionRun | null): string {
   if (!run || tone === "none") return t("Not tested yet");
   const name = run.name || t("Perception session");
   if (tone === "run") return run.statusDetail === "waitingForInput" ? t("{name} waits for you in the Defender portal", { name }) : t("{name} running", { name });
-  if (run.endedAtOnce) return t("{name} ended within a minute, no report", { name });
+  if (run.noReport) return t("{name} finished with no report", { name });
   if (tone === "ok") return t("{name} done {time}", { name, time: when(run.modified || run.created) });
   return t("{name} stopped {time}", { name, time: when(run.modified || run.created) });
 }
@@ -140,7 +140,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
                 {row.origin === "juice-waf" && <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "protect" })} disabled={locked || !!busy} title={why}>{t("Protect web app")}</button>}
               </>}
           </span>
-          {row.lastRun?.endedAtOnce && <div className="notice turn exposure-confirm"><Icon name="warning" size={17} /><div>{t("Perception ended this run within a minute, without a report. Open it in the Defender portal to see why, then start it again.")}</div></div>}
+          {row.lastRun?.noReport && <div className="notice turn exposure-confirm"><Icon name="warning" size={17} /><div>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</div></div>}
           {showRecord && row.record && <div className="notice turn exposure-confirm"><Icon name="key" size={17} /><div>
             {row.origin === "found"
               ? t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Add this TXT record at your DNS provider with that token as its value.", { host: row.host })

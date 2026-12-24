@@ -14,7 +14,7 @@ describe("External attack surface", () => {
     expect(runTone(run("succeeded"))).toBe("ok");
     expect(runTone(run("completed"))).toBe("ok");
     expect(runTone(run("failed"))).toBe("bad");
-    expect(runTone({ ...run("succeeded"), endedAtOnce: true })).toBe("bad");
+    expect(runTone({ ...run("succeeded"), noReport: true })).toBe("bad");
   });
 
   it("asks for a sign-in before reading EASM", () => {
