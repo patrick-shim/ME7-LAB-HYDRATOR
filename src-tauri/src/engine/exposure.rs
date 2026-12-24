@@ -258,7 +258,9 @@ pub const ATTACK_CATEGORIES: &str = "injection,client-side,access-control,auth-s
 /// What the session is given. Run web pen test needs the same inputs the
 /// Defender portal sends (with the target alone it selects no tests and ends
 /// at once with nothing): no sign-in to the app, every test group, approval
-/// before any action, no code analysis. Protect web app takes the target only.
+/// before any action, no code analysis. The portal's request attribution
+/// header is left out: Graph refuses it without the portal's own context,
+/// and the test runs without it. Protect web app takes the target only.
 pub fn inputs(playbook: &str, host: &str) -> Value {
     if playbook == PROTECT {
         return json!([{ "kind": "target", "value": host }]);
@@ -266,7 +268,6 @@ pub fn inputs(playbook: &str, host: &str) -> Value {
     json!([
         { "kind": "target", "value": host },
         { "kind": "authentication", "value": "no-authentication" },
-        { "kind": "customHeader", "value": "custom-header" },
         { "kind": "attackCategory", "value": ATTACK_CATEGORIES },
         { "kind": "actionApproval", "value": "required" },
         { "kind": "codeAnalysis", "value": "no-code-analysis" },
