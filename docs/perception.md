@@ -115,7 +115,7 @@ Front Door bills its base fee every month while it exists, plus traffic. **Save 
 
 ## Defender EASM (lab option)
 
-Microsoft Defender External Attack Surface Management (EASM) looks at the lab from the internet, the way an attacker would: its host names, their addresses and certificates. This option, on top of Juice Shop with your domain, lets EASM find what the lab shows and hands it to Perception: the **Perception scenarios** page lists each host with its owner check, its last Perception run and the WAF in front of it, and starts Perception's **Run web pen test** or **Protect web app** on it.
+Microsoft Defender External Attack Surface Management (EASM) looks at the lab from the internet, the way an attacker would: its host names, their addresses and certificates. This option, on top of Juice Shop with your domain, lets EASM find what the lab shows and hands it to Perception: the **Perception scenarios** page lists each host with its owner check, its last Perception run and the WAF in front of it, starts Perception's **Protect web app** on it, and points you to the Defender portal for **Run web pen test**.
 
 | Step | How | What the app does |
 | --- | --- | --- |
@@ -126,9 +126,10 @@ The panel **External attack surface** on the **Perception scenarios** page shows
 
 - **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. When you paste a host's token in Lab options (Juice Shop's two host names), the app checks the record and starts nothing until it is there; otherwise, and for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
 - **Last Perception run**: the newest Perception session whose target is the host, read from Microsoft Graph. A run Perception ends within a minute, without a report, is marked so; its page in the Defender portal says why.
-- **Pen test** starts Perception's **Run web pen test** on the host; **Protect web app** (the Front Door host name only) starts the playbook that also prepares WAF rules for you to approve. The app asks first: Perception bills each run to its pay-as-you-go plan. The pen test gets what the Defender portal sends by default: no sign-in to the app, all nine groups of tests, and your approval before any step that needs it; Protect web app gets the target alone.
+- **Protect web app** (the Front Door host name only) starts the playbook that also prepares WAF rules for you to approve. The app asks first: Perception bills each run to its pay-as-you-go plan.
+- **Pen test** shows where to start **Run web pen test** in the Defender portal (Perception > Web App Pen Test Agent > Run web pen test), copies the host for you and opens the portal. The app does not start the pen test itself: a pen test session made through Microsoft Graph is created but its agent never runs, because Graph cannot mark the run as started by hand, as the portal does. Its run then shows in the list like any other.
 
-Buttons below the list run the discovery again, set aside what is not the lab's, and open the EASM inventory in the Azure portal. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The lab app needs Defender EASM's permissions and Microsoft Graph Perception.Manage.All: choose **Set up this tenant again** on Connect after updating to 1.0.50. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|pen-test|protect|session]`.
+Buttons below the list run the discovery again, set aside what is not the lab's, and open the EASM inventory in the Azure portal. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The lab app needs Defender EASM's permissions and Microsoft Graph Perception.Manage.All: choose **Set up this tenant again** on Connect after updating to 1.0.50. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|protect|session]`.
 
 ## Perception scenarios (lab option)
 

@@ -14,7 +14,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("scenario_run", "scenario-signals (or scenario-reset, waf-reset, identity-signals, identity-reset)"),
     ("scenario_alerts", "scenario-alerts"),
     ("exposure_view", "exposure"),
-    ("exposure_action", "exposure --action discover|set-aside|session [--session <id>] (or pen-test|protect --host <host> --yes)"),
+    ("exposure_action", "exposure --action discover|set-aside|session [--session <id>] (or protect --host <host> --yes; pen-test --host <host> says where to start it)"),
     ("get_session", "session"),
     ("current_operation", "operation"),
     ("save_diagnostics", "diagnostics"),

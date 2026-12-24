@@ -876,7 +876,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                     }
                 }
                 Some(action) => {
-                    if matches!(action, "pen-test" | "protect") && !args.flag("yes") {
+                    if action == "protect" && !args.flag("yes") {
                         return Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."));
                     }
                     let done = crate::exposure_action_for(&state, &id, action, args.value("host"), args.value("session")).await;

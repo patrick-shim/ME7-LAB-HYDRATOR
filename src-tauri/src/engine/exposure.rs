@@ -264,31 +264,21 @@ pub fn allowed_host(lab: &LabContext, discovery: Option<&Discovery>, host: &str)
     host_list(&lab.options, discovery).iter().any(|(h, _)| h == host)
 }
 
-/// The pen test's test groups, all nine, as the Defender portal selects them
-/// by default.
-pub const ATTACK_CATEGORIES: &str = "injection,client-side,access-control,auth-session,server-side,cloud,logic-timing,crypto-encoding,protocol";
-
-/// What the session is given. Run web pen test needs the same inputs the
-/// Defender portal sends (with the target alone it selects no tests and ends
-/// at once with nothing): no sign-in to the app, every test group, approval
-/// before any action, no code analysis. The portal's request attribution
-/// header is left out: Graph refuses it without the portal's own context,
-/// and the test runs without it. Protect web app takes the target only.
-pub fn inputs(playbook: &str, host: &str) -> Value {
-    if playbook == PROTECT {
-        return json!([{ "kind": "target", "value": host }]);
-    }
-    json!([
-        { "kind": "target", "value": host },
-        { "kind": "authentication", "value": "no-authentication" },
-        { "kind": "attackCategory", "value": ATTACK_CATEGORIES },
-        { "kind": "actionApproval", "value": "required" },
-        { "kind": "codeAnalysis", "value": "no-code-analysis" },
-    ])
+/// What the session is given: Protect web app takes the target only.
+pub fn inputs(host: &str) -> Value {
+    json!([{ "kind": "target", "value": host }])
 }
 
-/// Starts a Perception session on one host: Run web pen test, or Protect
-/// web app (which also prepares WAF rules for you to approve).
+/// Why the pen test starts in the Defender portal. A session Graph makes for
+/// Run web pen test never starts the agent (Graph cannot say the run is
+/// started by hand, as the portal does), so the app sends you there with
+/// the host to paste.
+pub fn pen_test_in_portal(host: &str) -> String {
+    format!("Start Run web pen test in the Defender portal: in Perception, open the Web App Pen Test Agent, choose Run web pen test, and give it {host} as the target. A pen test started from the app does not run yet.")
+}
+
+/// Starts Protect web app on one host (it also prepares WAF rules for you
+/// to approve). Run web pen test is started in the Defender portal.
 pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {
     if ![PEN_TEST, PROTECT].contains(&playbook) {
         return Err("The playbook must be pen-test or protect.".into());
@@ -310,10 +300,13 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     if lab_host && owner_state(&record) == "missing" {
         return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
     }
+    if playbook == PEN_TEST {
+        return Err(pen_test_in_portal(host));
+    }
     let id = playbook_id(api, playbook).await?;
     let body = json!({
         "playbookDefinition@odata.bind": format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions/{id}"),
-        "inputs": inputs(playbook, host),
+        "inputs": inputs(host),
     });
     let session = api.call(Method::Post, &format!("{GRAPH}/{SESSIONS}"), Some(body)).await.map_err(|e| {
         let said = e.to_string();

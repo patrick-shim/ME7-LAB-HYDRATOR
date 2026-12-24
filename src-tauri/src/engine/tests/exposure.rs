@@ -54,10 +54,14 @@ async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     let wrong = exposure::start(&api, &lab, "red-everything", "juice.contoso.com", None).await.unwrap_err();
     assert!(wrong.contains("pen-test or protect"), "{wrong}");
     assert!(api.calls.lock().unwrap().is_empty(), "nothing is asked of Perception before the checks pass");
+    // The pen test is started in the Defender portal: nothing goes to Perception.
+    let pen = exposure::start(&api, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    assert!(pen.contains("in the Defender portal") && pen.contains("juice.contoso.com"), "{pen}");
+    assert!(api.calls.lock().unwrap().is_empty(), "no pen test session is made through Graph");
     // No token pasted: the app leaves the ownership check to Perception and goes on.
     api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "value": [] }));
-    let missing = exposure::start(&api, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
-    assert!(missing.contains("does not offer the playbook Run web pen test"), "{missing}");
+    let missing = exposure::start(&api, &lab, exposure::PROTECT, "juice-waf.contoso.com", None).await.unwrap_err();
+    assert!(missing.contains("does not offer the playbook Protect web app"), "{missing}");
 }
 
 #[tokio::test]
@@ -68,12 +72,6 @@ async fn a_session_id_is_checked_before_it_goes_in_a_url() {
 }
 
 #[test]
-fn the_pen_test_gets_the_inputs_the_defender_portal_sends() {
-    let pen = exposure::inputs(exposure::PEN_TEST, "juice.contoso.com");
-    let kinds: Vec<&str> = pen.as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["target", "authentication", "attackCategory", "actionApproval", "codeAnalysis"]);
-    assert_eq!(pen[2]["value"].as_str().unwrap().split(',').count(), 9, "every test group");
-    assert_eq!(pen[3]["value"], "required", "Perception asks before it acts");
-    let protect = exposure::inputs(exposure::PROTECT, "juice-waf.contoso.com");
-    assert_eq!(protect, json!([{ "kind": "target", "value": "juice-waf.contoso.com" }]));
+fn protect_web_app_gets_the_target_only() {
+    assert_eq!(exposure::inputs("juice-waf.contoso.com"), json!([{ "kind": "target", "value": "juice-waf.contoso.com" }]));
 }

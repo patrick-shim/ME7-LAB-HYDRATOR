@@ -156,7 +156,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         // External attack surface: the panel, or one of its buttons (--action).
         "exposure" => match text("action") {
             None => value(exposure_view(lab()?, state()).await),
-            Some(action) if matches!(action.as_str(), "pen-test" | "protect") && args.get("yes").and_then(Value::as_bool) != Some(true) => {
+            Some(action) if action == "protect" && args.get("yes").and_then(Value::as_bool) != Some(true) => {
                 Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."))
             }
             Some(action) => exposure_action(lab()?, action, text("host"), text("session"), state()).await,
