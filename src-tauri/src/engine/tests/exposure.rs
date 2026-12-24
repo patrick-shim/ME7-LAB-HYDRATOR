@@ -62,3 +62,14 @@ async fn a_session_id_is_checked_before_it_goes_in_a_url() {
     assert!(exposure::session(&api, "../me").await.is_err());
     assert!(exposure::session(&api, "").await.is_err());
 }
+
+#[test]
+fn the_pen_test_gets_the_inputs_the_defender_portal_sends() {
+    let pen = exposure::inputs(exposure::PEN_TEST, "juice.contoso.com");
+    let kinds: Vec<&str> = pen.as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["target", "authentication", "customHeader", "attackCategory", "actionApproval", "codeAnalysis"]);
+    assert_eq!(pen[3]["value"].as_str().unwrap().split(',').count(), 9, "every test group");
+    assert_eq!(pen[4]["value"], "required", "Perception asks before it acts");
+    let protect = exposure::inputs(exposure::PROTECT, "juice-waf.contoso.com");
+    assert_eq!(protect, json!([{ "kind": "target", "value": "juice-waf.contoso.com" }]));
+}

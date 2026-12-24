@@ -3217,7 +3217,7 @@
   "It finds the host's weaknesses and prepares WAF rules for you to approve in the Defender portal; nothing changes in the WAF until you approve. It runs for about 30 to 60 minutes. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.",
   "It needs time or a step first.",
   "It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.",
-  "It runs for about 30 to 60 minutes and changes nothing. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far. You can follow the run here and in the Defender portal.",
+  "It runs all nine groups of tests, as the Defender portal does by default, for about 30 to 60 minutes, and asks you in the Defender portal before any step that needs your approval. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far. Its report shows in the Defender portal when it is done.",
   "Juice Shop at {host}.",
   "Juice Shop behind Azure WAF",
   "Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off.",

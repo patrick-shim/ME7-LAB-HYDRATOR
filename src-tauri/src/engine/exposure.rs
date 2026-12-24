@@ -251,9 +251,30 @@ pub fn allowed_host(lab: &LabContext, discovery: Option<&Discovery>, host: &str)
     host_list(&lab.options, discovery).iter().any(|(h, _)| h == host)
 }
 
+/// The pen test's test groups, all nine, as the Defender portal selects them
+/// by default.
+pub const ATTACK_CATEGORIES: &str = "injection,client-side,access-control,auth-session,server-side,cloud,logic-timing,crypto-encoding,protocol";
+
+/// What the session is given. Run web pen test needs the same inputs the
+/// Defender portal sends (with the target alone it selects no tests and ends
+/// at once with nothing): no sign-in to the app, every test group, approval
+/// before any action, no code analysis. Protect web app takes the target only.
+pub fn inputs(playbook: &str, host: &str) -> Value {
+    if playbook == PROTECT {
+        return json!([{ "kind": "target", "value": host }]);
+    }
+    json!([
+        { "kind": "target", "value": host },
+        { "kind": "authentication", "value": "no-authentication" },
+        { "kind": "customHeader", "value": "custom-header" },
+        { "kind": "attackCategory", "value": ATTACK_CATEGORIES },
+        { "kind": "actionApproval", "value": "required" },
+        { "kind": "codeAnalysis", "value": "no-code-analysis" },
+    ])
+}
+
 /// Starts a Perception session on one host: Run web pen test, or Protect
-/// web app (which also prepares WAF rules for you to approve). Only the
-/// target is given: Perception asks for everything else itself.
+/// web app (which also prepares WAF rules for you to approve).
 pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {
     if ![PEN_TEST, PROTECT].contains(&playbook) {
         return Err("The playbook must be pen-test or protect.".into());
@@ -278,7 +299,7 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     let id = playbook_id(api, playbook).await?;
     let body = json!({
         "playbookDefinition@odata.bind": format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions/{id}"),
-        "inputs": [{ "kind": "target", "value": host }],
+        "inputs": inputs(playbook, host),
     });
     let session = api.call(Method::Post, &format!("{GRAPH}/{SESSIONS}"), Some(body)).await.map_err(|e| {
         let said = e.to_string();

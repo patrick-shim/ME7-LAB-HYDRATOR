@@ -151,7 +151,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
             <strong>{asking.playbook === "protect" ? t("Start Perception's Protect web app on {host}?", { host: row.host }) : t("Start Perception's pen test on {host}?", { host: row.host })}</strong>{" "}
             {asking.playbook === "protect"
               ? t("It finds the host's weaknesses and prepares WAF rules for you to approve in the Defender portal; nothing changes in the WAF until you approve. It runs for about 30 to 60 minutes. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.")
-              : t("It runs for about 30 to 60 minutes and changes nothing. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far. You can follow the run here and in the Defender portal.")}
+              : t("It runs all nine groups of tests, as the Defender portal does by default, for about 30 to 60 minutes, and asks you in the Defender portal before any step that needs your approval. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far. Its report shows in the Defender portal when it is done.")}
             <div className="form-actions">
               <button className="button primary small" onClick={() => act(asking.playbook, row.host)} disabled={locked || !!busy}><Icon name="play" size={13} />{asking.playbook === "protect" ? t("Start Protect web app") : t("Start pen test")}</button>
               <button className="button ghost small" onClick={() => setAsking(null)}>{t("Cancel")}</button>
