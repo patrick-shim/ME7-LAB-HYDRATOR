@@ -68,6 +68,17 @@ pub struct RunRow {
     pub status_detail: String,
     pub created: String,
     pub modified: String,
+    /// Done within a minute of starting: Perception ended it without testing,
+    /// as it does for a host it has not verified under Approved targets.
+    #[serde(default)]
+    pub ended_at_once: bool,
+}
+
+/// A session that is done less than a minute after it started.
+fn ended_at_once(status: &str, created: &str, modified: &str) -> bool {
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+    matches!(status, "succeeded" | "completed")
+        && matches!((at(created), at(modified)), (Some(c), Some(m)) if (m - c).num_seconds() < 60)
 }
 
 impl RunRow {
@@ -77,7 +88,9 @@ impl RunRow {
 }
 
 fn session_row(session: &Value) -> RunRow {
+    let (status, created, modified) = (text(session, "/status"), text(session, "/createdDateTime"), text(session, "/lastModifiedDateTime"));
     RunRow {
+        ended_at_once: ended_at_once(&status, &created, &modified),
         id: text(session, "/id"),
         name: text(session, "/displayName"),
         status: text(session, "/status"),
@@ -341,7 +354,11 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
         }
     }
     for row in &view.hosts {
-        let run = row.last_run.as_ref().map(|r| format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))).unwrap_or_else(|| "no Perception run yet".into());
+        let run = row.last_run.as_ref().map(|r| if r.ended_at_once {
+            format!("{} ended at once without testing: check that {} is verified under Perception > Approved targets", r.name, row.host)
+        } else {
+            format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))
+        }).unwrap_or_else(|| "no Perception run yet".into());
         out.push(format!(
             "HOST {} [{}] easm:{} owner:{} last run: {}{}",
             row.host,

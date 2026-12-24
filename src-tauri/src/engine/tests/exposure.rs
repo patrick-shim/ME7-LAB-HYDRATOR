@@ -20,7 +20,7 @@ async fn the_hosts_show_their_last_perception_run() {
     let api = FakeApi::lenient();
     api.expect(Method::Get, "Microsoft.Easm/workspaces/easme7lababc123", 404, json!({ "error": { "code": "ResourceNotFound" } }));
     api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [
-        { "id": "s-old", "displayName": "Run web pen test", "status": "succeeded", "createdDateTime": "2026-12-20T00:00:00Z" },
+        { "id": "s-old", "displayName": "Run web pen test", "status": "succeeded", "createdDateTime": "2026-12-20T00:00:00Z", "lastModifiedDateTime": "2026-12-20T00:00:04Z" },
         { "id": "s-new", "displayName": "Protect web app", "status": "running", "statusDetail": "inProgress", "createdDateTime": "2026-12-24T00:00:00Z" },
     ]}));
     api.expect(Method::Get, "sessions/s-new/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice-waf.contoso.com" }] }));
@@ -31,12 +31,16 @@ async fn the_hosts_show_their_last_perception_run() {
     assert_eq!(hosts, ["juice.contoso.com", "juice-waf.contoso.com"]);
     assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-old");
     assert!(view.hosts[1].last_run.as_ref().unwrap().running());
+    // Done 4 seconds after it started: Perception did not test.
+    assert!(view.hosts[0].last_run.as_ref().unwrap().ended_at_once);
+    assert!(!view.hosts[1].last_run.as_ref().unwrap().ended_at_once);
     // No token pasted: the app cannot check the record, Perception does.
     assert!(view.hosts.iter().all(|h| h.owner == "unchecked"));
     assert_eq!(view.hosts[1].record.as_ref().unwrap().fqdn, "_msft-verify.juice-waf.contoso.com");
     let lines = exposure::lines(&view);
     assert!(lines[0].starts_with("EASM NOT SET UP"), "{lines:?}");
     assert!(lines.iter().any(|l| l.contains("juice-waf.contoso.com [juice-waf]") && l.contains("running")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("ended at once without testing")), "{lines:?}");
 }
 
 #[tokio::test]

@@ -643,4 +643,6 @@ export interface PerceptionRun {
   statusDetail: string;
   created: string;
   modified: string;
+  /** Done within a minute: Perception ended it without testing (host not verified). */
+  endedAtOnce?: boolean;
 }
