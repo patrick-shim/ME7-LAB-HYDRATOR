@@ -595,7 +595,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 let _lock = crate::lablock::acquire(&id, &format!("Removing the objects of lab {other}"))?;
                 let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(&state, &id, true));
                 let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
-                let forgotten = state.profiles.forgotten_lab(other).map(|p| p.tenant_id);
+                let forgotten = state.profiles.forgotten_lab(other)?.map(|p| p.tenant_id);
                 // Other labs words the way on for its button ("Remove lab <id>'s
                 // objects again"): here it is this command, in the lines as it
                 // works and in the result. The activity log keeps the window's words.

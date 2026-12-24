@@ -289,7 +289,7 @@ async fn a_refused_pen_test_says_what_perception_said() {
 
 #[tokio::test]
 async fn a_start_whose_answer_was_lost_is_not_told_to_run_again() {
-    for (status, lost) in [(503, true), (400, false), (429, false)] {
+    for (status, lost) in [(503, true), (400, false), (409, false), (429, false)] {
         let [first, second] = hello();
         let api = mcp_api(vec![first, second, json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } })]);
         api.expect(Method::Post, crate::api::PERCEPTION_MCP, status, json!({ "error": { "message": "no" } }));

@@ -102,7 +102,7 @@ pub(crate) async fn remove_other_lab(lab_id: String, other_lab_id: String, confi
     ensure_write_access(&state, &app, &lab_id, Purpose::OtherLab).await?;
     let api: Arc<dyn Api> = Arc::new(engine_api(&state, &lab_id, true));
     let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
-    let forgotten = state.profiles.forgotten_lab(&other_lab_id).map(|p| p.tenant_id);
+    let forgotten = state.profiles.forgotten_lab(&other_lab_id)?.map(|p| p.tenant_id);
     let report = remove_other(&lab, api, &state.journal, &saved, forgotten.as_deref(), &other_lab_id, |message| {
         activitylog::write(&lab_id, "sweep", "", &message);
         let _ = app.emit("dehydrate-progress", message);
@@ -148,7 +148,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     let ctx = LabContext { lab_id: other.to_owned(), subscription_id, other_labs: vec![], ..lab.clone() };
     // Marked as running for the whole removal, so that no computer starts
     // that lab while its objects are being deleted.
-    let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|busy| format!("Lab {other} is in use, so nothing was removed. {busy}"))?;
+    let mark = tenantlab::begin_removal(api.clone(), &ctx.lab_id).await.map_err(|why| format!("Nothing of lab {other} was removed. {why}"))?;
     if recorded {
         // Forgotten on this computer, its record kept: what the record lists
         // goes as in Dehydrate (with what the record misses), and as a

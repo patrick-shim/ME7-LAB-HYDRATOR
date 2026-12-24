@@ -1,8 +1,15 @@
 name: CI
 
 on:
+  # A tag is checked by the release itself.
   push:
+    branches: ["**"]
   pull_request:
+
+# A newer push of the same branch replaces the run of the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

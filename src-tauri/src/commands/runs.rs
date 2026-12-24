@@ -392,10 +392,14 @@ pub(crate) async fn mark_run(state: &AppState, lab_id: &str, op: &str) -> Result
 /// One tenant holds one lab. When the tenant's lab (the one its personas
 /// belong to, else the oldest lab group) is another one, a Hydrate here
 /// would build a second lab next to it (two labs cannot share the personas):
-/// refused, with the way on, as at sign-in (`continue_tenant_lab`). A tenant
-/// that cannot be read does not stop the run (the Personas step checks again).
+/// refused, with the way on, as at sign-in (`continue_tenant_lab`). Refused
+/// too when that could not be read (see [`tenantlab::unread`]).
 pub(crate) async fn refuse_second_lab(state: &AppState, api: &dyn Api, lab_id: &str, default_domain: &str) -> Result<(), String> {
-    let Ok(Some(owner)) = tenantlab::owner(api, default_domain).await else { return Ok(()) };
+    let owner = match tenantlab::owner(api, default_domain).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return Ok(()),
+        Err(e) => return tenantlab::unread(lab_id, &e),
+    };
     if owner.lab_id.eq_ignore_ascii_case(lab_id) {
         return Ok(());
     }

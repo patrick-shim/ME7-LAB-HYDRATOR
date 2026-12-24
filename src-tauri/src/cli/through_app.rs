@@ -96,6 +96,8 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
 /// Runs a command through the open app, printing the lab's activity log
 /// while it works.
 pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
+    // First, because what follows waits for the window.
+    println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     // A lab that started over as a new lab is found by its old id too.
     let saved = AppState::new().ok();
     let resolve = |l: &str| saved.as_ref().map(|s| s.profiles.resolve(l)).unwrap_or_else(|| l.to_owned());
@@ -110,10 +112,10 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     if matches!(command, "hydrate") && !args.flag("yes") {
         // What the chosen steps start, as when the command runs here.
         let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab, "only": only })).await?;
-        let items = cost.as_array().cloned().unwrap_or_default();
+        let items = cost.as_array().ok_or("The app did not say what this run would cost, so nothing was started.")?;
         if !items.is_empty() {
             let total: u64 = items.iter().filter_map(|i| i["usd"].as_u64()).sum();
-            for item in &items {
+            for item in items {
                 println!("COST {}: about US${} a month", item["title"].as_str().unwrap_or(""), item["usd"]);
             }
             return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
@@ -148,7 +150,6 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "host": args.value("host"),
         "session": args.value("session"),
     });
-    println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), super::output::setup_line_for_command_line(v["text"].as_str().unwrap_or("")));
     let mut seen = lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
     let started = chrono::Utc::now();
@@ -294,7 +295,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         return Ok(());
     }
     if command == "permissions" {
-        let gaps: Vec<String> = serde_json::from_value(value.clone()).unwrap_or_default();
+        let gaps: Vec<String> = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
         for gap in &gaps {
             println!("MISSING {gap}");
         }
@@ -303,7 +304,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         }
     }
     if command == "tenant-wide" {
-        for item in serde_json::from_value::<Vec<engine::TenantWideItem>>(value.clone()).unwrap_or_default() {
+        for item in serde_json::from_value::<Vec<engine::TenantWideItem>>(value.clone()).map_err(|e| e.to_string())? {
             tenant_wide_line(&item);
         }
     }

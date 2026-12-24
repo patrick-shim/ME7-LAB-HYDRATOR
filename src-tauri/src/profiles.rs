@@ -41,6 +41,32 @@ pub fn data_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("E7LabHydrator")
 }
 
+/// Replaces a file as a whole: after a crash, a full disk or a power loss it
+/// holds the old text or the new one, never a part of either.
+fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+}
+
+/// The labs in a file; none when there is no file yet.
+fn labs_in(path: &Path) -> Result<Vec<LabProfile>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|_| {
+            format!("The file {} on this computer is damaged. Rename it, then add your tenant again and sign in: the app then continues the lab the tenant holds.", path.display())
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("Could not read the file {}: {e}", path.display())),
+    }
+}
+
 pub struct ProfileStore {
     path: PathBuf,
 }
@@ -51,20 +77,11 @@ impl ProfileStore {
     }
 
     pub fn load(&self) -> Result<Vec<LabProfile>, String> {
-        match std::fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|_| "Saved labs file is unreadable.".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-            Err(_) => Err("Could not read saved labs.".into()),
-        }
+        labs_in(&self.path)
     }
 
     fn save(&self, labs: &[LabProfile]) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| "Could not create the app data folder.")?;
-        }
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(labs).unwrap()).map_err(|_| "Could not save labs.")?;
-        std::fs::rename(&tmp, &self.path).map_err(|_| "Could not save labs.".into())
+        replace(&self.path, &serde_json::to_string_pretty(labs).unwrap()).map_err(|e| format!("Could not save labs: {e}"))
     }
 
     pub fn get(&self, lab_id: &str) -> Result<LabProfile, String> {
@@ -77,11 +94,16 @@ impl ProfileStore {
 
     pub fn upsert(&self, profile: LabProfile) -> Result<LabProfile, String> {
         let mut labs = self.load()?;
-        match labs.iter_mut().find(|l| l.lab_id == profile.lab_id) {
-            Some(existing) => *existing = profile.clone(),
+        let known = labs.iter().position(|l| l.lab_id == profile.lab_id);
+        match known {
+            Some(at) => labs[at] = profile.clone(),
             None => labs.push(profile.clone()),
         }
         self.save(&labs)?;
+        // Forgotten no more, and only now that it is saved again.
+        if known.is_none() {
+            self.drop_forgotten(&profile.lab_id)?;
+        }
         crate::browser::use_for_lab(&profile);
         Ok(profile)
     }
@@ -114,8 +136,9 @@ impl ProfileStore {
         if let Some(existing) = self.load()?.into_iter().find(|l| l.tenant == tenant || l.tenant_id == tenant) {
             return Ok(existing);
         }
-        if let Some(forgotten) = self.take_forgotten(&tenant)? {
-            return Ok(forgotten);
+        let forgotten = self.forgotten()?.into_iter().find(|l| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(&tenant));
+        if let Some(lab) = forgotten {
+            return Ok(lab);
         }
         Ok(LabProfile {
             lab_id: self.fresh_id()?,
@@ -137,47 +160,39 @@ impl ProfileStore {
         self.path.with_file_name("forgotten-labs.json")
     }
 
-    fn forgotten(&self) -> Vec<LabProfile> {
-        std::fs::read_to_string(self.forgotten_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    fn forgotten(&self) -> Result<Vec<LabProfile>, String> {
+        labs_in(&self.forgotten_path())
+    }
+
+    fn save_forgotten(&self, labs: &[LabProfile]) -> Result<(), String> {
+        replace(&self.forgotten_path(), &serde_json::to_string_pretty(labs).unwrap()).map_err(|e| format!("Could not save the forgotten labs: {e}"))
     }
 
     /// A lab forgotten while the record of what it made in the tenant stays:
     /// adding its tenant again brings the same lab back, so its Dehydrate
     /// still removes everything (`for_tenant`).
     pub fn keep_forgotten(&self, profile: &LabProfile) -> Result<(), String> {
-        let mut labs = self.forgotten();
+        let mut labs = self.forgotten()?;
         labs.retain(|l| l.lab_id != profile.lab_id);
         labs.push(profile.clone());
-        let tmp = self.forgotten_path().with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not save the forgotten lab's id.")?;
-        std::fs::rename(&tmp, self.forgotten_path()).map_err(|_| "Could not save the forgotten lab's id.".into())
+        self.save_forgotten(&labs)
     }
 
     /// A lab forgotten here whose record this computer kept, by its id.
-    pub fn forgotten_lab(&self, lab_id: &str) -> Option<LabProfile> {
-        self.forgotten().into_iter().find(|l| l.lab_id.eq_ignore_ascii_case(lab_id))
+    pub fn forgotten_lab(&self, lab_id: &str) -> Result<Option<LabProfile>, String> {
+        Ok(self.forgotten()?.into_iter().find(|l| l.lab_id.eq_ignore_ascii_case(lab_id)))
     }
 
     /// Once nothing of a forgotten lab is left, adding its tenant again
     /// starts a new lab.
     pub fn drop_forgotten(&self, lab_id: &str) -> Result<(), String> {
-        let mut labs = self.forgotten();
+        let mut labs = self.forgotten()?;
         let before = labs.len();
         labs.retain(|l| !l.lab_id.eq_ignore_ascii_case(lab_id));
         if labs.len() == before {
             return Ok(());
         }
-        std::fs::write(self.forgotten_path(), serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not update the forgotten labs.".into())
-    }
-
-    fn take_forgotten(&self, tenant: &str) -> Result<Option<LabProfile>, String> {
-        let mut labs = self.forgotten();
-        let Some(position) = labs.iter().position(|l| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(tenant)) else {
-            return Ok(None);
-        };
-        let lab = labs.remove(position);
-        std::fs::write(self.forgotten_path(), serde_json::to_string_pretty(&labs).unwrap()).map_err(|_| "Could not update the forgotten labs.")?;
-        Ok(Some(lab))
+        self.save_forgotten(&labs)
     }
 
     fn used_path(&self) -> PathBuf {
@@ -195,13 +210,10 @@ impl ProfileStore {
         let mut used: Vec<String> = std::fs::read_to_string(self.used_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let mut taken = used.clone();
         taken.extend(self.load()?.into_iter().map(|l| l.lab_id));
-        taken.extend(self.forgotten().into_iter().map(|l| l.lab_id));
+        taken.extend(self.forgotten()?.into_iter().map(|l| l.lab_id));
         let id = new_lab_id_at(chrono::Local::now(), &taken);
         used.push(id.clone());
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| "Could not create the app data folder.")?;
-        }
-        std::fs::write(self.used_path(), serde_json::to_string(&used).unwrap()).map_err(|_| "Could not save the new lab's id.")?;
+        replace(&self.used_path(), &serde_json::to_string(&used).unwrap()).map_err(|e| format!("Could not save the new lab's id: {e}"))?;
         Ok(id)
     }
 
@@ -219,7 +231,11 @@ impl ProfileStore {
         let mut renamed: std::collections::BTreeMap<String, String> =
             std::fs::read_to_string(self.renamed_path()).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         renamed.insert(old.to_owned(), new_id.to_owned());
-        std::fs::write(self.renamed_path(), serde_json::to_string_pretty(&renamed).unwrap()).map_err(|_| "Could not save the lab's new id.")?;
+        // The lab has its new id by now: without this list only a command that
+        // still names the old one misses it.
+        if let Err(e) = replace(&self.renamed_path(), &serde_json::to_string_pretty(&renamed).unwrap()) {
+            crate::activitylog::note(new_id, "", &format!("Could not save that lab {old} is now lab {new_id}: {e}"));
+        }
         crate::browser::use_for_lab(&lab);
         Ok(lab)
     }
@@ -343,8 +359,26 @@ mod tests {
         // Added again by its id: the same lab, ready to sign in.
         let back = store.for_tenant("11111111-2222-3333-4444-555555555555").unwrap();
         assert_eq!((back.lab_id.as_str(), back.client_id.as_str()), (lab.lab_id.as_str(), "app"));
+        // Until it is saved it stays on the list: a save that failed loses nothing.
+        assert_eq!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        store.upsert(back).unwrap();
+        assert!(store.forgotten_lab(&lab.lab_id).unwrap().is_none());
+        store.remove(&lab.lab_id).unwrap();
         // Only once: a lab added again after that is a new one.
         assert_ne!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_damaged_list_of_labs_is_named_and_never_written_over() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("forgotten-labs.json");
+        std::fs::write(&file, "[{\"labId\": ").unwrap();
+        let said = store.for_tenant("contoso.onmicrosoft.com").unwrap_err();
+        assert!(said.contains("forgotten-labs.json") && said.contains("damaged"), "{said}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"labId\": ");
         std::fs::remove_dir_all(dir).ok();
     }
 

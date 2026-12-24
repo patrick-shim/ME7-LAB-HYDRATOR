@@ -61,6 +61,8 @@ fn tenant_users() -> Value {
 fn expect_lender_reads(api: &FakeApi) {
     api.expect(Method::Get, "/v1.0/users?$select=id,displayName", 200, tenant_users())
         .expect(Method::Get, "roleManagement/directory/roleAssignments", 200, json!({ "value": [{ "principalId": "ADM" }, { "principalId": "rolegroup" }] }))
+        // A tenant without Entra ID P2 has no eligible roles.
+        .expect(Method::Get, "roleEligibilitySchedules", 400, json!({ "error": { "code": "AadPremiumLicenseRequired", "message": "The tenant needs to have Microsoft Entra ID P2 or Microsoft Entra ID Governance license." } }))
         .expect(Method::Get, "isAssignableToRole", 200, json!({ "value": [{ "id": "rolegroup" }, { "id": "other" }] }))
         .expect(Method::Get, "groups/rolegroup/transitiveMembers", 200, json!({ "value": [{ "id": "grp-admin" }] }))
         .expect(Method::Get, "microsoft.graph.agentUser", 200, json!({ "value": [{ "id": "agent" }] }));
@@ -95,6 +97,16 @@ async fn license_lenders_are_sample_users_only_with_blocked_accounts_first() {
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
     let err = super::licenses::lenders(&ctx, "e7-sku").await.unwrap_err();
     assert!(err.contains("admin roles"), "{err}");
+
+    // Nor without the list of those who can turn one on, or of the agents.
+    for (unread, said) in [("roleEligibilitySchedules", "who can turn on an admin role"), ("microsoft.graph.agentUser", "the tenant's agents")] {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, unread, 503, json!({ "error": { "message": "busy" } }));
+        expect_lender_reads(&api);
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "licenses" };
+        let err = super::licenses::lenders(&ctx, "e7-sku").await.unwrap_err();
+        assert!(err.contains(said), "{err}");
+    }
 }
 
 /// Seats short and nobody confirmed: the step is blocked and says who could
@@ -215,7 +227,8 @@ async fn a_license_borrowed_on_another_computer_is_found_on_the_lab_list() {
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "groupId", "g1").unwrap();
     let api = FakeApi::lenient();
-    api.expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": "l:megan:e7-sku l:adele:e7-sku" }))
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": "l:megan:e7-sku l:adele:e7-sku" }))
         .expect(Method::Get, "users/megan?", 200, json!({ "id": "megan", "displayName": "Megan Bowen", "userPrincipalName": "MeganB@contoso.onmicrosoft.com", "assignedLicenses": [] }))
         .expect(Method::Get, "users/adele?", 200, json!({ "id": "adele", "displayName": "Adele Vance", "userPrincipalName": "AdeleV@contoso.onmicrosoft.com", "assignedLicenses": [{ "skuId": "e7-sku" }] }))
         .expect(Method::Get, "subscribedSkus", 200, json!({ "value": [{ "skuId": "e7-sku", "skuPartNumber": "SPE_E5" }] }));

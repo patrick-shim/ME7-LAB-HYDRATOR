@@ -349,7 +349,8 @@ async fn a_lab_group_or_its_list_that_cannot_be_read_is_a_could_not_check_senten
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "groupId", "g1").unwrap();
     let api = FakeApi::lenient();
-    api.expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 503, unavailable);
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 503, unavailable);
     assert_eq!(super::ledger::adopt(&lab(), &api, &journal).await.unwrap_err(), "Could not check the lab's list of grants. Microsoft answered 503: The service is unavailable.");
     assert_eq!(journal.output("abc123", crate::engine::journal::GRANTS_TO_CHECK).unwrap().as_deref(), Some("list-unread"), "remembered as not read");
 
@@ -357,6 +358,7 @@ async fn a_lab_group_or_its_list_that_cannot_be_read_is_a_could_not_check_senten
     // the cleanup's own button in Microsoft's advice and no request path.
     let api = FakeApi::lenient();
     api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}))
+        .expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
         .expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 429, json!({"error": {"code": "TooManyRequests", "message": "Too many requests."}}));
     let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &journal).await;
     let reason = adopted.residuals(teardown::unchecked_grants, "Choose Dehydrate lab again.").remove(0).reason;
@@ -417,7 +419,8 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     // First time (or a rebuilt group): no list yet, so it is made, with no
     // change tried first on a list that is not there (a 404 in the log).
     let api = FakeApi::new();
-    api.expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 404, json!({"error": {"code": "Request_ResourceNotFound"}}))
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 404, json!({"error": {"code": "Request_ResourceNotFound"}}))
         .expect(Method::Post, "groups/g1/extensions", 201, json!({}));
     assert_eq!(super::ledger::remember("abc123", &api, &journal).await.unwrap(), None);
     let made = api.calls_matching(Method::Post, "groups/g1/extensions")[0].clone().unwrap();
@@ -431,7 +434,8 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     let undone = journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "AI Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "role-ai".into() }).unwrap();
     journal.mark_undone(undone).unwrap();
     let api = FakeApi::new();
-    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "a:ara9 a:ara-old o:role-ai:me1 d:dra1"}))
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "a:ara9 a:ara-old o:role-ai:me1 d:dra1"}))
         .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
     super::ledger::remember("abc123", &api, &journal).await.unwrap();
     let patched = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
@@ -439,14 +443,16 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
 
     // Nothing new: nothing written.
     let api = FakeApi::new();
-    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1"}));
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": "o:role-sec:me1 a:ara1 d:dra1 a:ara9 a:ara-old o:role-ai:me1"}));
     super::ledger::remember("abc123", &api, &journal).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "").is_empty());
 
     // A list too long for one extension keeps whole entries and says how many did not fit.
     let crowded: Vec<String> = (0..40).map(|i| format!("a:{i:0>43}")).collect();
     let api = FakeApi::new();
-    api.expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": crowded.join(" ")}))
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "extensions/com.e7labhydrator.grants", 200, json!({"made": crowded.join(" ")}))
         .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
     let note = super::ledger::remember("abc123", &api, &journal).await.unwrap().expect("a note");
     let written = api.calls_matching(Method::Patch, "extensions/com.e7labhydrator.grants")[0].clone().unwrap();
@@ -454,6 +460,22 @@ async fn grants_without_a_mark_go_on_the_labs_list_in_the_tenant() {
     assert!(written.len() <= 1800 && written.starts_with("o:role-sec:me1 a:ara1 d:dra1 "), "{written}");
     assert!(written.split(' ').all(|k| ["o:role-sec:me1", "a:ara1", "d:dra1"].contains(&k) || crowded.iter().any(|c| c == k)), "whole entries only: {written}");
     assert!(note.contains("did not fit"), "{note}");
+}
+
+/// A lab rebuilt from another computer has a new group: the id this
+/// computer recorded is gone, and its list is on the new one.
+#[tokio::test]
+async fn the_labs_list_is_read_from_the_group_the_lab_has_now() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g-old").unwrap();
+    journal.record("abc123", "operator-roles", &Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "me1".into(), role_definition_id: "role-sec".into() }).unwrap();
+    let api = FakeApi::new();
+    api.expect(Method::Get, "groups/g-old?$select=id", 404, json!({}))
+        .expect(Method::Get, "groups?$filter=displayName%20eq%20'LAB-E7-abc123'", 200, json!({"value": [{"id": "g-new", "description": super::sweep::group_marker("abc123")}]}))
+        .expect(Method::Get, "groups/g-new/extensions/com.e7labhydrator.grants", 200, json!({"made": "a:ara9"}))
+        .expect(Method::Patch, "groups/g-new/extensions/com.e7labhydrator.grants", 204, json!({}));
+    super::ledger::remember("abc123", &api, &journal).await.unwrap();
+    assert_eq!(api.remaining(), 0);
 }
 
 /// The tenant as another computer sees it: the lab group with its list,

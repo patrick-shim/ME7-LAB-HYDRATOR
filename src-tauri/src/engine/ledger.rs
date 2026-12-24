@@ -10,7 +10,7 @@ use super::errors::{closed, readable_message};
 use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
 use super::licenses::{self, Lender};
 use super::perception::{self, Grant, Holder};
-use super::{scenarios, steps, sweep, LabContext, StepCtx};
+use super::{scenarios, steps, LabContext, StepCtx};
 use crate::api::{Api, ApiError, GRAPH, Method};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -63,12 +63,8 @@ fn extension_url(group: &str) -> String {
 
 /// The lab group's id: recorded here, else found by its name and this lab's marker.
 async fn group(lab_id: &str, api: &dyn Api, journal: &Journal) -> Result<Option<String>, String> {
-    if let Some(id) = journal.output(lab_id, "groupId")? {
-        return Ok(Some(id));
-    }
-    let url = format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'LAB-E7-{lab_id}'&$select=id,description");
-    match api.list(&url).await {
-        Ok(groups) => Ok(groups.iter().find(|g| s(g, "description") == sweep::group_marker(lab_id)).map(|g| s(g, "id"))),
+    match crate::tenantlab::group_of(api, lab_id, journal.output(lab_id, "groupId")?).await {
+        Ok(group) => Ok(group),
         Err(ApiError::NotFound(_)) => Ok(None),
         Err(e) => Err(format!("Could not find the lab group: {e}")),
     }

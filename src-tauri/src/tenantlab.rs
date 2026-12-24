@@ -58,11 +58,10 @@ pub struct TenantLab {
 /// The labs in the tenant, newest first: groups named `LAB-E7-<id>` whose
 /// description is the app's marker for that very id. A group that only
 /// has the name is not a lab.
-pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, String> {
+pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, ApiError> {
     let groups = api
         .list(&format!("{GRAPH}/v1.0/groups?$filter=startswith(displayName,'LAB-E7-')&$select=id,displayName,description,createdDateTime"))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let mut labs = Vec::new();
     for group in groups {
         let name = s(&group, "displayName");
@@ -95,13 +94,13 @@ pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, String> {
 /// The tenant's lab: the one whose marker the lab personas carry (the
 /// persona names are the same for every lab, so only one lab can hold them),
 /// else the oldest lab group. None when the tenant has no lab.
-pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantLab>, String> {
+pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantLab>, ApiError> {
     let labs = find(api).await?;
     let mut persona_lab = None;
     if !default_domain.is_empty() {
         for persona in PERSONAS {
             let url = format!("{GRAPH}/v1.0/users/{}@{default_domain}?$select=id,employeeType", persona.alias);
-            if let Some(user) = api.get_opt(&url).await.map_err(|e| e.to_string())? {
+            if let Some(user) = api.get_opt(&url).await? {
                 if let Some(id) = s(&user, "employeeType").strip_prefix("E7 Lab ").filter(|id| !id.trim().is_empty()) {
                     persona_lab = Some(id.trim().to_owned());
                     break;
@@ -308,20 +307,35 @@ async fn write(api: &dyn Api, group_id: &str, body: Value, exists: bool) -> Resu
     }
 }
 
+/// What a run does when the tenant did not say whether another computer runs
+/// the lab, or whether it holds another lab. An account or app that may not
+/// read it goes on, with the reason in the log: waiting changes nothing, and
+/// Dehydrate must stay possible. Any other failure passes, so the run is
+/// refused for now: two runs at once can undo each other's work, and two labs
+/// bill at once.
+pub fn unread(lab_id: &str, error: &ApiError) -> Result<(), String> {
+    // A sign-in that Microsoft no longer accepts (401) is not that: signing in again helps.
+    if error.status() == Some(403) {
+        crate::activitylog::note(lab_id, "", &format!("Could not read whether another computer runs this lab ({error}); going on without it."));
+        return Ok(());
+    }
+    Err(format!("Nothing was started, because the app could not read whether another computer works on this tenant's lab just now. Try again in a few minutes. The reason: {error}"))
+}
+
 /// The lab group's id: from this computer's record, else found in the
-/// tenant by its name and this lab's marker.
-async fn group_of(api: &dyn Api, lab_id: &str, recorded: Option<String>) -> Option<String> {
+/// tenant by its name and this lab's marker. None: the lab has no group.
+pub(crate) async fn group_of(api: &dyn Api, lab_id: &str, recorded: Option<String>) -> Result<Option<String>, ApiError> {
     if let Some(id) = recorded {
         // A lab rebuilt from another computer has a new group: an id this
         // computer recorded earlier may be gone, and "gone" is not "free".
         match api.get_opt(&format!("{GRAPH}/v1.0/groups/{id}?$select=id")).await {
             Ok(None) => {}
-            Ok(Some(_)) | Err(_) => return Some(id),
+            Ok(Some(_)) | Err(_) => return Ok(Some(id)),
         }
     }
     let name = format!("LAB-E7-{lab_id}");
-    let groups = api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{name}'&$select=id,description")).await.ok()?;
-    groups.into_iter().find(|g| s(g, "description") == sweep::group_marker(lab_id)).map(|g| s(&g, "id"))
+    let groups = api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{name}'&$select=id,description")).await?;
+    Ok(groups.into_iter().find(|g| s(g, "description") == sweep::group_marker(lab_id)).map(|g| s(&g, "id")))
 }
 
 struct Mark {
@@ -356,14 +370,20 @@ pub struct RunMark {
 }
 
 /// Before Hydrate, Dehydrate or Save cost: refuses while another computer
-/// runs this lab, then marks the lab as running here. The mark is a
-/// courtesy between computers: when the tenant cannot be read or written
-/// (no permission, Graph down), the run goes on and the reason is logged.
+/// runs this lab, or when that could not be read (see [`unread`]), then marks
+/// the lab as running here. A mark that cannot be written does not stop the
+/// run: the reason is logged.
 pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<String>, op: &str) -> Result<RunMark, String> {
     let lab_id = lab.lab_id.as_str();
     let (machine_id, machine_name) = machine();
     let now = Utc::now();
-    let group = group_of(api.as_ref(), lab_id, recorded_group).await;
+    let group = match group_of(api.as_ref(), lab_id, recorded_group).await {
+        Ok(group) => group,
+        Err(e) => {
+            unread(lab_id, &e)?;
+            None
+        }
+    };
     let mark = Arc::new(Mark {
         lab_id: lab_id.to_owned(),
         machine_id,
@@ -386,7 +406,7 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
             }
             Ok(None) => false,
             Err(e) => {
-                crate::activitylog::note(lab_id, "", &format!("Could not read the lab's run mark in the tenant ({e}); going on without it."));
+                unread(lab_id, &e)?;
                 true
             }
         };
@@ -404,7 +424,10 @@ pub async fn begin(api: Arc<dyn Api>, lab: &LabProfile, recorded_group: Option<S
         tokio::spawn(async move {
             // Wall-clock time: a monotonic clock stands still while a Mac
             // sleeps, so after waking the refresh is due within one tick.
-            let mut refreshed = std::time::SystemTime::now();
+            // Due at the first tick: a new lab has no group to mark before its
+            // run makes one, and two computers that found the lab free in the
+            // same moment then see each other.
+            let mut refreshed = std::time::SystemTime::UNIX_EPOCH;
             loop {
                 tokio::time::sleep(TICK).await;
                 if refreshed.elapsed().unwrap_or_default() < BEAT {
@@ -437,7 +460,7 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
     let mut group = mark.group.lock().await;
     if group.is_none() {
         // A first run creates the group on the way: mark it once it exists.
-        *group = group_of(api, &mark.lab_id, None).await;
+        *group = group_of(api, &mark.lab_id, None).await.ok().flatten();
     }
     let Some(id) = group.clone() else { return Beat::Again };
     // A failed read writes nothing (the mark may be another computer's by
@@ -451,14 +474,20 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
     // No mark where this run wrote one: the group may be gone. Look before
     // writing, so nothing is written to a group Dehydrate removed.
     let missing = extension.is_none() && gone().await;
-    if !missing && !matches!(write(api, &id, body(mark, true, Utc::now()), extension.is_some()).await, Err(ApiError::NotFound(_))) {
-        return Beat::Done;
+    if !missing {
+        match write(api, &id, body(mark, true, Utc::now()), extension.is_some()).await {
+            Err(ApiError::NotFound(_)) => {}
+            Err(ApiError::Failed(_)) => return Beat::Again,
+            Ok(()) | Err(ApiError::Permission(_)) => return Beat::Done,
+        }
     }
     // The group was deleted: by this run's own Dehydrate, by a rebuild on
     // another computer (look it up again), or by a Dehydrate on another
     // computer while this Hydrate slept.
     let gone = missing || gone().await;
-    *group = group_of(api, &mark.lab_id, None).await;
+    // Not looked up: keep the old id, and find out at the next tick.
+    let Ok(now) = group_of(api, &mark.lab_id, None).await else { return Beat::Again };
+    *group = now;
     if gone && group.is_none() && mark.op == "Hydrate" {
         mark.give_up(&format!(
             "The lab group LAB-E7-{} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
@@ -473,9 +502,17 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
 /// record in the tenant says about its options and subscription is kept, so
 /// a computer that continues it later (if a delete is refused) still has them.
 pub async fn begin_removal(api: Arc<dyn Api>, lab_id: &str) -> Result<RunMark, String> {
-    let group = group_of(api.as_ref(), lab_id, None).await;
+    // An unread record is not an empty one: the mark written here would
+    // replace what it says.
+    let refused = |e: ApiError| format!("Its record in the tenant could not be read: {e}");
+    let group = match group_of(api.as_ref(), lab_id, None).await {
+        // An account that may not read groups writes no mark either, and must
+        // still be able to remove what it can.
+        Err(e) if e.status() == Some(403) => None,
+        found => found.map_err(refused)?,
+    };
     let existing = match &group {
-        Some(id) => read(api.as_ref(), id).await.ok().flatten(),
+        Some(id) => read(api.as_ref(), id).await.map_err(refused)?,
         None => None,
     };
     let profile = LabProfile {
@@ -501,7 +538,7 @@ impl RunMark {
         }
         let mut group = self.mark.group.lock().await;
         if group.is_none() {
-            *group = group_of(self.api.as_ref(), &self.mark.lab_id, None).await;
+            *group = group_of(self.api.as_ref(), &self.mark.lab_id, None).await.ok().flatten();
         }
         if let Some(id) = group.as_ref() {
             // Clear only this computer's own mark (or none): never one that
@@ -596,12 +633,14 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
                     format!("lab group LAB-E7-{}, last run on {}", lab.lab_id, lab.last_machine)
                 };
                 add(&mut found.labs, &lab.lab_id, seen, &lab.subscription_id);
-                if let Ok(Some(extension)) = read(api, &lab.group_id).await {
-                    if let Some(busy) = busy_elsewhere(&extension, &me, Utc::now()) {
+                match read(api, &lab.group_id).await {
+                    Ok(extension) => {
+                        let busy = extension.and_then(|e| busy_elsewhere(&e, &me, Utc::now()));
                         if let Some(other) = found.labs.iter_mut().find(|l| l.lab_id == lab.lab_id) {
-                            other.running = Some(busy);
+                            other.running = busy;
                         }
                     }
+                    Err(e) => found.unchecked.push(format!("Whether a computer runs lab {}: {e}", lab.lab_id)),
                 }
             }
         }
@@ -637,10 +676,14 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
     let query = json!({ "query": "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(tags['e7lab']) | project name, subscriptionId, lab = tostring(tags['e7lab']) | limit 500" });
     match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
         Ok(result) => {
-            for row in result.get("data").and_then(Value::as_array).cloned().unwrap_or_default() {
-                let id = s(&row, "lab");
+            let rows = result.get("data").and_then(Value::as_array);
+            if rows.is_none() {
+                found.unchecked.push("Azure resource groups: Azure Resource Graph's answer held no list.".into());
+            }
+            for row in rows.into_iter().flatten() {
+                let id = s(row, "lab");
                 if crate::engine::is_lab_id(&id) {
-                    add(&mut found.labs, &id, format!("Azure resource group {}", s(&row, "name")), &s(&row, "subscriptionId"));
+                    add(&mut found.labs, &id, format!("Azure resource group {}", s(row, "name")), &s(row, "subscriptionId"));
                 }
             }
         }
@@ -797,6 +840,7 @@ mod tests {
 #[cfg(test)]
 mod takeover_tests {
     use super::*;
+    use crate::api::FakeApi;
 
     fn mark() -> Mark {
         Mark {
@@ -883,6 +927,52 @@ mod takeover_tests {
         assert_eq!(beat_once(&api, &hydrate).await, Beat::Stop);
         assert!(hydrate.taken.load(std::sync::atomic::Ordering::SeqCst));
         crate::engine::stop::clear("gone02");
+    }
+
+    /// "Could not read it" is not "nobody runs it": the run waits, unless the
+    /// account may not read it at all. Nothing is written either way before
+    /// that is known.
+    #[tokio::test]
+    async fn an_unread_run_mark_refuses_the_run_and_a_forbidden_one_does_not() {
+        let api = |status: u16| {
+            let api = FakeApi::lenient();
+            api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"})).expect(Method::Get, "groups/g1/extensions/", status, json!({"error": {"message": "no"}}));
+            Arc::new(api)
+        };
+        let lab = LabProfile { lab_id: "unread1".into(), ..LabProfile::default() };
+        let busy = api(503);
+        let refused = begin(busy.clone(), &lab, Some("g1".into()), "Dehydrate").await.err().expect("refused");
+        assert!(refused.starts_with("Nothing was started"), "{refused}");
+        assert!(busy.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+        assert!(begin(api(403), &lab, Some("g1".into()), "Dehydrate").await.is_ok(), "Dehydrate stays possible");
+        assert!(begin(api(401), &lab, Some("g1".into()), "Save cost").await.is_err(), "a sign-in no longer accepted can be renewed");
+        // A group that could not be looked up is not a group that is not there.
+        let lost = FakeApi::lenient();
+        lost.expect(Method::Get, "groups?$filter", 503, json!({"error": {"message": "busy"}}));
+        assert!(begin(Arc::new(lost), &lab, None, "Hydrate").await.is_err());
+        // Removing another lab must not write over a record it could not read.
+        let removal = api(503);
+        removal.expect(Method::Get, "groups?$filter", 200, json!({"value": [{"id": "g1", "description": sweep::group_marker("unread1")}]}));
+        assert!(begin_removal(removal.clone(), "unread1").await.is_err());
+        assert!(removal.calls.lock().unwrap().iter().all(|(m, _, _)| *m == Method::Get));
+        // An account that may not read groups can still remove what it can.
+        let no_groups = FakeApi::lenient();
+        for _ in 0..2 {
+            no_groups.expect(Method::Get, "groups?$filter", 403, json!({"error": {"message": "no"}}));
+        }
+        assert!(begin_removal(Arc::new(no_groups), "unread1").await.is_ok());
+    }
+
+    /// A lookup that fails while the group seems gone stops nothing: the next
+    /// refresh finds out.
+    #[tokio::test]
+    async fn a_failed_lookup_of_the_group_does_not_stop_a_hydrate() {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "groups?$filter", 503, json!({"error": {"message": "busy"}}));
+        let hydrate = Mark { lab_id: "lost01".into(), group: Mutex::new(Some("g1".into())), ..mark() };
+        assert_eq!(beat_once(&api, &hydrate).await, Beat::Again);
+        assert_eq!(hydrate.group.lock().await.as_deref(), Some("g1"));
+        assert!(!hydrate.taken.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     /// A new lab group, with no record on it yet.

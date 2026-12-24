@@ -679,14 +679,23 @@ async fn home(ctx: &StepCtx<'_>) -> Result<(Value, bool, Option<String>), String
             if needs_put(existing.as_ref()) {
                 let region = existing.as_ref().map(|e| text(e, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| ctx.lab.options.region.clone());
                 ctx.api.call(Method::Put, &env_url, Some(home_environment_body(&region))).await.map_err(|e| e.to_string())?;
+                // On the record before the wait, which can be stopped.
+                if made {
+                    record_home(ctx, &env_url)?;
+                }
             }
             wait_ready(ctx, &env_url, "Your Juice Shop home", 20).await?
         }
     };
-    if !ctx.recorded(&env_url)? {
-        ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: home_label(), delete_url: env_url, purge_url: None })?;
-    }
+    record_home(ctx, &env_url)?;
     Ok((env, made, previous))
+}
+
+fn record_home(ctx: &StepCtx<'_>, env_url: &str) -> Result<(), String> {
+    if !ctx.recorded(env_url)? {
+        ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: home_label(), delete_url: env_url.to_owned(), purge_url: None })?;
+    }
+    Ok(())
 }
 
 /// Dehydrate's line for the home when it stays.

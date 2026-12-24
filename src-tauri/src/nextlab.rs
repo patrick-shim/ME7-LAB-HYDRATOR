@@ -9,6 +9,9 @@
 use crate::engine::{self, journal::Journal};
 use crate::state::AppState;
 
+/// The output of the old lab that holds the id its next build gets.
+const NEXT_ID: &str = "nextLabId";
+
 /// The lab's id changed for a new build.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Renamed {
@@ -34,13 +37,24 @@ pub(crate) fn starts_over(journal: &Journal, lab_id: &str) -> Result<bool, Strin
 }
 
 /// Whether a lab this computer removed whole gets a new id, given what the
-/// tenant shows now. A tenant with no lab, or one that cannot be read, does
-/// (the run itself checks again before it builds). A tenant that has a lab
+/// tenant shows now. A tenant with no lab does. A tenant that has a lab
 /// does not: this same lab was built again from another computer, so the
 /// Hydrate continues it, or it is another lab, and the run says so under
 /// the id the user knows.
-fn new_id_for(tenant: &Result<Option<crate::tenantlab::TenantLab>, String>) -> bool {
-    !matches!(tenant, Ok(Some(_)))
+fn new_id_for(tenant: &Option<crate::tenantlab::TenantLab>) -> bool {
+    tenant.is_none()
+}
+
+/// The id the next build gets, kept with the old lab until the saved lab has
+/// it: a move that a crash or a full disk cut short goes on with the same id,
+/// so no change is left under an id that no lab has.
+fn next_id(journal: &Journal, lab_id: &str, fresh: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    if let Some(chosen) = journal.output(lab_id, NEXT_ID)? {
+        return Ok(chosen);
+    }
+    let id = fresh()?;
+    journal.set_output(lab_id, NEXT_ID, &id)?;
+    Ok(id)
 }
 
 /// Gives the lab a new id when `starts_over` says so, before a Hydrate.
@@ -53,10 +67,19 @@ pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Opt
     if !starts_over(&state.journal, lab_id)? {
         return Ok(None);
     }
+    // Without a sign-in the tenant shows nothing, which is not "no lab".
+    crate::signed_in(state, lab_id).await?;
     let domain = state.profiles.get(lab_id)?.default_domain;
-    let tenant = crate::tenantlab::owner(&crate::engine_api(state, lab_id, false), &domain).await;
+    let tenant = match crate::tenantlab::owner(&crate::engine_api(state, lab_id, false), &domain).await {
+        Ok(tenant) => tenant,
+        // Refused before the lab gets a new name, unless the account may not read it.
+        Err(e) => {
+            crate::tenantlab::unread(lab_id, &e)?;
+            None
+        }
+    };
     if !new_id_for(&tenant) {
-        if let Ok(Some(owner)) = &tenant {
+        if let Some(owner) = &tenant {
             if owner.lab_id.eq_ignore_ascii_case(lab_id) {
                 let machine = if owner.last_machine.is_empty() { "another computer".to_owned() } else { format!("the computer {}", owner.last_machine) };
                 crate::activitylog::write(lab_id, "note", "", &format!("Lab {lab_id} was removed by Dehydrate on this computer and built again on {machine}, so this Hydrate continues it under the same id."));
@@ -64,12 +87,14 @@ pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Opt
         }
         return Ok(None);
     }
-    let to = state.profiles.fresh_id()?;
+    let to = next_id(&state.journal, lab_id, || state.profiles.fresh_id())?;
     for entry in state.journal.open_entries(lab_id)? {
         state.journal.transfer(entry.id, &to)?;
     }
     state.journal.move_grants_to_check(lab_id, &to)?;
     state.profiles.rename(lab_id, &to)?;
+    // Used: the old lab, should another computer build it again, gets another one.
+    let _ = state.journal.delete_output(lab_id, NEXT_ID);
     if let Some(session) = state.session.lock().await.as_mut().filter(|s| s.lab_id == lab_id) {
         session.lab_id = to.clone();
     }
@@ -136,6 +161,14 @@ mod tests {
         other.mark_undone(only_setting).unwrap();
         assert!(!starts_over(&other, "abc123").unwrap());
     }
+
+    #[test]
+    fn a_move_that_was_cut_short_goes_on_with_the_same_id() {
+        let journal = Journal::in_memory().unwrap();
+        assert_eq!(next_id(&journal, "ccb502", || Ok("20261221-1930".into())).unwrap(), "20261221-1930");
+        assert_eq!(next_id(&journal, "ccb502", || panic!("an id was chosen already")).unwrap(), "20261221-1930");
+    }
+
     #[test]
     fn a_removed_lab_gets_a_new_id_only_when_the_tenant_has_no_lab() {
         use crate::tenantlab::TenantLab;
@@ -149,10 +182,9 @@ mod tests {
             subscription_name: String::new(),
             record_unread: None,
         };
-        assert!(new_id_for(&Ok(None)));
-        assert!(new_id_for(&Err("Microsoft could not be reached.".into())), "the run checks again before it builds");
+        assert!(new_id_for(&None));
         // Built again from another computer: the Hydrate continues it.
-        assert!(!new_id_for(&Ok(Some(lab("20261221-0930")))));
+        assert!(!new_id_for(&Some(lab("20261221-0930"))));
     }
 
     #[test]

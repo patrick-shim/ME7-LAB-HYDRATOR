@@ -78,11 +78,12 @@ impl ApiError {
     }
 
     /// Microsoft definitely refused the request, so nothing was made: a
-    /// 4xx answer (not a timeout or throttle), or no token to send it with.
+    /// 4xx answer (not a timeout, a throttle or a tenant still busy, perhaps
+    /// with an earlier try whose answer was lost), or no token to send it with.
     pub fn definitely_refused(&self) -> bool {
         match self {
             ApiError::Permission(_) | ApiError::NotFound(_) => true,
-            ApiError::Failed(_) => self.status().is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429),
+            ApiError::Failed(m) => !m.contains(BUSY_ADVICE) && self.status().is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429),
         }
     }
 }
@@ -1038,7 +1039,7 @@ mod resend_tests {
         assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 4), Some(16));
         assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 5), None);
         let failed = classify(Method::Post, assign, ApiResponse { status: 409, body: serde_json::from_str(licensing).unwrap(), follow: None }).unwrap_err();
-        assert!(failed.to_string().contains("then run it again") && failed.definitely_refused(), "{failed}");
+        assert!(failed.to_string().contains("then run it again") && !failed.definitely_refused(), "{failed}");
         let foundry = r#"{"error":{"code":"RequestConflict","message":"Cannot modify resource with id 'x' because the resource entity provisioning state is not terminal. Please wait for the provisioning state to become terminal and then retry the request."}}"#;
         assert!(busy_conflict(409, foundry));
         // Foundry's agent left from an earlier project: retrying cannot help.

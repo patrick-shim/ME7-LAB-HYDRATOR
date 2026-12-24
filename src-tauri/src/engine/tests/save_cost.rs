@@ -128,7 +128,8 @@ async fn a_defender_plan_turned_on_from_another_computer_is_turned_off_by_save_c
     assert_eq!(key, format!("p:CloudPosture:Free:{SUB}"));
     let api = FakeApi::lenient();
     // A key for a plan the step never turns on, or one already back, is left alone.
-    api.expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": format!("{key} p:Containers:Free:{SUB} p:KeyVaults:Free:{SUB} l:megan:e7-sku") }))
+    api.expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
+        .expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": format!("{key} p:Containers:Free:{SUB} p:KeyVaults:Free:{SUB} l:megan:e7-sku") }))
         .expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
         .expect(Method::Get, "pricings/KeyVaults?", 200, json!({"properties": {"pricingTier": "Free"}}));
     let found = super::ledger::adopt(&lab(), &api, &journal).await.unwrap();
@@ -140,6 +141,7 @@ async fn a_defender_plan_turned_on_from_another_computer_is_turned_off_by_save_c
     // Save cost puts the tier back and takes the key off the list.
     api.expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
         .expect(Method::Put, "pricings/CloudPosture?", 200, json!({}))
+        .expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
         .expect(Method::Get, "groups/g1/extensions/", 200, json!({ "made": format!("{key} l:megan:e7-sku") }))
         .expect(Method::Patch, "extensions/com.e7labhydrator.grants", 204, json!({}));
     let report = crate::engine::remove_billable(&lab(), &api, &journal, &[], |_| {}).await.unwrap();

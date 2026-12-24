@@ -392,7 +392,7 @@ pub(super) const MAYBE_STARTED: &str = "Perception's answer to the start was los
 /// Whether the request may have started a run although it failed: it was
 /// sent, and no clear refusal came back.
 pub(super) fn may_have_started(error: &ApiError) -> bool {
-    let refused = error.definitely_refused() || error.status() == Some(429);
+    let refused = error.definitely_refused() || matches!(error.status(), Some(409 | 429));
     let said = error.to_string();
     !refused && !said.starts_with(r"Perception answered: ") && !said.contains(r"(could not connect)")
 }

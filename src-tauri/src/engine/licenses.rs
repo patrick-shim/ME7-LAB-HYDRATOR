@@ -221,8 +221,8 @@ pub async fn plan(ctx: &StepCtx<'_>) -> Result<LicensePlan, String> {
 }
 
 /// Who holds an admin role, active or eligible, directly or through a
-/// role-assignable group. Without the active list nobody is offered: an
-/// admin must never lose a license to the lab.
+/// role-assignable group. When one of these lists cannot be read nobody is
+/// offered: an admin must never lose a license to the lab.
 async fn admins(api: &dyn Api) -> Result<HashSet<String>, String> {
     let mut ids: HashSet<String> = api
         .list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments"))
@@ -231,9 +231,11 @@ async fn admins(api: &dyn Api) -> Result<HashSet<String>, String> {
         .iter()
         .map(|a| s(a, "principalId").to_ascii_lowercase())
         .collect();
-    // Eligible roles need Entra ID P2 to be read at all: a tenant without it has none.
-    if let Ok(eligible) = api.list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleEligibilitySchedules")).await {
-        ids.extend(eligible.iter().map(|a| s(a, "principalId").to_ascii_lowercase()));
+    match api.list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleEligibilitySchedules")).await {
+        Ok(eligible) => ids.extend(eligible.iter().map(|a| s(a, "principalId").to_ascii_lowercase())),
+        // Eligible roles need Entra ID P2 to be read at all: a tenant without it has none.
+        Err(e) if e.to_string().contains("AadPremiumLicenseRequired") => {}
+        Err(e) => return Err(format!("could not read who can turn on an admin role ({e})")),
     }
     let groups = match api.list(&format!("{GRAPH}/v1.0/groups?$filter=isAssignableToRole%20eq%20true&$select=id")).await {
         Ok(groups) => groups,
@@ -264,7 +266,9 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
     // An agent's user is listed with the people; its own list names them all.
     let agents: HashSet<String> = match api.list(&format!("{GRAPH}/v1.0/users/microsoft.graph.agentUser?$select=id")).await {
         Ok(list) => list.iter().map(|u| s(u, "id").to_ascii_lowercase()).collect(),
-        Err(_) => HashSet::new(),
+        // A tenant that does not know agent users yet has none.
+        Err(e) if matches!(e.status(), Some(400 | 404)) => HashSet::new(),
+        Err(e) => return Err(format!("could not list the tenant's agents ({e})")),
     };
     let me = ctx.lab.operator_id.to_ascii_lowercase();
     let my_upn = ctx.lab.operator_upn.to_ascii_lowercase();

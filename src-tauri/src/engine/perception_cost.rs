@@ -16,8 +16,9 @@ const COST_API: &str = "api-version=2025-03-01";
 pub const COST_LAG: &str = "Cost Management data is usually 8 to 24 hours behind, and this month's figures can change until the invoice closes.";
 /// The most lines listed, biggest first.
 const MAX_LINES: usize = 8;
-/// Pages of the query read at most.
-const MAX_PAGES: usize = 5;
+/// Pages of the query read at most. A longer list is an error: its first
+/// pages alone would show too low a cost.
+const MAX_PAGES: usize = 20;
 
 /// One resource's cost this month in the resource group.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -88,7 +89,11 @@ fn is_perception(resource: &str, service: &str, entitlement: &PerceptionEntitlem
 }
 
 /// Reads the query's rows into lines, by column name (Microsoft does not fix their order).
-pub fn read_rows(page: &Value, entitlement: &PerceptionEntitlement, lines: &mut Vec<CostLine>, currency: &mut String) {
+pub fn read_rows(page: &Value, entitlement: &PerceptionEntitlement, lines: &mut Vec<CostLine>, currency: &mut String) -> Result<(), ApiError> {
+    // No content: Cost Management has nothing to list yet.
+    if page.is_null() {
+        return Ok(());
+    }
     let columns: Vec<String> = page
         .pointer("/properties/columns")
         .and_then(Value::as_array)
@@ -99,17 +104,20 @@ pub fn read_rows(page: &Value, entitlement: &PerceptionEntitlement, lines: &mut 
     let find = |names: &[&str]| columns.iter().position(|c| names.contains(&c.as_str()));
     let amount_at = find(&["pretaxcost", "cost", "totalcost", "costusd", "pretaxcostusd"]);
     let (resource_at, service_at, currency_at) = (find(&["resourceid"]), find(&["servicename"]), find(&["currency"]));
-    let Some(amount_at) = amount_at else { return };
+    // Without these the answer says nothing, which is not a cost of 0.
+    let unknown = || ApiError::Failed("Its answer held no cost the app can read.".into());
+    let amount_at = amount_at.ok_or_else(unknown)?;
     for row in page.pointer("/properties/rows").and_then(Value::as_array).into_iter().flatten() {
         let Some(cells) = row.as_array() else { continue };
         let cell = |at: Option<usize>| at.and_then(|i| cells.get(i)).and_then(Value::as_str).unwrap_or_default().to_owned();
-        let amount = cells.get(amount_at).and_then(Value::as_f64).unwrap_or(0.0);
+        let amount = cells.get(amount_at).and_then(Value::as_f64).ok_or_else(unknown)?;
         let (resource, service) = (cell(resource_at), cell(service_at));
         if currency.is_empty() {
             *currency = cell(currency_at);
         }
         lines.push(CostLine { perception: is_perception(&resource, &service, entitlement), resource, service, amount });
     }
+    Ok(())
 }
 
 /// The figures from the lines: Perception's, the rest, and the biggest lines.
@@ -159,10 +167,12 @@ fn refused(entitlement: &PerceptionEntitlement, e: &ApiError, portal_url: &str) 
 pub async fn perception_cost(api: &dyn Api, tenant: &str) -> Result<PerceptionCost, String> {
     let Some(entitlement) = perception_entitlement_at(api).await? else {
         // Perception may still be on, billed in a subscription this account cannot read.
-        let answers = matches!(
-            api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await,
-            Ok(Some(answer)) if answer.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty())
-        );
+        let answers = match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
+            Ok(answer) => answer.as_ref().and_then(|a| a.get("value")).and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
+            // Microsoft refuses a tenant without Perception.
+            Err(e) if e.status() == Some(403) => false,
+            Err(e) => return Err(format!("The app could not read whether Perception is on in this tenant: {e}")),
+        };
         return Ok(if answers {
             PerceptionCost {
                 state: "out-of-view".into(),
@@ -191,12 +201,15 @@ pub async fn perception_cost(api: &dyn Api, tenant: &str) -> Result<PerceptionCo
             pages += 1;
             match api.call(Method::Post, &url, Some(body.clone())).await {
                 Ok(page) => {
-                    read_rows(&page, &entitlement, &mut lines, &mut currency);
-                    next = page
-                        .pointer("/properties/nextLink")
-                        .and_then(Value::as_str)
-                        .filter(|link| link.starts_with(&format!("{ARM}/")) && pages < MAX_PAGES)
-                        .map(str::to_owned);
+                    if let Err(e) = read_rows(&page, &entitlement, &mut lines, &mut currency) {
+                        failed = Some(e);
+                        break;
+                    }
+                    next = page.pointer("/properties/nextLink").and_then(Value::as_str).filter(|link| !link.is_empty()).map(str::to_owned);
+                    if next.as_ref().is_some_and(|link| pages >= MAX_PAGES || !link.starts_with(&format!("{ARM}/"))) {
+                        failed = Some(ApiError::Failed("The list of costs is too long to read here.".into()));
+                        break;
+                    }
                 }
                 Err(e) => {
                     failed = Some(e);
@@ -293,5 +306,35 @@ mod tests {
         let off = perception_cost(&api, "t").await.unwrap();
         assert_eq!(off.state, "off");
         assert_eq!(cost_lines(&off).len(), 1);
+        // No answer is not "off".
+        api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({ "data": [] }));
+        api.expect(Method::Get, "playbookDefinitions", 503, json!({}));
+        assert!(perception_cost(&api, "t").await.unwrap_err().contains("could not read whether Perception is on"));
+        api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, json!({}));
+        assert!(perception_cost(&api, "t").await.is_err());
+    }
+
+    /// Cost Management answers with no content while there is nothing to list.
+    #[tokio::test]
+    async fn no_cost_data_yet_is_not_an_error() {
+        let api = FakeApi::new();
+        api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, entitlement_rows());
+        api.expect(Method::Post, "CostManagement/query", 204, Value::Null);
+        assert!(perception_cost(&api, "t").await.unwrap().summary.starts_with("No Perception charge"));
+    }
+
+    /// Part of the costs, or none the app can read, is never shown as the whole.
+    #[tokio::test]
+    async fn a_cost_list_read_in_part_is_an_error() {
+        let mut elsewhere = page(json!([[1.0, "r", "s", "USD"]]));
+        elsewhere["properties"]["nextLink"] = json!("https://example.org/next");
+        let unknown = json!({ "properties": { "columns": [{ "name": "Amount" }, { "name": "ResourceId" }], "rows": [[7.0, "r"]] } });
+        for answer in [elsewhere, unknown, page(json!([[null, "r", "s", "USD"]]))] {
+            let api = FakeApi::new();
+            api.expect(Method::Post, "Microsoft.ResourceGraph/resources", 200, entitlement_rows());
+            api.expect(Method::Post, "CostManagement/query", 200, answer);
+            let e = perception_cost(&api, "t").await.unwrap_err();
+            assert!(e.contains("Open Cost analysis"), "{e}");
+        }
     }
 }

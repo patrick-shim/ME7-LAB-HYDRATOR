@@ -460,7 +460,11 @@ async fn another_labs_objects_are_removed_only_when_it_is_not_this_lab_or_saved_
     journal.record("gone77", engine::juice_waf::HOME_STEP, &engine::journal::Change::Created { label: "Front Door and WAF for Juice Shop".into(), delete_url: front_door.into(), purge_url: None }).unwrap();
     journal.record("gone77", "gsa-tenant", &engine::journal::Change::Manual { label: "Global Secure Access".into(), undo_hint: "Turn it off".into(), portal_url: "https://entra.microsoft.com".into() }).unwrap();
     let forgotten = Arc::new(FakeApi::lenient());
-    forgotten.expect(Method::Delete, "/groups/gx", 204, json!(null));
+    let gone_group = "/groups?$filter=displayName%20eq%20'LAB-E7-gone77'";
+    // Whether another computer runs it is not known: nothing is removed.
+    let refused = remove_other(&lab, forgotten.clone(), &journal, &saved, Some(&lab.tenant_id), "gone77", |_| {}).await.unwrap_err();
+    assert!(refused.starts_with("Nothing of lab gone77 was removed.") && refused.contains("could not be read"), "{refused}");
+    forgotten.expect(Method::Get, gone_group, 200, json!({"value": []})).expect(Method::Get, gone_group, 200, json!({"value": []})).expect(Method::Delete, "/groups/gx", 204, json!(null));
     let report = remove_other(&lab, forgotten.clone(), &journal, &saved, Some(&lab.tenant_id.to_ascii_uppercase()), "gone77", |_| {}).await.unwrap();
     assert!(report.removed.contains(&"Group LAB-E7-gone77".to_string()), "{report:?}");
     // What costs money is undone, as a Dehydrate where nobody chooses does; a free setting stays, and is said.

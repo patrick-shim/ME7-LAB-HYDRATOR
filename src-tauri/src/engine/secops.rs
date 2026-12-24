@@ -377,7 +377,7 @@ pub async fn perception_entitlement_at(api: &dyn Api) -> Result<Option<Perceptio
     });
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).unwrap_or("?").to_owned();
     match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(body)).await {
-        Ok(result) => Ok(result.get("data").and_then(Value::as_array).and_then(|rows| rows.first()).map(|row| PerceptionEntitlement {
+        Ok(result) => Ok(result.get("data").and_then(Value::as_array).ok_or("Azure Resource Graph's answer held no list.")?.first().map(|row| PerceptionEntitlement {
             id: row.get("id").and_then(Value::as_str).unwrap_or_default().to_owned(),
             subscription: text(row, "subscriptionId"),
             resource_group: text(row, "resourceGroup"),
