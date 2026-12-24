@@ -124,7 +124,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
             {row.origin === "found" && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
             {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
           <span>{row.owner === "verified" ? <span className="chip ok"><Icon name="check" size={12} />{t("Verified")}</span>
-            : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" ? t("Perception checks") : t("DNS not checked")}</span>
+            : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" || !row.record?.value ? t("Perception checks") : t("DNS not checked")}</span>
             : <span className="chip turn"><Icon name="key" size={12} />{t("Add TXT record")}</span>}</span>
           <span className={`exposure-run ${tone}`}><Icon name={tone === "run" ? "refresh" : tone === "ok" ? "check" : tone === "bad" ? "warning" : "clock"} size={13} spin={tone === "run"} />{runText(row.lastRun)}</span>
           <span className="exposure-waf">{row.waf ?? <span className="faint">{t("No WAF")}</span>}</span>
@@ -132,7 +132,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
             {row.owner === "missing" ? <button className="button small" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>
               : tone === "run" ? <button className="button small ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open in Defender")}<Icon name="external" size={12} /></button>
               : <>
-                {row.origin === "found" && <button className="button small ghost" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>}
+                {(row.origin === "found" || !row.record?.value) && <button className="button small ghost" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>}
                 <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "pen-test" })} disabled={locked || !!busy} title={why}>{t("Pen test")}</button>
                 {row.origin === "juice-waf" && <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "protect" })} disabled={locked || !!busy} title={why}>{t("Protect web app")}</button>}
               </>}

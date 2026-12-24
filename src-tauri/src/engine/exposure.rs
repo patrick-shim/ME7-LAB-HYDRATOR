@@ -114,6 +114,11 @@ fn owner_record(options: &super::LabOptions, host: &str) -> DnsRecord {
 }
 
 fn owner_state(record: &DnsRecord) -> &'static str {
+    // No token pasted: the app cannot check the record, so Perception does
+    // when the run starts (it refuses a host it has not verified).
+    if record.value.is_empty() {
+        return "unchecked";
+    }
     match record.status {
         RecordStatus::Found if !record.value.is_empty() => "verified",
         RecordStatus::Unchecked => "unchecked",

@@ -124,7 +124,7 @@ Microsoft Defender External Attack Surface Management (EASM) looks at the lab fr
 
 The panel **External attack surface** on the **Perception scenarios** page shows the last discovery, the hosts, what EASM confirmed that is not the lab's, and what EASM bills today. For each host:
 
-- **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. For Juice Shop's two host names, paste the token in Lab options and the app checks the record; for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
+- **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. When you paste a host's token in Lab options (Juice Shop's two host names), the app checks the record and starts nothing until it is there; otherwise, and for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
 - **Last Perception run**: the newest Perception session whose target is the host, read from Microsoft Graph.
 - **Pen test** starts Perception's **Run web pen test** on the host; **Protect web app** (the Front Door host name only) starts the playbook that also prepares WAF rules for you to approve. The app asks first: Perception bills each run to its pay-as-you-go plan. It sends only the target; Perception uses its own defaults for the rest.
 

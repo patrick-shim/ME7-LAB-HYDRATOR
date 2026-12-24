@@ -31,8 +31,8 @@ async fn the_hosts_show_their_last_perception_run() {
     assert_eq!(hosts, ["juice.contoso.com", "juice-waf.contoso.com"]);
     assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-old");
     assert!(view.hosts[1].last_run.as_ref().unwrap().running());
-    // No token pasted yet: Perception would refuse, and the row says so.
-    assert!(view.hosts.iter().all(|h| h.owner == "missing"));
+    // No token pasted: the app cannot check the record, Perception does.
+    assert!(view.hosts.iter().all(|h| h.owner == "unchecked"));
     assert_eq!(view.hosts[1].record.as_ref().unwrap().fqdn, "_msft-verify.juice-waf.contoso.com");
     let lines = exposure::lines(&view);
     assert!(lines[0].starts_with("EASM NOT SET UP"), "{lines:?}");
@@ -47,11 +47,13 @@ async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     assert!(other.contains("not one of the lab's host names"), "{other}");
     let protect = exposure::start(&api, &lab, exposure::PROTECT, "juice.contoso.com", None).await.unwrap_err();
     assert!(protect.contains("not behind the lab's Front Door"), "{protect}");
-    let unowned = exposure::start(&api, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
-    assert!(unowned.contains("_msft-verify.juice.contoso.com"), "{unowned}");
     let wrong = exposure::start(&api, &lab, "red-everything", "juice.contoso.com", None).await.unwrap_err();
     assert!(wrong.contains("pen-test or protect"), "{wrong}");
     assert!(api.calls.lock().unwrap().is_empty(), "nothing is asked of Perception before the checks pass");
+    // No token pasted: the app leaves the ownership check to Perception and goes on.
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "value": [] }));
+    let missing = exposure::start(&api, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    assert!(missing.contains("does not offer the playbook Run web pen test"), "{missing}");
 }
 
 #[tokio::test]
