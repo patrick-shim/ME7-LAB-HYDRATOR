@@ -127,7 +127,8 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
 
   const discovery = view ? discoveryText(view) : null;
   const outside = view?.discovery?.outside.length ?? 0;
-  const found = view ? newHosts(view.hosts) : [];
+  // Not read is not the same as never tested.
+  const found = view && !view.perceptionProblem ? newHosts(view.hosts) : [];
   const open = view ? withoutWaf(view.hosts) : undefined;
   const starting = busy === "protect" || busy === "pen-test";
   return <section className="panel form-panel">
@@ -155,12 +156,12 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
         const showRecord = record === row.host && row.record;
         return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="row">
           <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
-            {row.origin === "found" && !row.lastRun && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
+            {row.origin === "found" && !row.lastRun && !view.perceptionProblem && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
             {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
           <span>{row.owner === "verified" ? <span className="chip ok"><Icon name="check" size={12} />{t("Verified")}</span>
             : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" || !row.record?.value ? t("Perception checks") : t("DNS not checked")}</span>
             : <span className="chip turn"><Icon name="key" size={12} />{t("Add TXT record")}</span>}</span>
-          <span className={`exposure-run ${tone}`}><Icon name={tone === "run" ? "refresh" : tone === "ok" ? "check" : tone === "bad" ? "warning" : "clock"} size={13} spin={tone === "run"} />{runText(row.lastRun)}</span>
+          <span className={`exposure-run ${tone}`}><Icon name={tone === "run" ? "refresh" : tone === "ok" ? "check" : tone === "bad" ? "warning" : "clock"} size={13} spin={tone === "run"} />{!row.lastRun && view.perceptionProblem ? t("Could not be read") : runText(row.lastRun)}</span>
           <span className="exposure-waf">{row.waf ?? <span className="faint">{t("No WAF")}</span>}</span>
           <span className="exposure-actions">
             {row.owner === "missing" ? <button className="button small" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>
@@ -185,6 +186,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
           {asking?.host === row.host && <div ref={question} tabIndex={-1} className="notice turn exposure-confirm" role="alertdialog" aria-label={asking.playbook === "protect" ? t("Start Protect web app") : t("Start the pen test")}><Icon name="hand" size={17} /><div>
             <strong>{asking.playbook === "protect" ? t("Start Perception's Protect web app on {host}?", { host: row.host }) : t("Start Perception's Run web pen test on {host}?", { host: row.host })}</strong>{" "}
             {asking.playbook === "pen-test" ? t("It attacks the host to find its weaknesses and writes a report; it changes nothing in the WAF. A few minutes after it starts, Perception shows you its test plan in the Defender portal and waits: the tests begin only when you approve it there. They take about an hour. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.") : t("It finds the host's weaknesses and drafts WAF rules. When Perception submits them, you approve them in the Defender portal; when it does not, its report lists them for you to add by hand. The first rules only log and do not block. It often runs for two hours or more. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.")}
+            {view.perceptionProblem && <p>{t("The app could not read whether a run is already going on. Check Perception > Sessions in the Defender portal first: each run is billed.")}</p>}
             <div className="form-actions">
               <button className="button primary small" onClick={() => act(asking.playbook, row.host)} disabled={locked || !!busy}><Icon name="play" size={13} />{asking.playbook === "protect" ? t("Start Protect web app") : t("Start the pen test")}</button>
               {asking.playbook === "pen-test" && row.origin === "juice-waf" && open && <button className="button small" onClick={() => testBoth(row.host, open.host)} disabled={locked || !!busy} title={t("Also tests {host}, the same Juice Shop without the WAF. Two runs are billed.", { host: open.host })}>{t("Test it with and without the WAF")}</button>}

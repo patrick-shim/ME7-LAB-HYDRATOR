@@ -228,7 +228,7 @@ pub struct LabOptions {
     #[serde(default)]
     pub easm: bool,
     /// The default domain of a tenant that looks like a production one and in
-    /// which you chose to go on (1.0.51). Empty: not asked, or not answered.
+    /// which you chose to go on (1.0.52). Empty: not asked, or not answered.
     #[serde(default)]
     pub lab_tenant: String,
 }
