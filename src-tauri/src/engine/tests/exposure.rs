@@ -14,6 +14,20 @@ fn exposure_lab() -> LabContext {
     lab
 }
 
+/// A time for a session that must count as recent, or as left behind.
+fn hours_ago(hours: i64) -> String {
+    (chrono::Utc::now() - chrono::TimeDelta::hours(hours)).to_rfc3339()
+}
+
+/// A lab of its own for a test that starts a run: the app keeps two starts
+/// on one lab's host apart, also across tests.
+fn starting_lab() -> LabContext {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut lab = exposure_lab();
+    lab.lab_id = format!("start{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    lab
+}
+
 #[tokio::test]
 async fn the_hosts_show_their_last_perception_run() {
     let lab = exposure_lab();
@@ -77,6 +91,90 @@ async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
     assert_eq!(view.hosts.len(), 2);
     let view = exposure::view(&Silent(scripted(), "agentRuns"), &lab, None).await;
     assert!(view.perception_problem.is_none() && view.hosts[0].last_run.as_ref().unwrap().running(), "the session's own state shows");
+    let view = exposure::view(&Silent(scripted(), "frontdoorWebApplicationFirewallPolicies"), &lab, None).await;
+    assert_eq!(view.hosts[1].waf.as_deref(), Some("Could not be read"), "an unread policy is not the same as no WAF");
+}
+
+/// A newer session that could not be read may be the host's last run, and a
+/// done session whose agents could not be read may still work.
+#[tokio::test]
+async fn an_unread_session_is_said_and_nothing_starts_on_top_of_it() {
+    let listed = |ids: &[(&str, &str)]| json!({ "value": ids.iter().enumerate().map(|(i, (id, status))| json!({ "id": id, "displayName": "Run web pen test", "status": status, "createdDateTime": hours_ago(1 + i as i64) })).collect::<Vec<_>>() });
+    let juice = json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] });
+    let unread = || {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, listed(&[("s-2", "running"), ("s-1", "failed")]));
+        api.expect(Method::Get, "sessions/s-2/inputs", 429, json!({ "error": { "message": "slow down" } }));
+        api.expect(Method::Get, "sessions/s-1/inputs", 200, juice.clone());
+        api
+    };
+    let agents_unread = || {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, listed(&[("s-1", "succeeded")]));
+        api.expect(Method::Get, "sessions/s-1/inputs", 200, juice.clone());
+        api.expect(Method::Get, "sessions/s-1/agentRuns", 503, json!({ "error": { "message": "busy" } }));
+        api
+    };
+    for api in [unread(), agents_unread()] {
+        let view = exposure::view(&api, &exposure_lab(), None).await;
+        assert!(view.perception_problem.as_deref().unwrap_or_default().contains("a run may be missing here"), "{:?}", view.perception_problem);
+        assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-1");
+    }
+    for api in [unread(), agents_unread()] {
+        let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+        assert!(refused.contains("could not read whether Perception already works on juice.contoso.com"), "{refused}");
+        assert!(api.calls_matching(Method::Post, crate::api::PERCEPTION_MCP).is_empty());
+    }
+}
+
+/// Each run is billed: a second one does not start next to one that runs.
+#[tokio::test(start_paused = true)]
+async fn a_host_perception_works_on_gets_no_second_run() {
+    let api = FakeApi::new();
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [{ "id": "s-1", "displayName": "Run web pen test", "status": "running", "createdDateTime": hours_ago(2) }] }));
+    api.expect(Method::Get, "sessions/s-1/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] }));
+    let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    assert!(refused.contains("Perception still works on juice.contoso.com"), "{refused}");
+    // A start that has not answered yet keeps the next one out, whoever asks.
+    let lab = starting_lab();
+    let slow = Silent(FakeApi::lenient(), "agenticSecurity");
+    let first = exposure::start(&slow, &lab, exposure::PEN_TEST, "juice.contoso.com", None);
+    let second = async {
+        tokio::task::yield_now().await;
+        exposure::start(&slow, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await
+    };
+    let (first, second) = tokio::join!(first, second);
+    assert!(second.unwrap_err().contains("already starting a Perception run on juice.contoso.com"));
+    assert!(first.unwrap_err().contains("could not read whether"));
+}
+
+/// The host is held by any run of the last day that has not ended, not only by
+/// its newest one, and not for ever by one that was left behind.
+#[tokio::test]
+async fn every_run_of_the_last_day_holds_its_host() {
+    let on_juice = json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] });
+    let start = |sessions: Value, agents: Value| {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": sessions }));
+        for id in ["s-1", "s-2"] {
+            api.expect(Method::Get, &format!("sessions/{id}/inputs"), 200, on_juice.clone());
+        }
+        api.expect(Method::Get, "sessions/s-1/agentRuns", 200, json!({ "value": agents }));
+        async move { exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.map(|run| run.id).unwrap_or_else(|why| why) }
+    };
+    let session = |id: &str, status: &str, hours: i64| json!({ "id": id, "displayName": "Run web pen test", "status": status, "createdDateTime": hours_ago(hours) });
+    let held = "Perception still works on juice.contoso.com";
+    assert!(start(json!([session("s-1", "notStarted", 0)]), json!([])).await.contains(held), "a queued run is billed too");
+    assert!(start(json!([session("s-2", "failed", 1), session("s-1", "running", 2)]), json!([])).await.contains(held), "an older run still works");
+    assert!(start(json!([session("s-1", "succeeded", 2)]), json!([{ "status": "running" }])).await.contains(held), "one of its agents still works");
+    for (sessions, agents) in [
+        (json!([session("s-1", "running", 30)]), json!([])),
+        (json!([session("s-1", "succeeded", 30)]), json!([{ "status": "notStarted" }])),
+        (json!([session("s-1", "succeeded", 2)]), json!([{ "status": "succeeded" }])),
+    ] {
+        let said = start(sessions, agents).await;
+        assert!(!said.contains(held) && !said.contains("could not read whether"), "{said}");
+    }
 }
 
 #[tokio::test]
@@ -110,6 +208,7 @@ async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     assert!(wrong.contains("pen-test or protect"), "{wrong}");
     assert!(api.calls.lock().unwrap().is_empty(), "nothing is asked of Perception before the checks pass");
     // No token pasted: the app leaves the ownership check to Perception and goes on.
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [] }));
     api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "value": [] }));
     let missing = exposure::start(&api, &lab, exposure::PROTECT, "juice-waf.contoso.com", None).await.unwrap_err();
     assert!(missing.contains("does not offer the playbook Protect web app"), "{missing}");
@@ -130,6 +229,8 @@ fn protect_web_app_gets_the_target_only() {
 /// One MCP answer per call, in the order the app makes them.
 fn mcp_api(answers: Vec<Value>) -> FakeApi {
     let api = FakeApi::new();
+    // No run yet on the host.
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [] }));
     for body in answers {
         api.expect(Method::Post, crate::api::PERCEPTION_MCP, 200, body);
     }
@@ -159,7 +260,7 @@ async fn the_pen_test_starts_through_perceptions_mcp_server() {
         // An answer without structuredContent carries the same JSON as text.
         json!({ "id": 3, "result": { "content": [{ "type": "text", "text": "{\"id\":\"s-9\",\"status\":\"running\",\"createdAt\":\"2026-12-25T00:00:00Z\"}" }] } }),
     ]);
-    let run = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap();
+    let run = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap();
     assert_eq!((run.id.as_str(), run.created.as_str()), ("s-9", "2026-12-25T00:00:00Z"));
     assert!(run.running());
     let sent = api.calls_matching(Method::Post, crate::api::PERCEPTION_MCP);
@@ -182,7 +283,7 @@ async fn a_refused_pen_test_says_what_perception_said() {
         json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
         json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "Target ownership is not verified." }] } }),
     ]);
-    let refused = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
     assert!(refused.contains("Target ownership is not verified."), "{refused}");
 }
 
@@ -192,7 +293,7 @@ async fn a_start_whose_answer_was_lost_is_not_told_to_run_again() {
         let [first, second] = hello();
         let api = mcp_api(vec![first, second, json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } })]);
         api.expect(Method::Post, crate::api::PERCEPTION_MCP, status, json!({ "error": { "message": "no" } }));
-        let said = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+        let said = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
         assert_eq!(said.contains("may be under way"), lost, "{status}: {said}");
     }
 }

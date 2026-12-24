@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ExposurePanel, newHosts, runTone, withoutWaf } from "./components/ExposurePanel";
+import { ExposurePanel, newHosts, runTone, withoutWaf, working } from "./components/ExposurePanel";
 import { optionProblems } from "./lab-view";
-import type { ExposureHost, LabProfile, PerceptionRun } from "./types";
+import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "./types";
 
-const run = (status: string): PerceptionRun => ({ id: "s", name: "Run web pen test", status, statusDetail: "", created: "", modified: "" });
+const run = (status: string): PerceptionRun => ({ id: "s", name: "Run web pen test", status, statusDetail: "", created: "", modified: "", holds: status === "running" });
 
 describe("External attack surface", () => {
   it("reads Perception's session states the way the Defender portal shows them", () => {
@@ -27,6 +27,14 @@ describe("External attack surface", () => {
     expect(withoutWaf([{ ...open, lastRun: run("running") }])).toBeUndefined();
     const old = host("old.juice.contoso.com", "found");
     expect(newHosts([open, waf, old, { ...old, host: "b", lastRun: run("succeeded") }]).map(h => h.host)).toEqual(["old.juice.contoso.com"]);
+  });
+
+  it("reads by itself only while a run or a discovery goes on", () => {
+    const view = (state: string, last?: PerceptionRun) => ({ workspace: true, portalUrl: "", hosts: [{ host: "juice.contoso.com", origin: "juice", lastRun: last }], discovery: { state } }) as unknown as ExposureView;
+    expect(working(null)).toBe(false);
+    for (const state of ["", "completed", "failed"]) expect(working(view(state, run("succeeded")))).toBe(false);
+    expect(working(view("running"))).toBe(true);
+    expect(working(view("completed", run("running")))).toBe(true);
   });
 
   it("asks for a sign-in before reading EASM", () => {

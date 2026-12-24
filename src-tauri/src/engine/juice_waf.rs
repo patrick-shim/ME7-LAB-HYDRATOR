@@ -994,8 +994,8 @@ impl Step for JuiceWafDns {
         Ok("Waiting for your DNS records.".into())
     }
 
-    async fn records(&self, ctx: &StepCtx<'_>) -> Vec<DnsRecord> {
-        current_records(ctx).await.unwrap_or_default()
+    async fn records(&self, ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
+        current_records(ctx).await
     }
 
     fn waiting_text(&self) -> Option<&'static str> {

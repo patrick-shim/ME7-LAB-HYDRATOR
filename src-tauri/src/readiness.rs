@@ -546,8 +546,8 @@ pub async fn scan(client: &Client, graph_token: &str, arm_token: Result<String,S
     match (arm_token,subscription_id) {
         (Ok(token),Some(subscription)) => checks.extend(arm_checks(client,&token,session,subscription,&principals).await?),
         (Ok(_),None) => checks.extend(arm_unavailable("Select an Azure subscription to inspect its resources and role assignments.")),
-        (Err(_),_) => {
-            checks.extend(arm_unavailable("Azure authorization is unavailable. Connect Azure or sign in again to inspect the selected subscription."));
+        (Err(why),_) => {
+            checks.extend(arm_unavailable(&why));
             warnings.push("Graph checks completed independently of Azure authorization.".into());
         }
     }

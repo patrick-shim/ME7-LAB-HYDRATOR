@@ -30,7 +30,7 @@ pub(crate) use commands::dehydrate::{after_dehydrate, dehydrate_everything, drop
 pub(crate) use commands::labs::forget_here;
 pub(crate) use commands::leftovers::{hold_live_lab, remove_other};
 pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_options, persona_catalog, validate_options};
-pub(crate) use commands::preferences::{open_external, save_ui_language, saved_ui_language, UI_LANGUAGES};
+pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::turn_identity_off;
 pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};

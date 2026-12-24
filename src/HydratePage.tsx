@@ -470,6 +470,8 @@ export function RunDeck(props: {
           {left.length > 0 && !operation && kind !== "other" && run.kind !== "reading" && <p className="deck-left"><Icon name="warning" size={14} /><span>{t("Off in Lab options, but still in the lab: {names}. Turning an option off removes nothing; each of these steps says how to remove it.", { names: left.map(item => tx(item.info.title)).join(", ") })}</span></p>}
         </div>
         {checkFailed && <p className="check-failed" role="status">{checkFailed}</p>}
+        {plan && props.planError && !operation && !props.reading && kind !== "other" && <p className="check-failed" role="status">{t("Could not read the tenant again, so this is what the last check found: {error}", { error: tx(props.planError) })}{" "}
+          <button className="link-button" onClick={props.onRecheck} disabled={locked}>{t("Re-check")}</button></p>}
         {countdown && <p aria-hidden="true">{countdown}</p>}
       </div>
       {action && <div className="deck-action">{action}</div>}
@@ -502,6 +504,7 @@ export function RunDeck(props: {
           {step && usual[1] > 1 && <span>{t("Usually {time}", { time: minutesText(usual) })}</span>}
         </>}
         {!operation && run.kind === "ready" && <span><Icon name="clock" size={13} />{t("Usually {time} in all", { time: minutesText(run.remaining) })}</span>}
+        {!operation && props.reading && plan && <span><Icon name="refresh" size={13} spin />{progress ? t("Reading the tenant again: {checked} of {total} steps checked", { checked: progress.checked, total: progress.total }) : t("Reading the tenant again…")}</span>}
         {!operation && !props.reading && props.readAt > 0 && <button className="link-button" onClick={props.onRecheck} disabled={locked}>{ago < 1 ? t("Checked just now, re-check") : t("Checked {minutes} min ago, re-check", { minutes: ago })}</button>}
       </span>
     </div>

@@ -10,6 +10,7 @@ import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafVi
 import { ScenarioTree } from "./ScenarioTree";
 import { IdentityPanel } from "./IdentityPanel";
 import { ExposurePanel } from "./ExposurePanel";
+import { ReadProblem } from "./PageParts";
 import { ALERT_KINDS, STATES, playbookId, sortedPlaybooks } from "./scenario-states";
 
 export { ALERT_KINDS, FINDING_STATES, STATES, playbookId, sortedFindings, sortedPlaybooks } from "./scenario-states";
@@ -45,14 +46,16 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     const timer = window.setTimeout(() => setShown(null), 2400);
     return () => window.clearTimeout(timer);
   }, [shown]);
+  // Why the lab's record could not be read.
+  const [problem, setProblem] = useState<string | null>(null);
   const show = useCallback((name: string) => setShown({ name, at: Date.now() }), []);
   const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
   const question = useConfirmFocus<HTMLDivElement>(!!asking);
   const read = useCallback(() => {
     if (!desktop) return;
-    invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(setView).catch(onError);
-  }, [lab.labId, onError]);
+    invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(value => { setView(value); setProblem(null); }).catch(value => setProblem(errorText(value)));
+  }, [lab.labId]);
   // Permissions the signals need that this tenant's lab app was set up without.
   useEffect(() => {
     if (!desktop || !signedIn) { setGapsFor({ labId: "", gaps: [] }); return; }
@@ -81,11 +84,13 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     read();
   }
 
-  const heading = <div className="page-heading"><div>
+  const heading = <><div className="page-heading"><div>
     <div className="kicker">{t("Perception scenarios")}</div>
     <h1>{t("Give Perception something to find.")}</h1>
     <p>{t("The lab sends test alerts and keeps a few Azure resources set up wrong on purpose, so Perception's playbooks have real input. Pick a ready playbook below, run it in the Defender portal, and give it the value shown.")}</p>
-  </div></div>;
+  </div></div>
+    {problem && <ReadProblem text={problem} onAgain={read} />}
+  </>;
 
   const waf = view?.waf && <WafPanel lab={lab} waf={view.waf} locked={locked} why={why} runOperation={runOperation} onDone={read} onError={onError} />;
   const exposure = lab.options?.easm && <ExposurePanel lab={lab} signedIn={signedIn} locked={locked} why={why} onSignIn={onSignIn} onError={onError} />;
@@ -141,7 +146,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     {waf}
     {exposure}
     {view && view.resources.length > 0 && <section className="panel form-panel"><ScenarioTree view={view} heading="h2" onPlaybook={show} /></section>}
-    {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
+    {view ? <PlaybookList view={view} shown={shown} onError={onError} /> : !problem && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
   </>;
 }
 

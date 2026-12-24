@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
 import { gapsUnread, type CommandResult, type LabGaps } from "./lab-view";
-import { Icon, desktop, openLink, readableDate } from "./ui";
+import { Icon, desktop, errorText, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
 import type { BillablePreview, CleanupKind, IdentityRemoval, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
-import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
+import { Heading, NeedSignIn, BrandChip, ReadProblem } from "./components/PageParts";
 
 /** Shared homes kept for the next lab: Remove or Keep, not Undo or Leave. */
 const HOMES = new Set(["juice-home", "juice-waf-home"]);
@@ -44,7 +44,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [removalBlocker, setRemovalBlocker] = useState<string | null | undefined>(undefined);
 
   async function findLeftovers() {
-    setSweeping("find"); setRemoved(null);
+    setSweeping("find"); setRemoved(null); setSweep(null);
     try { setSweep(await invoke<SweepResult>("sweep_lab", { labId: lab.labId, remove: false, confirmed: false })); } catch (value) { onError(value); }
     setSweeping(null);
   }
@@ -64,7 +64,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [confirmOther, setConfirmOther] = useState<Record<string, string>>({});
   const [otherResult, setOtherResult] = useState<{ labId: string; report: DehydrateReport } | null>(null);
   async function findOtherLabs() {
-    setLookingForOthers(true);
+    setLookingForOthers(true); setOthers(null);
     try { setOthers(await invoke<OtherLabs>("find_other_labs", { labId: lab.labId })); } catch (value) { onError(value); }
     setLookingForOthers(false);
   }
@@ -93,7 +93,10 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   // the lab's record. The newest read wins: an earlier one that answers
   // late does not put an older list back.
   const recordRead = useRef(0);
+  const [loading, setLoading] = useState(false);
+  const [loadProblem, setLoadProblem] = useState<string | null>(null);
   const load = useCallback(() => {
+    setLoading(true); setLoadProblem(null);
     const fromRecord = () => {
       const mine = ++recordRead.current;
       const latest = <V,>(set: (value: V) => void) => (value: V) => { if (mine === recordRead.current) set(value); };
@@ -120,7 +123,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
           .then(([found, blocker]) => { setEntries(found); setRemovalBlocker(blocker); }),
         fromRecord(),
       ])),
-    ]).catch(onError);
+    ]).catch(value => setLoadProblem(errorText(value))).finally(() => setLoading(false));
   }, [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
   // When an operation ends (a run started elsewhere, or by the command line),
@@ -134,8 +137,14 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     previousOperation.current = operationKind;
   }, [operationKind, busy, load]);
 
+  // What an earlier look found is out of date once a cleanup starts.
+  function startCleanup(kind: "dehydrate" | "billable" | "identity") {
+    setBusy(kind); setLogFrom(Date.now());
+    setSweep(null); setRemoved(null); setOthers(null); setOtherResult(null);
+  }
+
   async function dehydrate() {
-    setBusy("dehydrate"); setLogFrom(Date.now());
+    startCleanup("dehydrate");
     // With what the page listed, so a change recorded since is asked about, not kept unasked.
     await runOperation(lab.labId, "dehydrate", () => invoke<DehydrateReport>("dehydrate_lab", { labId: lab.labId, undo: tenantWide.filter(item => undo[item.stepId]).map(item => item.stepId), shown: tenantWide.map(item => item.stepId) }));
     setBusy(null); setConfirm("");
@@ -143,14 +152,14 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   }
 
   async function removeBillable() {
-    setBusy("billable"); setLogFrom(Date.now());
+    startCleanup("billable");
     await runOperation(lab.labId, "remove-billable", () => invoke<DehydrateReport>("remove_billable", { labId: lab.labId, removeLicenses }));
     setBusy(null); setConfirmBillable(false);
     await load();
   }
 
   async function removeIdentity() {
-    setBusy("identity"); setLogFrom(Date.now());
+    startCleanup("identity");
     await runOperation(lab.labId, "identity-remove", () => invoke<DehydrateReport>("remove_identity", { labId: lab.labId }));
     setBusy(null); setConfirmIdentity(false);
     await load();
@@ -220,6 +229,8 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div className="form-actions"><button className="button primary" onClick={removeIdentity} disabled={locked || !confirmIdentity} title={lockReason}><Icon name={busy === "identity" ? "refresh" : "trash"} size={15} spin={busy === "identity"} />{busy === "identity" ? t("Removing…") : t("Remove Active Directory")}</button></div>
     </section>}
 
+    {!entries && loading && <section className="panel form-panel"><div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what this lab changed, also on another computer…")}</span><small>{t("Usually a few seconds. If Microsoft does not answer within about a minute, the page goes on with what this computer has on record.")}</small></div></section>}
+    {loadProblem && <ReadProblem text={t("What this lab changed could not be read: {error}", { error: loadProblem })} reading={loading} onAgain={() => void load()} />}
     {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">
       <div className="panel-title"><Icon name="undo" size={19} /><h2>{keptOnly ? t("Tenant-wide changes you kept") : entries.length > 0 ? t("Dehydrate this lab") : t("Dehydrate again")}</h2></div>
       {keptOnly

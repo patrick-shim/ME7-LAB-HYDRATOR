@@ -13,11 +13,8 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 pub(super) async fn subscriptions(state: &AppState) -> Result<Vec<crate::models::Subscription>, String> {
-    let mut guard = state.session.lock().await;
-    let session = guard.as_mut().ok_or("Not signed in.")?;
-    let token = session.auth.access_token(Resource::Azure).await?;
-    let tenant = session.info.tenant_id.clone();
-    drop(guard);
+    let (lab_id, tenant) = state.session.lock().await.as_ref().map(|s| (s.lab_id.clone(), s.info.tenant_id.clone())).ok_or("Not signed in.")?;
+    let token = crate::state::session_token(&state.session, &lab_id, Resource::Azure).await.map_err(|why| why.user_message(Resource::Azure))?;
     let all = readiness::list_subscriptions(&state.client, &token).await?;
     Ok(all.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant)).collect())
 }
@@ -938,7 +935,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             save_rotated(&state, &id).await?;
             print(&serde_json::to_value(list).unwrap_or_default());
         }
-        "open" => crate::open_external(args.require("url")?.to_owned())?,
+        "open" => crate::open_page(args.require("url")?, &state.profiles)?,
         "diagnostics" => {
             // Without --lab: this computer's check, install and update logs.
             let id = lab.clone().unwrap_or_default();

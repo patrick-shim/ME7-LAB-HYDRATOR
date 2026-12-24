@@ -16,14 +16,24 @@ pub(super) fn validate_external_url(value: &str) -> Result<Url, String> {
         "m365.cloud.microsoft", "teams.microsoft.com",
     ];
     let url = Url::parse(value).map_err(|_| "Invalid help URL.")?;
-    // The app's own release page, for downloading the newest version by hand.
-    let own_releases = url.host_str() == Some("github.com") && url.path().starts_with("/patrick-shim/ME7-LAB-HYDRATOR/releases");
+    // The app's own release page, for downloading the newest version by hand,
+    // and its documents, which the release notes link to.
+    let own_pages = url.host_str() == Some("github.com")
+        && ["/patrick-shim/ME7-LAB-HYDRATOR/releases", "/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/"].iter().any(|p| url.path().starts_with(p));
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
         || url.port_or_known_default() != Some(443)
-        || !(own_releases || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
+        || !(own_pages || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
         return Err("Only approved Microsoft HTTPS help and admin portals can be opened.".into());
     }
     Ok(url)
+}
+
+/// Whether `value` is the front page of a Juice Shop of a lab saved on this
+/// computer.
+pub(super) fn is_a_labs_site(value: &str, labs: &[LabProfile]) -> bool {
+    let sites = labs.iter().filter_map(|lab| lab.options.as_ref()).flat_map(|o| [crate::engine::juice::host_name(o), crate::engine::juice_waf::host_name(o)]);
+    let value = value.trim_end_matches('/').to_ascii_lowercase();
+    sites.flatten().any(|host| value == format!("https://{host}"))
 }
 
 /// Edge profiles on this computer, the choice this lab uses (None = default
@@ -82,7 +92,15 @@ pub(crate) fn set_ui_language(lang: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub(crate) fn open_external(url: String) -> Result<(), String> {
-    let url = validate_external_url(&url)?;
-    browser::open(url.as_str())
+pub(crate) fn open_external(url: String, state: State<'_, AppState>) -> Result<(), String> {
+    open_page(&url, &state.profiles)
+}
+
+pub(crate) fn open_page(url: &str, profiles: &profiles::ProfileStore) -> Result<(), String> {
+    // Microsoft's pages open even when the saved labs cannot be read.
+    match validate_external_url(url) {
+        Ok(page) => browser::open(page.as_str()),
+        Err(_) if is_a_labs_site(url, &profiles.load()?) => browser::open(url),
+        Err(why) => Err(why),
+    }
 }

@@ -14,6 +14,12 @@ export function NeedSignIn({ onGo }: { onGo?: () => void }) {
     {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</div></div>;
 }
 
+/** A part of a page that could not be read: why, and the way to read it again. */
+export function ReadProblem({ text, reading = false, onAgain }: { text: string; reading?: boolean; onAgain: () => void }) {
+  return <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{text}{" "}
+    <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Read again")}</button></div></div>;
+}
+
 export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
   return <span className="brand-chip">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name={icon} size={20} />}</span>;
 }

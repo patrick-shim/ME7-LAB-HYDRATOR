@@ -7,7 +7,7 @@ use super::session::{ensure_write_access, signed_in, Purpose};
 use crate::{activitylog, engine};
 use crate::api::{Api, GRAPH};
 use crate::engine::DehydrateReport;
-use crate::state::{engine_api, take_busy, AppState};
+use crate::state::{engine_api, page_api, take_busy, AppState};
 use tauri::{Emitter, State};
 
 fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
@@ -40,7 +40,7 @@ pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Ve
     if signed_in(state, lab_id).await.is_err() {
         return Ok(ids.into_iter().map(|(id, _)| id).collect());
     }
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     let mut held = Vec::new();
     for (id, skus) in ids {
         match api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=assignedLicenses")).await {

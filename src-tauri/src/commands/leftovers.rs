@@ -8,7 +8,7 @@ use crate::{activitylog, engine, tenantlab};
 use crate::api::Api;
 use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::Journal;
-use crate::state::{engine_api, take_busy, AppState};
+use crate::state::{engine_api, page_api, take_busy, AppState};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tauri::{Emitter, State};
@@ -86,7 +86,7 @@ pub(crate) fn hold_live_lab(state: &AppState, lab_id: &str, findings: &mut engin
 #[tauri::command]
 pub(crate) async fn find_other_labs(lab_id: String, state: State<'_, AppState>) -> Result<tenantlab::OtherLabs, String> {
     let lab = lab_context(&state, &lab_id).await?;
-    let api = engine_api(&state, &lab_id, false);
+    let api = page_api(&state, &lab_id);
     Ok(tenantlab::others(&api, &lab_id, &lab.default_domain).await)
 }
 

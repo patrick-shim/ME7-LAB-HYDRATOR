@@ -150,7 +150,9 @@ pub trait Api: Send + Sync {
         None
     }
 
-    /// Follows `@odata.nextLink` / `nextLink` on the same host, at most 50 pages.
+    /// Follows `@odata.nextLink` / `nextLink` on the same host, at most 50
+    /// pages. A list that cannot be read to its end is an error, never a
+    /// shorter list: callers take what is not in it as gone.
     async fn list(&self, url: &str) -> Result<Vec<Value>, ApiError> {
         let origin = origin_of(url);
         let mut next = Some(url.to_owned());
@@ -165,12 +167,10 @@ pub trait Api: Send + Sync {
             if let Some(values) = page.get("value").and_then(Value::as_array) {
                 items.extend(values.iter().cloned());
             }
-            next = page
-                .get("@odata.nextLink")
-                .or_else(|| page.get("nextLink"))
-                .and_then(Value::as_str)
-                .filter(|link| origin_of(link) == origin)
-                .map(str::to_owned);
+            next = page.get("@odata.nextLink").or_else(|| page.get("nextLink")).and_then(Value::as_str).filter(|link| !link.is_empty()).map(str::to_owned);
+            if next.as_deref().is_some_and(|link| origin_of(link) != origin) {
+                return Err(ApiError::Failed("The list continues at another address, so the app could not read all of it.".into()));
+            }
         }
         Ok(items)
     }
@@ -299,8 +299,9 @@ pub const PURVIEW_READ: &str = "ps://purview/read";
 #[async_trait]
 pub trait TokenSource: Send + Sync {
     async fn token(&self, audience: Audience) -> Result<String, ApiError>;
-    /// Drops the cached token for `audience` and returns a freshly minted one.
-    async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
+    /// A freshly minted token for `audience`, after Microsoft refused `refused`.
+    async fn renew(&self, audience: Audience, refused: &str) -> Result<String, ApiError> {
+        let _ = refused;
         self.token(audience).await
     }
 }
@@ -400,6 +401,17 @@ pub const NOT_FROM_MICROSOFT: &str = "NotFromMicrosoft";
 /// Waits before each new try after the network failed (about a minute).
 const NETWORK_WAITS: [u64; 5] = [2, 4, 8, 15, 30];
 
+/// How long a page of the window waits for all it reads. What is not read by
+/// then fails with [`NO_ANSWER`], so the page shows the rest.
+pub const PAGE_PATIENCE: Duration = Duration::from_secs(60);
+
+/// What a read says when the page stopped waiting for it.
+pub const NO_ANSWER: &str = "Microsoft did not answer in time. Check the network connection, then try again.";
+
+/// A request that took this long, its new tries included, is noted in the
+/// lab's log: it is what a slow page or step waited for.
+const SLOW: Duration = Duration::from_secs(10);
+
 /// Real implementation: one bearer token per audience, chosen by URL host.
 pub struct HttpApi {
     client: reqwest::Client,
@@ -410,6 +422,9 @@ pub struct HttpApi {
     /// part-way: Dehydrate, cleanups and reads finish what they started,
     /// even if an old stop request was left behind.
     stoppable: bool,
+    /// When a page stops waiting (see [`HttpApi::for_a_page`]). None: a run,
+    /// which waits as long as each request needs.
+    until: Option<tokio::time::Instant>,
     /// Addresses that stayed unreachable through every wait: the next
     /// request to one is tried once, with no waits, so a run that goes on
     /// (Dehydrate tries each change) does not spend a minute on each. Any
@@ -422,7 +437,7 @@ pub struct HttpApi {
 
 impl HttpApi {
     pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>, lab_id: &str) -> Self {
-        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false, unreachable: Default::default(), mcp_session: Default::default() }
+        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false, until: None, unreachable: Default::default(), mcp_session: Default::default() }
     }
 
     fn known_unreachable(&self, origin: &str) -> bool {
@@ -455,6 +470,12 @@ impl HttpApi {
     pub fn stoppable(self) -> Self {
         Self { stoppable: true, ..self }
     }
+
+    /// The client of a page that only reads: everything it asks ends within
+    /// `patience`. Never for a change, which must not be given up half-way.
+    pub fn for_a_page(self, patience: Duration) -> Self {
+        Self { until: Some(tokio::time::Instant::now() + patience), ..self }
+    }
 }
 
 #[async_trait]
@@ -466,6 +487,22 @@ impl Api for HttpApi {
     }
 
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
+        let started = tokio::time::Instant::now();
+        let sent = self.send_with_retries(method, url, body);
+        let result = match self.until {
+            Some(until) => tokio::time::timeout_at(until, sent).await.unwrap_or_else(|_| Err(ApiError::Failed(NO_ANSWER.into()))),
+            None => sent.await,
+        };
+        let took = started.elapsed();
+        if took >= SLOW {
+            crate::activitylog::slow_request(&self.lab_id, method.as_str(), url, took);
+        }
+        result
+    }
+}
+
+impl HttpApi {
+    async fn send_with_retries(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         if let Some(query) = url.strip_prefix(PURVIEW_READ) {
             if method != Method::Get {
                 return Err(ApiError::Failed("Purview settings are only read, never changed.".into()));
@@ -573,7 +610,7 @@ impl Api for HttpApi {
             if status == 401 && !renewed {
                 renewed = true;
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 401 (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
-                token = self.tokens.renew(audience).await?;
+                token = self.tokens.renew(audience, &token).await?;
                 continue;
             }
             if status == 401 {
@@ -598,7 +635,7 @@ impl Api for HttpApi {
             if missing_scope(status, &text) && !renewed {
                 renewed = true;
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned 403 for a permission its token lacks (request-id {request_id}); trying again with a fresh token.", method.as_str(), origin_of(url)));
-                token = self.tokens.renew(audience).await?;
+                token = self.tokens.renew(audience, &token).await?;
                 continue;
             }
             if app_not_authorized(status, &text) {
@@ -606,13 +643,16 @@ impl Api for HttpApi {
                 // mint a fresh one and try once more.
                 if !renewed {
                     renewed = true;
-                    token = self.tokens.renew(audience).await?;
+                    token = self.tokens.renew(audience, &token).await?;
                     continue;
                 }
                 crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, &request_id, &crate::activitylog::claim_names(&token), &token_summary(&token));
                 return Ok(ApiResponse { status, body: serde_json::json!({ "error": { "code": "Forbidden", "message": token_summary(&token) } }), follow: None });
             }
-            if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt) {
+            // A page that would end before the next try shows Microsoft's answer
+            // now: "try again later" says more than "no answer".
+            let in_time = |wait: &u64| self.until.is_none_or(|until| tokio::time::Instant::now() + Duration::from_secs(*wait) < until);
+            if let Some(wait) = retry_wait(method, url, status, &text, retry_after, attempt).filter(in_time) {
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str(), origin_of(url)));
                 if self.stoppable {
                     // A busy or throttled answer means Microsoft refused this
@@ -858,16 +898,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_follows_same_origin_next_links_only() {
-        let api = FakeApi::new();
-        api.expect(Method::Get, "/users", 200, json!({"value": [1], "@odata.nextLink": "https://graph.microsoft.com/v1.0/users?page=2"}))
-            .expect(Method::Get, "page=2", 200, json!({"value": [2], "@odata.nextLink": "https://evil.test/next"}));
-        let items = api.list("https://graph.microsoft.com/v1.0/users").await.unwrap();
-        assert_eq!(items, vec![json!(1), json!(2)]);
-        assert_eq!(api.remaining(), 0);
-    }
-
-    #[tokio::test]
     async fn errors_are_classified_and_summarised() {
         let api = FakeApi::new();
         api.expect(Method::Get, "/a", 403, json!({"error": {"code": "Authorization_RequestDenied", "message": "Insufficient privileges"}}))
@@ -894,6 +924,43 @@ mod tests {
         api.expect(Method::Get, "/resourceGroups/rg", 404, json!({"error": {"code": "ResourceGroupNotFound"}})).expect(Method::Delete, "/resourceGroups/rg", 404, json!(null));
         assert_eq!(api.get_opt("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap(), None);
         api.delete("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap();
+    }
+
+    /// Sign-in that never answers.
+    struct NoTokens;
+
+    #[async_trait]
+    impl TokenSource for NoTokens {
+        async fn token(&self, _: Audience) -> Result<String, ApiError> {
+            std::future::pending().await
+        }
+        async fn renew(&self, _: Audience, _: &str) -> Result<String, ApiError> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_stops_waiting_for_everything_it_asked() {
+        let api = HttpApi::new(reqwest::Client::new(), std::sync::Arc::new(NoTokens), "").for_a_page(PAGE_PATIENCE);
+        let started = tokio::time::Instant::now();
+        for _ in 0..3 {
+            let error = api.get("https://graph.microsoft.com/v1.0/me").await.unwrap_err();
+            assert_eq!(error.to_string(), NO_ANSWER);
+        }
+        // The limit is for the page, not for each request.
+        assert_eq!(started.elapsed(), PAGE_PATIENCE);
+    }
+
+    #[tokio::test]
+    async fn a_list_that_goes_on_elsewhere_is_not_read_as_complete() {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "/v1.0/groups", 200, json!({"value": [{"id": "1"}], "@odata.nextLink": "https://graph.microsoft.com:443/v1.0/more"}))
+            .expect(Method::Get, "/v1.0/more", 200, json!({"value": [{"id": "2"}], "nextLink": ""}));
+        assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap().len(), 2);
+        // Nothing is asked of the other address: it would get the token.
+        api.expect(Method::Get, "/v1.0/groups", 200, json!({"value": [{"id": "1"}], "@odata.nextLink": "https://elsewhere.example/more"}));
+        assert!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap_err().to_string().contains("could not read all of it"));
+        assert_eq!(api.remaining(), 0);
     }
 
     #[tokio::test]

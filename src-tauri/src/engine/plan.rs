@@ -157,6 +157,14 @@ pub fn change_summary(plan: &[PlannedStep]) -> Vec<String> {
     lines
 }
 
+/// What a step says that was not read in time.
+pub(super) fn unfinished_read(limit: std::time::Duration) -> String {
+    format!(
+        "Reading this step did not finish within {} seconds (Microsoft throttling a busy tenant, a slow network or a slow PowerShell module). Choose Re-check; Continue hydrating also reads it again.",
+        limit.as_secs()
+    )
+}
+
 /// Inspect every step without changing anything.
 pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
     plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
@@ -176,17 +184,11 @@ where
             let info = step.info();
             let ctx = StepCtx { lab, api, journal, step_id: info.id };
             let limit = step.inspect_timeout();
-            let result = match tokio::time::timeout(limit, step.inspect(&ctx)).await {
-                Ok(result) => result,
-                Err(_) => Err(format!(
-                    "Reading this step did not finish within {} seconds (Microsoft throttling a busy tenant, a slow network or a slow PowerShell module). Choose Re-check; Continue hydrating also reads it again.",
-                    limit.as_secs()
-                )),
-            };
-            let records = if result.is_ok() { step.records(&ctx).await } else { Vec::new() };
+            let read = async { Ok((step.inspect(&ctx).await?, step.records(&ctx).await?)) };
+            let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| Err(unfinished_read(limit)));
             let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             progress(n, total, info.title);
-            (result, records)
+            result
         }
     }))
     .await;
@@ -203,21 +205,21 @@ where
     // Steps whose read failed this time: not a real block, so the steps after
     // them stay "next in line" and keep counting in the cost the user accepts.
     let mut unread: Vec<&str> = Vec::new();
-    for (step, (read, records)) in catalog.iter().zip(reads) {
+    for (step, read) in catalog.iter().zip(reads) {
         let info = step.info();
         let mut state = journal.step_state(&lab.lab_id, info.id)?;
         let deps: Vec<&PlannedStep> = info.depends_on.iter().filter_map(|dep| planned.iter().find(|p| p.info.id == *dep)).collect();
         let blocked_dep = deps.iter().find(|p| matches!(p.inspection, Inspection::Blocked { .. }) && !unread.contains(&p.info.id));
         let pending_dep = deps.iter().find(|p| !matches!(p.inspection, Inspection::Done { .. }));
-        let read = match read {
-            Ok(inspection) => inspection,
+        let (read, records) = match read {
+            Ok(read) => read,
             // A step whose inputs come from an earlier step can't be
             // inspected until that step has run; show it as needed.
-            Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![info.title.to_owned()] },
+            Err(e) if e.starts_with("Missing lab value") => (Inspection::Needed { changes: vec![info.title.to_owned()] }, Vec::new()),
             // Read while planning: the button beside a blocked step is Re-check.
             Err(e) => {
                 unread.push(info.id);
-                Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }
+                (Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }, Vec::new())
             }
         };
         let inspection = match (blocked_dep, pending_dep, read) {

@@ -147,6 +147,7 @@ mod tests {
             last_machine: "DESKTOP-B".into(),
             subscription_id: String::new(),
             subscription_name: String::new(),
+            record_unread: None,
         };
         assert!(new_id_for(&Ok(None)));
         assert!(new_id_for(&Err("Microsoft could not be reached.".into())), "the run checks again before it builds");

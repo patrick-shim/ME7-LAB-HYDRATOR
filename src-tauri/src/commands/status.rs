@@ -5,7 +5,7 @@ use super::session::signed_in;
 use crate::{api, engine, lablock};
 use crate::api::{Api, Method};
 use crate::engine::journal::StepRecord;
-use crate::state::{engine_api, ensure_idle, AppState};
+use crate::state::{engine_api, ensure_idle, page_api, AppState};
 use serde::Serialize;
 use tauri::State;
 
@@ -96,7 +96,7 @@ pub(crate) async fn vm_power(lab_id: String, action: String, state: State<'_, Ap
 #[tauri::command]
 pub(crate) async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Result<engine::steps::DesktopAccess, String> {
     let lab = lab_context(&state, &lab_id).await?;
-    let api = engine_api(&state, &lab_id, false);
+    let api = page_api(&state, &lab_id);
     let vm_name = engine::steps::lab_vm_name(&api, &lab, &state.journal).await?;
     engine::steps::desktop_access(&api, &lab, &vm_name).await.map_err(|e| engine::readable_message(&e))
 }

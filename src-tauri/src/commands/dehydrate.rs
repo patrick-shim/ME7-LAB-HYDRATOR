@@ -4,7 +4,7 @@
 use super::runs::{lab_context, mark_run, refuse_if_billing};
 use super::session::{cancel_sign_in, ensure_write_access, lab_app_gaps, signed_in, Purpose};
 use crate::{activitylog, bootstrap, cli, engine, lablock, portal};
-use crate::api::Api;
+use crate::api::{Api, PAGE_PATIENCE};
 use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::{Entry, Journal};
 use crate::profiles::LabProfile;
@@ -292,7 +292,7 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
             // The write token (refreshed silently, never a browser) also
             // reads Perception's agents, as Dehydrate does, so what the
             // preview offers is what Dehydrate finds.
-            let api = engine_api(&state, &lab_id, true);
+            let api = engine_api(&state, &lab_id, true).for_a_page(PAGE_PATIENCE);
             for warning in engine::adopt_lab_grants(&lab, &api, &state.journal).await.warnings("Dehydrate lab again") {
                 activitylog::write(&lab_id, "undo", "", &warning);
             }

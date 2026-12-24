@@ -1,11 +1,13 @@
 //! Tests of the window's actions: licenses, portal steps, Dehydrate, other
 //! labs and leftovers, forgetting a lab, help links and lab options.
 
+use crate::engine::LabOptions;
+use crate::profiles::LabProfile;
 use super::dehydrate::remove_unrecorded;
 use super::labs::{forget_here, setting_up, SettingUp};
 use super::leftovers::{hold_live_lab, remove_other};
 use super::options::{default_options, initial_options, license_rank, validate_options};
-use super::preferences::validate_external_url;
+use super::preferences::{is_a_labs_site, validate_external_url};
 use super::runs::portal_result;
 use crate::{engine, tenantlab, updater};
 use crate::api::{Api, Method};
@@ -561,10 +563,24 @@ fn help_links_cannot_launch_arbitrary_urls_or_commands() {
     assert!(validate_external_url("https://learn.microsoft.com/en-us/graph/overview").is_ok());
     assert!(validate_external_url("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/TenantOverview.ReactView").is_ok());
     assert!(validate_external_url(updater::LATEST_PAGE).is_ok(), "the newest version can be downloaded by hand");
+    assert!(validate_external_url("https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/guide.md").is_ok(), "the release notes link to the documents");
+    assert!(validate_external_url("https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/../../../../someone/else").is_err());
     for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/",
         "https://github.com/someone/else", "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/x", "http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest", "https://github.com.attacker.invalid/patrick-shim/ME7-LAB-HYDRATOR/releases"] {
         assert!(validate_external_url(invalid).is_err(), "accepted {invalid}");
     }
+}
+
+#[test]
+fn only_a_saved_labs_own_juice_shop_opens_beside_microsofts_pages() {
+    let mut lab = LabProfile { options: Some(LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), juice_waf: true, ..crate::initial_options() }), ..LabProfile::default() };
+    let open = |url: &str, lab: &LabProfile| is_a_labs_site(url, std::slice::from_ref(lab));
+    assert!(open("https://juice.contoso.com", &lab) && open("https://juice-waf.contoso.com/", &lab));
+    for other in ["http://juice.contoso.com", "https://juice.contoso.com/ftp", "https://juice.contoso.com.attacker.invalid", "https://contoso.com", "https://"] {
+        assert!(!open(other, &lab), "accepted {other}");
+    }
+    lab.options = None;
+    assert!(!open("https://juice.contoso.com", &lab));
 }
 
 #[test]
@@ -639,20 +655,20 @@ async fn unread_lab_app_permissions_are_an_error_not_an_empty_list() {
     assert!(!gaps_unread("This session cannot refresh access. Sign in again to continue.").ends_with(".."));
     // A lost network, and a proxy that answered for Microsoft: the mark that
     // stops a run for them is no part of what a person reads.
-    use crate::auth::{user_message, RefreshError, Resource, NETWORK_PREFIX};
+    use crate::auth::{RefreshError, Resource, NETWORK_PREFIX};
+    use crate::state::NoToken;
     let proxy = RefreshError::Refused(" Microsoft's token endpoint returned an HTML page (field 'access_token').".into());
     for (why, said) in [(RefreshError::Network, "cannot tell whether one is missing. Microsoft sign-in could not be reached"), (proxy, "cannot tell whether one is missing. A proxy or firewall answered")] {
         assert!(why.message(Resource::GraphWrite).starts_with(NETWORK_PREFIX), "the renewal marks it for a run");
-        let lost = gaps_unread(&user_message(&why, Resource::GraphWrite));
+        let lost = gaps_unread(&NoToken::Refused(why).user_message(Resource::GraphWrite));
         assert!(!lost.contains(NETWORK_PREFIX) && lost.contains(said), "{lost}");
     }
     // The read passes a refusal on instead of answering with an empty list, worded for a person.
     // A Windows checkout ends its lines with CRLF, and one pin below reaches a line's end.
     let source = include_str!("session.rs").replace("\r\n", "\n");
-    assert!(source.contains("Err(why) => return Err(gaps_unread(&auth::user_message(&why, Resource::GraphWrite)))"));
+    assert!(source.contains("Err(why) => return Err(gaps_unread(&why.user_message(Resource::GraphWrite)))"));
     assert!(!source.contains("gaps_unread(&why.message("), "the renewal's own message carries the mark");
-    assert!(source.contains("session.auth.refresher().map_err(|why| gaps_unread(&why))?"));
-    assert!(source.contains("lab_app_gaps(&state, page.as_deref()).await\n"), "the window's command passes the error on");
+    assert!(source.contains("timeout(PAGE_PATIENCE, lab_app_gaps(&state, page.as_deref())).await.unwrap_or_else(|_| Err(gaps_unread(NO_ANSWER)))\n"), "the window's command passes the error on");
     // The command line's permissions command stops at it, before LAB APP
     // PERMISSIONS OK, and says its advice as commands: no Connect page is there.
     let cli = include_str!("../cli/run.rs");

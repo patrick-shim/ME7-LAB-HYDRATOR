@@ -50,6 +50,9 @@ pub struct TenantLab {
     /// The Azure subscription the lab's resources are in, when known.
     pub subscription_id: String,
     pub subscription_name: String,
+    /// Why the lab's record in the tenant (its options and subscription)
+    /// could not be read.
+    pub record_unread: Option<String>,
 }
 
 /// The labs in the tenant, newest first: groups named `LAB-E7-<id>` whose
@@ -68,8 +71,12 @@ pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, String> {
             continue;
         }
         let group_id = s(&group, "id");
-        // The options are a convenience: a lab is found without them.
-        let extension = read(api, &group_id).await.ok().flatten();
+        // A lab is found without its record, but nothing is decided on one
+        // that could not be read.
+        let (extension, record_unread) = match read(api, &group_id).await {
+            Ok(extension) => (extension, None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         labs.push(TenantLab {
             lab_id: id.to_owned(),
             group_id,
@@ -78,6 +85,7 @@ pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, String> {
             last_machine: extension.as_ref().map(|e| s(e, "lastMachine")).unwrap_or_default(),
             subscription_id: extension.as_ref().map(|e| s(e, "subscriptionId")).unwrap_or_default(),
             subscription_name: extension.as_ref().map(|e| s(e, "subscriptionName")).unwrap_or_default(),
+            record_unread,
         });
     }
     labs.sort_by(|a, b| b.created.cmp(&a.created));
@@ -111,6 +119,7 @@ pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantL
             last_machine: String::new(),
             subscription_id: String::new(),
             subscription_name: String::new(),
+            record_unread: None,
         })),
         None => labs.last().cloned(),
     })
@@ -118,18 +127,29 @@ pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantL
 
 /// The subscription holding the lab's resource group (tagged e7lab=<id>),
 /// looked up in every subscription the signed-in account can read. For a
-/// lab whose extension did not record it.
-pub async fn subscription_of(api: &dyn Api, lab_id: &str) -> Option<(String, String)> {
+/// lab whose extension did not record it. None when no subscription has it.
+async fn subscription_of(api: &dyn Api, lab_id: &str) -> Result<Option<(String, String)>, String> {
     let id = lab_id.replace('\'', "''");
     let query = json!({ "query": format!(
         "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and tags['e7lab'] =~ '{id}' | project subscriptionId \
          | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscriptionName = name) on subscriptionId \
          | project subscriptionId, subscriptionName | limit 1"
     ) });
-    let result = api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await.ok()?;
-    let row = result.get("data").and_then(Value::as_array)?.first()?.clone();
-    let subscription = s(&row, "subscriptionId");
-    (!subscription.is_empty()).then(|| (subscription, s(&row, "subscriptionName")))
+    let result = api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await?;
+    let row = result.get("data").and_then(Value::as_array).ok_or("Azure Resource Graph's answer held no list.")?.first();
+    Ok(row.map(|row| (s(row, "subscriptionId"), s(row, "subscriptionName"))).filter(|(id, _)| !id.is_empty()))
+}
+
+/// Where the lab's Azure resources are: recorded with the lab, else found by
+/// their tag; empty when it has none. An error when that could not be read.
+pub async fn place_of(api: &dyn Api, lab: &TenantLab) -> Result<(String, String), String> {
+    if let Some(why) = &lab.record_unread {
+        return Err(why.clone());
+    }
+    if !lab.subscription_id.is_empty() {
+        return Ok((lab.subscription_id.clone(), lab.subscription_name.clone()));
+    }
+    Ok(subscription_of(api, &lab.lab_id).await?.unwrap_or_default())
 }
 
 fn extension_url(group_id: &str) -> String {
@@ -704,6 +724,30 @@ mod tests {
         assert_eq!((lab.lab_id.as_str(), lab.group_id.as_str()), ("ccc333", ""));
         let someone = Tenant { groups: json!({"value": []}), extension: None, persona: Some(("lab-analyst", "Contractor")) };
         assert_eq!(owner(&someone, "contoso.com").await.unwrap(), None, "a user without the app's marker is not a lab");
+    }
+
+    /// Continuing a lab decides where Hydrate builds and Dehydrate looks: a
+    /// record or a search that failed is never read as "nothing recorded".
+    #[tokio::test]
+    async fn where_the_lab_is_comes_from_its_record_or_a_search_that_answered() {
+        use crate::api::FakeApi;
+        let group = json!({"value": [{"id": "g1", "displayName": "LAB-E7-aaa111", "description": sweep::group_marker("aaa111"), "createdDateTime": "2026-12-01T00:00:00Z"}]});
+        let busy = json!({"error": {"code": "ServiceUnavailable", "message": "busy"}});
+        let read = |record: (u16, Value), search: Option<(u16, Value)>| {
+            let api = FakeApi::new();
+            api.expect(Method::Get, "startswith(displayName", 200, group.clone());
+            api.expect(Method::Get, "/groups/g1/extensions/", record.0, record.1);
+            if let Some((status, body)) = search {
+                api.expect(Method::Post, "Microsoft.ResourceGraph/resources", status, body);
+            }
+            api
+        };
+        let place = |api: FakeApi| async move { place_of(&api, &find(&api).await.unwrap()[0]).await };
+        let missing = (404, json!({"error": {"code": "ResourceNotFound", "message": "none"}}));
+        assert!(place(read((503, busy.clone()), None)).await.unwrap_err().contains("busy"));
+        assert!(place(read(missing.clone(), Some((503, busy)))).await.unwrap_err().contains("busy"));
+        assert_eq!(place(read(missing.clone(), Some((200, json!({"data": [{"subscriptionId": "sub-1", "subscriptionName": "Lab"}]}))))).await, Ok(("sub-1".into(), "Lab".into())));
+        assert_eq!(place(read(missing, Some((200, json!({"data": []}))))).await, Ok(Default::default()), "it has no Azure resources");
     }
 
     #[test]

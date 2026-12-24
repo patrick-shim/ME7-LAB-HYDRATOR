@@ -6,7 +6,7 @@ use super::runs::run_steps;
 use super::session::signed_in;
 use crate::{activitylog, engine};
 use crate::engine::journal::StepRecord;
-use crate::state::{engine_api, take_busy, AppState};
+use crate::state::{engine_api, page_api, take_busy, AppState};
 use tauri::State;
 
 /// Perception scenarios: the playbooks and what the lab gives each one.
@@ -143,7 +143,7 @@ pub(crate) async fn scenario_alerts(lab_id: String, state: State<'_, AppState>) 
 
 pub(crate) async fn scenario_alerts_for(state: &AppState, lab_id: &str) -> Result<engine::scenario_alerts::SignalAlerts, String> {
     signed_in(state, lab_id).await?;
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     engine::scenario_alerts::read(&api, &state.journal, lab_id).await
 }
 
@@ -155,7 +155,7 @@ pub(crate) async fn perception_cost(lab_id: String, state: State<'_, AppState>) 
 
 pub(crate) async fn perception_cost_for(state: &AppState, lab_id: &str) -> Result<engine::perception_cost::PerceptionCost, String> {
     let info = signed_in(state, lab_id).await?;
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     let tenant = if info.default_domain.is_empty() { info.tenant_id } else { info.default_domain };
     engine::perception_cost::perception_cost(&api, &tenant).await
 }

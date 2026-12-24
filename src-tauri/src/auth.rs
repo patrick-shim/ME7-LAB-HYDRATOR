@@ -262,6 +262,14 @@ impl AuthSession {
         }
     }
 
+    /// Drops `resource`'s cached token when it is the one Microsoft refused: a
+    /// fresh one another call got meanwhile stays.
+    pub fn forget_refused(&mut self, resource: Resource, refused: &str) {
+        if self.cached(resource).as_deref() == Some(refused) {
+            self.forget(resource);
+        }
+    }
+
     /// A cached access token still good for a minute or more.
     pub fn cached(&self, resource: Resource) -> Option<String> {
         let cached = match resource {
@@ -471,7 +479,42 @@ impl Refreshed {
     }
 }
 
+#[cfg(test)]
+impl CachedToken {
+    fn for_a_test(value: &str) -> Self {
+        CachedToken { value: AccessToken::new(value.into()), usable_until: SystemTime::now() + Duration::from_secs(3600) }
+    }
+}
+
+#[cfg(test)]
+impl Refreshed {
+    pub(crate) fn for_a_test(value: &str) -> Self {
+        Refreshed { token: CachedToken::for_a_test(value), refresh_token: None }
+    }
+}
+
+#[cfg(test)]
+impl AuthSession {
+    /// A sign-in that holds a Graph token and can renew the others.
+    pub(crate) fn for_a_test(graph: &str) -> Self {
+        AuthSession {
+            config: AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: "11111111-2222-3333-4444-555555555555".into() },
+            graph: CachedToken::for_a_test(graph),
+            graph_write: None,
+            azure: None,
+            foundry: None,
+            easm: None,
+            perception: None,
+            exchange: None,
+            compliance: None,
+            refresh_token: Some(RefreshToken::new("refresh".into())),
+            http: reqwest::Client::new(),
+        }
+    }
+}
+
 /// Why a refresh failed: the network, or Microsoft refused (with its reason).
+#[derive(Clone)]
 pub enum RefreshError {
     Network,
     Refused(String),

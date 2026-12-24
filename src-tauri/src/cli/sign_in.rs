@@ -239,7 +239,7 @@ pub(super) async fn connect(state: &AppState, lab_id: &str, mut auth: AuthSessio
     profile.default_domain = info.default_domain.clone();
     state.profiles.upsert(profile)?;
     let summary = json!({ "user": info.user_principal_name, "tenantId": info.tenant_id, "defaultDomain": info.default_domain });
-    *state.session.lock().await = Some(ConnectedSession { lab_id: lab_id.into(), auth, info, remember });
+    *state.session.lock().await = Some(ConnectedSession::new(lab_id, auth, info, remember));
     Ok(summary)
 }
 

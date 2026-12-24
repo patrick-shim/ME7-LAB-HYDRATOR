@@ -28,6 +28,8 @@ export function BorrowLicenses({ labId, options, mode, locked, onLenders, onErro
 }) {
   const [plan, setPlan] = useState<LicensePlan | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
+  // The license the plan was read for: another license's numbers are not shown.
+  const [readFor, setReadFor] = useState("");
   const personas = options.personas.join(",");
 
   useEffect(() => {
@@ -36,13 +38,14 @@ export function BorrowLicenses({ labId, options, mode, locked, onLenders, onErro
     // Ticking personas one after another reads the tenant once.
     const timer = window.setTimeout(() => {
       invoke<LicensePlan>("license_plan", { labId, options }).then(read => {
-        if (current) { setPlan(read); setFailed(null); }
-      }).catch(value => { if (current) { setPlan(null); setFailed(String(value)); } });
+        if (current) { setPlan(read); setFailed(null); setReadFor(options.licenseSkuId); }
+      }).catch(value => { if (current) { setPlan(null); setFailed(String(value)); setReadFor(options.licenseSkuId); } });
     }, 500);
     return () => { current = false; window.clearTimeout(timer); };
     // Only the license and the personas change the count; the lenders are picked in the box.
   }, [labId, options.licenseSkuId, personas]);
 
+  if (options.licenseSkuId && readFor !== options.licenseSkuId) return <p className="field-hint" role="status"><Icon name="refresh" size={13} spin /> {t("Counting the free licenses…")}</p>;
   if (failed) return <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Could not count the free licenses ({error}). Hydrate still tries, and says what to do if a license is missing.", { error: errorText(failed) })}</div></div>;
   if (!plan) return null;
   return <BorrowView plan={plan} saved={options.licenseLenders ?? []} mode={mode} locked={locked} onLenders={onLenders} onError={onError} />;

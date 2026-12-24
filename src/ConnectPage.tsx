@@ -71,12 +71,15 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
   onLab: (lab: LabProfile) => void; onSession: (session: ActiveSession | null) => void;
   onNotice: (notice: TenantLabNotice) => Promise<void>; onNext: () => void; onReadiness: () => void; onError: (value: unknown) => void;
 }) {
-  const [busy, setBusy] = useState<"setup" | "sign-in" | "subs" | "select" | null>(null);
+  const [busy, setBusy] = useState<"setup" | "sign-in" | "select" | null>(null);
   const [setupFrom, setSetupFrom] = useState<number | null>(null);
   const [manual, setManual] = useState(false);
   const [again, setAgain] = useState(false);
   const [clientId, setClientId] = useState("");
   const [subs, setSubs] = useState<Subscription[]>([]);
+  // Apart from busy: an Azure list that answers slowly holds back nothing else.
+  const [loadingSubs, setLoadingSubs] = useState(false);
+  const subsRead = useRef(0);
   const [subsWarning, setSubsWarning] = useState<string | null>(null);
   const [roleWarning, setRoleWarning] = useState<string | null>(null);
 
@@ -106,21 +109,30 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
   // Opening Connect never opens a browser by itself: only Refresh may, when
   // Azure asks for a sign-in the first one did not cover.
   const loadSubs = useCallback(async (interactive: boolean) => {
-    setBusy("subs"); setSubsWarning(null);
+    // The newest read wins: one from before a new sign-in is not shown.
+    const mine = ++subsRead.current;
+    const newest = () => mine === subsRead.current;
+    setLoadingSubs(true); setSubsWarning(null);
     try {
       const result = await invoke<SubscriptionList>("list_subscriptions", { interactive });
+      if (!newest()) return;
       // The renewal for Azure found the sign-in app gone: that is step 1's to
       // say, with its button, not a warning under the list.
       const gone = appMissingIn(result.warning);
       if (gone && appMissingSeen.current) { appMissingSeen.current(gone.message); setSubs([]); setSubsWarning(null); }
       else { setSubs(result.subscriptions); setSubsWarning(result.warning); }
     } catch (value) {
+      if (!newest()) return;
       const gone = appMissingIn(value);
       if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(errorText(value));
-    } finally { setBusy(null); }
+    } finally { if (newest()) setLoadingSubs(false); }
   }, []);
 
-  useEffect(() => { if (session) loadSubs(false); }, [session, loadSubs]);
+  useEffect(() => {
+    if (session) void loadSubs(false);
+    // Signed out: an answer on its way belongs to the sign-in that ended.
+    else { subsRead.current += 1; setLoadingSubs(false); }
+  }, [session, loadSubs]);
 
   // The one way on when the lab's sign-in app is gone: tenant setup finds the
   // tenant's current one (or makes one), and the sign-in follows by itself.
@@ -210,12 +222,12 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 
     <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title={t("Choose the Azure subscription")}
       text={t("The test VM, its logs (a Log Analytics workspace), Foundry and a budget alert go into a new resource group (a folder for the lab's Azure resources) in this subscription. You need the Owner role on it: Global Administrator does not include Azure access.")}>
-      {session && <div className="subscription-row"><label className="field">{t("Azure subscription")}<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={!!busy}>
-        <option value="">{t("Choose a subscription…")}</option>
+      {session && <div className="subscription-row"><label className="field">{t("Azure subscription")}<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={!!busy || loadingSubs}>
+        <option value="">{loadingSubs ? t("Loading your subscriptions…") : t("Choose a subscription…")}</option>
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${item.state})` : ""}</option>)}
         {lab.subscriptionId && !subs.some(item => item.id === lab.subscriptionId) && <option value={lab.subscriptionId}>{lab.subscriptionName || lab.subscriptionId}</option>}
       </select>{lab.subscriptionId && <span className="field-hint">{lab.subscriptionId}</span>}</label>
-        <button className="button small" onClick={() => loadSubs(true)} disabled={!!busy}><Icon name="refresh" size={14} spin={busy === "subs"} />{t("Refresh")}</button></div>}
+        <button className="button small" onClick={() => loadSubs(true)} disabled={!!busy || loadingSubs}><Icon name="refresh" size={14} spin={loadingSubs} />{t("Refresh")}</button></div>}
       {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{tx(subsWarning)}</div></div>}
       {subs.some(item => item.state.toLowerCase() !== "enabled") && <p className="field-hint">{t("Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.")}</p>}
     </StepPanel>

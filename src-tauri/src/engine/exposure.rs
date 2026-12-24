@@ -19,6 +19,7 @@ use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -78,26 +79,42 @@ pub struct RunRow {
     /// (its page in the Defender portal says why).
     #[serde(default)]
     pub no_report: bool,
+    /// Perception works on the host with it, so no other run starts there.
+    #[serde(default)]
+    pub holds: bool,
 }
 
+/// A run ends within hours. One that Perception still calls running a day
+/// after its start was left behind, and must not keep its host for ever.
+const A_DAY: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
 impl RunRow {
+    /// Queued or at work.
     pub fn running(&self) -> bool {
-        self.status == "running"
+        ["running", "notStarted"].contains(&self.status.as_str())
+    }
+
+    /// Started within a day; also when it does not say when it started.
+    fn recent(&self) -> bool {
+        chrono::DateTime::parse_from_rfc3339(&self.created).map_or(true, |at| chrono::Utc::now().signed_duration_since(at) < A_DAY)
     }
 }
 
 fn session_row(session: &Value) -> RunRow {
     // Graph and Perception's MCP server name the times differently.
     let time = |graph: &str, mcp: &str| Some(text(session, graph)).filter(|t| !t.is_empty()).unwrap_or_else(|| text(session, mcp));
-    RunRow {
+    let mut row = RunRow {
         no_report: false,
+        holds: false,
         id: text(session, "/id"),
         name: text(session, "/displayName"),
         status: text(session, "/status"),
         status_detail: text(session, "/statusDetail"),
         created: time("/createdDateTime", "/createdAt"),
         modified: time("/lastModifiedDateTime", "/updatedAt"),
-    }
+    };
+    row.holds = row.running() && row.recent();
+    row
 }
 
 /// Reads the session by its agents' runs. The session's own time can stop an
@@ -109,6 +126,7 @@ fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
         row.status = "running".into();
         row.status_detail = "inProgress".into();
     }
+    row.holds = row.running() && row.recent();
     if row.running() && working.iter().any(|r| text(r, "/statusDetail") == "pendingInput") {
         row.status_detail = "waitingForInput".into();
     }
@@ -188,56 +206,80 @@ const PATIENCE: Duration = Duration::from_secs(25);
 const DETAILS: Duration = Duration::from_secs(10);
 const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
 
-/// The host a session was started on, with the session.
-async fn target(api: &dyn Api, session: Value) -> Option<(String, RunRow)> {
-    let inputs = api.get(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await.ok()?;
-    let host = inputs.get("value").and_then(Value::as_array)?.iter().find(|i| text(i, "/kind") == "target").map(|i| text(i, "/value"))?;
-    Some((host.trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase(), session_row(&session)))
+/// The host a session was started on, with the session; none for a session
+/// that tests no host.
+async fn target(api: &dyn Api, session: Value) -> Result<Option<(String, RunRow)>, ApiError> {
+    let Some(inputs) = api.get_opt(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await? else { return Ok(None) };
+    let host = inputs.get("value").and_then(Value::as_array).into_iter().flatten().find(|i| text(i, "/kind") == "target").map(|i| text(i, "/value"));
+    Ok(host.map(|h| (h.trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase(), session_row(&session))))
+}
+
+/// Perception's newest session of each host.
+#[derive(Default)]
+struct Sessions {
+    found: Vec<(String, RunRow)>,
+    /// A session, or what its agents left, could not be read: a run may be
+    /// missing here, or still be working.
+    incomplete: bool,
+}
+
+/// Perception's recent sessions, newest first.
+async fn recent_sessions(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
+    let page = api.get(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}")).await?;
+    let mut sessions: Vec<Value> = page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of sessions.".into()))?;
+    sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
+    sessions.truncate(RECENT);
+    Ok(sessions)
 }
 
 /// The newest session of each host, from Perception's recent sessions.
-async fn last_sessions(api: &dyn Api, hosts: &[String]) -> Result<Vec<(String, RunRow)>, String> {
-    let page = api.get(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}")).await?;
-    let mut sessions: Vec<Value> = page.get("value").and_then(Value::as_array).cloned().unwrap_or_default();
-    sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
-    sessions.truncate(RECENT);
+async fn last_sessions(api: &dyn Api, hosts: &[String]) -> Result<Sessions, String> {
+    let sessions = recent_sessions(api).await?;
     // A few at a time, newest first, until every host has its session.
     let reads: Vec<_> = sessions.into_iter().map(|session| target(api, session)).collect();
     let mut read = futures_util::stream::iter(reads).buffered(4);
-    let mut found: Vec<(String, RunRow)> = Vec::new();
-    while found.len() < hosts.len() {
+    let mut last = Sessions::default();
+    while last.found.len() < hosts.len() {
         let Some(next) = read.next().await else { break };
-        if let Some((host, row)) = next {
-            if hosts.contains(&host) && !found.iter().any(|(h, _)| *h == host) {
-                found.push((host, row));
-            }
+        match next {
+            Ok(Some((host, row))) if hosts.contains(&host) && !last.found.iter().any(|(h, _)| *h == host) => last.found.push((host, row)),
+            Ok(_) => {}
+            Err(_) => last.incomplete = true,
         }
     }
-    Ok(found)
+    Ok(last)
 }
 
-/// The session as its agents left it, and whether it left a report. Without
-/// these reads the session's own state still shows.
-async fn details(api: &dyn Api, host: String, mut row: RunRow) -> (String, RunRow) {
+/// The session as its agents left it, and whether it left a report. False
+/// when an answer is missing: the session's own state still shows.
+async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
     let url = |part: &str| format!("{GRAPH}/{SESSIONS}/{}/{part}", row.id);
     let (agents, outputs) = (url("agentRuns"), url("outputs"));
-    if ["running", "succeeded"].contains(&row.status.as_str()) {
-        if let Ok(Ok(runs)) = timeout(DETAILS, api.list(&agents)).await {
-            by_agent_runs(&mut row, &runs);
+    let mut complete = true;
+    if row.running() || row.status == "succeeded" {
+        match timeout(DETAILS, api.list(&agents)).await {
+            Ok(Ok(runs)) => by_agent_runs(&mut row, &runs),
+            // A running session runs, whatever its agents say.
+            _ => complete = row.running(),
         }
     }
     if row.status == "succeeded" {
         // A finished run leaves its report as outputs; none means it did not test.
-        if let Ok(Ok(outputs)) = timeout(DETAILS, api.get(&outputs)).await {
-            row.no_report = outputs.get("value").and_then(Value::as_array).is_some_and(|v| v.is_empty());
+        match timeout(DETAILS, api.get(&outputs)).await {
+            Ok(Ok(outputs)) => row.no_report = outputs.get("value").and_then(Value::as_array).is_some_and(|v| v.is_empty()),
+            _ => complete = false,
         }
     }
-    (host, row)
+    ((host, row), complete)
 }
 
+/// The WAF policy in plain words; none when the lab has not made it.
 async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
     let url = format!("{ARM}/subscriptions/{}/resourceGroups/{}/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/{}?api-version=2024-02-01", lab.subscription_id, juice_waf::RG, juice_waf::POLICY);
-    api.get_opt(&url).await.ok().flatten().map(|policy| juice_waf::policy_summary(&policy))
+    match timeout(PATIENCE, api.get_opt(&url)).await {
+        Ok(Ok(policy)) => policy.map(|policy| juice_waf::policy_summary(&policy)),
+        _ => Some("Could not be read".into()),
+    }
 }
 
 /// Everything the panel shows. Reads only.
@@ -250,7 +292,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             None => Ok((false, None)),
         }
     };
-    let waf = async { if lab.options.juice_waf { timeout(PATIENCE, waf_summary(api, lab)).await.ok().flatten() } else { None } };
+    let waf = async { if lab.options.juice_waf { waf_summary(api, lab).await } else { None } };
     let (easm, waf) = tokio::join!(timeout(PATIENCE, easm), waf);
     let unread = |e: &str| Some(format!("Defender EASM could not be read: {e}"));
     match easm {
@@ -279,9 +321,13 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
     }
     let unread = |e: &str| Some(format!("Perception's sessions could not be read: {e}"));
     let runs = match sessions {
-        Ok(Ok(found)) => {
-            let reads: Vec<_> = found.into_iter().map(|(host, row)| details(api, host, row)).collect();
-            futures_util::future::join_all(reads).await
+        Ok(Ok(last)) => {
+            let reads: Vec<_> = last.found.into_iter().map(|(host, row)| details(api, host, row)).collect();
+            let (runs, complete): (Vec<_>, Vec<bool>) = futures_util::future::join_all(reads).await.into_iter().unzip();
+            if last.incomplete || complete.contains(&false) {
+                view.perception_problem = Some("Perception did not answer every question, so a run may be missing here, or not show as it is now. Choose Read again.".into());
+            }
+            runs
         }
         Ok(Err(e)) => {
             view.perception_problem = unread(&e);
@@ -351,6 +397,67 @@ pub(super) fn may_have_started(error: &ApiError) -> bool {
     !refused && !said.starts_with(r"Perception answered: ") && !said.contains(r"(could not connect)")
 }
 
+/// The labs and hosts a start is being made on right now. A start takes up to a
+/// minute, and each run is billed: a second press, another page or the
+/// command line must not send a second one meanwhile.
+static STARTING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+struct Starting((String, String));
+
+impl Starting {
+    fn on(lab: &LabContext, host: &str) -> Result<Self, String> {
+        let one = (lab.lab_id.clone(), host.to_owned());
+        let mut starting = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        if starting.contains(&one) {
+            return Err(format!("The app is already starting a Perception run on {host}. Wait until it answers."));
+        }
+        starting.push(one.clone());
+        Ok(Starting(one))
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.lock().unwrap_or_else(|e| e.into_inner()).retain(|one| *one != self.0);
+    }
+}
+
+/// The run Perception works on the host with, of those started within a day.
+async fn run_that_holds(api: &dyn Api, host: &str) -> Result<Option<RunRow>, ApiError> {
+    // A failed run has ended: which host it had does not matter.
+    let may_hold = |session: &Value| {
+        let row = session_row(session);
+        row.recent() && row.status != "failed"
+    };
+    let sessions: Vec<Value> = recent_sessions(api).await?.into_iter().filter(may_hold).collect();
+    let reads: Vec<_> = sessions.into_iter().map(|session| target(api, session)).collect();
+    let mut read = futures_util::stream::iter(reads).buffered(4);
+    while let Some(next) = read.next().await {
+        let Some((_, mut run)) = next?.filter(|(on, _)| on == host) else { continue };
+        // A session can say it is done while one of its agents still works.
+        if !run.running() {
+            let agents = api.list(&format!("{GRAPH}/{SESSIONS}/{}/agentRuns", run.id)).await?;
+            by_agent_runs(&mut run, &agents);
+        }
+        if run.holds {
+            return Ok(Some(run));
+        }
+    }
+    Ok(None)
+}
+
+/// Refuses while Perception still works on the host, or when that cannot be
+/// told: each run is billed.
+async fn refuse_if_running(api: &dyn Api, host: &str) -> Result<(), String> {
+    let why = match timeout(PATIENCE, run_that_holds(api, host)).await {
+        Ok(Ok(None)) => return Ok(()),
+        Ok(Ok(Some(run))) => return Err(format!("Perception still works on {host} ({}), and each run is billed. Follow it in the Defender portal under Perception > Sessions. Start another once it has ended, or stop it there first.", run.name)),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => NO_ANSWER.to_owned(),
+    };
+    Err(format!("The app started nothing, because it could not read whether Perception already works on {host}, and each run is billed: {why}"))
+}
+
 /// Starts Run web pen test or Protect web app (which also prepares WAF
 /// rules for you to approve) on one host.
 pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {
@@ -374,6 +481,8 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     if lab_host && owner_state(&record) == "missing" {
         return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
     }
+    let _starting = Starting::on(lab, host)?;
+    refuse_if_running(api, host).await?;
     if playbook == PEN_TEST {
         let session = perception_mcp::start(api, PEN_TEST, playbook_title(PEN_TEST), host).await?;
         return Ok(session_row(&session));
@@ -402,9 +511,8 @@ pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
         return Err("That is not a Perception session id.".into());
     }
     let mut row = session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?);
-    if let Ok(runs) = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await {
-        by_agent_runs(&mut row, &runs);
-    }
+    // Without them a session can look done while an agent still works.
+    by_agent_runs(&mut row, &api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await?);
     Ok(row)
 }
 

@@ -16,7 +16,9 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
   const [tenant, setTenant] = useState("");
   const [busy, setBusy] = useState(false);
   // The lab being asked about, with what it still has in the tenant.
-  const [forgetting, setForgetting] = useState<{ labId: string; left: number; usd: number } | null>(null);
+  const [forgetting, setForgetting] = useState<{ labId: string; left: number; usd: number; unread: boolean } | null>(null);
+  // The lab whose record is being read for the question.
+  const [reading, setReading] = useState<string | null>(null);
   // The Forget button is replaced by the question: after Keep, focus goes back to the new one.
   const forgetButtons = useRef<Record<string, HTMLButtonElement | null>>({});
   const askedLab = useRef<string | null>(null);
@@ -27,15 +29,17 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
 
   async function askForget(id: string) {
     askedLab.current = id;
-    setForgetResult(null);
-    let left = 0;
-    let usd = 0;
-    try {
-      const [entries, billable] = await Promise.all([invoke<JournalEntry[]>("dehydrate_preview", { labId: id }), invoke<BillablePreview>("billable_preview", { labId: id })]);
-      left = entries.length;
-      usd = billable.monthlyUsd;
-    } catch { /* the question works without the numbers */ }
-    setForgetting({ labId: id, left, usd });
+    setForgetResult(null); setForgetting(null); setReading(id);
+    const [entries, billable] = await Promise.allSettled([invoke<JournalEntry[]>("dehydrate_preview", { labId: id }), invoke<BillablePreview>("billable_preview", { labId: id })]);
+    // Forget was chosen on another lab meanwhile: the question is that one's.
+    if (askedLab.current !== id) return;
+    setReading(null);
+    setForgetting({
+      labId: id,
+      left: entries.status === "fulfilled" ? entries.value.length : 0,
+      usd: billable.status === "fulfilled" ? billable.value.monthlyUsd : 0,
+      unread: entries.status === "rejected" || billable.status === "rejected",
+    });
   }
 
   async function forget(id: string) {
@@ -75,13 +79,15 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
         </dl>
         <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>{t("Open lab")}<Icon name="arrow" size={13} /></button>
           {forgetting?.labId === item.labId
-            ? <span ref={forgetQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Forget")}><span className="field-hint">{forgetting.left === 0
+            ? <span ref={forgetQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Forget")}><span className="field-hint">{forgetting.unread
+                ? t("Forget it on this computer? Nothing in the tenant changes. The app could not read what the lab made there, so something may stay and cost money: Dehydrate first to remove it, or add the tenant again later to continue the lab.")
+                : forgetting.left === 0
                 ? t("Forget it on this computer? Nothing in the tenant changes.")
                 : forgetting.usd > 0
                   ? t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there, about US${amount} a month. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left, amount: forgetting.usd })
                   : t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left })}</span>
-              <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></span>
-            : <button ref={element => { forgetButtons.current[item.labId] = element; }} className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
+              <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 && !forgetting.unread ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></span>
+            : <button ref={element => { forgetButtons.current[item.labId] = element; }} className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId || reading === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
         </div>
         {forgetResult?.labId === item.labId && <div className={`notice ${forgetResult.failed ? "error" : ""}`} role="status"><Icon name={forgetResult.failed ? "warning" : "info"} size={17} /><div>{tx(forgetResult.text)}</div></div>}
       </article>)}</div>

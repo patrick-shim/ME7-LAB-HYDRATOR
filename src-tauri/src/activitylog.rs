@@ -171,6 +171,12 @@ pub fn http_failure(lab: &str, method: &str, url: &str, status: u16, request_id:
     );
 }
 
+/// A Microsoft call that took long, answered or not: what a page or a step waited for.
+pub fn slow_request(lab: &str, method: &str, url: &str, took: std::time::Duration) {
+    let where_ = url::Url::parse(url).map(|u| format!("{}{}", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default();
+    write(lab, "http", "", &format!("{method} {where_} took {} s, its new tries included.", took.as_secs()));
+}
+
 /// Names of the claims a token carries, never their values.
 pub fn claim_names(token: &str) -> Vec<String> {
     use base64::Engine;

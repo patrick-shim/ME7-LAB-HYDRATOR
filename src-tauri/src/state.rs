@@ -3,16 +3,17 @@
 //! to Microsoft for a lab.
 
 use crate::{activitylog, engine, lablock, profiles};
-use crate::api::{ApiError, Audience, HttpApi, TokenSource};
-use crate::auth::{AuthSession, Refreshed, Resource};
+use crate::api::{ApiError, Audience, HttpApi, TokenSource, PAGE_PATIENCE};
+use crate::auth::{AuthSession, RefreshError, Refreshed, Refresher, Resource};
 use crate::engine::journal::Journal;
 use crate::models::SessionInfo;
 use crate::profiles::ProfileStore;
 use async_trait::async_trait;
 use serde::Serialize;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Emitter;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -25,9 +26,26 @@ pub(crate) struct ConnectedSession {
     /// the command line with --remember), so a refresh token Microsoft
     /// rotates is saved again.
     pub(crate) remember: bool,
+    renewals: Arc<Renewals>,
+}
+
+/// One renewal at a time for each resource. A page asks for many things at
+/// once: the first call renews, and those that waited take its token, or its
+/// refusal. The shared pointer also tells one sign-in from the next.
+#[derive(Default)]
+struct Renewals([Mutex<Option<(Instant, RefreshError)>>; Resource::ALL.len()]);
+
+impl Renewals {
+    fn of(&self, resource: Resource) -> &Mutex<Option<(Instant, RefreshError)>> {
+        &self.0[Resource::ALL.iter().position(|r| *r == resource).unwrap_or_default()]
+    }
 }
 
 impl ConnectedSession {
+    pub(crate) fn new(lab_id: impl Into<String>, auth: AuthSession, info: SessionInfo, remember: bool) -> Self {
+        ConnectedSession { lab_id: lab_id.into(), auth, info, remember, renewals: Arc::default() }
+    }
+
     /// Keeps a refreshed access token and returns it. A kept sign-in also
     /// saves the rotated refresh token, off the session lock.
     pub(crate) fn store(&mut self, resource: Resource, refreshed: Refreshed) -> String {
@@ -132,6 +150,76 @@ pub(crate) fn signed_out_message() -> String {
     ["You were signed out.", "Sign in on Connect, then run it again."].join(" ")
 }
 
+/// Why the session gave no access token.
+pub(crate) enum NoToken {
+    SignedOut,
+    /// The session holds nothing to renew access with.
+    CannotRenew(String),
+    Refused(RefreshError),
+}
+
+impl NoToken {
+    /// As a run reads it: a lost network keeps its mark ([`crate::auth::NETWORK_PREFIX`]).
+    fn message(&self, resource: Resource) -> String {
+        match self {
+            NoToken::SignedOut => signed_out_message(),
+            NoToken::CannotRenew(why) => why.clone(),
+            NoToken::Refused(why) => why.message(resource),
+        }
+    }
+
+    /// As a person reads it.
+    pub(crate) fn user_message(&self, resource: Resource) -> String {
+        match self {
+            NoToken::Refused(why) => crate::auth::user_message(why, resource),
+            _ => self.message(resource),
+        }
+    }
+}
+
+/// The session's access token for `resource`, renewed when it ran out. The
+/// lock is held only to read and to store: a renewal, with its new tries,
+/// runs without it, so no page and no other call waits for it. Never opens a
+/// browser sign-in. A sign-in that was replaced meanwhile gets nothing of
+/// the old one.
+pub(crate) async fn session_token(session: &Mutex<Option<ConnectedSession>>, lab_id: &str, resource: Resource) -> Result<String, NoToken> {
+    token_or_renew(session, lab_id, resource, |refresher| async move { refresher.refresh(resource, lab_id).await }).await
+}
+
+/// [`session_token`], with the call to Microsoft as `renew`.
+async fn token_or_renew<F: Future<Output = Result<Refreshed, RefreshError>>>(session: &Mutex<Option<ConnectedSession>>, lab_id: &str, resource: Resource, renew: impl FnOnce(Refresher) -> F) -> Result<String, NoToken> {
+    let asked = Instant::now();
+    let renewals = {
+        let guard = session.lock().await;
+        let session = guard.as_ref().filter(|s| s.lab_id == lab_id).ok_or(NoToken::SignedOut)?;
+        if let Some(value) = session.auth.cached(resource) {
+            return Ok(value);
+        }
+        session.renewals.clone()
+    };
+    let mut last_refusal = renewals.of(resource).lock().await;
+    if let Some((_, why)) = last_refusal.as_ref().filter(|(at, _)| *at >= asked) {
+        return Err(NoToken::Refused(why.clone()));
+    }
+    let same = |s: &&ConnectedSession| s.lab_id == lab_id && Arc::ptr_eq(&s.renewals, &renewals);
+    let refresher = {
+        let guard = session.lock().await;
+        let session = guard.as_ref().filter(same).ok_or(NoToken::SignedOut)?;
+        // Another call may have renewed it while this one waited.
+        if let Some(value) = session.auth.cached(resource) {
+            return Ok(value);
+        }
+        session.auth.refresher().map_err(NoToken::CannotRenew)?
+    };
+    let refreshed = renew(refresher).await.map_err(|why| {
+        *last_refusal = Some((Instant::now(), why.clone()));
+        NoToken::Refused(why)
+    })?;
+    let mut guard = session.lock().await;
+    let session = guard.as_mut().filter(|s| same(&&**s)).ok_or(NoToken::SignedOut)?;
+    Ok(session.store(resource, refreshed))
+}
+
 #[async_trait]
 impl TokenSource for SessionTokens {
     async fn token(&self, audience: Audience) -> Result<String, ApiError> {
@@ -145,42 +233,28 @@ impl TokenSource for SessionTokens {
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };
-        let signed_out = || ApiError::Permission(signed_out_message());
-        // The lock is held only to read or store: a refresh (and its retries)
-        // runs without it, so the window and other calls are never blocked.
-        let refresher = {
-            let guard = self.session.lock().await;
-            let session = guard.as_ref().filter(|s| s.lab_id == self.lab_id).ok_or_else(signed_out)?;
-            if let Some(value) = session.auth.cached(resource) {
-                return Ok(value);
-            }
-            session.auth.refresher().map_err(ApiError::Permission)?
-        };
-        // A run never opens a browser sign-in: it reports what to do instead.
-        let refreshed = refresher.refresh(resource, &self.lab_id).await.map_err(|e| {
-            let message = e.message(resource);
+        session_token(&self.session, &self.lab_id, resource).await.map_err(|why| {
+            let message = why.message(resource);
             // The network, or a proxy's page in place of Microsoft's answer.
             if let Some(text) = message.strip_prefix(crate::auth::NETWORK_PREFIX) {
                 let text = text.trim().to_owned();
                 activitylog::note(&self.lab_id, "", &format!("Renewing access failed: {text}"));
-                ApiError::Failed(format!("Microsoft could not be reached: {text}"))
-            } else {
-                activitylog::note(&self.lab_id, "", &format!("Access refused: {message}"));
-                ApiError::Permission(message)
+                return ApiError::Failed(format!("Microsoft could not be reached: {text}"));
             }
-        })?;
-        let mut guard = self.session.lock().await;
-        let session = guard.as_mut().filter(|s| s.lab_id == self.lab_id).ok_or_else(signed_out)?;
-        Ok(session.store(resource, refreshed))
+            if matches!(why, NoToken::Refused(_)) {
+                activitylog::note(&self.lab_id, "", &format!("Access refused: {message}"));
+            }
+            ApiError::Permission(message)
+        })
     }
 
-    async fn renew(&self, audience: Audience) -> Result<String, ApiError> {
+    async fn renew(&self, audience: Audience, refused: &str) -> Result<String, ApiError> {
         {
             let mut guard = self.session.lock().await;
             if let Some(session) = guard.as_mut().filter(|s| s.lab_id == self.lab_id) {
                 for resource in Resource::ALL {
                     if resource_audience(resource) == Some(audience) {
-                        session.auth.forget(resource);
+                        session.auth.forget_refused(resource, refused);
                     }
                 }
             }
@@ -246,4 +320,65 @@ pub(crate) fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id:
 
 pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi {
     HttpApi::new(state.client.clone(), Arc::new(SessionTokens { session: state.session.clone(), lab_id: lab_id.into(), write }), lab_id)
+}
+
+/// The same for a page of the window, which only reads: it never waits
+/// longer than [`PAGE_PATIENCE`] in all.
+pub(crate) fn page_api(state: &AppState, lab_id: &str) -> HttpApi {
+    engine_api(state, lab_id, false).for_a_page(PAGE_PATIENCE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn signed_in() -> ConnectedSession {
+        let info = SessionInfo { tenant_id: String::new(), tenant_name: String::new(), user_id: String::new(), display_name: String::new(), user_principal_name: String::new(), default_domain: String::new() };
+        ConnectedSession::new("abc123", AuthSession::for_a_test("graph"), info, false)
+    }
+
+    /// Asks for an Azure token; Microsoft answers after a second.
+    async fn ask(session: &Mutex<Option<ConnectedSession>>, asked: &AtomicUsize, answer: Result<&str, RefreshError>) -> Result<String, NoToken> {
+        token_or_renew(session, "abc123", Resource::Azure, |_| async {
+            asked.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            answer.map(Refreshed::for_a_test)
+        })
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn calls_that_need_the_same_access_renew_it_once() {
+        let (session, asked) = (Mutex::new(Some(signed_in())), AtomicUsize::new(0));
+        let all = futures_util::future::join_all((0..20).map(|_| ask(&session, &asked, Ok("azure")))).await;
+        assert!(all.into_iter().all(|t| matches!(t.as_deref(), Ok("azure"))));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // A token another call has renewed meanwhile is not thrown away.
+        session.lock().await.as_mut().unwrap().auth.forget_refused(Resource::Azure, "older");
+        assert!(ask(&session, &asked, Ok("again")).await.is_ok_and(|t| t == "azure"));
+        session.lock().await.as_mut().unwrap().auth.forget_refused(Resource::Azure, "azure");
+        assert!(ask(&session, &asked, Ok("again")).await.is_ok_and(|t| t == "again"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_renewal_is_the_answer_for_all_that_waited_and_the_next_call_asks_again() {
+        let (session, asked) = (Mutex::new(Some(signed_in())), AtomicUsize::new(0));
+        let all = futures_util::future::join_all((0..20).map(|_| ask(&session, &asked, Err(RefreshError::Network)))).await;
+        assert!(all.iter().all(|t| matches!(t, Err(NoToken::Refused(RefreshError::Network)))));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert!(ask(&session, &asked, Ok("azure")).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_sign_in_gets_nothing_of_the_one_it_replaced() {
+        let (session, asked) = (Mutex::new(Some(signed_in())), AtomicUsize::new(0));
+        let replace = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            *session.lock().await = Some(signed_in());
+        };
+        let (old, ()) = tokio::join!(ask(&session, &asked, Ok("of the old account")), replace);
+        assert!(matches!(old, Err(NoToken::SignedOut)));
+        assert_eq!(session.lock().await.as_ref().unwrap().auth.cached(Resource::Azure), None);
+    }
 }

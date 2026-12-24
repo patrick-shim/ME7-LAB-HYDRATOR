@@ -3,16 +3,18 @@
 
 use super::session::{ensure_access, signed_in, Ask};
 use crate::{activitylog, engine, readiness, timezone};
-use crate::api::{Api, GRAPH};
+use crate::api::{Api, GRAPH, NO_ANSWER, PAGE_PATIENCE};
 use crate::auth::Resource;
 use crate::engine::{LabContext, LabOptions};
 use crate::models::{ScanReport, SubscriptionList};
 use crate::profiles::LabProfile;
-use crate::state::{engine_api, ensure_idle, AppState};
+use crate::state::{ensure_idle, page_api, session_token, AppState};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 use tauri::{Emitter, State};
+use tokio::time::timeout;
 
 #[tauri::command]
 pub(crate) async fn list_subscriptions(interactive: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<SubscriptionList, String> {
@@ -36,27 +38,25 @@ pub(crate) async fn list_subscriptions(interactive: Option<bool>, app: tauri::Ap
         cancel: "choose Cancel sign-in at the top of the window to stop waiting.",
         shown: &shown,
     };
-    if let Err(error) = ensure_access(&state, &lab_id, Resource::Azure, &notify, &ask).await {
+    let access = ensure_access(&state, &lab_id, Resource::Azure, &notify, &ask);
+    // A person needs time in the browser; without one the page stops waiting.
+    let access = if ask.browser { access.await } else { timeout(PAGE_PATIENCE, access).await.unwrap_or_else(|_| Err(NO_ANSWER.into())) };
+    if let Err(error) = access {
         state.ensure_current(generation)?;
         return Ok(SubscriptionList { subscriptions: vec![], warning: Some(error) });
     }
-    let (token, tenant_id) = {
-        let mut guard = state.session.lock().await;
-        let session = guard.as_mut().ok_or("Sign in before listing subscriptions.")?;
-        (session.auth.access_token(Resource::Azure).await, session.info.tenant_id.clone())
+    let tenant_id = signed_in(&state, &lab_id).await?.tenant_id;
+    let read = async {
+        let token = session_token(&state.session, &lab_id, Resource::Azure).await.map_err(|why| why.user_message(Resource::Azure))?;
+        readiness::list_subscriptions(&state.client, &token).await
     };
-    let result = match token {
-        Ok(token) => match readiness::list_subscriptions(&state.client, &token).await {
-            Ok(subscriptions) => {
-                let subscriptions: Vec<_> = subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect();
-                // Azure lists only subscriptions where the account holds a role.
-                let warning = subscriptions.is_empty().then(|| {
-                    NO_SUBSCRIPTION.to_owned()
-                });
-                SubscriptionList { subscriptions, warning }
-            }
-            Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
-        },
+    let result = match timeout(PAGE_PATIENCE, read).await.unwrap_or_else(|_| Err(NO_ANSWER.into())) {
+        Ok(subscriptions) => {
+            let subscriptions: Vec<_> = subscriptions.into_iter().filter(|s| s.tenant_id.eq_ignore_ascii_case(&tenant_id)).collect();
+            // Azure lists only subscriptions where the account holds a role.
+            let warning = subscriptions.is_empty().then(|| NO_SUBSCRIPTION.to_owned());
+            SubscriptionList { subscriptions, warning }
+        }
         Err(error) => SubscriptionList { subscriptions: vec![], warning: Some(error) },
     };
     state.ensure_current(generation)?;
@@ -122,7 +122,7 @@ pub(super) fn license_rank(part: &str, has_agent_365: bool) -> u8 {
 /// has is recommended. The window's license list and `cli licenses` show it.
 pub(crate) async fn license_skus(state: &AppState, lab_id: &str) -> Result<Vec<LicenseSku>, String> {
     signed_in(state, lab_id).await?;
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     let skus = api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus,servicePlans")).await?;
     let mut ranked: Vec<(u8, LicenseSku)> = skus
         .iter()
@@ -177,7 +177,7 @@ pub(crate) async fn license_plan_for(state: &AppState, lab_id: &str, options: Op
         options,
         other_labs: vec![],
     };
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     let ctx = engine::StepCtx { lab: &lab, api: &api, journal: &state.journal, step_id: "licenses" };
     engine::licenses::plan(&ctx).await
 }
@@ -304,27 +304,35 @@ pub(crate) fn save_options(lab_id: String, options: LabOptions, state: State<'_,
     state.profiles.upsert(profile)
 }
 
+/// How long Readiness waits for all its checks.
+const SCAN_PATIENCE: Duration = Duration::from_secs(180);
+
 #[tauri::command]
 pub(crate) async fn scan_readiness(subscription_id: Option<String>, state: State<'_, AppState>) -> Result<ScanReport, String> {
     if let Some(id) = subscription_id.as_ref() {
         uuid::Uuid::parse_str(id).map_err(|_| "Select a valid Azure subscription ID.")?;
     }
     let generation = state.generation.load(Ordering::SeqCst);
-    let (graph_token, arm_token, info) = {
-        let mut guard = state.session.lock().await;
-        let session = guard.as_mut().ok_or("Sign in before running a scan.")?;
-        let graph = session.auth.access_token(Resource::Graph).await?;
-        let azure = session.auth.access_token(Resource::Azure).await;
-        (graph, azure, session.info.clone())
+    let (lab_id, info) = state.session.lock().await.as_ref().map(|s| (s.lab_id.clone(), s.info.clone())).ok_or("Sign in before running a scan.")?;
+    let token = |resource| {
+        let (session, lab_id) = (&state.session, &lab_id);
+        async move { session_token(session, lab_id, resource).await.map_err(|why| why.user_message(resource)) }
     };
-    if let (Some(id), Ok(token)) = (subscription_id.as_deref(), arm_token.as_ref()) {
-        let subscriptions = readiness::list_subscriptions(&state.client, token).await?;
-        if !subscriptions.iter().any(|s| s.id.eq_ignore_ascii_case(id) && s.tenant_id.eq_ignore_ascii_case(&info.tenant_id) && s.state.eq_ignore_ascii_case("Enabled")) {
-            return Err("The selected subscription is not an enabled subscription in the signed-in tenant.".into());
+    let read = async {
+        let graph_token = token(Resource::Graph).await?;
+        let mut arm_token = token(Resource::Azure).await;
+        if let (Some(id), Ok(token)) = (subscription_id.as_deref(), arm_token.as_ref()) {
+            match readiness::list_subscriptions(&state.client, token).await {
+                Ok(subscriptions) if subscriptions.iter().any(|s| s.id.eq_ignore_ascii_case(id) && s.tenant_id.eq_ignore_ascii_case(&info.tenant_id) && s.state.eq_ignore_ascii_case("Enabled")) => {}
+                Ok(_) => return Err("The selected subscription is not an enabled subscription in the signed-in tenant.".to_owned()),
+                // Azure did not answer: the checks of the tenant still show.
+                Err(e) => arm_token = Err(e),
+            }
         }
-    }
-    state.ensure_current(generation)?;
-    let report = readiness::scan(&state.client, &graph_token, arm_token, &info, subscription_id.as_deref()).await?;
+        state.ensure_current(generation)?;
+        readiness::scan(&state.client, &graph_token, arm_token, &info, subscription_id.as_deref()).await
+    };
+    let report = timeout(SCAN_PATIENCE, read).await.unwrap_or_else(|_| Err("The checks did not finish within 3 minutes, because Microsoft answered too slowly. Check the network connection, then run them again.".into()))?;
     state.ensure_current(generation)?;
     Ok(report)
 }

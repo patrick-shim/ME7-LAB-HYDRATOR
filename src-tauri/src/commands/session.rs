@@ -3,9 +3,10 @@
 //! starts.
 
 use crate::{activitylog, auth, browser, cli, engine, lablock, portal, readiness, tenantlab};
+use crate::api::{NO_ANSWER, PAGE_PATIENCE};
 use crate::auth::{AuthConfig, Resource};
 use crate::models::SessionInfo;
-use crate::state::{engine_api, ensure_idle, AppState, ConnectedSession};
+use crate::state::{ensure_idle, page_api, session_token, AppState, ConnectedSession, NoToken};
 use serde::Serialize;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -66,7 +67,7 @@ pub(crate) struct TenantLabNotice {
 /// first. A tenant that cannot be read changes nothing.
 pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Result<Option<TenantLabNotice>, String> {
     let profile = state.profiles.get(lab_id)?;
-    let api = engine_api(state, lab_id, false);
+    let api = page_api(state, lab_id);
     let owner = match tenantlab::owner(&api, &profile.default_domain).await {
         Ok(owner) => owner,
         Err(e) => {
@@ -85,11 +86,15 @@ pub(crate) async fn continue_tenant_lab(state: &AppState, lab_id: &str) -> Resul
         activitylog::write(lab_id, "note", "", &message);
         return Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: false, message }));
     }
-    // Where the lab's Azure resources are: recorded with the lab, else found by their tag.
-    let subscription = if owner.subscription_id.is_empty() {
-        tenantlab::subscription_of(&api, &tenant_lab).await.unwrap_or_default()
-    } else {
-        (owner.subscription_id.clone(), owner.subscription_name.clone())
+    let subscription = match tenantlab::place_of(&api, &owner).await {
+        Ok(subscription) => subscription,
+        // Continued with this computer's own subscription, Hydrate would build
+        // the lab a second time and Dehydrate would look in the wrong place.
+        Err(why) => {
+            activitylog::note(lab_id, "", &format!("Could not read where lab {tenant_lab} has its Azure resources ({why}); staying on lab {lab_id}."));
+            let message = format!("This tenant already has lab {tenant_lab}, last run on {machine}, but the app could not read its options and Azure subscription, so this computer does not continue it yet. On Connect, choose Refresh beside the subscription list and sign in if Azure asks for it, then choose Sign in again. The reason: {why}");
+            return Ok(Some(TenantLabNotice { from_lab: lab_id.into(), tenant_lab, continued: false, message }));
+        }
     };
     for entry in &open {
         state.journal.transfer(entry.id, &tenant_lab)?;
@@ -160,7 +165,7 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
         let kept = authenticated.export_refresh_token();
         // Numbered as it is published: a Sign out from now on forgets it.
         let ticket = cli::save_ticket();
-        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth: authenticated, info: info.clone(), remember: true });
+        *session = Some(ConnectedSession::new(&lab_id, authenticated, info.clone(), true));
         Ok((info, warning, kept, ticket))
     }
     .await;
@@ -269,7 +274,7 @@ pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state:
         }
         // Numbered as it is published: a Sign out from now on forgets it.
         let ticket = cli::save_ticket();
-        *session = Some(ConnectedSession { lab_id: lab_id.clone(), auth, info: info.clone(), remember: true });
+        *session = Some(ConnectedSession::new(&lab_id, auth, info.clone(), true));
         ticket
     };
     keep_sign_in(&lab_id, kept, ticket).await;
@@ -360,18 +365,13 @@ pub(crate) async fn signed_in(state: &AppState, lab_id: &str) -> Result<SessionI
 /// a notice that is showing stays and the command line does not say OK.
 /// Without a session there is nothing to read and nothing to say.
 pub(crate) async fn lab_app_gaps(state: &AppState, page: Option<&str>) -> Result<Vec<String>, String> {
-    let mut guard = state.session.lock().await;
-    let Some(session) = guard.as_mut() else { return Ok(vec![]) };
-    let token = match session.auth.cached(Resource::GraphWrite) {
-        Some(token) => token,
-        None => {
-            let refresher = session.auth.refresher().map_err(|why| gaps_unread(&why))?;
-            match refresher.refresh(Resource::GraphWrite, &session.lab_id).await {
-                Ok(refreshed) => session.store(Resource::GraphWrite, refreshed),
-                // As a person reads it: without the mark a run uses to stop for a lost network.
-                Err(why) => return Err(gaps_unread(&auth::user_message(&why, Resource::GraphWrite))),
-            }
-        }
+    let Some(lab_id) = state.session.lock().await.as_ref().map(|s| s.lab_id.clone()) else { return Ok(vec![]) };
+    let token = match session_token(&state.session, &lab_id, Resource::GraphWrite).await {
+        Ok(token) => token,
+        // Signed out meanwhile: nothing to say.
+        Err(NoToken::SignedOut) => return Ok(vec![]),
+        // As a person reads it: without the mark a run uses to stop for a lost network.
+        Err(why) => return Err(gaps_unread(&why.user_message(Resource::GraphWrite))),
     };
     Ok(lab_app_gaps_of(&token, page))
 }
@@ -399,7 +399,7 @@ pub(crate) async fn lab_app_permission_gaps(lab_id: String, page: Option<String>
     if signed_in(&state, &lab_id).await.is_err() {
         return Ok(vec![]);
     }
-    lab_app_gaps(&state, page.as_deref()).await
+    tokio::time::timeout(PAGE_PATIENCE, lab_app_gaps(&state, page.as_deref())).await.unwrap_or_else(|_| Err(gaps_unread(NO_ANSWER)))
 }
 
 /// Before an operation you started in the window: access to what it uses,

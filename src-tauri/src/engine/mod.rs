@@ -464,8 +464,8 @@ pub trait Step: Send + Sync {
         false
     }
     /// DNS records the user adds for this step, with what public DNS shows now.
-    async fn records(&self, _ctx: &StepCtx<'_>) -> Vec<juice::DnsRecord> {
-        Vec::new()
+    async fn records(&self, _ctx: &StepCtx<'_>) -> Result<Vec<juice::DnsRecord>, String> {
+        Ok(Vec::new())
     }
     /// What the step asks while it waits for the user, when not a portal task.
     fn waiting_text(&self) -> Option<&'static str> {

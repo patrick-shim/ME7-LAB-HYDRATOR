@@ -76,7 +76,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
   });
 
   it("hands a subscription list that found the app missing to step 1, as a result or as an error", () => {
-    const loadSubs = source.slice(source.indexOf("const loadSubs = useCallback("), source.indexOf("useEffect(() => { if (session) loadSubs(false); }"));
+    const loadSubs = source.slice(source.indexOf("const loadSubs = useCallback("), source.indexOf("useEffect(() => {\n    if (session) void loadSubs(false);"));
     // The command answers with the message as a warning of a successful result.
     expect(loadSubs).toContain("const gone = appMissingIn(result.warning);");
     expect(loadSubs).toContain("if (gone && appMissingSeen.current) { appMissingSeen.current(gone.message); setSubs([]); setSubsWarning(null); }");

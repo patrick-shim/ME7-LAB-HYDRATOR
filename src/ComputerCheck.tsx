@@ -130,7 +130,7 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
     <h3 className="computer-group">{t("Software")}</h3>
     <ul className="computer-rows">{software.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
       {skipped.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}
-      {!items.length && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>{t("Starting the check")}</strong><small>{t("PowerShell 7, the Microsoft modules and the network.")}</small></span></li>}
+      {!items.length && running && <li className="computer-row checking"><span className="computer-glyph"><Icon name="refresh" size={17} spin /></span><span className="computer-text"><strong>{t("Starting the check")}</strong><small>{t("PowerShell 7, the Microsoft modules and the network.")}</small></span></li>}
     </ul>
     {network.length > 0 && <><h3 className="computer-group">{t("Network")}</h3>
       <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}</ul></>}

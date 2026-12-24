@@ -647,4 +647,6 @@ export interface PerceptionRun {
   modified: string;
   /** Finished with no output: Perception ended it without testing. */
   noReport?: boolean;
+  /** Perception works on the host with it, so no other run starts there. A run left behind for a day does not count. */
+  holds?: boolean;
 }

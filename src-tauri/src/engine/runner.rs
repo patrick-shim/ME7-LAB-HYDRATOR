@@ -3,6 +3,7 @@
 
 use super::errors::{access_lost, closed, readable_message};
 use super::journal::{Journal, StepState};
+use super::plan::unfinished_read;
 use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL, SETTLING};
 use crate::api::Api;
 use serde::{Deserialize, Serialize};
@@ -592,7 +593,9 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
         // A step the app builds handed you a portal task (or an access it
         // could not give itself): it is done once the tenant shows the result.
         // Continue hydrating then builds whatever is left.
-        return match step.inspect(&ctx).await {
+        let limit = step.inspect_timeout();
+        let read = tokio::time::timeout(limit, step.inspect(&ctx)).await.unwrap_or_else(|_| Err(unfinished_read(limit)));
+        return match read {
             Ok(Inspection::Done { evidence }) => {
                 // What a run notes when it sees the step done (the sensor's
                 // id, say), so that Dehydrate knows what to remove.
@@ -609,7 +612,8 @@ pub async fn confirm_guided(lab: &LabContext, api: &dyn Api, journal: &Journal, 
     if done && step.self_attested() {
         secops::attest(&ctx)?;
     }
-    let ok = step.verify(&ctx).await?;
+    let limit = step.inspect_timeout();
+    let ok = tokio::time::timeout(limit, step.verify(&ctx)).await.unwrap_or_else(|_| Err(unfinished_read(limit)))?;
     if ok {
         journal.set_step(&lab.lab_id, info.id, StepState::Done, if step.self_attested() { "Confirmed by you." } else { "Verified." })?;
     } else {

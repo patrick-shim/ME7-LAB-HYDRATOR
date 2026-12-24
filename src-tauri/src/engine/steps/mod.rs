@@ -177,7 +177,9 @@ pub async fn lab_vm_name(api: &dyn Api, lab: &crate::engine::LabContext, journal
         return Ok(name);
     }
     let url = format!("{}/providers/Microsoft.Resources/deployments/e7lab-session-host?api-version=2021-04-01", lab.rg_url());
-    if let Ok(Some(deployment)) = api.get_opt(&url).await {
+    // A name that could not be read is not the default name: the VM would
+    // read as not built while it bills.
+    if let Some(deployment) = api.get_opt(&url).await? {
         if let Some(name) = deployment.pointer("/properties/parameters/vmName/value").and_then(Value::as_str).filter(|n| !n.is_empty()) {
             return Ok(name.to_owned());
         }

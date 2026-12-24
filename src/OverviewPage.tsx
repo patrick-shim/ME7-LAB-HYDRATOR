@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { blockedReason, shownMessage } from "./lab-view";
-import { Icon, desktop, openLink, readableDate, type IconName } from "./ui";
+import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
 import { PerceptionCostPanel, TryAgentPanel } from "./components/TryAgent";
+import { useOneRead } from "./one-read";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
 import { T, mark, t, tx } from "./i18n";
 import type { DesktopAccess, LabProfile, LabStatus, Operation, StepState } from "./types";
-import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
+import { Heading, NeedSignIn, BrandChip, ReadProblem } from "./components/PageParts";
 
 const stateLabels: Record<StepState, string> = {
   pending: mark("To do"), running: mark("Working"), done: mark("Done"), waiting_for_user: mark("Your turn"), failed: mark("Failed"), skipped: mark("Skipped"), undone: mark("Removed"),
@@ -41,15 +42,18 @@ const powerWord = (power: string) => POWER_WORDS[power] ? t(POWER_WORDS[power]) 
 export function OverviewPage({ lab, signedIn, operator, titles, operation, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; operation: Operation | null; onError: (value: unknown) => void }) {
   const [desktopState, setDesktop] = useState<DesktopAccess | undefined>(undefined);
   const [desktopError, setDesktopError] = useState<string | null>(null);
-  const refreshDesktop = useCallback(() => {
+  const [readingDesktop, setReadingDesktop] = useState(false);
+  const refreshDesktop = useOneRead(useCallback(async () => {
     // Read even with the VM option off: a VM from an earlier run still costs money.
     if (!signedIn) return;
-    invoke<DesktopAccess>("vm_access", { labId: lab.labId })
-      .then(value => { setDesktop(value); setDesktopError(null); })
-      .catch(value => setDesktopError(String(value)));
-  }, [signedIn, lab.labId]);
-  useEffect(() => { refreshDesktop(); const timer = setInterval(refreshDesktop, 30_000); return () => clearInterval(timer); }, [refreshDesktop]);
+    setReadingDesktop(true);
+    try { setDesktop(await invoke<DesktopAccess>("vm_access", { labId: lab.labId })); setDesktopError(null); }
+    catch (value) { setDesktopError(errorText(value)); }
+    finally { setReadingDesktop(false); }
+  }, [signedIn, lab.labId]));
+  useEffect(() => { void refreshDesktop(); const timer = setInterval(() => void refreshDesktop(true), 30_000); return () => clearInterval(timer); }, [signedIn, refreshDesktop]);
   const [status, setStatus] = useState<LabStatus | null>(null);
+  const [statusProblem, setStatusProblem] = useState<string | null>(null);
   const [pass, setPass] = useState<{ alias: string; value: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -58,13 +62,15 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
   // Read again while a run of this lab goes on and once more when it ends:
   // the personas, the agent and the recorded changes on this page are what it makes.
   const running = !!operation && operation.labId === lab.labId;
+  const readStatus = useCallback(() => {
+    invoke<LabStatus>("lab_status", { labId: lab.labId }).then(value => { setStatus(value); setStatusProblem(null); }).catch(value => setStatusProblem(errorText(value)));
+  }, [lab.labId]);
   useEffect(() => {
-    const read = () => { invoke<LabStatus>("lab_status", { labId: lab.labId }).then(setStatus).catch(onError); };
-    read();
+    readStatus();
     if (!running) return;
-    const timer = setInterval(read, 30_000);
+    const timer = setInterval(readStatus, 30_000);
     return () => clearInterval(timer);
-  }, [lab.labId, running, onError]);
+  }, [running, readStatus]);
   // The VM's power is left alone while anything runs: the app would refuse it.
   const runReason = operation ? t("{operation} is running.", { operation: tx(operation.label) }) : undefined;
 
@@ -110,6 +116,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
       </button>)}
     </section>
 
+    {statusProblem && <ReadProblem text={statusProblem} onAgain={readStatus} />}
     {status && <>
       <div className="summary-strip">
         <div className="summary-stat"><BrandIcon name="resource-groups" size={18} /><span><strong>{status.resourceGroup}</strong>{t("Resource group")}</span></div>
@@ -124,7 +131,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
           : t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: choose Stop the VM below, or remove it with Save cost or Dehydrate.")}</p>}
         <div className="desktop-status" role="status">
           <i className="status-dot" />
-          {desktopError && desktopState === undefined ? t("Could not check the desktop: {error}", { error: tx(desktopError) })
+          {desktopError && desktopState === undefined ? t("The state of the lab VM is not known.")
             : desktopState === undefined ? t("Checking the desktop…")
             : deleting ? <T text="{host} is being deleted (Save cost or Dehydrate); it disappears within about 15 minutes." host={<strong>{desktopState.host}</strong>} />
             : missing ? t("The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating.")
@@ -137,6 +144,8 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
             : desktopState.status === "NotRegistered" ? <T text="{host} is {power} but not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built." host={<strong>{desktopState.host}</strong>} power={powerWord(desktopState.power)} />
             : <T text="{host} is {power}; Azure Virtual Desktop reports it as {status}. That clears a few minutes after a start or an update; if it stays, stop and start the VM." host={<strong>{desktopState.host}</strong>} power={powerWord(desktopState.power)} status={desktopState.status} />}
         </div>
+        {desktopError && <ReadProblem text={desktopState === undefined ? t("Could not check the desktop: {error}", { error: desktopError })
+          : t("Could not check the desktop just now, so it may have changed since: {error}", { error: desktopError })} reading={readingDesktop} onAgain={() => void refreshDesktop()} />}
         <ol className="connect-steps">
           <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {lab1 && <T text="Lab users sign in as {user1}, {user2} or {endpoint}; get them an access pass below." user1={<code>{lab1.upn}</code>} user2={<code>lab-user2</code>} endpoint={<code>lab-endpoint</code>} />}</li>
           <li>{t("Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.")}</li>
@@ -144,8 +153,8 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />{t("Open Windows App (web)")}</button>
-          <button className="button" onClick={() => power("start").then(refreshDesktop)} disabled={!signedIn || !!busy || !!operation || missing || deleting || (desktopState !== undefined && !deallocated && powerState !== "stopped")} title={runReason}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
-          <button className="button" onClick={() => power("deallocate").then(refreshDesktop)} disabled={!signedIn || !!busy || !!operation || missing || deleting || stopped} title={runReason}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />{t("Stop the VM (stops compute charges)")}</button>
+          <button className="button" onClick={() => power("start").then(() => refreshDesktop())} disabled={!signedIn || !!busy || !!operation || missing || deleting || (desktopState !== undefined && !deallocated && powerState !== "stopped")} title={runReason}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
+          <button className="button" onClick={() => power("deallocate").then(() => refreshDesktop())} disabled={!signedIn || !!busy || !!operation || missing || deleting || stopped} title={runReason}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />{t("Stop the VM (stops compute charges)")}</button>
         </div>
         <p className="field-hint">{t("Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {time} ({zone}).", { time: (lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2"), zone: lab.options?.timeZone ?? "" })}</p>
         {note && <div className="field-hint" role="status">{tx(note)}</div>}
