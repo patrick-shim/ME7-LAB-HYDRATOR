@@ -4,6 +4,10 @@
 //! with what to do; a read that fails is a note, never a stop. Conditional
 //! Access policies that would keep the lab users from signing in on this
 //! computer are a note too: the app does not change your policies.
+//!
+//! A tenant that looks like one people work in is not a stop but a question:
+//! the lab changes tenant-wide settings, so the run says what it saw and goes
+//! on once you chose to. The answer is kept with the lab's options.
 
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, ARM, GRAPH};
@@ -16,12 +20,26 @@ pub const STEP_ID: &str = "preflight";
 /// only you can fix it.
 pub const STOP: &str = "Hydrate does not go on until this is fixed; this check changed nothing.";
 
+/// How the question about the tenant begins. Only you can answer it, so the
+/// command line does not try such a run again either.
+pub const ASK: &str = "Hydrate asks you before it goes on in this tenant; this check changed nothing.";
+
+/// Whether a run ended because the pre-flight waits for you.
+pub fn waits_for_you(error: &str) -> bool {
+    error.starts_with(STOP) || error.starts_with(ASK)
+}
+
 /// Global Administrator's role template (the same in every tenant).
 pub const GLOBAL_ADMIN: &str = "62e90394-69f5-4237-9190-012177145e10";
 use super::steps::azure_role::{OWNER, USER_ACCESS_ADMIN};
 
 /// A full Hydrate takes about an hour: an activation ending sooner is worth a note.
 const ROLE_MINUTES_NEEDED: i64 = 120;
+
+/// More people with a license, or more devices in Intune, than this are not a
+/// lab: Microsoft's demo tenants come with a few dozen of each at most.
+const LAB_PEOPLE: i64 = 300;
+const LAB_DEVICES: i64 = 50;
 
 fn s(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
@@ -46,10 +64,13 @@ pub fn can_assign_roles(permissions: &[Value]) -> bool {
     permissions.iter().any(|p| list(p, "actions").iter().any(|a| action_matches(a, wanted)) && !list(p, "notActions").iter().any(|a| action_matches(a, wanted)))
 }
 
-/// What the check found: what stops Hydrate, and notes that do not.
+/// What the check found: what stops Hydrate, what it asks first, and notes
+/// that do neither.
 #[derive(Debug, Default, PartialEq)]
 pub struct Findings {
     pub stops: Vec<String>,
+    /// The question about the tenant, sentence by sentence (empty: none).
+    pub asks: Vec<String>,
     pub notes: Vec<String>,
     pub ready: Vec<String>,
 }
@@ -218,24 +239,109 @@ async fn conditional_access(ctx: &StepCtx<'_>, found: &mut Findings) {
     }
 }
 
-pub async fn check(ctx: &StepCtx<'_>) -> Findings {
+/// Whether this lab has changed nothing here yet: there is nothing to go on
+/// with, so whether the tenant is the right one still matters.
+fn untouched(ctx: &StepCtx<'_>) -> Result<bool, String> {
+    Ok(ctx.journal.open_entries(&ctx.lab.lab_id)?.is_empty())
+}
+
+/// Before a lab's first change: does the tenant look like one people work in?
+/// Then Hydrate asks, with what it saw, until you choose to go on here
+/// (`LabOptions::lab_tenant`). A lab that is already built is not asked about.
+async fn production(ctx: &StepCtx<'_>, found: &mut Findings) -> Result<(), String> {
+    if !untouched(ctx)? {
+        return Ok(());
+    }
+    let api = ctx.api;
+    // Each sign is a sentence of its own that opens with "It": the window
+    // lists them that way (lab-view.ts, tenantQuestion).
+    let mut signs: Vec<String> = Vec::new();
+    let org = match api.list(&format!("{GRAPH}/v1.0/organization?$select=id,verifiedDomains,onPremisesSyncEnabled")).await {
+        Ok(orgs) => orgs.into_iter().next().unwrap_or_default(),
+        Err(e) => {
+            found.notes.push(format!("Could not read the tenant's own record ({e})."));
+            Value::Null
+        }
+    };
+    let named = org.get("verifiedDomains").and_then(Value::as_array).and_then(|d| d.iter().find(|d| d.get("isDefault").and_then(Value::as_bool) == Some(true))).map(|d| s(d, "name").to_ascii_lowercase()).filter(|d| !d.is_empty());
+    let domain = match named {
+        Some(domain) => {
+            if !domain.ends_with(".onmicrosoft.com") {
+                signs.push(format!("Its default domain is an organization's own ({domain})."));
+            }
+            domain
+        }
+        // The app cannot tell, so it asks, by the domain you signed in with.
+        None => {
+            signs.push("Its domains could not be read just now, so the app cannot tell.".into());
+            ctx.lab.operator_upn.rsplit('@').next().unwrap_or_default().to_ascii_lowercase()
+        }
+    };
+    if org.get("onPremisesSyncEnabled").and_then(Value::as_bool) == Some(true) {
+        signs.push("Its users are synced from an on-premises directory.".into());
+    }
+    // The license most people have says how many people there are, in one read.
+    match api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,consumedUnits")).await {
+        Ok(skus) => {
+            let people = skus.iter().filter_map(|k| k.get("consumedUnits").and_then(Value::as_i64)).max().unwrap_or(0);
+            if people > LAB_PEOPLE {
+                signs.push(format!("It has {people} people with a license."));
+            }
+        }
+        Err(e) => found.notes.push(format!("Could not count the tenant's licenses ({e}), one of the signs of a production tenant.")),
+    }
+    // Refused or missing in a tenant without Intune: then there are no devices to count.
+    if let Ok(Some(overview)) = api.get_opt(&format!("{GRAPH}/v1.0/deviceManagement/managedDeviceOverview?$select=enrolledDeviceCount")).await {
+        let devices = overview.get("enrolledDeviceCount").and_then(Value::as_i64).unwrap_or(0);
+        if devices > LAB_DEVICES {
+            signs.push(format!("It has {devices} devices in Intune."));
+        }
+    }
+    if signs.is_empty() {
+        found.ready.push("nothing says that this is a production tenant".into());
+    } else if ctx.lab.options.lab_tenant.trim().eq_ignore_ascii_case(&domain) {
+        found.ready.push(format!("you chose to go on in {domain}"));
+    } else {
+        // Each sentence is a text of its own, so the window shows it in its language.
+        found.asks.push("This may be a production tenant.".into());
+        found.asks.append(&mut signs);
+        found.asks.push("Hydrate adds lab users, and it changes settings that reach everyone in the tenant.".into());
+        found.asks.push(format!("To go on in {domain}, choose Hydrate lab and confirm (command line: options --lab-tenant {domain}, then hydrate again)."));
+        found.asks.push("To use another tenant, choose Sign in again on Connect.".into());
+    }
+    Ok(())
+}
+
+/// A run of chosen steps only leaves the pre-flight out. In a tenant this lab
+/// has not touched yet it asks about the tenant all the same.
+pub async fn ask_about_tenant(ctx: &StepCtx<'_>) -> Result<(), String> {
+    let mut found = Findings::default();
+    production(ctx, &mut found).await?;
+    if found.asks.is_empty() {
+        return Ok(());
+    }
+    Err(format!("{ASK} {}", found.asks.join(" ")))
+}
+
+pub async fn check(ctx: &StepCtx<'_>) -> Result<Findings, String> {
     let mut found = Findings::default();
     let admin = global_admin(ctx, &mut found).await;
+    production(ctx, &mut found).await?;
     subscription(ctx, &mut found, admin).await;
     conditional_access(ctx, &mut found).await;
-    found
+    Ok(found)
 }
 
 /// The first step: reads only. Hydrate stops here, before any change,
-/// while it is blocked.
+/// while it is blocked or asks.
 pub struct Preflight;
 
 #[async_trait]
 impl Step for Preflight {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: "preflight", stage: "Preflight", title: "Check your admin role and Azure subscription",
-            why: "Hydrate changes tenant-wide settings and creates Azure resources. This check reads, before anything changes, that you are an active Global Administrator, that the lab's subscription is switched on and that you may give roles on it. It changes nothing.",
+            id: "preflight", stage: "Preflight", title: "Check the tenant, your admin role and Azure subscription",
+            why: "Hydrate changes tenant-wide settings and creates Azure resources. This check reads, before anything changes, whether the tenant looks like a production one, that you are an active Global Administrator, that the lab's subscription is switched on and that you may give roles on it. It changes nothing.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/entra/id-governance/privileged-identity-management/pim-how-to-activate-role",
             portal_url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_PIMCommon/ActivationMenuBlade/~/aadmigratedroles"),
@@ -244,10 +350,14 @@ impl Step for Preflight {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        let found = check(ctx).await;
+        let found = check(ctx).await?;
         let notes = if found.notes.is_empty() { String::new() } else { format!(" Also: {}", found.notes.join(" ")) };
         if !found.stops.is_empty() {
             return Ok(Inspection::Blocked { reason: format!("{STOP} {}{notes}", found.stops.join(" ")) });
+        }
+        // Asked once nothing else is in the way.
+        if !found.asks.is_empty() {
+            return Ok(Inspection::Blocked { reason: format!("{ASK} {}{notes}", found.asks.join(" ")) });
         }
         let ready = if found.ready.is_empty() { "Nothing stops Hydrate.".to_owned() } else { format!("Ready: {}.", found.ready.join("; ")) };
         Ok(Inspection::Done { evidence: format!("{ready}{notes}") })

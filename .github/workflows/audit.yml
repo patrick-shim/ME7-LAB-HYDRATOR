@@ -1,0 +1,54 @@
+name: Audit
+
+# Part of every CI and release run, and once a week on main for advisories
+# published in between: fails on a known vulnerability in a Rust or npm
+# dependency, and on an action that is not pinned to an exact commit.
+# An advisory that cannot reach this app may be listed, with the reason, in
+# src-tauri/.cargo/audit.toml.
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_AUDIT: "0.23.0"
+  CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Every action is pinned to an exact commit
+        run: |
+          set -euo pipefail
+          loose=$(grep -rnE '^[[:space:]]*(-[[:space:]]+)?uses:' .github/workflows | grep -vE 'uses:[[:space:]]+(\./|[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$))' || true)
+          if [ -n "$loose" ]; then
+            echo "$loose"
+            echo "::error::Pin these actions to a full commit SHA, with the version as a comment."
+            exit 1
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: success() || failure()
+        with:
+          node-version: lts/*
+      - name: npm packages
+        if: success() || failure()
+        run: npm audit --audit-level=moderate
+      - name: Rust crates
+        if: success() || failure()
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          name="cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/audit.tgz" "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$CARGO_AUDIT/$name.tgz"
+          echo "$CARGO_AUDIT_SHA256  $RUNNER_TEMP/audit.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/cargo-audit" audit

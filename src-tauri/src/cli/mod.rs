@@ -112,7 +112,7 @@ pub(super) fn exit_code(error: &str) -> i32 {
         || error.starts_with("Not confirmed yet:")
         || error.contains("are not built yet (waiting on an earlier step")
         // The pre-flight found what only you can fix: your turn, not a failure.
-        || error.starts_with(crate::engine::preflight::STOP)
+        || crate::engine::preflight::waits_for_you(error)
     {
         3
     } else {

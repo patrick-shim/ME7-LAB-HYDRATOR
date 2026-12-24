@@ -93,6 +93,9 @@ pub const FOUNDRY_SCOPE: &str = "https://ai.azure.com/user_impersonation";
 /// lab's EASM workspace), resource app "EASM API". `.default` asks for what
 /// tenant setup granted.
 pub const EASM_SCOPE: &str = "https://easm.defender.microsoft.com/.default";
+/// Perception's MCP server (it starts pen tests), resource app "Security
+/// Copilot API": the scope its sign-in metadata names.
+pub const PERCEPTION_SCOPE: &str = "https://api.securitycopilot.microsoft.com/Perception.Operate.All";
 /// Office 365 Exchange Online, delegated Exchange.Manage. Used only for reads
 /// (the PowerShell sessions are limited to Get-* cmdlets).
 pub const EXCHANGE_SCOPE: &str = "https://outlook.office365.com/Exchange.Manage";
@@ -154,6 +157,8 @@ pub enum Resource {
     Foundry,
     /// Microsoft Defender EASM's data plane.
     Easm,
+    /// Perception's MCP server.
+    Perception,
     /// Exchange Online PowerShell, for one read: is the unified audit log on.
     Exchange,
     /// Security & Compliance PowerShell, for reads of the Purview DSPM policies.
@@ -161,7 +166,7 @@ pub enum Resource {
 }
 
 impl Resource {
-    pub const ALL: [Resource; 7] = [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Easm, Resource::Exchange, Resource::Compliance];
+    pub const ALL: [Resource; 8] = [Resource::Graph, Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Easm, Resource::Perception, Resource::Exchange, Resource::Compliance];
 }
 
 struct CachedToken {
@@ -180,6 +185,7 @@ pub struct AuthSession {
     azure: Option<CachedToken>,
     foundry: Option<CachedToken>,
     easm: Option<CachedToken>,
+    perception: Option<CachedToken>,
     exchange: Option<CachedToken>,
     compliance: Option<CachedToken>,
     refresh_token: Option<RefreshToken>,
@@ -234,6 +240,7 @@ impl AuthSession {
             azure: None,
             foundry: None,
             easm: None,
+            perception: None,
             exchange: None,
             compliance: None,
             refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
@@ -249,6 +256,7 @@ impl AuthSession {
             Resource::Azure => self.azure = None,
             Resource::Foundry => self.foundry = None,
             Resource::Easm => self.easm = None,
+            Resource::Perception => self.perception = None,
             Resource::Exchange => self.exchange = None,
             Resource::Compliance => self.compliance = None,
         }
@@ -262,6 +270,7 @@ impl AuthSession {
             Resource::Azure => self.azure.as_ref(),
             Resource::Foundry => self.foundry.as_ref(),
             Resource::Easm => self.easm.as_ref(),
+            Resource::Perception => self.perception.as_ref(),
             Resource::Exchange => self.exchange.as_ref(),
             Resource::Compliance => self.compliance.as_ref(),
         };
@@ -287,6 +296,7 @@ impl AuthSession {
             Resource::Azure => self.azure = Some(token),
             Resource::Foundry => self.foundry = Some(token),
             Resource::Easm => self.easm = Some(token),
+            Resource::Perception => self.perception = Some(token),
             Resource::Exchange => self.exchange = Some(token),
             Resource::Compliance => self.compliance = Some(token),
         }
@@ -436,6 +446,7 @@ pub fn resource_name(resource: Resource) -> &'static str {
         Resource::Azure => "Azure",
         Resource::Foundry => "Microsoft Foundry",
         Resource::Easm => "Microsoft Defender EASM",
+        Resource::Perception => "Microsoft Perception",
         Resource::Exchange | Resource::Compliance => "Exchange Online",
     }
 }
@@ -512,6 +523,7 @@ impl RefreshError {
                     Resource::GraphWrite => "Choose Set up this tenant again on Connect so the lab app has its write permissions, then Sign in again there.",
                     Resource::Foundry => "Choose Set up this tenant again on Connect so the lab app can create Foundry agents, then Sign in again there.",
                     Resource::Easm => "Choose Set up this tenant again on Connect so the lab app can run Defender EASM discovery, then Sign in again there.",
+                    Resource::Perception => "Choose Set up this tenant again on Connect so the lab app can start Perception's pen tests, then Sign in again there.",
                     Resource::Exchange | Resource::Compliance => "Choose Set up this tenant again on Connect so the lab app can read the audit and Purview settings, then Sign in again there.",
                 }
                 .to_owned(),
@@ -678,7 +690,7 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
     ("Mail.Send", "Perception scenarios need it to mail you the harmless test phish (added in 1.0.29)", "scenarios"),
     ("AppCatalog.ReadWrite.All", "Hydrate and Dehydrate need it to delete the Teams copies the lab's sample agent leaves behind (added in 1.0.31)", "dehydrate"),
     ("SecurityIdentitiesSensors.ReadWrite.All", "Active Directory and Defender for Identity need it to activate and check the domain controller's sensor, and Dehydrate to delete its record (added in 1.0.40)", "scenarios"),
-    ("Perception.Manage.All", "Perception scenarios > External attack surface needs it to start Perception's pen test or Protect web app on a lab host (added in 1.0.50)", "scenarios"),
+    ("Perception.Manage.All", "Perception scenarios > External attack surface needs it to start Perception's Protect web app on a lab host (added in 1.0.50)", "scenarios"),
 ];
 
 async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
@@ -736,6 +748,7 @@ where
         azure: None,
         foundry: None,
         easm: None,
+        perception: None,
         exchange: None,
         compliance: None,
         refresh_token: response.refresh_token().cloned(),
@@ -858,6 +871,7 @@ fn resource_scopes(resource: Resource) -> Vec<String> {
         Resource::Azure => vec![AZURE_SCOPE.to_owned()],
         Resource::Foundry => vec![FOUNDRY_SCOPE.to_owned()],
         Resource::Easm => vec![EASM_SCOPE.to_owned()],
+        Resource::Perception => vec![PERCEPTION_SCOPE.to_owned()],
         Resource::Exchange => vec![EXCHANGE_SCOPE.to_owned()],
         Resource::Compliance => vec![COMPLIANCE_SCOPE.to_owned()],
     }

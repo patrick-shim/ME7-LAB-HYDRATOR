@@ -277,11 +277,18 @@ pub enum Audience {
     Foundry,
     /// Microsoft Defender EASM's data plane (https://<region>.easm.defender.microsoft.com/...).
     Easm,
+    /// Perception's MCP server ([`PERCEPTION_MCP`]).
+    Perception,
     /// Exchange Online PowerShell (reads only).
     Exchange,
     /// Security & Compliance PowerShell (reads only).
     Compliance,
 }
+
+/// Perception's MCP server: the one address that gets Perception's token.
+pub const PERCEPTION_MCP: &str = "https://perception.microsoft.com/mcp";
+/// The MCP version the app speaks.
+pub const MCP_VERSION: &str = "2025-06-18";
 
 /// Purview and audit settings have no REST read; this pseudo-URL asks for a
 /// read-only PowerShell check instead (templates/purview-read.ps1). The query
@@ -334,9 +341,27 @@ pub fn audience_for(url: &str) -> Option<Audience> {
         Some(Audience::Foundry)
     } else if is_easm_url(url) {
         Some(Audience::Easm)
+    } else if url == PERCEPTION_MCP {
+        Some(Audience::Perception)
     } else {
         None
     }
+}
+
+/// An MCP server may answer as an event stream: the JSON-RPC answer is the
+/// last event that holds a result or an error (notices can come before it).
+pub(crate) fn mcp_answer(text: &str) -> Option<Value> {
+    if let Ok(body) = serde_json::from_str(text) {
+        return Some(body);
+    }
+    text.replace("\r\n", "\n")
+        .split("\n\n")
+        .filter_map(|event| {
+            let data: Vec<&str> = event.lines().filter_map(|l| l.strip_prefix("data:")).map(|d| d.strip_prefix(' ').unwrap_or(d)).collect();
+            serde_json::from_str::<Value>(&data.join("\n")).ok()
+        })
+        .filter(|m| m.get("result").is_some() || m.get("error").is_some())
+        .last()
 }
 
 /// Defender EASM's regional data plane: https://<region>.easm.defender.microsoft.com/...
@@ -390,11 +415,14 @@ pub struct HttpApi {
     /// (Dehydrate tries each change) does not spend a minute on each. Any
     /// answer from that address clears it.
     unreachable: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The session Perception's MCP server gave this client, if it keeps one:
+    /// every later request carries it.
+    mcp_session: std::sync::Mutex<Option<String>>,
 }
 
 impl HttpApi {
     pub fn new(client: reqwest::Client, tokens: std::sync::Arc<dyn TokenSource>, lab_id: &str) -> Self {
-        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false, unreachable: Default::default() }
+        Self { client, tokens, lab_id: lab_id.to_owned(), stoppable: false, unreachable: Default::default(), mcp_session: Default::default() }
     }
 
     fn known_unreachable(&self, origin: &str) -> bool {
@@ -459,6 +487,12 @@ impl Api for HttpApi {
                 Method::Delete => self.client.delete(url),
             }
             .bearer_auth(&token);
+            if audience == Audience::Perception {
+                request = request.header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", MCP_VERSION);
+                if let Some(id) = self.mcp_session.lock().ok().and_then(|s| s.clone()) {
+                    request = request.header("Mcp-Session-Id", id);
+                }
+            }
             if let Some(body) = body.as_ref() {
                 request = request.json(body);
             } else if matches!(method, Method::Post | Method::Put) {
@@ -506,6 +540,11 @@ impl Api for HttpApi {
             };
             self.set_unreachable(&origin_of(url), false);
             let status = response.status().as_u16();
+            if audience == Audience::Perception {
+                if let (Some(id), Ok(mut kept)) = (response.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()), self.mcp_session.lock()) {
+                    *kept = Some(id.to_owned());
+                }
+            }
             let follow = (status == 202)
                 .then(|| ["azure-asyncoperation", "location"].iter().find_map(|h| response.headers().get(*h).and_then(|v| v.to_str().ok()).map(str::to_owned)))
                 .flatten();
@@ -588,7 +627,8 @@ impl Api for HttpApi {
             let body = if text.trim().is_empty() {
                 Value::Null
             } else {
-                match serde_json::from_str(&text) {
+                let read = if audience == Audience::Perception { mcp_answer(&text).ok_or(()) } else { serde_json::from_str(&text).map_err(|_| ()) };
+                match read {
                     Ok(body) => body,
                     // A success that cannot be read could hide the new object's id.
                     Err(_) if (200..300).contains(&status) => {
@@ -865,6 +905,14 @@ mod tests {
     }
 
     #[test]
+    fn an_mcp_answer_is_read_from_json_or_an_event_stream() {
+        assert_eq!(mcp_answer("{\"result\":1}").unwrap()["result"], 1);
+        let stream = "event: message\r\ndata: {\"method\":\"notifications/progress\"}\r\n\r\nevent: message\r\ndata: {\"id\":3,\"result\":{\"ok\":true}}\r\n\r\n";
+        assert_eq!(mcp_answer(stream).unwrap()["result"]["ok"], true);
+        assert!(mcp_answer("<html>").is_none());
+    }
+
+    #[test]
     fn tokens_only_go_to_known_audiences() {
         assert_eq!(audience_for("https://graph.microsoft.com/v1.0/me"), Some(Audience::Graph));
         assert_eq!(audience_for("https://management.azure.com/subscriptions"), Some(Audience::Arm));
@@ -875,6 +923,9 @@ mod tests {
         assert_eq!(audience_for("https://evil.example/eastus.easm.defender.microsoft.com/x"), None);
         assert_eq!(audience_for("https://a.b.easm.defender.microsoft.com/x"), None);
         assert_eq!(audience_for("https://eastus.easm.defender.microsoft.com"), None);
+        assert_eq!(audience_for(PERCEPTION_MCP), Some(Audience::Perception));
+        assert_eq!(audience_for("https://perception.microsoft.com/mcp/other"), None);
+        assert_eq!(audience_for("https://perception.microsoft.com.evil.example/mcp"), None);
         assert_eq!(audience_for("https://a.b.services.ai.azure.com/x"), None);
         assert_eq!(audience_for("https://x.services.ai.azure.com.evil.test/x"), None);
         assert_eq!(audience_for("https://evil.test/x.services.ai.azure.com/"), None);

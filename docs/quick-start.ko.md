@@ -7,7 +7,7 @@
 ## 준비할 것
 
 - **본인이 전역 관리자인 Microsoft Diamond 테넌트 또는 CDX 테넌트.** 앱이 테넌트 전체 설정을 변경하므로 프로덕션 테넌트는 절대 사용하지 마세요.
-- **같은 테넌트에 있고 본인이 소유자인 Azure 구독.** 랩의 데스크톱, 로그, AI 리소스가 이 구독에서 실행되며, 랩이 켜져 있는 동안 월 약 US$83가 듭니다. Juice Shop 옵션과 날씨 서버 옵션을 켜면 각각 월 약 US$12, US$6가 추가됩니다. 앱은 무엇이든 만들기 전에 비용을 먼저 보여 줍니다.
+- **같은 테넌트에 있고 본인이 소유자인 Azure 구독.** 랩의 데스크톱, 로그, AI 리소스가 이 구독에서 실행되며, 랩이 켜져 있는 동안 월 약 US$83가 듭니다. 새 랩은 모든 랩 옵션이 켜진 상태로 시작하며, 그대로 두면 월 약 US$480입니다. 앱은 무엇이든 만들기 전에 비용을 먼저 보여 줍니다.
 - **그 테넌트에 남아 있는 Microsoft 365 E7 라이선스.** 앱은 라이선스를 랩 사용자에게 할당할 뿐 라이선스를 구매하지 않습니다. 데모 테넌트는 라이선스 대부분을 샘플 사용자에게 할당해 두는 경우가 많습니다. 이때 앱은 본인이 확인한 샘플 사용자에게서 라이선스를 빌릴 수 있으며, 정리하면 다시 돌려줍니다.
 
 ## Windows에 설치
@@ -53,11 +53,11 @@
    1. 공용 컴퓨터나 업무용 컴퓨터에서는 먼저 **로그인 및 포털을 열 위치**(Open sign-ins and portals in)를 **Edge InPrivate 창**(Edge InPrivate window)으로 설정하세요. 그러면 매번 랩 계정으로 깨끗하게 로그인할 수 있습니다.
    2. **테넌트 설정**(Set up tenant)을 선택하고(테넌트마다 한 번) 랩 테넌트의 전역 관리자로 로그인합니다.
    3. **Microsoft로 로그인**(Sign in with Microsoft)을 선택한 다음 Azure 구독을 고릅니다.
-3. **랩 옵션**(Lab options): 기본값을 그대로 사용해도 됩니다. 시간대와 월 예산 경고를 확인하세요. 그런 다음 **저장하고 계획 검토**(Save and review the plan)를 선택합니다.
+3. **랩 옵션**(Lab options): 새 랩은 모든 옵션이 켜진 상태로 시작합니다. 필요 없는 옵션은 끄고, 시간대와 월 예산 경고를 확인하세요. **Azure WAF 뒤 Juice Shop**과 **Defender EASM**에는 DNS를 직접 관리하는 도메인이 필요합니다. 도메인이 없으면 페이지 아래쪽의 **도메인이 없습니다. 둘 다 끄기**를 선택하세요. 그런 다음 **저장하고 계획 검토**(Save and review the plan)를 선택합니다.
 4. **구축**(Hydrate): 이번 실행으로 무엇이 바뀌고 비용이 얼마인지 읽은 다음 **랩 구축**(Hydrate lab)과 **시작**(Start)을 선택합니다. 상태 표시줄에는 앱이 작업 중인지, Microsoft를 기다리는 중인지, 본인의 조치를 기다리는 중인지가 항상 표시됩니다.
    - **본인 차례**(Your turn)가 표시되면 해당 단계를 엽니다. 열어야 할 포털 페이지와 클릭할 곳이 하나씩 나와 있습니다. 변경을 마친 다음 **지금 점검**(Check now)을 선택하세요. Microsoft가 앱에서 확인할 방법을 제공하지 않는 단계에서는 **완료했습니다**(I've done it)를 선택합니다. Defender 포털 단계에서는 **대신 해 주세요**(Do it for me)를 선택하면 앱의 자체 창에서 변경을 수행합니다.
    - 단계가 실패하면 그 이유가 표시됩니다. 원인을 해결한 다음 **구축 계속**(Continue hydrating)을 선택하세요.
-   - VM 구축이 가장 오래 걸리며, 자동으로 진행되는 구축 시간은 모두 합쳐 약 35분입니다.
+   - VM 구축이 가장 오래 걸리며, 자동으로 진행되는 구축 시간은 모두 합쳐 약 35분입니다. 모든 랩 옵션을 켜면 2시간 정도 여유를 두세요.
 5. **랩 개요**(Lab overview): VM을 시작하거나 중지하고(중지된 VM에는 컴퓨팅 비용이 들지 않습니다), 임시 액세스 패스를 받아 랩 페르소나로 로그인하고, **샘플 에이전트 사용해 보기**(Try the sample agent)에서 샘플 에이전트와 대화할 수 있습니다.
 6. 랩 사용을 마쳤다면:
    - **비용 절약**(Save cost)은 요금이 발생하는 Azure 리소스만 삭제합니다. 다음에 구축하면 다시 만들어집니다.
@@ -67,7 +67,7 @@
 
 Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니다.
 
-1. **랩 옵션**(Lab options)에서 **Perception 시나리오**(Perception scenarios)를 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 서버에 둔 취약한 라이브러리(파일만), 권한이 과한 관리 ID, 가짜 고객 데이터가 든 스토리지 계정과 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 구독의 Azure Policy가 허용하지 않는 설정은 만들지 않고 [Perception 시나리오] 페이지에 [여기서는 구성 안 됨]과 이유로 표시합니다. 비용은 시나리오 리소스에 월 약 US$39이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$129), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
+1. 새 랩에는 **랩 옵션**(Lab options)의 **Perception 시나리오**(Perception scenarios)가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 서버에 둔 취약한 라이브러리(파일만), 권한이 과한 관리 ID, 가짜 고객 데이터가 든 스토리지 계정과 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 구독의 Azure Policy가 허용하지 않는 설정은 만들지 않고 [Perception 시나리오] 페이지에 [여기서는 구성 안 됨]과 이유로 표시합니다. 비용은 시나리오 리소스에 월 약 US$39이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$129), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
 2. 시나리오가 만들어지면 **구축**(Hydrate)의 해당 단계와 사이드바의 **Perception 시나리오**(Perception scenarios) 페이지에 **이 랩이 Perception에 주는 것** 트리가 나옵니다. 시나리오가 만든 리소스마다 일부러 잘못 구성한 항목(발견 가능, 수정됨, 여기서는 구성 안 됨)과 그 항목을 다루는 플레이북이 함께 보이고, **플레이북별**을 고르면 플레이북마다 실행하는 Perception 에이전트와 이 랩에서 다루는 대상이 보입니다. 에이전트는 Defender 포털처럼 팀 색(레드, 블루, 그린) 타일에 에이전트마다 다른 아이콘으로 표시됩니다. 아래에는 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요.
 3. Defender 포털에서 **Perception > Playbooks**, 플레이북, **New session**을 차례로 선택하고 값을 넣은 다음 **Start session**을 선택합니다.
 4. 앱은 신호를 보낼 때마다 본인 사서함으로 무해한 테스트 피싱 메일("Action needed: confirm your payroll details before Friday")도 보냅니다. Outlook에서 이 메일을 열고 **보고 > 피싱 보고**(Report > Report phishing)를 선택하면 10~30분 안에 Defender가 "Email reported by user as malware or phish" 경고를 만들고, **Triage alert** 플레이북에 이 경고를 쓸 수 있습니다. Defender의 기본 제공 경고 튜닝이 이 경고를 바로 닫을 수 있습니다(**Resolved**, 담당 **Suppression rule**). 그럴 때는 경고를 열고 **Manage alert**에서 상태를 **New**로 바꾼 뒤 플레이북을 실행하세요. 판정은 **False Positive**로 나오는 것이 정상입니다. 메일에 랩 메일이라고 적혀 있고 링크도 무해하기 때문이며, 에이전트의 근거에서 무엇을 확인했는지 볼 수 있습니다. [Perception 시나리오] 페이지의 **경고 확인**(Check the alerts)을 선택하면 마지막 신호 세트로 생긴 경고(엔드포인트 테스트, 샘플 경고, 신고한 피싱)를 포털에 가지 않고 확인할 수 있습니다. [Perception 시나리오] 페이지에 메일 보내기 권한이 없다는 안내가 보이면, 안내대로 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요(메일 보내기 권한 `Mail.Send`).
@@ -77,7 +77,7 @@ Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니�
 
 클라우드 전용 테넌트에는 Defender for Identity가 지켜볼 도메인 컨트롤러가 없습니다. 이 옵션은 랩 전용의 작은 Active Directory 도메인을 Azure에 만들어 Defender for Identity가 지켜보게 하고, Perception의 ID 플레이북(**Close identity attack paths used in your environment** 등)이 다룰 대상을 준비합니다.
 
-1. **랩 옵션**(Lab options)에서 **Active Directory 및 Defender for Identity**를 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 공용 주소가 없는 Windows Server 2025 서버 두 대(도메인 컨트롤러 `e7dc-<월일-시각>`, 멤버 서버 `e7ws-<월일-시각>`. 예: 랩 `20261221-1930`이면 `e7dc-1221-1930`)를 별도 리소스 그룹 `rg-e7lab-<id>-identity`에 만들고, 도메인 `e7lab-<id>.internal`을 구성하고, 일부러 약점 4개(암호가 만료되지 않는 관리자, 아무도 쓰지 않는 관리자, 서비스 주체 이름이 있는 관리자 서비스 계정, 제약 없는 위임이 설정된 멤버 서버)를 만듭니다. 비용은 월 약 US$288이며, 구독에 작은 크기가 열려 있지 않거나 구독에 Defender for Servers Plan 2가 켜져 있으면 최대 월 약 US$337입니다. 앱은 만들기 전에 비용을 먼저 보여 줍니다.
+1. 새 랩에는 **랩 옵션**(Lab options)의 **Active Directory 및 Defender for Identity**가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 공용 주소가 없는 Windows Server 2025 서버 두 대(도메인 컨트롤러 `e7dc-<월일-시각>`, 멤버 서버 `e7ws-<월일-시각>`. 예: 랩 `20261221-1930`이면 `e7dc-1221-1930`)를 별도 리소스 그룹 `rg-e7lab-<id>-identity`에 만들고, 도메인 `e7lab-<id>.internal`을 구성하고, 일부러 약점 4개(암호가 만료되지 않는 관리자, 아무도 쓰지 않는 관리자, 서비스 주체 이름이 있는 관리자 서비스 계정, 제약 없는 위임이 설정된 멤버 서버)를 만듭니다. 비용은 월 약 US$288이며, 구독에 작은 크기가 열려 있지 않거나 구독에 Defender for Servers Plan 2가 켜져 있으면 최대 월 약 US$337입니다. 앱은 만들기 전에 비용을 먼저 보여 줍니다.
 2. Defender for Identity 센서는 도메인 컨트롤러의 Defender for Endpoint 안에서 실행됩니다. 앱이 센서를 활성화하고 실행될 때까지 기다리며, 테넌트에서 처음 활성화할 때는 최대 1시간이 걸릴 수 있습니다. 센서 권한이 없다는 안내가 보이면 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요. Microsoft가 앱의 센서 활성화를 받아 주지 않는 테넌트에서는 단계가 Defender 포털 **Settings > Identities > Sensors**에서 이 랩의 도메인 컨트롤러에 **Activate**를 선택하라고 안내하고, 그 뒤 센서의 활동으로 실행을 확인합니다. 이전 랩의 도메인 컨트롤러가 목록에 남아 있을 수 있으니 이 랩의 것만 활성화하세요.
 3. 센서가 실행되면 앱이 멤버 서버에서 랩 직원 계정으로 ID 신호(계정 열거, SAMR, LDAP 조회, 암호 스프레이, 미끼 계정 로그인 시도 등)를 보냅니다. Defender for Identity는 대부분의 경고를 도메인을 1~4주 학습한 뒤에 만듭니다. 바로 보려면 Defender 포털 **Settings > Identities > Adjust alert thresholds**에서 **Recommended test mode**를 켜고, 미끼 계정 `e7lab-honeytoken`을 **Entity tags**에서 honeytoken으로 지정하세요. [Perception 시나리오] 페이지에 두 설정으로 가는 버튼이 있습니다.
 4. 데모 전에는 [Perception 시나리오] 페이지의 **신호 다시 보내기**(Send the signals again)로 새 신호를 보내고, 누군가 약점을 고쳤다면 **약점 다시 설정**(Set up the weak spots again)을 선택하세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 두 서버가 든 리소스 그룹을 지웁니다. 도메인만 지우고 랩의 나머지는 그대로 두려면 **정리**(Dehydrate) 페이지의 **Active Directory 제거**(Remove Active Directory)를 선택하세요.

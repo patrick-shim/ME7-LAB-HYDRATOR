@@ -172,6 +172,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .check-line input, .check-field input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; flex-shrink: 0; }
 .form-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .form-actions.end { justify-content: flex-end; margin-top: 6px; }
+.notice .form-actions { margin-top: 10px; }
 /* A question asked in place of the button that opened it; it takes the focus when it opens. */
 .inline-confirm { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; border-radius: 6px; }
 [role="alertdialog"][tabindex="-1"]:focus { outline: none; }
@@ -329,9 +330,13 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .cost-dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--text); padding: 24px; max-width: 520px; width: calc(100% - 40px); box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.7); }
 .cost-dialog::backdrop { background: rgba(3, 8, 18, 0.62); backdrop-filter: blur(3px); }
 .cost-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
-.cost-icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--turn-soft); color: var(--turn); }
+.cost-icon { flex: none; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--turn-soft); color: var(--turn); }
+.tenant-dialog p { margin: 12px 0 0; font-size: 13.5px; }
+.tenant-lines { margin: 6px 0 0; padding-left: 20px; font-size: 13.5px; line-height: 1.6; }
+.tenant-lines.scroll { max-height: 190px; overflow-y: auto; }
 .cost-lines { list-style: none; margin: 12px 0; padding: 0; border-top: 1px solid var(--line-soft); }
 .cost-lines li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-soft); font-size: 13.5px; }
+.cost-lines strong { white-space: nowrap; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
 /* terminal */
@@ -774,10 +779,10 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .cost-figure { display: flex; align-items: baseline; gap: 10px; }
 .cost-figure strong { font-size: 24px; color: var(--text-strong); }
 .cost-figure span { color: var(--muted); font-size: 13px; }
-.cost-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
-.cost-lines li { display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; color: var(--muted); }
-.cost-lines li.perception { color: var(--text-strong); }
-.cost-lines code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.usage-lines li { display: grid; grid-template-columns: 110px minmax(0, 1fr) minmax(0, 1fr); gap: 10px; color: var(--muted); }
+.usage-lines li.perception { color: var(--text-strong); }
+.usage-lines code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Perception scenarios: the playbook list. */
 .playbooks { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }

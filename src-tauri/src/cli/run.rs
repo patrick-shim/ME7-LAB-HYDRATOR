@@ -371,7 +371,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
             match args.value("juice") {
                 Some("on") => options.juice_shop = true,
-                Some("off") => options.juice_shop = false,
+                // As in the window: WAF and EASM go with it (--juice-waf on or --easm on is then refused).
+                Some("off") => {
+                    options.juice_shop = false;
+                    options.juice_waf = false;
+                    options.easm = false;
+                }
                 Some(_) => return Err("--juice must be on or off.".into()),
                 None => {}
             }
@@ -408,6 +413,12 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                 Some("off") => options.easm = false,
                 Some(_) => return Err("--easm must be on or off.".into()),
                 None => {}
+            }
+            if let Some(d) = args.value("lab-tenant") {
+                options.lab_tenant = cleared(d).to_ascii_lowercase();
+            }
+            if new_lab && options.juice_shop && (options.juice_waf || options.easm) && engine::juice::host_name(&options).is_none() {
+                return Err("A new lab starts with every option on, and Juice Shop behind Azure WAF and Defender EASM need your own domain. Add --juice-domain contoso.com --juice-host juice, or, with no domain, --juice-waf off --easm off.".into());
             }
             // The sample users who may lend their license: the ones listed,
             // none, or (auto) those licenses --lenders suggests.
@@ -500,6 +511,16 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             let only: Vec<String> = args.value("only").map(step_list).unwrap_or_default();
             // Same rule as the window: show what starts billing and ask first.
             let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
+            // The tenant first, as in the window: what it saw comes with the
+            // question, the settings of the whole tenant it would change here.
+            if let Some(engine::Inspection::Blocked { reason }) = plan.iter().find(|p| p.info.id == engine::preflight::STEP_ID).map(|p| &p.inspection) {
+                if reason.starts_with(engine::preflight::ASK) {
+                    for step in plan.iter().filter(|p| p.tenant_wide && p.effect == engine::Effect::TenantWide) {
+                        println!("TENANT-WIDE {}", step.info.title);
+                    }
+                    return Err(reason.clone());
+                }
+            }
             let costed = engine::remaining_cost(&plan, &only);
             if !costed.is_empty() && !args.flag("yes") {
                 let total: u32 = costed.iter().map(|(_, usd)| usd).sum();
@@ -876,7 +897,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
                     }
                 }
                 Some(action) => {
-                    if action == "protect" && !args.flag("yes") {
+                    if ["pen-test", "protect"].contains(&action) && !args.flag("yes") {
                         return Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."));
                     }
                     let done = crate::exposure_action_for(&state, &id, action, args.value("host"), args.value("session")).await;

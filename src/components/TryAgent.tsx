@@ -131,7 +131,7 @@ export function CostView({ cost }: { cost: PerceptionCost }) {
   return <div role="status">
     <div className="cost-figure"><strong>{money(cost.perception, cost.currency)}</strong><span>{cost.found ? t("Perception, this month so far") : t("Perception, no charge in the data yet")}</span></div>
     <p className="panel-copy">{tx(cost.summary)} {t("Other charges in the same resource group: {amount}.", { amount: money(cost.other, cost.currency) })}</p>
-    {cost.lines.length > 0 && <ul className="cost-lines">
+    {cost.lines.length > 0 && <ul className="usage-lines">
       {cost.lines.map((line, index) => <li key={index} className={line.perception ? "perception" : ""}>
         <span>{money(line.amount, cost.currency)}</span><span>{line.service || t("Other")}{line.perception ? " (Perception)" : ""}</span><code>{line.resource.split("/").pop()}</code>
       </li>)}

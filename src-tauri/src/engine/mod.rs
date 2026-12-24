@@ -34,6 +34,7 @@ pub mod foundry;
 pub mod governance;
 pub mod easm;
 pub mod exposure;
+pub mod perception_mcp;
 pub mod juice;
 pub mod juice_waf;
 pub mod licenses;
@@ -226,6 +227,10 @@ pub struct LabOptions {
     /// scenarios page starts Perception's web playbooks on what it found (1.0.50).
     #[serde(default)]
     pub easm: bool,
+    /// The default domain of a tenant that looks like a production one and in
+    /// which you chose to go on (1.0.51). Empty: not asked, or not answered.
+    #[serde(default)]
+    pub lab_tenant: String,
 }
 
 impl LabOptions {

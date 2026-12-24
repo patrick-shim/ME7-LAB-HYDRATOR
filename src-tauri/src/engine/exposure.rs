@@ -3,16 +3,19 @@
 //! host, its last Perception run, and the WAF in front of it. From there the
 //! person starts Perception's Run web pen test or Protect web app on a host.
 //!
-//! Perception's sessions are started through Microsoft Graph
+//! Protect web app is started through Microsoft Graph
 //! (security/agenticSecurity/sessions), the same API the app reads
-//! Perception's playbooks with. Starting one needs Perception.Manage.All.
+//! Perception's sessions with; it needs Perception.Manage.All. Run web pen
+//! test is started through Perception's MCP server (perception_mcp.rs),
+//! because a session Graph makes for it never runs.
 
 use super::easm::{self, Discovery};
 use super::juice::{self, DnsRecord, RecordStatus};
 use super::juice_waf;
 use super::mcp::text;
+use super::perception_mcp;
 use super::LabContext;
-use crate::api::{Api, Method, ARM, GRAPH};
+use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -81,14 +84,38 @@ impl RunRow {
 }
 
 fn session_row(session: &Value) -> RunRow {
+    // Graph and Perception's MCP server name the times differently.
+    let time = |graph: &str, mcp: &str| Some(text(session, graph)).filter(|t| !t.is_empty()).unwrap_or_else(|| text(session, mcp));
     RunRow {
         no_report: false,
         id: text(session, "/id"),
         name: text(session, "/displayName"),
         status: text(session, "/status"),
         status_detail: text(session, "/statusDetail"),
-        created: text(session, "/createdDateTime"),
-        modified: text(session, "/lastModifiedDateTime"),
+        created: time("/createdDateTime", "/createdAt"),
+        modified: time("/lastModifiedDateTime", "/updatedAt"),
+    }
+}
+
+/// Reads the session by its agents' runs. The session's own time can stop an
+/// hour before its last agent ends, so a session is done once no agent
+/// works any more, at the time the last one ended.
+fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
+    let working: Vec<&Value> = runs.iter().filter(|r| ["running", "notStarted"].contains(&text(r, "/status").as_str())).collect();
+    if row.status == "succeeded" && !working.is_empty() {
+        row.status = "running".into();
+        row.status_detail = "inProgress".into();
+    }
+    if row.running() && working.iter().any(|r| text(r, "/statusDetail") == "pendingInput") {
+        row.status_detail = "waitingForInput".into();
+    }
+    if row.status == "succeeded" {
+        let moment = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
+        for ended in runs.iter().map(|r| text(r, "/completedDateTime")) {
+            if moment(&ended).is_some_and(|e| moment(&row.modified).is_none_or(|m| e > m)) {
+                row.modified = ended;
+            }
+        }
     }
 }
 
@@ -171,6 +198,12 @@ async fn last_runs(api: &dyn Api, hosts: &[String]) -> Result<Vec<(String, RunRo
             .map(|i| text(i, "/value").trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase());
         if let Some(host) = target.filter(|t| hosts.contains(t) && !found.iter().any(|(h, _)| h == t)) {
             let mut row = session_row(session);
+            if ["running", "succeeded"].contains(&row.status.as_str()) {
+                // Without this read the session's own state still shows.
+                if let Ok(runs) = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await {
+                    by_agent_runs(&mut row, &runs);
+                }
+            }
             if row.status == "succeeded" {
                 // A finished run leaves its report as outputs; none means it did not test.
                 if let Ok(outputs) = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await {
@@ -268,16 +301,20 @@ pub fn inputs(host: &str) -> Value {
     json!([{ "kind": "target", "value": host }])
 }
 
-/// Why the pen test starts in the Defender portal. A session Graph makes for
-/// Run web pen test never starts the agent (Graph cannot say the run is
-/// started by hand, as the portal does), so the app sends you there with
-/// the host to paste.
-pub fn pen_test_in_portal(host: &str) -> String {
-    format!("Start Run web pen test in the Defender portal: in Perception, open the Web App Pen Test Agent, choose Run web pen test, and give it {host} as the target. A pen test started from the app does not run yet.")
+/// What to say when Perception's answer to a start was lost: each run is
+/// billed, so the app never says to just start it again.
+pub(super) const MAYBE_STARTED: &str = "Perception's answer to the start was lost, so the run may be under way. Check Perception > Sessions in the Defender portal before you start it again: Perception bills each run.";
+
+/// Whether the request may have started a run although it failed: it was
+/// sent, and no clear refusal came back.
+pub(super) fn may_have_started(error: &ApiError) -> bool {
+    let refused = error.definitely_refused() || error.status() == Some(429);
+    let said = error.to_string();
+    !refused && !said.starts_with(r"Perception answered: ") && !said.contains(r"(could not connect)")
 }
 
-/// Starts Protect web app on one host (it also prepares WAF rules for you
-/// to approve). Run web pen test is started in the Defender portal.
+/// Starts Run web pen test or Protect web app (which also prepares WAF
+/// rules for you to approve) on one host.
 pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {
     if ![PEN_TEST, PROTECT].contains(&playbook) {
         return Err("The playbook must be pen-test or protect.".into());
@@ -300,7 +337,8 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
         return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
     }
     if playbook == PEN_TEST {
-        return Err(pen_test_in_portal(host));
+        let session = perception_mcp::start(api, PEN_TEST, playbook_title(PEN_TEST), host).await?;
+        return Ok(session_row(&session));
     }
     let id = playbook_id(api, playbook).await?;
     let body = json!({
@@ -309,7 +347,9 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     });
     let session = api.call(Method::Post, &format!("{GRAPH}/{SESSIONS}"), Some(body)).await.map_err(|e| {
         let said = e.to_string();
-        if said.contains("403") || said.to_ascii_lowercase().contains("forbidden") {
+        if may_have_started(&e) {
+            MAYBE_STARTED.to_owned()
+        } else if said.contains("403") || said.to_ascii_lowercase().contains("forbidden") {
             format!("Perception refused to start {}: {said} The lab app needs Perception.Manage.All: choose Set up this tenant again on Connect, then Sign in again there.", playbook_title(playbook))
         } else {
             format!("Perception did not start {}: {said}", playbook_title(playbook))
@@ -323,7 +363,11 @@ pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("That is not a Perception session id.".into());
     }
-    Ok(session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?))
+    let mut row = session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?);
+    if let Ok(runs) = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await {
+        by_agent_runs(&mut row, &runs);
+    }
+    Ok(row)
 }
 
 /// The lines the command line prints for the panel.

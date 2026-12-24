@@ -42,6 +42,11 @@ permissions:
   contents: read
 
 jobs:
+  # Known vulnerabilities in a dependency, or an action that is not pinned to
+  # an exact commit, stop the release.
+  audit:
+    uses: ./.github/workflows/audit.yml
+
   # Nothing is built unless the tag names the version in every file that
   # carries it, and the tests and lints pass on the tagged commit.
   check:
@@ -49,15 +54,18 @@ jobs:
     outputs:
       install_test: ${{ steps.scope.outputs.install_test }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: lts/*
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-09
         with:
+          toolchain: stable
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
       - name: The tag matches every version
@@ -114,7 +122,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
   build:
-    needs: check
+    needs: [check, audit]
     strategy:
       fail-fast: false
       matrix:
@@ -144,17 +152,18 @@ jobs:
       SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && startsWith(github.ref, 'refs/tags/v') }}
       APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: lts/*
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-09
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
+      # No restored caches here: this job signs what people install, so it is
+      # built only from the tagged commit and packages the lock files verify.
       - run: npm ci
       - name: Put clang on PATH (ring needs it for Windows on ARM)
         if: matrix.target == 'aarch64-pc-windows-msvc'
@@ -208,7 +217,7 @@ jobs:
       - name: Hand the unsigned installer to SignPath
         id: unsigned
         if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signpath-input-${{ matrix.name }}
           path: src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
@@ -246,7 +255,7 @@ jobs:
           Remove-Item "$($built.FullName).sig" -Force
           npx tauri signer sign --app-version $version $built.FullName
           if (-not (Test-Path "$($built.FullName).sig")) { throw "No update signature was made" }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: startsWith(matrix.name, 'macos-')
         with:
           python-version: "3.12"
@@ -324,7 +333,7 @@ jobs:
             macos-*)   cp "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" "out/E7-Lab-Hydrator-${{ matrix.name }}.dmg" ;;
           esac
           ls -la out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.name }}
           path: out/*
@@ -343,9 +352,11 @@ jobs:
     env:
       SIGNPATH_READY: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' && startsWith(github.ref, 'refs/tags/v') }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # The two per-chip setups (signed already when signing is on).
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: setups
           pattern: windows-*
@@ -355,12 +366,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) { $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe' }
-          if (-not (Test-Path $makensis)) {
-            choco install nsis --no-progress -y | Out-Null
-            $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-          }
+          # The same NSIS that Tauri builds the two setups with, checked before use.
+          $zip = Join-Path $env:RUNNER_TEMP 'nsis.zip'
+          Invoke-WebRequest 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1') { throw 'The NSIS download is not the expected file' }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.11\makensis.exe'
           $x64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-x64-setup.exe").Path
           $arm64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-arm64-setup.exe").Path
           New-Item -ItemType Directory -Force out | Out-Null
@@ -370,7 +381,7 @@ jobs:
       - name: Hand the unsigned installer to SignPath
         id: unsigned
         if: env.SIGNPATH_READY == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: signpath-input-windows-universal
           path: out/*-windows-setup.exe
@@ -405,7 +416,7 @@ jobs:
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           Copy-Item "out/E7-Lab-Hydrator-$version-windows-setup.exe" "out/E7-Lab-Hydrator-windows-setup.exe"
           Get-ChildItem out | Format-Table Name, Length
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-universal
           path: out/*
@@ -438,8 +449,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ matrix.artifact }}
           path: installers
@@ -455,7 +468,7 @@ jobs:
         run: |
           version=$(node -p "require('./package.json').version")
           bash scripts/install-test-mac.sh "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.dmg" "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz" "$version" install-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: install-test-${{ matrix.name }}
@@ -483,11 +496,11 @@ jobs:
       APPLE_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_API_KEY_P8 != '' }}
     steps:
       # The token of this job can write: it is not kept in the git settings.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # The installers only (windows-*, macos-*), not the copies handed to SignPath.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: out
           pattern: "[wm]*"
@@ -572,7 +585,7 @@ jobs:
             echo "::warning::The $DEFAULT_BRANCH branch's workflow files differ from the tagged commit's. Tag the newest commit of $DEFAULT_BRANCH next time, and push no workflow change until the release job is done."
           fi
           echo "::notice::The release files are in this run's artifact release-files. Make the draft by hand: gh run download $GITHUB_RUN_ID -n release-files -D release-files, then gh release create $TAG release-files/out/* --draft --title \"E7 Lab Hydrator ${TAG#v}\" --notes-file release-files/notes.md --target $GITHUB_SHA"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure() && steps.draft.outcome == 'failure'
         with:
           name: release-files

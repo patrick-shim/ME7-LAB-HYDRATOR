@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, reachablePages, summarizePlan, fillGuide, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep } from "./lab-view";
+import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, reachablePages, summarizePlan, fillGuide, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
 import { setLang, t, tx } from "./i18n";
 import { engineError, errorText } from "./ui";
@@ -560,5 +560,22 @@ describe("permission notices after a read that failed", () => {
     const shown = { labId: "aaa111", gaps: ["The lab app in this tenant lacks SecurityIdentitiesSensors.ReadWrite.All."] };
     expect(gapsUnread(shown, "aaa111")).toBe(shown);
     expect(gapsUnread(shown, "bbb222")).toEqual({ labId: "bbb222", gaps: [] });
+  });
+});
+
+describe("a new lab with every option on", () => {
+  const all: LabOptions = { ...options, vmAgents: true, mcpGateway: true, agentOrgShare: true, juiceShop: true, juiceWaf: true, easm: true, perceptionScenarios: true, identity: true };
+  it("asks for a domain, or turns WAF and EASM off in one go", () => {
+    expect(needsDomain(all)).toBe(true);
+    expect(allProblems(all).length).toBeGreaterThan(0);
+    const without = withoutDomainOptions(all);
+    expect(without).toMatchObject({ juiceShop: true, juiceWaf: false, easm: false, identity: true });
+    expect(allProblems(without)).toEqual([]);
+    expect(needsDomain({ ...all, juiceDomain: "contoso.com", juiceHost: "juice" })).toBe(false);
+  });
+  it("adds up what the options cost", () => {
+    expect(monthlyEstimate(options)).toBe(83);
+    expect(monthlyEstimate(all)).toBe(477);
+    expect(monthlyEstimate({ ...all, juiceWafTier: "premium" })).toBe(772);
   });
 });

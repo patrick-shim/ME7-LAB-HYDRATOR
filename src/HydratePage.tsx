@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { checkNote, clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { checkNote, clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
+import { TenantDialog } from "./components/TenantDialog";
 import { ChangeSummary } from "./components/ChangeSummary";
 import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
@@ -200,9 +201,22 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const [confirmCost, setConfirmCost] = useState(false);
   const deck = useRef<HTMLElement | null>(null);
   const cost = plan ? remainingCost(plan, states) : { steps: [], total: 0 };
-  const startHydrate = () => {
+  // In a tenant that looks like a production one, the tenant comes first: what the app saw, what would change, and your choice.
+  const [askTenant, setAskTenant] = useState(false);
+  const question = tenantQuestion(plan);
+  const passCost = () => {
     if (cost.total > 0) { setConfirmCost(true); return; }
     hydrate(0);
+  };
+  const startHydrate = () => {
+    if (question && lab.options?.labTenant !== question.domain) { setAskTenant(true); return; }
+    passCost();
+  };
+  const goOnInTenant = async (domain: string) => {
+    if (!lab.options) return;
+    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, labTenant: domain } }));
+    setAskTenant(false);
+    passCost();
   };
   const confirmHydrate = () => { setConfirmCost(false); hydrate(cost.total); };
 
@@ -272,6 +286,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
       onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
     {plan && !running && !busy && !reading && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
+    {askTenant && question && <TenantDialog question={question} plan={plan ?? []} states={states} locked={locked} onCancel={() => setAskTenant(false)} onConfirm={goOnInTenant} onError={value => { setAskTenant(false); onError(value); }} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
@@ -349,6 +364,7 @@ export function RunDeck(props: {
       break;
     case "ready":
       detail = t("{left} of {total} steps left, usually {time}. First: {step}.", { left: run.total - run.done, total: run.total, time: minutesText(run.remaining), step: title });
+      if (tenantQuestion(plan)) detail = sentences(detail, t("This may be a production tenant, so the app asks you before it changes anything."));
       if (cost.total > 0) detail = sentences(detail, t("Adds {cost} in Azure charges.", { cost: monthlyUsdText(cost.total) }));
       action = <button className="button primary hero" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={16} />{run.done === 0 ? t("Hydrate lab") : t("Continue hydrating")}</button>;
       break;
@@ -603,7 +619,7 @@ export function Timeline(props: {
           // Off in Lab options, but still in the lab: a run does nothing here, the user may want to.
           const left = shown === "done" && isLeftBehind(step);
           // The built scenario opens on its tree: what Perception gets from the lab.
-          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree || left);
+          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree || left || (shown === "todo" && !!tenantQuestion([step])));
           const inspection = step.inspection;
           const message = tx(shownMessage(live[step.info.id]?.message || step.message
             || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
@@ -630,6 +646,7 @@ export function Timeline(props: {
                 <p>{t("Turning an option off removes nothing that is already built, so a run leaves this as it is.")}</p>
                 {/* Only opens a page, as the sidebar does: never held back by a run or a plan read. */}
                 <button className="button small" onClick={props.onDehydrate}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
+              {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><p>{message}</p></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} hydrating={!!props.hydrating} held={!!props.held} checkLocked={checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
               {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "juice-waf-dns"

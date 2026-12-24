@@ -1292,7 +1292,15 @@ mod tests {
     #[test]
     fn the_window_states_the_same_cost() {
         let app = include_str!("../../../src/App.tsx");
-        assert!(app.contains(&format!("const JUICE_MONTHLY_USD = {MONTHLY_USD};")));
+        // The estimate in Lab options adds up the same numbers.
+        let view = include_str!("../../../src/lab-view.ts");
+        for (name, usd) in [
+            ("JUICE", MONTHLY_USD),
+            ("MCP", super::super::mcp::MONTHLY_USD),
+            ("EASM", super::super::easm::MONTHLY_USD),
+        ] {
+            assert!(view.contains(&format!("const {name}_MONTHLY_USD = {usd};")), "{name}");
+        }
         assert!(app.contains(&format!("const JUICE_BUSY_MONTHLY_USD = {BUSY_MONTHLY_USD};")));
     }
 

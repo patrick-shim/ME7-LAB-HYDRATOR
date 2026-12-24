@@ -23,6 +23,10 @@ const EASM_APP: &str = "b7faa489-a4c8-4b39-bb0c-842c3de2de6a";
 /// up and run the discovery group, read and dismiss assets, read the tasks
 /// a dismissal makes. bootstrap.ps1 keeps the same list.
 pub(crate) const EASM_SCOPES: [&str; 5] = ["Workspace.Read.All", "DiscoveryGroup.ReadWrite.All", "DiscoveryRun.ReadWrite.All", "AssetResource.ReadWrite.All", "Task.Read.All"];
+/// "Security Copilot API", which Perception's MCP server takes tokens for.
+const PERCEPTION_APP: &str = "bb3d68c2-d09e-4455-94a0-e323996dbaa3";
+/// Starts Perception's pen tests, as you.
+const PERCEPTION_OPERATE: &str = "Perception.Operate.All";
 const APP_SELECT: &str = "id,appId,displayName,createdDateTime,tags,passwordCredentials,keyCredentials,publicClient,web,spa";
 
 /// The admin's setup token, for Microsoft Graph only.
@@ -391,6 +395,14 @@ where
         progress("Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.".into());
     }
 
+    // Perception's MCP server, to start pen tests from the app. Optional: the
+    // tenant has its service principal once Perception was set up.
+    let perception_sp = get_sp(api, PERCEPTION_APP).await?;
+    let perception_scope = scope(perception_sp.as_ref(), PERCEPTION_OPERATE).cloned();
+    if perception_scope.is_none() {
+        progress("Perception is not set up in this tenant yet; the app cannot start its pen tests. Choose Set up this tenant again after you set up Perception.".into());
+    }
+
     // Office 365 Exchange Online, Exchange.Manage: read-only checks of the
     // audit log and the Purview DSPM policies. Optional.
     let exchange_sp = get_sp(api, EXCHANGE_APP).await?;
@@ -440,6 +452,9 @@ where
     if !easm_scopes.is_empty() {
         let easm_access: Vec<Value> = easm_scopes.iter().map(|s| json!({ "id": text(s, "id"), "type": "Scope" })).collect();
         access.push(json!({ "resourceAppId": EASM_APP, "resourceAccess": easm_access }));
+    }
+    if let Some(s) = &perception_scope {
+        access.push(json!({ "resourceAppId": PERCEPTION_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
     }
     let body = json!({
         "displayName": "E7 Lab Hydrator",
@@ -570,6 +585,9 @@ where
         let names: Vec<String> = easm_scopes.iter().map(|s| text(s, "value")).collect();
         set_grant(api, &sp_id, &text(sp, "id"), me, &names.join(" ")).await?;
     }
+    if let (Some(sp), Some(_)) = (&perception_sp, &perception_scope) {
+        set_grant(api, &sp_id, &text(sp, "id"), me, PERCEPTION_OPERATE).await?;
+    }
     if let (Some(sp), Some(_)) = (&exchange_sp, &exchange_scope) {
         set_grant(api, &sp_id, &text(sp, "id"), me, "Exchange.Manage").await?;
     }
@@ -634,7 +652,7 @@ mod tests {
     /// yet, and every grant made.
     fn defaults(api: &FakeApi) {
         api.expect(Method::Get, "tags/any", 200, json!({ "value": [] }));
-        for _ in 0..5 {
+        for _ in 0..6 {
             api.expect(Method::Get, "federatedIdentityCredentials", 200, json!({ "value": [] }))
                 .expect(Method::Get, "oauth2PermissionGrants?$filter", 200, json!({ "value": [] }))
                 .expect(Method::Post, "/v1.0/oauth2PermissionGrants", 201, json!({ "id": "new-grant" }));
@@ -647,6 +665,7 @@ mod tests {
             .expect(Method::Get, &format!("appId eq '{FOUNDRY_APP}'"), 200, sp("foundry-sp", &[("user_impersonation", "f1")]))
             .expect(Method::Get, &format!("appId eq '{EXCHANGE_APP}'"), 200, sp("exo-sp", &[("Exchange.Manage", "e1")]))
             .expect(Method::Get, &format!("appId eq '{EASM_APP}'"), 200, sp("easm-sp", &[("Workspace.Read.All", "w1"), ("DiscoveryGroup.ReadWrite.All", "d1"), ("Tag.ReadWrite.All", "t1")]))
+            .expect(Method::Get, &format!("appId eq '{PERCEPTION_APP}'"), 200, sp("perception-sp", &[("Perception.Operate.All", "p1"), ("Perception.Manage.All", "p2")]))
             .expect(Method::Get, "organization", 200, json!({ "value": [{ "id": "tenant-1", "displayName": "Contoso" }] }));
     }
 
@@ -667,11 +686,12 @@ mod tests {
         let created = api.calls_matching(Method::Post, "/v1.0/applications")[0].clone().unwrap();
         assert_eq!(created["tags"], json!([TAG]));
         assert_eq!(created["publicClient"]["redirectUris"], json!(["http://localhost"]));
-        assert_eq!(created["requiredResourceAccess"].as_array().unwrap().len(), 5, "Graph, Azure, Exchange, Foundry and EASM");
+        assert_eq!(created["requiredResourceAccess"].as_array().unwrap().len(), 6, "Graph, Azure, Exchange, Foundry, EASM and Perception");
         let easm = created["requiredResourceAccess"].as_array().unwrap().iter().find(|r| r["resourceAppId"] == EASM_APP).unwrap();
         assert_eq!(easm["resourceAccess"], json!([{ "id": "w1", "type": "Scope" }, { "id": "d1", "type": "Scope" }]), "only the scopes the lab uses");
         let grants = api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants");
-        assert_eq!(grants.len(), 5);
+        assert_eq!(grants.len(), 6);
+        assert!(grants.iter().flatten().any(|g| g["scope"] == "Perception.Operate.All"), "{grants:?}");
         assert!(grants.iter().flatten().any(|g| g["scope"] == "Workspace.Read.All DiscoveryGroup.ReadWrite.All"), "{grants:?}");
         for grant in grants.iter().flatten() {
             assert_eq!(grant["consentType"], "Principal");
@@ -694,7 +714,7 @@ mod tests {
         defaults(&api);
         set_up(&api, &admin(), &["User.Read"], None, Duration::ZERO, &mut |_| {}).await.unwrap();
         assert_eq!(api.calls_matching(Method::Patch, "oauth2PermissionGrants/grant-1").len(), 1);
-        assert_eq!(api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants").len(), 4);
+        assert_eq!(api.calls_matching(Method::Post, "/v1.0/oauth2PermissionGrants").len(), 5);
     }
 
     #[tokio::test]
@@ -1054,10 +1074,11 @@ mod tests {
             "Exchange Online is not available in this tenant",
             "Microsoft Defender EASM was just added to this tenant",
             "Microsoft Defender EASM is not available in this tenant",
+            "Perception is not set up in this tenant yet",
         ] {
             assert!(script.contains(reason), "bootstrap.ps1 lost: {reason}");
         }
-        for scope in ["Exchange.Manage", "user_impersonation", GRAPH_APP, ARM_APP, FOUNDRY_APP, EXCHANGE_APP, EASM_APP].into_iter().chain(EASM_SCOPES) {
+        for scope in ["Exchange.Manage", "user_impersonation", GRAPH_APP, ARM_APP, FOUNDRY_APP, EXCHANGE_APP, EASM_APP, PERCEPTION_APP, PERCEPTION_OPERATE].into_iter().chain(EASM_SCOPES) {
             assert!(script.contains(scope), "bootstrap.ps1 lost {scope}");
         }
         let app = json!({ "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] }, "web": { "redirectUris": ["https://evil.test"] } });

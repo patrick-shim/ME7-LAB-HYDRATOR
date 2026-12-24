@@ -66,6 +66,7 @@ fn lab() -> LabContext {
             juice_waf_host: String::new(),
             juice_waf_tier: String::new(),
             juice_waf_token: String::new(),
+            lab_tenant: String::new(),
             license_lenders: vec![],
             agent_org_share: false,
             perception_scenarios: false,

@@ -9,7 +9,7 @@ import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../t
 /** The Defender portal, where Perception's sessions show. */
 const DEFENDER_URL = "https://security.microsoft.com/";
 
-type Playbook = "protect";
+type Playbook = "pen-test" | "protect";
 
 /** Which way a Perception run went, for its row. */
 export function runTone(run?: PerceptionRun | null): "run" | "ok" | "bad" | "none" {
@@ -51,6 +51,16 @@ function discoveryText(view: ExposureView): { value: string; note: string } {
   return { value: t("Running"), note: t("Can take a few hours") };
 }
 
+/** The Juice Shop without the WAF, when it can be tested next to the one behind it. */
+export function withoutWaf(hosts: ExposureHost[]): ExposureHost | undefined {
+  return hosts.find(h => h.origin === "juice" && h.owner !== "missing" && runTone(h.lastRun) !== "run");
+}
+
+/** Hosts EASM found by itself that Perception has not tested yet. */
+export function newHosts(hosts: ExposureHost[]): ExposureHost[] {
+  return hosts.filter(h => h.origin === "found" && !h.lastRun);
+}
+
 /**
  * Perception scenarios > External attack surface: what Defender EASM found
  * of the lab, whether Perception may test each host, its last Perception
@@ -66,7 +76,6 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
   const [done, setDone] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ host: string; playbook: Playbook } | null>(null);
   const [record, setRecord] = useState<string | null>(null);
-  const [portal, setPortal] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const question = useConfirmFocus<HTMLDivElement>(!!asking);
 
@@ -83,9 +92,26 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
       await invoke("exposure_action", { labId: lab.labId, action, host: host ?? null, session: null });
       setDone(action === "discover" ? t("Defender EASM started its discovery again. It can take a few hours; this page shows the result once it is done.")
         : action === "set-aside" ? t("Set aside what EASM confirmed that is not the lab's, so EASM stops billing it.")
+        : action === "pen-test" ? t("Perception started a pen test on {host}. In a few minutes it shows its test plan in the Defender portal, under Perception > Sessions: approve it there and the tests begin. Follow the run here.", { host: host ?? "" })
         : t("Perception started {playbook} on {host}. Follow it here and in the Defender portal.", { playbook: t("Protect web app"), host: host ?? "" }));
       await read();
     } catch (value) { setProblem(errorText(value)); } finally { setBusy(null); }
+  }
+
+  /** Pen tests the host behind the WAF and the same app without it, to compare. */
+  async function testBoth(protectedHost: string, openHost: string) {
+    setAsking(null); setBusy("pen-test"); setProblem(null); setDone(null);
+    const started: string[] = [];
+    try {
+      for (const host of [protectedHost, openHost]) {
+        await invoke("exposure_action", { labId: lab.labId, action: "pen-test", host, session: null });
+        started.push(host);
+      }
+      setDone(t("Perception started a pen test on both hosts. In a few minutes each shows its test plan in the Defender portal, under Perception > Sessions: approve both and the tests begin. When both are done, compare their reports: what only {open} shows is what the WAF stops.", { open: openHost }));
+    } catch (value) {
+      setProblem(started.length ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: protectedHost, other: openHost, reason: errorText(value) }) : errorText(value));
+    }
+    await read();
   }
 
   async function copy(key: string, text: string) {
@@ -93,7 +119,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
   }
 
   const heading = <div className="panel-title"><BrandChip brand="security" icon="globe" /><h2>{t("External attack surface")}</h2></div>;
-  const intro = <p className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from its own host names. Below is what it found. Pick a host for Perception: Pen test finds weaknesses (you start it in the Defender portal), Protect web app also prepares WAF rules for you to approve.")}</p>;
+  const intro = <p className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from its own host names. Below is what it found. Pick a host for Perception: Pen test finds weaknesses, Protect web app also drafts WAF rules.")}</p>;
 
   if (!signedIn) return <section className="panel form-panel">{heading}{intro}
     <div className="notice turn"><Icon name="key" size={17} /><div>{t("Sign in on Connect to see what Defender EASM found.")} <button className="button small" onClick={onSignIn}>{t("Open Connect")}</button></div></div>
@@ -101,7 +127,9 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
 
   const discovery = view ? discoveryText(view) : null;
   const outside = view?.discovery?.outside.length ?? 0;
-  const starting = busy === "protect";
+  const found = view ? newHosts(view.hosts) : [];
+  const open = view ? withoutWaf(view.hosts) : undefined;
+  const starting = busy === "protect" || busy === "pen-test";
   return <section className="panel form-panel">
     {heading}
     {intro}
@@ -117,6 +145,9 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
       <div><span>{t("Not the lab's")}</span><strong>{outside}</strong><small>{outside > 0 ? t("Billed until set aside") : t("Nothing to set aside")}</small></div>
       <div><span>{t("Billed by EASM")}</span><strong>{view.discovery?.billable ?? "–"}</strong><small>{t("US$0.011 each a day, after the first 30 days")}</small></div>
     </div>}
+    {found.length > 0 && <div className="notice turn" role="status"><Icon name="sparkle" size={17} /><div>
+      {t("Defender EASM found a host nobody has tested yet: {hosts}. Prove you own it (Show TXT record), then choose Pen test on its row.", { hosts: found.map(h => h.host).join(", ") })}
+    </div></div>}
     {view && view.hosts.length > 0 && <div className="exposure-rows" role="table" aria-label={t("Hosts EASM found")}>
       <div className="exposure-row head" role="row"><span>{t("Host")}</span><span>{t("Owner check")}</span><span>{t("Last Perception run")}</span><span>{t("WAF")}</span><span /></div>
       {view.hosts.map(row => {
@@ -124,7 +155,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
         const showRecord = record === row.host && row.record;
         return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="row">
           <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
-            {row.origin === "found" && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
+            {row.origin === "found" && !row.lastRun && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
             {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
           <span>{row.owner === "verified" ? <span className="chip ok"><Icon name="check" size={12} />{t("Verified")}</span>
             : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" || !row.record?.value ? t("Perception checks") : t("DNS not checked")}</span>
@@ -136,7 +167,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
               : tone === "run" ? <button className="button small ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open in Defender")}<Icon name="external" size={12} /></button>
               : <>
                 {(row.origin === "found" || !row.record?.value) && <button className="button small ghost" onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>}
-                <button className="button small" onClick={() => setPortal(portal === row.host ? null : row.host)} aria-expanded={portal === row.host}>{t("Pen test")}</button>
+                <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "pen-test" })} disabled={locked || !!busy} title={why}>{t("Pen test")}</button>
                 {row.origin === "juice-waf" && <button className="button small" onClick={() => setAsking({ host: row.host, playbook: "protect" })} disabled={locked || !!busy} title={why}>{t("Protect web app")}</button>}
               </>}
           </span>
@@ -151,19 +182,12 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
               {copied === `${row.host}:no` && <span className="faint">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
             </div>
           </div></div>}
-          {portal === row.host && <div className="notice turn exposure-confirm"><Icon name="hand" size={17} /><div>
-            {t("Start the pen test in the Defender portal: in Perception, open the Web App Pen Test Agent, choose Run web pen test, and paste {host} as the target. A pen test started from the app does not run yet, so the app leaves this one to the portal. Its run and report then show here and there.", { host: row.host })}
+          {asking?.host === row.host && <div ref={question} tabIndex={-1} className="notice turn exposure-confirm" role="alertdialog" aria-label={asking.playbook === "protect" ? t("Start Protect web app") : t("Start the pen test")}><Icon name="hand" size={17} /><div>
+            <strong>{asking.playbook === "protect" ? t("Start Perception's Protect web app on {host}?", { host: row.host }) : t("Start Perception's Run web pen test on {host}?", { host: row.host })}</strong>{" "}
+            {asking.playbook === "pen-test" ? t("It attacks the host to find its weaknesses and writes a report; it changes nothing in the WAF. A few minutes after it starts, Perception shows you its test plan in the Defender portal and waits: the tests begin only when you approve it there. They take about an hour. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.") : t("It finds the host's weaknesses and drafts WAF rules. When Perception submits them, you approve them in the Defender portal; when it does not, its report lists them for you to add by hand. The first rules only log and do not block. It often runs for two hours or more. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.")}
             <div className="form-actions">
-              <button className="button small" onClick={() => copy(`run:${row.host}`, row.host)}>{copied === `run:${row.host}` ? t("Copied") : t("Copy the host")}</button>
-              <button className="button small ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open in Defender")}<Icon name="external" size={12} /></button>
-              {copied === `run:${row.host}:no` && <span className="faint">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
-            </div>
-          </div></div>}
-          {asking?.host === row.host && <div ref={question} tabIndex={-1} className="notice turn exposure-confirm" role="alertdialog" aria-label={t("Start Protect web app")}><Icon name="hand" size={17} /><div>
-            <strong>{t("Start Perception's Protect web app on {host}?", { host: row.host })}</strong>{" "}
-            {t("It finds the host's weaknesses and prepares WAF rules for you to approve in the Defender portal; nothing changes in the WAF until you approve. It runs for about 30 to 60 minutes. Perception bills each run to its pay-as-you-go plan; Lab overview shows what Perception has cost so far.")}
-            <div className="form-actions">
-              <button className="button primary small" onClick={() => act(asking.playbook, row.host)} disabled={locked || !!busy}><Icon name="play" size={13} />{t("Start Protect web app")}</button>
+              <button className="button primary small" onClick={() => act(asking.playbook, row.host)} disabled={locked || !!busy}><Icon name="play" size={13} />{asking.playbook === "protect" ? t("Start Protect web app") : t("Start the pen test")}</button>
+              {asking.playbook === "pen-test" && row.origin === "juice-waf" && open && <button className="button small" onClick={() => testBoth(row.host, open.host)} disabled={locked || !!busy} title={t("Also tests {host}, the same Juice Shop without the WAF. Two runs are billed.", { host: open.host })}>{t("Test it with and without the WAF")}</button>}
               <button className="button ghost small" onClick={() => setAsking(null)}>{t("Cancel")}</button>
             </div>
           </div></div>}
@@ -177,6 +201,6 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
       {view.workspace && <button className="button ghost" onClick={() => openLink(view.portalUrl).catch(onError)}>{t("Open EASM inventory")}<Icon name="external" size={13} /></button>}
       <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>
     </div>}
-    <span className="field-hint">{t("A new host EASM found is tested only after you prove you own it: Show TXT record gives the _msft-verify record to add at your DNS provider, and the app checks it for you.")}</span>
+    <span className="field-hint">{t("A new host EASM found is tested only after you prove you own it: Show TXT record gives the _msft-verify record to add at your DNS provider, and Perception checks it when the run starts.")}</span>
   </section>;
 }

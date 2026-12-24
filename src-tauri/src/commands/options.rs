@@ -236,22 +236,25 @@ pub(crate) fn initial_options() -> LabOptions {
         include_vm: true,
         // New labs get the desktop that runs every ME7 feature, the GSA client included.
         single_session: true,
-        mcp_gateway: false,
+        // New labs start with every option on; WAF and EASM ask for a domain in
+        // Lab options. A saved lab keeps what it was saved with.
+        mcp_gateway: true,
         // New labs give Defender AI agents to discover without a manual install.
         vm_agents: true,
-        juice_shop: false,
+        juice_shop: true,
         juice_domain: String::new(),
         juice_host: String::new(),
         juice_token: String::new(),
-        juice_waf: false,
+        juice_waf: true,
         juice_waf_host: String::new(),
         juice_waf_tier: String::new(),
         juice_waf_token: String::new(),
         license_lenders: vec![],
-        agent_org_share: false,
-        perception_scenarios: false,
-        identity: false,
-        easm: false,
+        agent_org_share: true,
+        perception_scenarios: true,
+        identity: true,
+        easm: true,
+        lab_tenant: String::new(),
     }
 }
 

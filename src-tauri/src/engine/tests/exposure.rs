@@ -45,6 +45,25 @@ async fn the_hosts_show_their_last_perception_run() {
 }
 
 #[tokio::test]
+async fn a_session_is_done_when_its_last_agent_is() {
+    let session = json!({ "id": "s-1", "displayName": "Protect web app", "status": "succeeded", "statusDetail": "completed", "createdDateTime": "2026-12-24T16:38:33Z", "lastModifiedDateTime": "2026-12-24T17:11:26.2217873Z" });
+    let tested = json!({ "status": "succeeded", "completedDateTime": "2026-12-24T17:09:35Z" });
+    let read = |last: Value| {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "sessions/s-1", 200, session.clone());
+        api.expect(Method::Get, "sessions/s-1/agentRuns", 200, json!({ "value": [tested.clone(), last] }));
+        api
+    };
+    let api = read(json!({ "status": "succeeded", "completedDateTime": "2026-12-24T18:17:04.1Z" }));
+    let done = exposure::session(&api, "s-1").await.unwrap();
+    assert_eq!((done.status.as_str(), done.modified.as_str()), ("succeeded", "2026-12-24T18:17:04.1Z"));
+    let api = read(json!({ "status": "running", "statusDetail": "inProgress" }));
+    assert!(exposure::session(&api, "s-1").await.unwrap().running(), "an agent still works");
+    let api = read(json!({ "status": "running", "statusDetail": "pendingInput" }));
+    assert_eq!(exposure::session(&api, "s-1").await.unwrap().status_detail, "waitingForInput");
+}
+
+#[tokio::test]
 async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     let lab = exposure_lab();
     let api = FakeApi::new();
@@ -55,10 +74,6 @@ async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     let wrong = exposure::start(&api, &lab, "red-everything", "juice.contoso.com", None).await.unwrap_err();
     assert!(wrong.contains("pen-test or protect"), "{wrong}");
     assert!(api.calls.lock().unwrap().is_empty(), "nothing is asked of Perception before the checks pass");
-    // The pen test is started in the Defender portal: nothing goes to Perception.
-    let pen = exposure::start(&api, &lab, exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
-    assert!(pen.contains("in the Defender portal") && pen.contains("juice.contoso.com"), "{pen}");
-    assert!(api.calls.lock().unwrap().is_empty(), "no pen test session is made through Graph");
     // No token pasted: the app leaves the ownership check to Perception and goes on.
     api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "value": [] }));
     let missing = exposure::start(&api, &lab, exposure::PROTECT, "juice-waf.contoso.com", None).await.unwrap_err();
@@ -75,4 +90,84 @@ async fn a_session_id_is_checked_before_it_goes_in_a_url() {
 #[test]
 fn protect_web_app_gets_the_target_only() {
     assert_eq!(exposure::inputs("juice-waf.contoso.com"), json!([{ "kind": "target", "value": "juice-waf.contoso.com" }]));
+}
+
+/// One MCP answer per call, in the order the app makes them.
+fn mcp_api(answers: Vec<Value>) -> FakeApi {
+    let api = FakeApi::new();
+    for body in answers {
+        api.expect(Method::Post, crate::api::PERCEPTION_MCP, 200, body);
+    }
+    api
+}
+
+fn hello() -> [Value; 2] {
+    [json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": "2025-06-18" } }), Value::Null]
+}
+
+fn pen_test_playbook() -> Value {
+    json!({ "id": "pb-1", "uniqueName": exposure::PEN_TEST, "triggers": [{ "inputs": [
+        { "key": "target", "required": true, "acceptedInputTypes": ["target"], "displayNameRequired": true },
+        { "key": "target-exclusions", "required": false, "acceptedInputTypes": ["targetExclusions"] },
+        { "key": "attack-category", "required": false, "acceptedInputTypes": ["attackCategory"], "allowedValues": [{ "value": "injection" }, { "value": "cloud" }] },
+        { "key": "action-approval", "required": false, "acceptedInputTypes": ["actionApproval"], "allowedValues": [{ "value": "required" }, { "value": "not-required" }] },
+    ]}]})
+}
+
+#[tokio::test]
+async fn the_pen_test_starts_through_perceptions_mcp_server() {
+    let [first, second] = hello();
+    let api = mcp_api(vec![
+        first,
+        second,
+        json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
+        // An answer without structuredContent carries the same JSON as text.
+        json!({ "id": 3, "result": { "content": [{ "type": "text", "text": "{\"id\":\"s-9\",\"status\":\"running\",\"createdAt\":\"2026-12-25T00:00:00Z\"}" }] } }),
+    ]);
+    let run = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap();
+    assert_eq!((run.id.as_str(), run.created.as_str()), ("s-9", "2026-12-25T00:00:00Z"));
+    assert!(run.running());
+    let sent = api.calls_matching(Method::Post, crate::api::PERCEPTION_MCP);
+    assert_eq!(sent.len(), 4);
+    let start = &sent[3].as_ref().unwrap()["params"];
+    assert_eq!(start["name"], "start_session");
+    assert_eq!(start["arguments"], json!({ "playbookId": "pb-1", "method": "manual", "inputs": [
+        { "key": "target", "type": "target", "values": ["juice.contoso.com"], "displayName": "juice.contoso.com" },
+        { "key": "attack-category", "type": "attackCategory", "values": ["injection", "cloud"] },
+        { "key": "action-approval", "type": "actionApproval", "values": ["required"] },
+    ]}));
+}
+
+#[tokio::test]
+async fn a_refused_pen_test_says_what_perception_said() {
+    let [first, second] = hello();
+    let api = mcp_api(vec![
+        first,
+        second,
+        json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
+        json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "Target ownership is not verified." }] } }),
+    ]);
+    let refused = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    assert!(refused.contains("Target ownership is not verified."), "{refused}");
+}
+
+#[tokio::test]
+async fn a_start_whose_answer_was_lost_is_not_told_to_run_again() {
+    for (status, lost) in [(503, true), (400, false), (429, false)] {
+        let [first, second] = hello();
+        let api = mcp_api(vec![first, second, json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } })]);
+        api.expect(Method::Post, crate::api::PERCEPTION_MCP, status, json!({ "error": { "message": "no" } }));
+        let said = exposure::start(&api, &exposure_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+        assert_eq!(said.contains("may be under way"), lost, "{status}: {said}");
+    }
+}
+
+#[test]
+fn an_input_the_app_does_not_know_stops_the_start() {
+    let playbook = json!({ "triggers": [{ "inputs": [
+        { "key": "target", "required": true, "acceptedInputTypes": ["target"] },
+        { "key": "budget", "displayName": "Budget", "required": true, "acceptedInputTypes": ["text"] },
+    ]}]});
+    let refused = crate::engine::perception_mcp::session_inputs(&playbook, "juice.contoso.com").unwrap_err();
+    assert!(refused.contains("asks for Budget"), "{refused}");
 }

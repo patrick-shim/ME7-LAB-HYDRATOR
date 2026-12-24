@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
 
-**E7 Lab Hydrator builds a complete Microsoft 365 E7 lab in a test tenant you administer, and takes it down again.** Choose a tenant and an Azure subscription and press **Hydrate**. About 35 minutes later the lab has role-based users, a managed Windows 11 desktop, Sentinel and Defender connected, Global Secure Access, a Foundry agent with its own Entra Agent ID in Teams and Microsoft 365 Copilot, and Microsoft Perception ready to use. **Dehydrate** removes it all and checks that nothing still bills.
+**E7 Lab Hydrator builds a complete Microsoft 365 E7 lab in a test tenant you administer, and takes it down again.** Choose a tenant and an Azure subscription and press **Hydrate**. About 35 minutes later (allow two hours with every lab option on) the lab has role-based users, a managed Windows 11 desktop, Sentinel and Defender connected, Global Secure Access, a Foundry agent with its own Entra Agent ID in Teams and Microsoft 365 Copilot, and Microsoft Perception ready to use. **Dehydrate** removes it all and checks that nothing still bills.
 
 It is for Microsoft colleagues who demo, learn and test E7 security and AI scenarios, so their time goes into the scenarios rather than into building the lab.
 
@@ -12,8 +12,8 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 
 > [!IMPORTANT]
 > **You need three things before you start.**
-> - **A Microsoft Diamond or CDX tenant** where you are Global Administrator. Never a production tenant: the app changes tenant-wide settings.
-> - **An Azure subscription in that tenant** where you are Owner. The lab costs about US$83 a month while it is up.
+> - **A Microsoft Diamond or CDX tenant** where you are Global Administrator. Never a production tenant: the app changes tenant-wide settings. If yours looks like one, Hydrate asks you first.
+> - **An Azure subscription in that tenant** where you are Owner. The lab costs about US$83 a month while it is up, or about US$480 with every lab option on, as a new lab starts.
 > - **Free Microsoft 365 E7 licenses** in that tenant. The app never buys licenses. When too few are free, it can borrow them from the tenant's sample users and gives them back on Dehydrate.
 
 ## What you get
@@ -32,10 +32,11 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 | ✦ **Perception** | Perception's prerequisites, its setup (you turn on its billing), the access its agents need beyond that setup, and a readiness check |
 | <img src="docs/img/brand/microsoft-sentinel.svg" width="20" alt=""> **iSOC** | Incidents, hunting, Sentinel and Perception together in the Defender portal |
 
-**Lab options**, off by default, add more:
+**Lab options**, on for a new lab and yours to turn off, add more:
 
 - **MCP server behind Azure AI Gateway**: a weather tool the agent calls through the gateway, governed in Agent 365 (about US$6 a month).
 - **OWASP Juice Shop** on your own host name, a target for Perception's Web App Pen Test Agent (about US$12 a month), and optionally a second one behind Azure Front Door's WAF, whose policy Perception's Web App Risk Reduction Agent may change (about US$47 a month more).
+- **Defender EASM**: looks at the lab's web apps from the internet, so you can start Perception's pen test on what it finds (free for 30 days, then about US$2 a month).
 - **Perception scenarios**: Azure resources set up wrong on purpose, Defender for Cloud plans and test alerts, so Perception's playbooks have work to do (about US$39 a month plus the plans).
 - **Active Directory and Defender for Identity**: a small domain of the lab's own, watched by Defender for Identity, with weak spots and identity signals for Perception's identity playbooks (about US$288 a month).
 - **Share the sample agent** with everyone in the organization, not just you.
@@ -54,7 +55,7 @@ The installers are not code-signed yet, so Windows and macOS warn once: choose *
 
 **2. Connect.** On **Labs**, add the lab tenant. On **Connect**, choose **Set up tenant** once as a Global Administrator, sign in, and pick the subscription.
 
-**3. Choose lab options.** The defaults are fine. Turn on any lab option you want.
+**3. Choose lab options.** A new lab starts with every option on. Turn off what you do not need; the page adds up the monthly cost. Two options need a domain whose DNS you control: enter it, or choose **I have no domain: turn both off**.
 
 **4. Hydrate.** Read what it will add and change and what it costs, then choose **Hydrate lab**. The status bar always says whether the app is working, waiting on Microsoft or waiting on you. A step that needs you shows the exact clicks, or makes the change itself in its own Defender window.
 
@@ -78,7 +79,7 @@ The full walkthrough is in the [guide](docs/guide.md).
 
 | | |
 | --- | --- |
-| **Running** | About **US$83 a month** in Azure while the lab is up (desktop, logs, Sentinel, model), shown before anything is built. Lab options show their own cost first too. Licenses and Perception's pay-as-you-go use are not included |
+| **Running** | About **US$83 a month** in Azure while the lab is up (desktop, logs, Sentinel, model), or about **US$480** with every lab option on, shown before anything is built. Licenses and Perception's pay-as-you-go use are not included |
 | **Save cost** | Deletes only the billable Azure resources. Identities and settings stay, so the next Hydrate is quick |
 | **Dehydrate** | Undoes everything the lab recorded, asks **Undo** or **Leave as is** for each tenant-wide change, then reads the tenant back and says **Clean** or exactly what is left and why |
 
@@ -97,7 +98,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.50.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.51.md) | What changed in this version |
 
 This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
 

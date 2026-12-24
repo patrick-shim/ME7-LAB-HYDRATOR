@@ -120,6 +120,7 @@ fn resource_audience(resource: Resource) -> Option<Audience> {
         Resource::Azure => Audience::Arm,
         Resource::Foundry => Audience::Foundry,
         Resource::Easm => Audience::Easm,
+        Resource::Perception => Audience::Perception,
         Resource::Exchange => Audience::Exchange,
         Resource::Compliance => Audience::Compliance,
     })
@@ -140,6 +141,7 @@ impl TokenSource for SessionTokens {
             (Audience::Arm, _) => Resource::Azure,
             (Audience::Foundry, _) => Resource::Foundry,
             (Audience::Easm, _) => Resource::Easm,
+            (Audience::Perception, _) => Resource::Perception,
             (Audience::Exchange, _) => Resource::Exchange,
             (Audience::Compliance, _) => Resource::Compliance,
         };

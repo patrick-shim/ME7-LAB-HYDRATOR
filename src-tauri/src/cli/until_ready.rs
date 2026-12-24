@@ -122,7 +122,7 @@ pub(crate) fn is_refusal(e: &str) -> bool {
         || e == "That lab is not saved on this machine."
         || e == "Run setup first."
         // The pre-flight found what only you can fix (a role, the subscription).
-        || e.starts_with(crate::engine::preflight::STOP)
+        || crate::engine::preflight::waits_for_you(e)
         // Another lab holds the tenant: a sign-in or a Dehydrate decides.
         || e.starts_with("This tenant already has lab ")
         || e.starts_with("This tenant also has lab ")

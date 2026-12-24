@@ -1285,7 +1285,8 @@ fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
 #[test]
 fn the_window_states_the_scenario_cost_the_engine_plans() {
     let app = include_str!("../../../../src/App.tsx");
-    assert!(app.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
+    let view = include_str!("../../../../src/lab-view.ts");
+    assert!(view.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
     assert!(app.contains(&format!("const SCENARIO_MOST_USD = {};", scenarios::most_usd())), "most {}", scenarios::most_usd());
     assert!(app.contains(&format!("const CSPM_USD = \"{:.2}\";", scenarios::CSPM_USD)));
 }

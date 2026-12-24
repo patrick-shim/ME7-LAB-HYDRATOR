@@ -86,6 +86,8 @@ export interface LabOptions {
   juiceWafToken?: string;
   /** Lab option: Defender EASM looks at the lab from the internet, from the Juice Shop host names (1.0.50). */
   easm?: boolean;
+  /** The default domain of a tenant that looks like a production one, in which you chose to go on (1.0.51). */
+  labTenant?: string;
   /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
   licenseLenders?: string[];
   /** Lab option: publish the sample agent to everyone in the organization (after your approval), not only for you. */

@@ -580,8 +580,11 @@ fn every_step_portal_and_learn_link_is_openable() {
 
 #[test]
 fn option_validation_rejects_injection_and_bad_values() {
-    let good = default_options(Some("Europe/Madrid".into()));
-    assert_eq!(good.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
+    let start = default_options(Some("Europe/Madrid".into()));
+    assert_eq!(start.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
+    assert!(start.include_vm && start.vm_agents && start.mcp_gateway && start.agent_org_share && start.juice_shop && start.juice_waf && start.easm && start.perception_scenarios && start.identity, "a new lab starts with every option on");
+    assert!(validate_options(&start).unwrap_err().contains("needs your domain"), "WAF and EASM ask for the domain first");
+    let good = crate::engine::LabOptions { juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..start };
     assert!(validate_options(&good).is_ok());
     let mut bad = good.clone();
     bad.time_zone = String::new();

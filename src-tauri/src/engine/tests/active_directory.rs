@@ -97,7 +97,8 @@ fn the_cost_follows_the_sizes_built_and_the_defender_plan() {
     assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD - 20);
     // The window shows the same numbers.
     let app = include_str!("../../../../src/App.tsx");
-    assert!(app.contains(&format!("IDENTITY_MONTHLY_USD = {};", identity::MONTHLY_USD)) && app.contains(&format!("IDENTITY_MOST_USD = {};", identity::MOST_USD)));
+    let view = include_str!("../../../../src/lab-view.ts");
+    assert!(view.contains(&format!("IDENTITY_MONTHLY_USD = {};", identity::MONTHLY_USD)) && app.contains(&format!("IDENTITY_MOST_USD = {};", identity::MOST_USD)));
 
     // Save cost prices the servers as they were built.
     journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/{RG}api-version=2021-04-01"), purge_url: None }).unwrap();

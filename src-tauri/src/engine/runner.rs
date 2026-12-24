@@ -201,6 +201,9 @@ where
         looked: tokio::time::Instant::now(),
         ended: None,
     };
+    if !run.chosen(preflight::STEP_ID) && catalog.iter().any(|s| s.info().id == preflight::STEP_ID) {
+        preflight::ask_about_tenant(&StepCtx { lab, api, journal, step_id: preflight::STEP_ID }).await?;
+    }
     for step in catalog {
         if !run.chosen(step.info().id) {
             continue;

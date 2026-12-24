@@ -232,6 +232,39 @@ export function juiceWafHostName(options: LabOptions | null | undefined): string
 /** Front Door's base fee and the second Juice Shop, a month (engine/juice_waf.rs). */
 export const FRONT_DOOR_MONTHLY_USD = { standard: 35, premium: 330 } as const;
 
+/** What the options cost a month (the same numbers as the engine: juice.rs, scenarios.rs, identity.rs, mcp.rs, easm.rs MONTHLY_USD, session_host.rs). */
+export const JUICE_MONTHLY_USD = 12;
+export const SCENARIO_MONTHLY_USD = 39;
+export const IDENTITY_MONTHLY_USD = 288;
+export const MCP_MONTHLY_USD = 6;
+export const EASM_MONTHLY_USD = 2;
+export const VM_MONTHLY_USD = 60;
+/** The workspace, Sentinel, the Entra logs and the model, which every lab has. */
+export const BASE_MONTHLY_USD = 23;
+
+/** The lab's Azure cost a month with these options, before licenses, Perception runs and subscription-wide Defender plans. */
+export function monthlyEstimate(options: LabOptions): number {
+  const frontDoor = options.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard;
+  return BASE_MONTHLY_USD
+    + (options.includeVm ? VM_MONTHLY_USD : 0)
+    + (options.mcpGateway ? MCP_MONTHLY_USD : 0)
+    + (options.juiceShop ? JUICE_MONTHLY_USD : 0)
+    + (options.juiceShop && options.juiceWaf ? frontDoor + JUICE_MONTHLY_USD : 0)
+    + (options.juiceShop && options.easm ? EASM_MONTHLY_USD : 0)
+    + (options.perceptionScenarios ? SCENARIO_MONTHLY_USD : 0)
+    + (options.identity ? IDENTITY_MONTHLY_USD : 0);
+}
+
+/** WAF or EASM is on, but the domain both start from is not filled in yet. */
+export function needsDomain(options: LabOptions): boolean {
+  return !!options.juiceShop && !!(options.juiceWaf || options.easm) && !juiceHostName(options);
+}
+
+/** The options for someone with no domain: Juice Shop at its Azure address, without WAF and EASM. */
+export function withoutDomainOptions(options: LabOptions): LabOptions {
+  return { ...options, juiceDomain: "", juiceHost: "", juiceWaf: false, easm: false };
+}
+
 /** The full host name Perception tests, such as juice.contoso.com, when both fields are set. */
 export function juiceHostName(options: LabOptions | null | undefined): string {
   const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "");
@@ -268,7 +301,8 @@ export function stepStatus(step: PlannedStep, live: Record<string, StepState> = 
   if (state === "failed") return "failed";
   if (state === "waiting_for_user") return "waiting";
   if (state === "done" || step.inspection.status === "done") return "done";
-  if (step.inspection.status === "blocked") return "blocked";
+  // The question about the tenant is asked when you choose Hydrate: nothing is in the way of that.
+  if (step.inspection.status === "blocked") return step.inspection.reason.startsWith(TENANT_ASK) ? "todo" : "blocked";
   return "todo";
 }
 
@@ -361,6 +395,30 @@ export const PREFLIGHT_STOP = "Hydrate does not go on until this is fixed";
 /** The pre-flight found what only you can fix: nothing else may be built until it is. */
 export function isPreflightStop(step: PlannedStep): boolean {
   return step.info.id === PREFLIGHT_STEP && step.inspection.status === "blocked" && step.inspection.reason.startsWith(PREFLIGHT_STOP);
+}
+
+/** How the pre-flight's question about the tenant begins (engine::preflight::ASK). */
+export const TENANT_ASK = "Hydrate asks you before it goes on in this tenant;";
+
+export interface TenantQuestion {
+  /** The tenant's default domain: the answer is kept under it. */
+  domain: string;
+  /** What the app saw, one engine sentence each. */
+  signs: string[];
+}
+
+/**
+ * What to ask before a lab's first Hydrate in a tenant that looks like a
+ * production one (engine::preflight writes the sentences); null when there is
+ * nothing to ask.
+ */
+export function tenantQuestion(plan: PlannedStep[] | null): TenantQuestion | null {
+  const inspection = plan?.find(step => step.info.id === PREFLIGHT_STEP)?.inspection;
+  if (inspection?.status !== "blocked" || !inspection.reason.startsWith(TENANT_ASK)) return null;
+  const domain = /To go on in (\S+), choose Hydrate lab/.exec(inspection.reason)?.[1];
+  if (!domain) return null;
+  const between = /This may be a production tenant\. (.*?) Hydrate adds lab users,/s.exec(inspection.reason)?.[1] ?? "";
+  return { domain, signs: between.split(/(?<=\.) (?=Its? )/).filter(Boolean) };
 }
 
 /** A block that only waits for an earlier step; the run itself clears it. */

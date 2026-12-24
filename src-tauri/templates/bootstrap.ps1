@@ -202,6 +202,14 @@ if ($easmSp -and $easmScopes.Count -eq 0) {
     Write-Step 'Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.'
 }
 
+# Perception's MCP server (Security Copilot API), to start pen tests from the app. Optional.
+$perceptionAppId = 'bb3d68c2-d09e-4455-94a0-e323996dbaa3'
+$perceptionSp = Get-Sp $perceptionAppId
+$perceptionScope = if ($perceptionSp) { @($perceptionSp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'Perception.Operate.All' } | Select-Object -First 1 }
+if (-not $perceptionScope) {
+    Write-Step 'Perception is not set up in this tenant yet; the app cannot start its pen tests. Choose Set up this tenant again after you set up Perception.'
+}
+
 # Office 365 Exchange Online, Exchange.Manage: read-only checks of the audit
 # log and the Purview DSPM policies. Optional: skipped if the tenant lacks it.
 $exchangeAppId = '00000002-0000-0ff1-ce00-000000000000'
@@ -247,6 +255,10 @@ if ($foundryScope) {
 }
 if ($easmScopes.Count -gt 0) {
     $body.requiredResourceAccess += @{ resourceAppId = $easmAppId; resourceAccess = @($easmScopes | ForEach-Object { @{ id = $_.id; type = 'Scope' } }) }
+}
+
+if ($perceptionScope) {
+    $body.requiredResourceAccess += @{ resourceAppId = $perceptionAppId; resourceAccess = @(@{ id = $perceptionScope.id; type = 'Scope' }) }
 }
 
 # BEGIN Select-LabApp
@@ -375,6 +387,7 @@ Set-Grant $graphSp.id (($grantScopes | Select-Object -Unique) -join ' ')
 Set-Grant $armSp.id 'user_impersonation'
 if ($foundryScope) { Set-Grant $foundrySp.id 'user_impersonation' }
 if ($easmScopes.Count -gt 0) { Set-Grant $easmSp.id (@($easmScopes | ForEach-Object { $_.value }) -join ' ') }
+if ($perceptionScope) { Set-Grant $perceptionSp.id 'Perception.Operate.All' }
 if ($exchangeScope) { Set-Grant $exchangeSp.id 'Exchange.Manage' }
 
 # The tenant's name is only shown; without it the tenant ID from the sign-in does.

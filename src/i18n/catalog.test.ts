@@ -72,6 +72,9 @@ describe("translations", () => {
   // them. `keeps` is what stays as Microsoft or the server worded it.
   // `gone` is English that must not be left.
   const composed: { text: string; keeps?: string[]; gone?: string[] }[] = [
+    // engine::preflight: a tenant that looks like a production one, then the answer.
+    { text: "Hydrate asks you before it goes on in this tenant; this check changed nothing. This may be a production tenant. Its default domain is an organization's own (contoso.com). Its users are synced from an on-premises directory. It has 4200 people with a license. It has 3100 devices in Intune. Hydrate adds lab users, and it changes settings that reach everyone in the tenant. To go on in contoso.com, choose Hydrate lab and confirm (command line: options --lab-tenant contoso.com, then hydrate again). To use another tenant, choose Sign in again on Connect." },
+    { text: "Ready: admin@contoso.com is an active Global Administrator; you chose to go on in contoso.com; subscription \"Lab sub\" is switched on; you can give roles on \"Lab sub\"." },
     {
       text: "The subscription has no quota left for this model in this region. Microsoft answered 400 (InsufficientQuota): This operation require 10 new capacity in quota Tokens Per Minute (thousands) - gpt-5.4-mini - GlobalStandard, which is bigger than the current available capacity 0. Ask for more quota for gpt-5.4-mini (Global Standard) for this subscription on the Foundry portal's Quota page, then choose Continue hydrating. The agent steps wait for this model; the rest of the lab does not.",
       keeps: ["This operation require 10 new capacity in quota Tokens Per Minute (thousands) - gpt-5.4-mini - GlobalStandard, which is bigger than the current available capacity 0."],
