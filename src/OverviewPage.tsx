@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { blockedReason, shownMessage } from "./lab-view";
-import { Icon, desktop, errorText, openLink, readableDate, type IconName } from "./ui";
+import { Icon, desktop, engineError, openLink, useCopy, readableDate, type IconName } from "./ui";
 import { PerceptionCostPanel, TryAgentPanel } from "./components/TryAgent";
 import { useOneRead } from "./one-read";
 import { BrandIcon, STEP_BRAND, type BrandName } from "./brand/icons";
@@ -39,7 +39,7 @@ const POWER_WORDS: Record<string, string> = {
 };
 const powerWord = (power: string) => POWER_WORDS[power] ? t(POWER_WORDS[power]) : power;
 
-export function OverviewPage({ lab, signedIn, operator, titles, operation, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; operation: Operation | null; onError: (value: unknown) => void }) {
+export function OverviewPage({ lab, signedIn, operator, titles, operation, onConnect, onError }: { lab: LabProfile; signedIn: boolean; operator: string | null; titles: Record<string, string>; operation: Operation | null; onConnect: () => void; onError: (value: unknown) => void }) {
   const [desktopState, setDesktop] = useState<DesktopAccess | undefined>(undefined);
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const [readingDesktop, setReadingDesktop] = useState(false);
@@ -48,14 +48,14 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
     if (!signedIn) return;
     setReadingDesktop(true);
     try { setDesktop(await invoke<DesktopAccess>("vm_access", { labId: lab.labId })); setDesktopError(null); }
-    catch (value) { setDesktopError(errorText(value)); }
+    catch (value) { setDesktopError(engineError(value)); }
     finally { setReadingDesktop(false); }
   }, [signedIn, lab.labId]));
   useEffect(() => { void refreshDesktop(); const timer = setInterval(() => void refreshDesktop(true), 30_000); return () => clearInterval(timer); }, [signedIn, refreshDesktop]);
   const [status, setStatus] = useState<LabStatus | null>(null);
   const [statusProblem, setStatusProblem] = useState<string | null>(null);
   const [pass, setPass] = useState<{ alias: string; value: string } | null>(null);
-  const [copied, setCopied] = useState(false);
+  const { copied, refused, copy } = useCopy(copySecret);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
@@ -63,7 +63,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
   // the personas, the agent and the recorded changes on this page are what it makes.
   const running = !!operation && operation.labId === lab.labId;
   const readStatus = useCallback(() => {
-    invoke<LabStatus>("lab_status", { labId: lab.labId }).then(value => { setStatus(value); setStatusProblem(null); }).catch(value => setStatusProblem(errorText(value)));
+    invoke<LabStatus>("lab_status", { labId: lab.labId }).then(value => { setStatus(value); setStatusProblem(null); }).catch(value => setStatusProblem(engineError(value)));
   }, [lab.labId]);
   useEffect(() => {
     readStatus();
@@ -75,7 +75,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
   const runReason = operation ? t("{operation} is running.", { operation: tx(operation.label) }) : undefined;
 
   async function issue(alias: string) {
-    setBusy(alias); setPass(null); setCopied(false);
+    setBusy(alias); setPass(null);
     try { setPass({ alias, value: await invoke<string>("issue_access_pass", { labId: lab.labId, alias }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
@@ -103,10 +103,11 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
   const available = !stopped && !halted && !missing && desktopState?.status === "Available";
   const vmOff = lab.options?.includeVm === false;
   const leftOver = vmOff && desktopState !== undefined && !missing && !deleting;
-  const lab1 = status?.personas.find(p => p.alias === "lab-user1");
+  // Every persona is in the lab group, which may sign in to the desktop.
+  const users = status?.personas.filter(persona => persona.created) ?? [];
   return <>
     <Heading kicker={t("Lab {lab}", { lab: lab.labId })} title={t("Your lab at a glance.")} text={t("Sign in as a persona with a Temporary Access Pass, connect to the desktop, and jump straight into each Microsoft portal the lab configured.")} />
-    {!signedIn && <NeedSignIn />}
+    {!signedIn && <NeedSignIn onGo={onConnect} />}
 
     <section className="portal-grid" aria-label={t("Microsoft portals")}>
       {PORTALS.map(portal => <button key={portal.name} className="portal-tile" onClick={() => openLink(portal.url(lab)).catch(onError)}>
@@ -116,7 +117,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
       </button>)}
     </section>
 
-    {statusProblem && <ReadProblem text={statusProblem} onAgain={readStatus} />}
+    {statusProblem && <ReadProblem text={tx(statusProblem)} onAgain={readStatus} />}
     {status && <>
       <div className="summary-strip">
         <div className="summary-stat"><BrandIcon name="resource-groups" size={18} /><span><strong>{status.resourceGroup}</strong>{t("Resource group")}</span></div>
@@ -132,7 +133,7 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
         <div className="desktop-status" role="status">
           <i className="status-dot" />
           {desktopError && desktopState === undefined ? t("The state of the lab VM is not known.")
-            : desktopState === undefined ? t("Checking the desktop…")
+            : desktopState === undefined ? (signedIn ? t("Checking the desktop…") : t("The state of the lab VM shows here once you are signed in."))
             : deleting ? <T text="{host} is being deleted (Save cost or Dehydrate); it disappears within about 15 minutes." host={<strong>{desktopState.host}</strong>} />
             : missing ? t("The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating.")
             : available ? <T text="{host} is ready to connect." host={<strong>{desktopState.host}</strong>} />
@@ -144,10 +145,10 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
             : desktopState.status === "NotRegistered" ? <T text="{host} is {power} but not registered with Azure Virtual Desktop yet. It appears a few minutes after the VM is built." host={<strong>{desktopState.host}</strong>} power={powerWord(desktopState.power)} />
             : <T text="{host} is {power}; Azure Virtual Desktop reports it as {status}. That clears a few minutes after a start or an update; if it stays, stop and start the VM." host={<strong>{desktopState.host}</strong>} power={powerWord(desktopState.power)} status={desktopState.status} />}
         </div>
-        {desktopError && <ReadProblem text={desktopState === undefined ? t("Could not check the desktop: {error}", { error: desktopError })
-          : t("Could not check the desktop just now, so it may have changed since: {error}", { error: desktopError })} reading={readingDesktop} onAgain={() => void refreshDesktop()} />}
+        {desktopError && <ReadProblem text={desktopState === undefined ? t("Could not check the desktop: {error}", { error: tx(desktopError) })
+          : t("Could not check the desktop just now, so it may have changed since: {error}", { error: tx(desktopError) })} reading={readingDesktop} onAgain={() => void refreshDesktop()} />}
         <ol className="connect-steps">
-          <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {lab1 && <T text="Lab users sign in as {user1}, {user2} or {endpoint}; get them an access pass below." user1={<code>{lab1.upn}</code>} user2={<code>lab-user2</code>} endpoint={<code>lab-endpoint</code>} />}</li>
+          <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {users.length > 0 && <T text="Lab users sign in as one of these, with an access pass from below: {users}." users={users.map((user, index) => <Fragment key={user.alias}>{index > 0 && ", "}<code>{user.upn}</code></Fragment>)} />}</li>
           <li>{t("Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.")}</li>
           <li><T text="Choose the {desktop} desktop." desktop={<strong>E7 lab {lab.labId}</strong>} /> {lab.options?.singleSession ? t("One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect.") : t("Up to four people can be signed in at once.")}</li>
         </ol>
@@ -164,7 +165,8 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
         <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>{t("Personas")}</h2></div>
         <p className="panel-copy">{t("A Temporary Access Pass lets you sign in as a persona without a password, for up to 8 hours, or less (and for one sign-in) when the tenant's Temporary Access Pass policy says so. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.")}</p>
         {pass && <div className="tap-box" role="status"><div><span>{t("Access pass for {user}", { user: pass.alias })}</span><code>{pass.value}</code></div>
-          <button className="button small" onClick={() => { void copySecret(pass.value).then(setCopied); }}><Icon name={copied ? "check" : "copy"} size={13} />{copied ? t("Copied") : t("Copy")}</button><button className="button ghost small" onClick={() => setPass(null)}>{t("Hide")}</button></div>}
+          <button className="button small" onClick={() => copy(pass.alias, pass.value)}><Icon name={copied === pass.alias ? "check" : "copy"} size={13} />{copied === pass.alias ? t("Copied") : t("Copy")}</button><button className="button ghost small" onClick={() => setPass(null)}>{t("Hide")}</button>
+          {refused === pass.alias && <p className="field-hint" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}</div>}
         <div className="persona-cards">
           {operator && <div className="persona-card you"><div className="persona-avatar">{operator.slice(0, 1).toUpperCase()}</div><div><strong>{t("You (lab operator)")}</strong><code>{operator}</code><span>{t("Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin and Sentinel Contributor on the lab.")}</span></div></div>}
           {status.personas.map(persona => <div key={persona.alias} className="persona-card"><div className="persona-avatar">{persona.displayName.slice(0, 1).toUpperCase()}</div>
@@ -174,9 +176,9 @@ export function OverviewPage({ lab, signedIn, operator, titles, operation, onErr
         </div>
       </section>
 
-      <TryAgentPanel lab={lab} signedIn={signedIn} steps={status.steps} agent={status.agentName} />
+      <TryAgentPanel lab={lab} signedIn={signedIn} steps={status.steps} agent={status.agentName} onError={onError} />
 
-      <PerceptionCostPanel lab={lab} signedIn={signedIn} />
+      <PerceptionCostPanel lab={lab} signedIn={signedIn} onError={onError} />
 
       <section className="check-group"><div className="check-group-title"><Icon name="history" size={15} /><h3>{t("Step history")}</h3><span>{t("{count} steps", { count: status.steps.length })}</span></div>
         {status.steps.map(step => <div key={step.stepId} className="history-row">

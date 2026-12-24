@@ -1311,7 +1311,7 @@ mod tests {
 
     #[test]
     fn the_window_states_the_same_cost() {
-        let app = include_str!("../../../src/App.tsx");
+        let app = include_str!("../../../src/OptionsPage.tsx");
         // The estimate in Lab options adds up the same numbers.
         let view = include_str!("../../../src/lab-view.ts");
         for (name, usd) in [

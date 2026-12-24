@@ -287,6 +287,8 @@ export interface LabProfile {
 export interface ActiveSession {
   labId: string;
   info: SessionInfo;
+  /** Set by a sign-in whose account is not an active Global Administrator of the tenant. */
+  roleWarning?: string | null;
 }
 
 /** What sign-in found about the tenant's lab. */

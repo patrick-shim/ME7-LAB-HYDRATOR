@@ -96,7 +96,7 @@ fn the_cost_follows_the_sizes_built_and_the_defender_plan() {
     journal.set_output("abc123", identity::MDE_KEY, "servers").unwrap();
     assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD - 20);
     // The window shows the same numbers.
-    let app = include_str!("../../../../src/App.tsx");
+    let app = include_str!("../../../../src/OptionsPage.tsx");
     let view = include_str!("../../../../src/lab-view.ts");
     assert!(view.contains(&format!("IDENTITY_MONTHLY_USD = {};", identity::MONTHLY_USD)) && app.contains(&format!("IDENTITY_MOST_USD = {};", identity::MOST_USD)));
 

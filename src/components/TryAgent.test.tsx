@@ -18,19 +18,19 @@ describe("Try the sample agent", () => {
   });
 
   it("says the agent is not built yet, and where it is published once it is", () => {
-    const before = renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[]} />);
+    const before = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[]} />);
     expect(before).toContain("not built yet");
-    const mine = renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const mine = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(mine).toContain("only for you");
     expect(mine).toContain("E7 Lab helpdesk abc123");
     expect(mine).toContain("Open Microsoft 365 Copilot");
-    const shared = renderToStaticMarkup(<TryAgentPanel lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const shared = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(shared).toContain("Agents &gt; Requests");
   });
 
   it("names the agent the lab uses, also after Hydrate moved it to a new name", () => {
-    expect(renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
-    const moved = renderToStaticMarkup(<TryAgentPanel lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
+    expect(renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
+    const moved = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
     expect(moved).toContain("e7lab-abc123-helpdesk-2612182340");
   });
 

@@ -1,0 +1,255 @@
+import { useEffect, useState, type FormEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { FRONT_DOOR_MONTHLY_USD, IDENTITY_MONTHLY_USD, JUICE_MONTHLY_USD, SCENARIO_MONTHLY_USD, juiceHostName, juiceWafHostName, monthlyEstimate, needsDomain, optionProblems, optionsForm, withDefaultOptions, withRecommendedLicense, withSavedOptions, withVm, withoutDomainOptions } from "./lab-view";
+import { Icon } from "./ui";
+import { BorrowLicenses } from "./components/BorrowLicenses";
+import { T, t, tx } from "./i18n";
+import type { LabOptions, LabProfile, LicenseSku, PersonaInfo } from "./types";
+import { BrandChip, Heading } from "./components/PageParts";
+
+/** A Windows time zone ID (what the Azure shutdown schedule takes) and its label, from the app (timezone.rs). */
+type TimeZoneChoice = { id: string; label: string };
+/** Friendly names of the licenses a lab usually uses, by part number. */
+const LICENSE_NAMES: Record<string, string> = {
+  SPE_E7: "Microsoft 365 E7", Microsoft_365_E7: "Microsoft 365 E7", SPE_E5: "Microsoft 365 E5", SPE_E3: "Microsoft 365 E3",
+  ENTERPRISEPREMIUM: "Office 365 E5", ENTERPRISEPACK: "Office 365 E3", EMSPREMIUM: "Enterprise Mobility + Security E5",
+  IDENTITY_THREAT_PROTECTION: "Microsoft 365 E5 Security", INFORMATION_PROTECTION_COMPLIANCE: "Microsoft 365 E5 Compliance",
+  Microsoft_365_Copilot: "Microsoft 365 Copilot", DEVELOPERPACK_E5: "Microsoft 365 E5 Developer",
+};
+const licenseName = (part: string) => LICENSE_NAMES[part] ? `${LICENSE_NAMES[part]} (${part})` : part;
+const REGIONS = ["eastus", "eastus2", "westus2", "westus3", "centralus", "northeurope", "westeurope", "uksouth", "swedencentral", "koreacentral", "japaneast", "southeastasia", "australiaeast"];
+const VM_SIZES = ["Standard_D4s_v5", "Standard_D4s_v3", "Standard_D2s_v5", "Standard_D8s_v5"];
+/** Calls the gateway lets through to the weather server every 5 minutes (engine/mcp.rs CALL_LIMIT). */
+const MCP_CALL_LIMIT = 60;
+/** Juice Shop's cost if it is busy all month (engine/juice.rs BUSY_MONTHLY_USD). */
+const JUICE_BUSY_MONTHLY_USD = 40;
+/** The Perception scenario's resources with the largest server size the app falls back to (engine/scenarios.rs most_usd). */
+const SCENARIO_MOST_USD = 129;
+/** Defender CSPM's price per resource (engine/scenarios.rs CSPM_USD). */
+const CSPM_USD = "5.11";
+/** The lab's Active Directory at most (engine/identity.rs MOST_USD). */
+const IDENTITY_MOST_USD = 337;
+
+/** The IANA zone this computer reports, which the app maps to a Windows ID for a new lab. */
+function browserZone(): string | null {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? null; } catch { return null; }
+}
+
+export function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
+  // What the form shows, kept with what the page chose by itself: the saved
+  // options it last took, or a new lab's defaults and recommended license.
+  // A save made elsewhere while the page is open (the command line, seen
+  // when the window comes back to the front) is followed while the two read
+  // the same, so Save here does not put the older ones back; what you
+  // changed on the page meanwhile stays.
+  const [form, setForm] = useState(() => optionsForm(lab.options));
+  const options = form.shown;
+  const setOptions = (shown: LabOptions) => setForm(previous => ({ ...previous, shown }));
+  useEffect(() => { setForm(previous => withSavedOptions(previous, lab.options)); }, [lab.options]);
+  const [skus, setSkus] = useState<LicenseSku[] | null>(null);
+  const [skuError, setSkuError] = useState<string | null>(null);
+  const [personas, setPersonas] = useState<PersonaInfo[]>([]);
+  const [zones, setZones] = useState<TimeZoneChoice[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // A lab with no saved options yet. The tenant is read for the lab and for
+  // this, not for the options object: the saved labs are read again whenever
+  // the window comes back to the front, and that must not read it all again.
+  const isNew = !lab.options;
+  useEffect(() => {
+    invoke<PersonaInfo[]>("persona_catalog").then(setPersonas).catch(onError);
+    invoke<TimeZoneChoice[]>("time_zones").then(setZones).catch(onError);
+    // A new lab starts in this computer's time zone; an empty zone (not in
+    // the list) makes the user choose one before saving. Options saved
+    // meanwhile (the command line) were taken already: the defaults do not
+    // replace them.
+    if (isNew) invoke<LabOptions>("default_options", { browserZone: browserZone() }).then(defaults => setForm(previous => withDefaultOptions(previous, defaults))).catch(onError);
+    invoke<LicenseSku[]>("list_license_skus", { labId: lab.labId }).then(list => {
+      setSkus(list);
+      // An earlier read that failed no longer counts: its notice goes, and Borrow licenses is back.
+      setSkuError(null);
+      // Only a new lab gets the recommended license: saved options keep
+      // their choice, Don't assign licenses included, also when they were
+      // saved after this read started.
+      const pick = list.find(item => item.recommended);
+      if (pick) setForm(previous => withRecommendedLicense(previous, pick.skuId));
+    }).catch(value => { setSkus([]); setSkuError(String(value)); });
+  }, [lab.labId, isNew, onError]);
+
+  if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the tenant's licenses…")}</span></div>;
+  const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });
+  const problems = optionProblems(options);
+  const shutdown = /^\d{4}$/.test(options.shutdownTime) ? `${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` : "";
+  const knownZone = zones.some(zone => zone.id === options.timeZone);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try { onSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options })); } catch (value) { onError(value); } finally { setBusy(false); }
+  }
+
+  return <form onSubmit={save}>
+    <Heading kicker={t("Your lab, your settings")} title={t("Shape the lab.")} text={t("Defaults suit most labs. Change the region, VM, personas and spending guard rails before anything is created.")} />
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="entra-roles-and-administrators" icon="people" /><h2>{t("Personas")}</h2></div>
+      <p className="panel-copy"><T text="Test accounts named {pattern}, each in the lab group with the roles below. Role assignments are time-bound (30 days) and removed by Dehydrate." pattern={<code>lab-…@{lab.defaultDomain || t("your-domain")}</code>} /></p>
+      <div className="persona-grid">{personas.map(persona => <label key={persona.alias} className={`persona-option ${options.personas.includes(persona.alias) ? "on" : ""}`}>
+        <input type="checkbox" checked={options.personas.includes(persona.alias)} onChange={event => set("personas", event.target.checked ? [...options.personas, persona.alias] : options.personas.filter(alias => alias !== persona.alias))} />
+        <div><strong>{tx(persona.displayName)}</strong><span>{tx(persona.purpose)}</span>{persona.directoryRoles.length > 0 && <span className="role-tags">{persona.directoryRoles.map(role => <em key={role}>{role}</em>)}</span>}</div>
+      </label>)}</div>
+      <label className="field">{t("License for personas")}<select value={options.licenseSkuId} onChange={event => set("licenseSkuId", event.target.value)}>
+        <option value="">{t("Don't assign licenses")}</option>
+        {(skus ?? []).map(sku => <option key={sku.skuId} value={sku.skuId}>{sku.recommended ? t("{license}, {count} free, recommended", { license: licenseName(sku.skuPartNumber), count: sku.available }) : t("{license}, {count} free", { license: licenseName(sku.skuPartNumber), count: sku.available })}</option>)}
+      </select><span className="field-hint">{skus === null ? t("Loading the tenant's licenses…") : t("E7 (or E5 plus add-ons) unlocks Defender, Purview, Intune and Agent 365 features for the personas.")}</span></label>
+      {(() => {
+        if (skus === null) return null;
+        if (skuError) return <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Could not read the tenant's licenses ({error}). Choose Save and review the plan to go on without licenses, or sign in again on Connect and reopen Lab options.", { error: tx(skuError) })}</div></div>;
+        if (!options.licenseSkuId) return <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Personas get no license, so Defender, Purview, Intune and Agent 365 features stay off for them. Choose a license if the tenant has one.")}</div></div>;
+        return <BorrowLicenses labId={lab.labId} options={options} mode="options" locked={busy} onLenders={ids => set("licenseLenders", ids)} onError={onError} />;
+      })()}
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="azure-virtual-desktop" icon="device" /><h2>{t("Test VM")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={options.includeVm} onChange={event => setOptions(withVm(options, event.target.checked))} />{t("Create an Entra-joined Windows 11 VM, enrolled in Intune and reachable through Azure Virtual Desktop")}</label>
+      <div className="field-row">
+        <label className="field">{t("Azure region")}<input value={options.region} onChange={event => set("region", event.target.value.trim())} list="regions" spellCheck={false} /><datalist id="regions">{REGIONS.map(region => <option key={region} value={region} />)}</datalist>
+          <span className="field-hint">{t("Where the lab's Azure resources live. Pick one from the list, near you; eastus2 suits most labs.")}</span></label>
+        <label className="field">{t("VM size")}<input value={options.vmSize} onChange={event => set("vmSize", event.target.value.trim())} list="vm-sizes" spellCheck={false} disabled={!options.includeVm} /><datalist id="vm-sizes">{VM_SIZES.map(size => <option key={size} value={size} />)}</datalist>
+          <span className="field-hint">{t("Keep the default unless told otherwise: about US$60 a month with the daily shutdown below. Changing it on a built lab does not resize the VM.")}</span></label>
+      </div>
+      <fieldset className="choice-cards" disabled={!options.includeVm}>
+        <legend>{t("Desktop type")}</legend>
+        <label className={`choice-card ${options.singleSession ? "on" : ""}`}><input type="radio" name="desktop" checked={!!options.singleSession} onChange={() => set("singleSession", true)} />
+          <span><strong>{t("Single-session (recommended)")}</strong>{t("One person at a time, with the Global Secure Access client installed, so every lab feature works. Same VM size and cost.")}</span></label>
+        <label className={`choice-card ${!options.singleSession ? "on" : ""}`}><input type="radio" name="desktop" checked={!options.singleSession} onChange={() => set("singleSession", false)} />
+          <span><strong>{t("Multi-session")}</strong>{t("You and up to three lab users at once, but the Global Secure Access client can't run on it, so that step is skipped.")}</span></label>
+        <small>{t("Changing this on a built lab rebuilds the VM on the next Hydrate (about 15 minutes); anything installed on the VM is lost.")}</small>
+      </fieldset>
+      <div className="field-row">
+        <label className="field">{t("Daily shutdown")}<input type="time" value={shutdown} onChange={event => set("shutdownTime", event.target.value.replace(":", ""))} disabled={!options.includeVm} required />
+          <span className="field-hint">{t("The VM switches itself off at this time every day to save money. Start it again from Lab overview > Start the VM.")}</span></label>
+        <label className="field">{t("Time zone")}<select value={options.timeZone} onChange={event => set("timeZone", event.target.value)} disabled={!options.includeVm}>
+          {!knownZone && <option value={options.timeZone}>{options.timeZone || t("Choose a time zone")}</option>}
+          {zones.map(zone => <option key={zone.id} value={zone.id}>{zone.label}</option>)}
+        </select></label>
+      </div>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="device-security-windows" icon="agent" /><h2>{t("AI agents on the VM")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.vmAgents && options.includeVm} disabled={!options.includeVm} onChange={event => set("vmAgents", event.target.checked)} />{t("Install Claude Desktop and OpenClaw on the VM, so Defender has AI agents to discover")}</label>
+      <StaysNote was={lab.options?.vmAgents && lab.options.includeVm} now={options.vmAgents && options.includeVm} text={t("Turning this off uninstalls nothing. If Hydrate already installed them, both stay on the VM, and Intune installs them again on a VM that is built again, until Dehydrate lab removes the lab's Intune script.")} />
+      <p className="panel-copy">{t("Intune installs both for every user of the VM, the way you would roll them out to real devices, and both start when someone signs in. If Intune has not done it within 10 minutes, the app installs them on the VM itself with Azure Run Command, then checks that they are there and that OpenClaw starts. Defender lists them under Assets > AI agents after someone has signed in to the VM; that can take a few hours.")}</p>
+      <span className="field-hint"><T text="Cost: nothing extra. Claude Desktop asks each person to sign in with their own Claude account. OpenClaw runs without an AI model until someone connects one ({command} on the VM). Dehydrate removes the Intune script, and both apps go with the VM." command={<code>openclaw onboard</code>} /></span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agent" /><h2>{t("MCP server behind Azure AI Gateway")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.mcpGateway} onChange={event => set("mcpGateway", event.target.checked)} />{t("Run a weather MCP server, publish it through Azure AI Gateway, and give the lab agent its tool")}</label>
+      <StaysNote was={lab.options?.mcpGateway} now={options.mcpGateway} text={t("Turning this off removes nothing. If Hydrate already built the weather MCP server and its gateway, they stay in the lab and keep costing about US$6 a month until Save cost or Dehydrate lab removes them.")} />
+      <p className="panel-copy">{t("Optional. MCP (Model Context Protocol) is a standard way to give an AI agent a tool it can call, here a weather lookup. Azure AI Gateway is the checkpoint that decides which agent may call which tool. Turn it off if you will not show agent tool governance.")}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US$6 a month for the weather server, which always runs so the agent answers at once. From 1 January 2027, a gateway that passes 10,000 requests in a month also costs US$500 for that month. Remove both with Dehydrate or Save cost when you stop.")}</strong></p>
+      <p className="panel-copy">{t("The server has one tool, current weather from Open-Meteo, and runs in an Azure Container App with one copy always on (about US$6 a month), so the agent answers at once in Copilot and Teams. Azure AI Gateway allows only that tool and at most {limit} calls every 5 minutes, about ten questions. The lab's Foundry agent calls it with its own Entra agent identity. Agent 365 lists it once a Global Administrator connects Microsoft Azure under Agents > Settings > Gateways; the app shows you where.", { limit: MCP_CALL_LIMIT })}</p>
+      <span className="field-hint">{t("In detail: the weather server is one copy of 0.25 vCPU and 0.5 GiB, always on, at Azure's idle rate. Azure AI Gateway gives 10,000 free requests a month per subscription, counted across all its gateways, and from 1 January 2027 a gateway that passes 10,000 requests in a month costs US$500 for that month. The limit slows a runaway caller but does not cap the month, so remove the gateway with Dehydrate or Save cost when you are not using it; the plan names any other gateway the subscription has. Dehydrate removes the server and the gateway; the Agent 365 connection is tenant-wide and Dehydrate asks about it.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="foundry-agent-service" icon="agents" /><h2>{t("Sample agent in Teams and Microsoft 365 Copilot")}</h2></div>
+      <p className="panel-copy">{t("Hydrate publishes the lab's Foundry agent to Teams and Microsoft 365 Copilot, so you can chat with it there as well as on Lab overview. You see it at once, under Agents in Copilot and Apps in Teams. With the option below, the rest of your organization sees it too, once you approve it in the Microsoft 365 admin center; without it, only you do.")}</p>
+      <label className="check-line"><input type="checkbox" checked={!!options.agentOrgShare} onChange={event => set("agentOrgShare", event.target.checked)} />{t("Share the sample agent with your organization: everyone in the tenant, once you approve it in the Microsoft 365 admin center")}</label>
+      <span className="field-hint">{t("Cost: nothing extra; each answer uses a fraction of a cent of model tokens. Dehydrate deletes the agent with its Entra agent blueprint and its copies in your organization's Teams apps, and lists anything left to remove by hand.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="security" icon="shield" /><h2>{t("Pen test web app (OWASP Juice Shop)")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.juiceShop} onChange={event => setOptions(event.target.checked ? { ...options, juiceShop: true } : { ...options, juiceShop: false, juiceWaf: false, easm: false })} />{t("Run OWASP Juice Shop, a web app that is vulnerable on purpose, as the target of Perception's Web App Pen Test Agent")}</label>
+      <StaysNote was={lab.options?.juiceShop} now={options.juiceShop} text={t("Turning this off removes nothing. If Hydrate already built Juice Shop, it stays open to the internet and keeps costing about US${amount} a month until Save cost or Dehydrate lab removes it.", { amount: JUICE_MONTHLY_USD })} />
+      <p className="panel-copy">{t("Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment, the Juice Shop home (resource group rg-e7lab-shared, outside the lab), always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home, free while empty, so the next Hydrate brings it back at the same address and your DNS records keep working. Turn it off if you will not run Perception's pen test.")}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${quiet} a month while quiet, up to about US${busy} if it is busy all month. Remove it with Dehydrate or Save cost when you stop; the empty home costs nothing.", { quiet: JUICE_MONTHLY_USD, busy: JUICE_BUSY_MONTHLY_USD })}</strong></p>
+      {options.juiceShop && <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Juice Shop is open to the internet and vulnerable on purpose. Test only this lab's copy, and only with tools you are allowed to use; proving that you own the domain does not replace that permission.")}</div></div>}
+      <div className="field-row">
+        <label className="field">{t("Your domain")}<input value={options.juiceDomain ?? ""} onChange={event => set("juiceDomain", event.target.value.trim().toLowerCase())} placeholder="contoso.com" spellCheck={false} disabled={!options.juiceShop} />
+          <span className="field-hint">{t("A domain whose DNS you control (Cloudflare, GoDaddy, Azure DNS or your company's DNS team). Leave both fields empty to use only Juice Shop's Azure address: enough to open it, not for Perception.")}</span></label>
+        <label className="field">{t("Host name")}<input value={options.juiceHost ?? ""} onChange={event => set("juiceHost", event.target.value.trim().toLowerCase())} placeholder="juice" spellCheck={false} disabled={!options.juiceShop} />
+          <span className="field-hint">{juiceHostName(options) ? t("Perception tests {address}.", { address: `https://${juiceHostName(options)}` }) : t("One word, such as juice. A bare domain can't point at Juice Shop, so a host name is needed.")}</span></label>
+      </div>
+      <label className="field">{t("Perception token (optional)")}<input value={options.juiceToken ?? ""} onChange={event => set("juiceToken", event.target.value.trim())} placeholder={t("Paste it now or later on the Hydrate page")} spellCheck={false} autoComplete="off" disabled={!options.juiceShop} />
+        <span className="field-hint">{t("Perception shows it when you add the host name under Approved targets. The app then checks that your _msft-verify TXT record holds it.")}</span></label>
+      <span className="field-hint">{t("In detail: with a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. You add the records once: Dehydrate removes Juice Shop and keeps its home and certificate, so they keep working next time. If you choose Remove for the home in Dehydrate, it lists the records for you to remove.")}</span>
+
+      <h3 className="subhead">{t("Juice Shop behind Azure WAF")}</h3>
+      <label className="check-line"><input type="checkbox" checked={!!options.juiceWaf} onChange={event => set("juiceWaf", event.target.checked)} disabled={!options.juiceShop && !options.juiceWaf} />{t("Also run a second Juice Shop behind Azure Front Door's web application firewall, for the WAF part of Perception's Protect web app")}</label>
+      <StaysNote was={lab.options?.juiceWaf} now={options.juiceWaf} text={t("Turning this off removes nothing. If Hydrate already built the second Juice Shop and its Azure Front Door, they stay and keep costing about US${amount} a month until Save cost or Dehydrate lab removes them.", { amount: (lab.options?.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard) + JUICE_MONTHLY_USD })} />
+      <p className="panel-copy">{t("Optional, to compare. Perception's Web App Risk Reduction Agent changes only Azure Front Door WAF policies. The second Juice Shop answers at its own host name through Front Door, whose WAF policy starts in Detection mode with no custom rules; the agent may change that policy alone, after you approve. Reset WAF on Perception scenarios puts it back as it started. The first Juice Shop stays without a WAF, so you can compare the two. Front Door and its policy live in resource group rg-e7lab-juice-waf, outside the lab.")}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${total} a month: Front Door {tier} US${frontDoor} and the second Juice Shop US${juice}. Dehydrate removes Front Door unless you choose to keep it; Save cost removes it too.", {
+        total: (options.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard) + JUICE_MONTHLY_USD,
+        tier: options.juiceWafTier === "premium" ? "Premium" : "Standard",
+        frontDoor: options.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard,
+        juice: JUICE_MONTHLY_USD,
+      })}</strong></p>
+      <div className="field-row">
+        <label className="field">{t("WAF host name")}<input value={options.juiceWafHost ?? ""} onChange={event => set("juiceWafHost", event.target.value.trim().toLowerCase())} placeholder={(options.juiceHost ?? "").trim() ? `${(options.juiceHost ?? "").trim().toLowerCase()}-waf` : "juice-waf"} spellCheck={false} disabled={!options.juiceWaf} />
+          <span className="field-hint">{juiceWafHostName(options) ? t("Perception tests {address}.", { address: `https://${juiceWafHostName(options)}` }) : t("Under the same domain as Juice Shop. Leave it empty for Juice Shop's host name with -waf.")}</span></label>
+        <label className="field">{t("Front Door tier")}<select value={options.juiceWafTier === "premium" ? "premium" : "standard"} onChange={event => set("juiceWafTier", event.target.value)} disabled={!options.juiceWaf}>
+          <option value="standard">{t("Standard: custom WAF rules (about US${amount} a month)", { amount: FRONT_DOOR_MONTHLY_USD.standard })}</option>
+          <option value="premium">{t("Premium: also Microsoft's managed rule sets and bot protection (about US${amount} a month)", { amount: FRONT_DOOR_MONTHLY_USD.premium })}</option>
+        </select><span className="field-hint">{t("With Standard, the agent can add custom rules and switch the policy to Prevention, but not turn on Microsoft's managed rule sets.")}</span></label>
+      </div>
+      <label className="field">{t("Perception token for the WAF host name (optional)")}<input value={options.juiceWafToken ?? ""} onChange={event => set("juiceWafToken", event.target.value.trim())} placeholder={t("Paste it now or later on the Hydrate page")} spellCheck={false} autoComplete="off" disabled={!options.juiceWaf} />
+        <span className="field-hint">{t("Perception gives each host name its own token: add the WAF host name under Approved targets separately.")}</span></label>
+
+      <h3 className="subhead">{t("External attack surface (Defender EASM)")}</h3>
+      <label className="check-line"><input type="checkbox" checked={!!options.easm} onChange={event => set("easm", event.target.checked)} disabled={!options.easm && !(options.juiceShop && juiceHostName(options))} />{t("Let Microsoft Defender EASM look at the lab from the internet, and hand what it finds to Perception's pen test")}</label>
+      <StaysNote was={lab.options?.easm} now={options.easm} text={t("Turning this off removes nothing. If Hydrate already made the EASM workspace, it stays and EASM keeps billing what it confirms until Save cost or Dehydrate lab removes it.")} />
+      <p className="panel-copy">{t("Optional. Defender External Attack Surface Management (EASM) finds what the lab shows to the internet: its host names, their addresses and certificates. It starts only from the lab's own host names, never from the whole domain. The Perception scenarios page then lists what it found. From there you start Perception's pen test on any of them, or Protect web app on the one behind the WAF.")}</p>
+      <p className="panel-copy"><strong>{t("Cost: free for the first 30 days, then about US$2 a month (US$0.011 a day for each host, domain or address EASM confirms). Dehydrate and Save cost remove the EASM workspace.")}</strong></p>
+      <span className="field-hint">{(options.juiceShop && juiceHostName(options))
+        ? t("In detail: Hydrate makes one EASM workspace in the lab's resource group, in a region EASM offers (East US for East US 2), and runs a weekly discovery. Discovery can take a few hours; it does not hold up the rest of Hydrate. Anything EASM confirms that is not the lab's is set aside, so it is not billed.")
+        : t("Needs Juice Shop with your own domain and host name: EASM starts from those host names.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="security" icon="pulse" /><h2>{t("Perception scenarios")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.perceptionScenarios} onChange={event => set("perceptionScenarios", event.target.checked)} />{t("Give Perception's playbooks something to find: test alerts, and a few Azure resources set up wrong on purpose")}</label>
+      <StaysNote was={lab.options?.perceptionScenarios} now={options.perceptionScenarios} text={t("Turning this off removes nothing. If Hydrate already built the scenario, its resources and the Defender plans it turned on for the subscription stay and keep costing money until Save cost or Dehydrate lab removes them.")} />
+      <p className="panel-copy">{t("Optional, for studying and demonstrating Perception. Hydrate builds a small Linux web server, a storage account and a key vault in their own resource group, {group}, set up wrong the way real ones often are: SSH open to the internet, a library with a known critical vulnerability on the server (a file only: nothing runs it), and a managed identity with more rights than it needs that reaches the key vault's secret and a made-up customer export. Only what the subscription's Azure Policy allows is set up; the Perception scenarios page says what was not. It turns on Defender CSPM and Defender for Key Vault on the subscription, then sends test alerts: Defender for Endpoint's detection test on the lab VM and Defender for Cloud's sample alerts. The Perception scenarios page lists Perception's playbooks with what to give each one.", { group: `rg-e7lab-${lab.labId}-scenario` })}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${scenario} a month for the scenario's resources. Defender CSPM adds about US${cspm} a month for each server, storage account and database in the whole subscription, and Defender for Key Vault about US$0.25 a month for each key vault; the plan shows the total for your subscription. Dehydrate and Save cost remove the resources and put both plans back the way they were.", { scenario: SCENARIO_MONTHLY_USD, cspm: CSPM_USD })}</strong></p>
+      <span className="field-hint">{t("If Azure has no small server size open to your subscription in the lab's region, the app builds the next size that fits, which can raise the scenario's resources to about US${most} a month. The plan shows the price before anything is built.", { most: SCENARIO_MOST_USD })}</span>
+      <span className="field-hint">{t("The web server allows no password and has a key nobody holds, so nobody can sign in to it. The storage container is empty and the key vault holds one made-up secret. Attack paths appear after Defender's first agentless scan, which runs once a day.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="entra-id" icon="people" /><h2>{t("Active Directory and Defender for Identity")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.identity} onChange={event => set("identity", event.target.checked)} />{t("Build a small Active Directory domain watched by Defender for Identity, for Perception's identity playbooks")}</label>
+      <StaysNote was={lab.options?.identity} now={options.identity} text={t("Turning this off removes nothing. If Hydrate already built the domain, its two servers stay and keep costing about US${amount} a month until you choose Remove Active Directory, Save cost or Dehydrate lab on the Dehydrate page.", { amount: IDENTITY_MONTHLY_USD })} />
+      <p className="panel-copy">{t("Optional. Defender for Identity watches Active Directory domain controllers, which a cloud-only tenant does not have. Hydrate builds a domain of the lab's own, {domain}, in resource group {group}: a domain controller and a member server, both Windows Server 2025, on a private network that nothing on the internet reaches. Defender for Endpoint covers both through Defender for Servers, and Defender for Identity's sensor runs on the domain controller. The domain has a few weak spots set up on purpose (an admin whose password never expires, an unused admin, an admin service account open to Kerberoasting, a server trusted for unconstrained delegation), and Hydrate sends Active Directory signals from the member server: reconnaissance, a small password spray and a honeytoken sign-in. The Perception scenarios page shows it all.", { domain: `e7lab-${lab.labId}.internal`, group: `rg-e7lab-${lab.labId}-identity` })}</p>
+      <p className="panel-copy"><strong>{t("Cost: about US${amount} a month for the two servers, their disks and Defender for Servers Plan 1 on each; both run around the clock. Dehydrate and Save cost remove them.", { amount: IDENTITY_MONTHLY_USD })}</strong></p>
+      <span className="field-hint">{t("If Azure has none of the smaller server sizes open to your subscription in the lab's region, or the subscription already has Defender for Servers Plan 2, it can come to about US${most} a month. The plan shows the price before anything is built.", { most: IDENTITY_MOST_USD })}</span>
+      <span className="field-hint">{t("The first build takes about an hour and a half: the domain controller restarts while it becomes one, and Defender for Identity can take up to an hour to switch its sensor on. Nobody signs in to the servers: the app works on them through Azure Run Command, and their passwords are random and kept nowhere.")}</span>
+    </section>
+
+    <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="cost-budgets" icon="billing" /><h2>{t("Budget")}</h2></div>
+      <label className="field">{t("Monthly budget alert (US$)")}<input type="number" min={10} max={5000} value={options.budgetUsd} onChange={event => set("budgetUsd", Number(event.target.value))} />
+        <span className="field-hint">{t("With the options above, the lab costs about US${amount} a month in Azure. Licenses, Perception's runs and Defender plans billed for the whole subscription are not in it; the plan shows each cost before anything is built.", { amount: monthlyEstimate(options) })}</span>
+        <span className="field-hint">{t("An Azure budget on the lab resource group emails you at 50%, 80% and 100%. Budgets notify; they do not stop spending.")}</span></label>
+      {monthlyEstimate(options) > options.budgetUsd && <div className="notice" role="status"><Icon name="info" size={17} /><div>{t("The budget is below what the lab costs in a normal month, so even its 100% alert will arrive without anything being wrong. Set it above US${amount}.", { amount: monthlyEstimate(options) })}</div></div>}
+    </section>
+
+    {problems.length > 0 && <div className="notice"><Icon name="info" size={17} /><div>{problems.map(problem => <div key={problem}>{problem}</div>)}
+      {needsDomain(options) && <div className="form-actions">
+        <button className="button small" type="button" onClick={() => setOptions(withoutDomainOptions(options))}>{t("I have no domain: turn both off")}</button>
+        <span className="faint">{t("Juice Shop then runs at its Azure address. You can turn Juice Shop behind Azure WAF and Defender EASM on later.")}</span>
+      </div>}</div></div>}
+    <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Save and review the plan")}</button></div>
+  </form>;
+}
+
+/**
+ * Under an option that was on when the lab was last saved and is unticked
+ * now: turning it off removes nothing an earlier Hydrate built.
+ */
+function StaysNote({ was, now, text }: { was: boolean | undefined; now: boolean | undefined; text: string }) {
+  return was && !now ? <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{text}</div></div> : null;
+}

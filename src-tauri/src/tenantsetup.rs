@@ -346,214 +346,184 @@ where
     }
 }
 
-async fn set_up<F>(api: &dyn Api, admin: &Admin, graph_scopes: &[&str], known_app_id: Option<&str>, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
-where
-    F: FnMut(String) + Send,
-{
-    if admin.id.is_empty() {
-        return Err(ApiError::Failed("The sign-in did not say who you are. Sign in again with a work account of the lab tenant.".into()));
-    }
-    let me = admin.id.as_str();
-    let graph_sp = get_sp(api, GRAPH_APP).await?;
-    let arm_sp = match get_sp(api, ARM_APP).await? {
-        Some(sp) => sp,
-        None => {
-            progress("Adding the Azure Service Management service principal to the tenant...".into());
-            add_sp(api, ARM_APP, pause).await?
-        }
-    };
+/// A Microsoft service whose permissions the lab app asks for.
+struct Service {
+    app: &'static str,
+    /// Its service principal in the tenant.
+    sp_id: String,
+    /// The permissions the tenant offers (name and id).
+    permissions: Vec<(String, String)>,
+}
 
-    // Microsoft Foundry agents (data plane https://ai.azure.com). Optional.
-    let foundry_sp = match get_sp(api, FOUNDRY_APP).await? {
-        Some(sp) => Some(sp),
-        None => match add_sp(api, FOUNDRY_APP, pause).await {
-            Ok(sp) => Some(sp),
-            Err(_) => {
-                progress("Microsoft Foundry is not available in this tenant; skipping its permission.".into());
-                None
-            }
-        },
-    };
-    let foundry_scope = scope(foundry_sp.as_ref(), "user_impersonation").cloned();
-    if foundry_sp.is_some() && foundry_scope.is_none() {
-        progress("Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.".into());
+impl Service {
+    /// The permissions of `sp` named in `names`; those the tenant does not offer are left out.
+    fn of(app: &'static str, sp: &Value, names: &[&str]) -> Self {
+        let permissions = names.iter().filter_map(|name| scope(Some(sp), name).map(|s| ((*name).to_owned(), text(s, "id")))).collect();
+        Self { app, sp_id: text(sp, "id"), permissions }
     }
 
-    // Microsoft Defender EASM's data plane, for the lab's EASM option. Optional.
-    let easm_sp = match get_sp(api, EASM_APP).await? {
-        Some(sp) => Some(sp),
-        None => match add_sp(api, EASM_APP, pause).await {
-            Ok(sp) => Some(sp),
-            Err(_) => {
-                progress("Microsoft Defender EASM is not available in this tenant; skipping its permission.".into());
-                None
-            }
-        },
-    };
-    let easm_scopes: Vec<&Value> = EASM_SCOPES.iter().filter_map(|name| scope(easm_sp.as_ref(), name)).collect();
-    if easm_sp.is_some() && easm_scopes.is_empty() {
-        progress("Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.".into());
+    /// What the app registration says it asks for.
+    fn required_access(&self) -> Value {
+        let access: Vec<Value> = self.permissions.iter().map(|(_, id)| json!({ "id": id, "type": "Scope" })).collect();
+        json!({ "resourceAppId": self.app, "resourceAccess": access })
     }
 
-    // Perception's MCP server, to start pen tests from the app. Optional: the
-    // tenant has its service principal once Perception was set up.
-    let perception_sp = get_sp(api, PERCEPTION_APP).await?;
-    let perception_scope = scope(perception_sp.as_ref(), PERCEPTION_OPERATE).cloned();
-    if perception_scope.is_none() {
-        progress("Perception is not set up in this tenant yet; the app cannot start its pen tests. Choose Set up this tenant again after you set up Perception.".into());
+    fn names(&self) -> Vec<&str> {
+        self.permissions.iter().map(|(name, _)| name.as_str()).collect()
     }
+}
 
-    // Office 365 Exchange Online, Exchange.Manage: read-only checks of the
-    // audit log and the Purview DSPM policies. Optional.
-    let exchange_sp = get_sp(api, EXCHANGE_APP).await?;
-    let exchange_scope = scope(exchange_sp.as_ref(), "Exchange.Manage").cloned();
-    if exchange_scope.is_none() {
-        progress("Exchange Online is not available in this tenant; the app will ask you to confirm the Purview step instead.".into());
-    }
-
-    let graph_sp = graph_sp.ok_or_else(|| ApiError::Failed("Could not read the Microsoft Graph service principal in this tenant.".into()))?;
-    let known: Vec<(String, String)> = array(&graph_sp, "oauth2PermissionScopes")
-        .iter()
-        .map(|s| (text(s, "value"), text(s, "id")))
-        .filter(|(value, _)| !value.is_empty())
-        .collect();
-    let id_of = |name: &str| known.iter().find(|(value, _)| value == name).map(|(_, id)| id.clone());
+/// Microsoft Graph with the permissions the lab needs, without those this
+/// tenant does not offer yet.
+fn graph_service<F: FnMut(String)>(sp: &Value, graph_scopes: &[&str], progress: &mut F) -> Result<Service, ApiError> {
     let mut wanted: Vec<&str> = Vec::new();
     for name in graph_scopes.iter().flat_map(|s| s.split_whitespace()) {
         if !wanted.contains(&name) {
             wanted.push(name);
         }
     }
-    let (offered, skipped): (Vec<&str>, Vec<&str>) = wanted.iter().partition(|name| id_of(name).is_some());
+    let service = Service::of(GRAPH_APP, sp, &wanted);
+    let skipped: Vec<&str> = wanted.into_iter().filter(|name| !service.names().contains(name)).collect();
     if !skipped.is_empty() {
         progress(format!(
             "Skipped permissions this tenant does not offer yet: {}. The features that need them ask you to confirm by hand; choose Set up this tenant again once Microsoft offers them.",
             skipped.join(", ")
         ));
     }
-    if offered.is_empty() {
-        return Err(ApiError::Failed(format!("None of the requested Microsoft Graph permissions were found ({} known in this tenant).", known.len())));
+    if service.permissions.is_empty() {
+        let known = array(sp, "oauth2PermissionScopes").iter().filter(|s| !text(s, "value").is_empty()).count();
+        return Err(ApiError::Failed(format!("None of the requested Microsoft Graph permissions were found ({known} known in this tenant).")));
     }
-    let graph_access: Vec<Value> = offered.iter().map(|name| json!({ "id": id_of(name), "type": "Scope" })).collect();
-    let arm_scope = scope(Some(&arm_sp), "user_impersonation")
-        .cloned()
-        .ok_or_else(|| ApiError::Failed("Could not find the Azure Service Management user_impersonation permission in this tenant.".into()))?;
+    Ok(service)
+}
 
-    let mut access = vec![
-        json!({ "resourceAppId": GRAPH_APP, "resourceAccess": graph_access }),
-        json!({ "resourceAppId": ARM_APP, "resourceAccess": [{ "id": text(&arm_scope, "id"), "type": "Scope" }] }),
+/// The services some features need. The lab works without them, so one the
+/// tenant does not have is said and left out.
+async fn optional_services<F>(api: &dyn Api, pause: Duration, progress: &mut F) -> Result<Vec<Service>, ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    let mut services = Vec::new();
+    // Microsoft Foundry agents (data plane https://ai.azure.com), and
+    // Microsoft Defender EASM's data plane, for the lab's EASM option: added
+    // to the tenant when they are not there.
+    let addable: [(&'static str, &[&str], &str, &str); 2] = [
+        (
+            FOUNDRY_APP,
+            &["user_impersonation"],
+            "Microsoft Foundry is not available in this tenant; skipping its permission.",
+            "Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.",
+        ),
+        (
+            EASM_APP,
+            &EASM_SCOPES,
+            "Microsoft Defender EASM is not available in this tenant; skipping its permission.",
+            "Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.",
+        ),
     ];
-    if let Some(s) = &exchange_scope {
-        access.push(json!({ "resourceAppId": EXCHANGE_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
+    for (app, names, not_available, not_readable_yet) in addable {
+        let sp = match get_sp(api, app).await? {
+            Some(sp) => Ok(sp),
+            None => add_sp(api, app, pause).await,
+        };
+        match sp.map(|sp| Service::of(app, &sp, names)) {
+            Ok(service) if service.permissions.is_empty() => progress(not_readable_yet.into()),
+            Ok(service) => services.push(service),
+            Err(_) => progress(not_available.into()),
+        }
     }
-    if let Some(s) = &foundry_scope {
-        access.push(json!({ "resourceAppId": FOUNDRY_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
+    // Perception's MCP server, to start pen tests from the app: the tenant
+    // has its service principal once Perception was set up. Office 365
+    // Exchange Online: read-only checks of the audit log and the Purview
+    // DSPM policies. Neither can be added from here.
+    let present: [(&'static str, &str, &str); 2] = [
+        (PERCEPTION_APP, PERCEPTION_OPERATE, "Perception is not set up in this tenant yet; the app cannot start its pen tests. Choose Set up this tenant again after you set up Perception."),
+        (EXCHANGE_APP, "Exchange.Manage", "Exchange Online is not available in this tenant; the app will ask you to confirm the Purview step instead."),
+    ];
+    for (app, name, not_available) in present {
+        match get_sp(api, app).await?.map(|sp| Service::of(app, &sp, &[name])).filter(|s| !s.permissions.is_empty()) {
+            Some(service) => services.push(service),
+            None => progress(not_available.into()),
+        }
     }
-    if !easm_scopes.is_empty() {
-        let easm_access: Vec<Value> = easm_scopes.iter().map(|s| json!({ "id": text(s, "id"), "type": "Scope" })).collect();
-        access.push(json!({ "resourceAppId": EASM_APP, "resourceAccess": easm_access }));
-    }
-    if let Some(s) = &perception_scope {
-        access.push(json!({ "resourceAppId": PERCEPTION_APP, "resourceAccess": [{ "id": text(s, "id"), "type": "Scope" }] }));
-    }
-    let body = json!({
-        "displayName": "E7 Lab Hydrator",
-        "signInAudience": "AzureADMyOrg",
-        "isFallbackPublicClient": true,
-        "tags": [TAG],
-        "publicClient": { "redirectUris": ["http://localhost"] },
-        "requiredResourceAccess": access,
-    });
+    Ok(services)
+}
 
-    let mut existing: Option<Value> = None;
-    let mut known_app: Option<Value> = None;
-    if let Some(known_id) = known_app_id {
-        // The client ID this computer used. It may be an app registration the
-        // user entered by hand: that one is never renamed, re-tagged or given consent.
-        known_app = first(api.get(&url(&format!("applications?$filter=appId eq '{known_id}'&$select={APP_SELECT}"))).await?);
-        if let Some(app) = &known_app {
-            let why = refusal_for(api, app, me).await?;
-            let tagged = array(app, "tags").iter().any(|t| t.as_str() == Some(TAG));
-            if !why.is_empty() && tagged && why != "you are not an owner" {
-                // The lab's own registration, changed since: a second one would
-                // leave this one (and your consent to it) behind.
-                return Err(ApiError::Failed(format!(
-                    "The lab's app registration {} ({}) was changed after tenant setup made it: {why}. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again.",
-                    text(app, "appId"),
-                    text(app, "displayName")
-                )));
-            }
-            if why.is_empty() {
-                existing = Some(app.clone());
-            } else {
-                progress(format!("Leaving the app registration {} ({}) unchanged: {why}. The lab uses its own app registration instead.", text(app, "appId"), text(app, "displayName")));
-            }
-        } else {
-            // Removed since, by Remove tenant setup on another computer or by hand.
-            progress(format!("The app registration this computer had saved ({known_id}) is no longer in the tenant."));
-        }
-    }
-    // Whether this computer ends with a registration other than the one it had.
-    let mut found_other = false;
-    if existing.is_none() {
-        let mut passed: Vec<Candidate> = Vec::new();
-        let mut refused: Vec<(String, String, &'static str)> = Vec::new();
-        for candidate in api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await? {
-            if known_app.as_ref().is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
-                continue;
-            }
-            // Another admin's lab may sign in with one nobody owns: that stays theirs.
-            let mut why = refusal_for(api, &candidate, me).await?;
-            let mut mine = false;
-            if why.is_empty() {
-                let consented = consenters(api, &candidate).await?;
-                if consented.iter().any(|principal| principal != me) {
-                    why = OTHERS_SIGNED_IN;
-                }
-                mine = !consented.is_empty();
-            }
-            if why.is_empty() {
-                passed.push(Candidate { app: candidate, mine });
-            } else {
-                refused.push((text(&candidate, "appId"), text(&candidate, "displayName"), why));
-            }
-        }
-        existing = preferred(passed);
-        found_other = existing.is_some();
-        for (app_id, name, why) in refused {
-            if found_other {
-                progress(format!("Not reusing the app registration {app_id} ({name}): {why}."));
-            } else {
-                progress(format!("Not reusing the app registration {app_id} ({name}): {why}. A new one is created."));
-            }
-        }
-    }
-    let created = existing.is_none();
-    // By the registration's age, not by who made it: an earlier run that
-    // failed after making it, or another computer, leaves one just as new.
-    let fresh = created || existing.as_ref().is_some_and(|app| made_just_now(&text(app, "createdDateTime"), chrono::Utc::now()));
-    let (object_id, app_id) = match &existing {
-        Some(app) => {
-            progress("Updating the existing lab app registration...".into());
-            api.call(crate::api::Method::Patch, &url(&format!("applications/{}", text(app, "id"))), Some(body)).await?;
-            (text(app, "id"), text(app, "appId"))
-        }
-        None => {
-            progress("Creating the lab app registration...".into());
-            let created = api.call(crate::api::Method::Post, &url("applications"), Some(body)).await?;
-            (text(&created, "id"), text(&created, "appId"))
-        }
+/// The registration this computer saved, when it may be reused: it may be
+/// one the user entered by hand, which is never renamed, re-tagged or given
+/// consent. Second: the registration itself, whether reused or not.
+async fn saved_registration<F>(api: &dyn Api, me: &str, app_id: &str, progress: &mut F) -> Result<(Option<Value>, Option<Value>), ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    let Some(app) = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select={APP_SELECT}"))).await?) else {
+        // Removed since, by Remove tenant setup on another computer or by hand.
+        progress(format!("The app registration this computer had saved ({app_id}) is no longer in the tenant."));
+        return Ok((None, None));
     };
-    if uuid::Uuid::parse_str(&app_id).is_err() {
-        return Err(ApiError::Failed("Microsoft Graph did not return the new app registration's ID.".into()));
+    let why = refusal_for(api, &app, me).await?;
+    if why.is_empty() {
+        return Ok((Some(app.clone()), Some(app)));
     }
-    claim(api, &object_id, me, &mut *progress).await;
+    let tagged = array(&app, "tags").iter().any(|t| t.as_str() == Some(TAG));
+    if tagged && why != "you are not an owner" {
+        // The lab's own registration, changed since: a second one would
+        // leave this one (and your consent to it) behind.
+        return Err(ApiError::Failed(format!(
+            "The lab's app registration {} ({}) was changed after tenant setup made it: {why}. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again.",
+            text(&app, "appId"),
+            text(&app, "displayName")
+        )));
+    }
+    progress(format!("Leaving the app registration {} ({}) unchanged: {why}. The lab uses its own app registration instead.", text(&app, "appId"), text(&app, "displayName")));
+    Ok((None, Some(app)))
+}
 
-    let mut sp = get_sp(api, &app_id).await?;
+/// A registration tenant setup made before, on this computer or another,
+/// that this lab may reuse. `not`: the saved one, looked at already.
+async fn earlier_registration<F>(api: &dyn Api, me: &str, not: Option<&Value>, progress: &mut F) -> Result<Option<Value>, ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    let mut passed: Vec<Candidate> = Vec::new();
+    let mut refused: Vec<(String, String, &'static str)> = Vec::new();
+    for candidate in api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await? {
+        if not.is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
+            continue;
+        }
+        // Another admin's lab may sign in with one nobody owns: that stays theirs.
+        let mut why = refusal_for(api, &candidate, me).await?;
+        let mut mine = false;
+        if why.is_empty() {
+            let consented = consenters(api, &candidate).await?;
+            if consented.iter().any(|principal| principal != me) {
+                why = OTHERS_SIGNED_IN;
+            }
+            mine = !consented.is_empty();
+        }
+        if why.is_empty() {
+            passed.push(Candidate { app: candidate, mine });
+        } else {
+            refused.push((text(&candidate, "appId"), text(&candidate, "displayName"), why));
+        }
+    }
+    let found = preferred(passed);
+    for (app_id, name, why) in refused {
+        if found.is_some() {
+            progress(format!("Not reusing the app registration {app_id} ({name}): {why}."));
+        } else {
+            progress(format!("Not reusing the app registration {app_id} ({name}): {why}. A new one is created."));
+        }
+    }
+    Ok(found)
+}
+
+/// The lab app's service principal, made when it is not there.
+async fn lab_service_principal(api: &dyn Api, app_id: &str, pause: Duration) -> Result<Value, ApiError> {
     let mut posted = false;
     for _ in 0..10 {
-        if sp.is_some() {
-            break;
+        if let Some(sp) = get_sp(api, app_id).await? {
+            return Ok(sp);
         }
         if !posted {
             // Right after the app is created, the directory may not know it yet.
@@ -564,32 +534,89 @@ where
             }
         }
         tokio::time::sleep(pause).await;
-        sp = get_sp(api, &app_id).await?;
     }
-    let sp = sp.ok_or_else(|| ApiError::Failed("The service principal for the lab app did not appear. Run setup again.".into()))?;
-    let sp_id = text(&sp, "id");
+    get_sp(api, app_id).await?.ok_or_else(|| ApiError::Failed("The service principal for the lab app did not appear. Run setup again.".into()))
+}
+
+async fn set_up<F>(api: &dyn Api, admin: &Admin, graph_scopes: &[&str], known_app_id: Option<&str>, pause: Duration, progress: &mut F) -> Result<BootstrapResult, ApiError>
+where
+    F: FnMut(String) + Send,
+{
+    if admin.id.is_empty() {
+        return Err(ApiError::Failed("The sign-in did not say who you are. Sign in again with a work account of the lab tenant.".into()));
+    }
+    let me = admin.id.as_str();
+    let graph_sp = get_sp(api, GRAPH_APP).await?.ok_or_else(|| ApiError::Failed("Could not read the Microsoft Graph service principal in this tenant.".into()))?;
+    let arm_sp = match get_sp(api, ARM_APP).await? {
+        Some(sp) => sp,
+        None => {
+            progress("Adding the Azure Service Management service principal to the tenant...".into());
+            add_sp(api, ARM_APP, pause).await?
+        }
+    };
+    let arm = Service::of(ARM_APP, &arm_sp, &["user_impersonation"]);
+    if arm.permissions.is_empty() {
+        return Err(ApiError::Failed("Could not find the Azure Service Management user_impersonation permission in this tenant.".into()));
+    }
+    let mut services = vec![graph_service(&graph_sp, graph_scopes, progress)?, arm];
+    services.extend(optional_services(api, pause, progress).await?);
+
+    let body = json!({
+        "displayName": "E7 Lab Hydrator",
+        "signInAudience": "AzureADMyOrg",
+        "isFallbackPublicClient": true,
+        "tags": [TAG],
+        "publicClient": { "redirectUris": ["http://localhost"] },
+        "requiredResourceAccess": services.iter().map(Service::required_access).collect::<Vec<_>>(),
+    });
+    let (reusable, saved) = match known_app_id {
+        Some(app_id) => saved_registration(api, me, app_id, progress).await?,
+        None => (None, None),
+    };
+    // Whether this computer ends with a registration other than the one it had.
+    let mut found_other = false;
+    let existing = match reusable {
+        Some(app) => Some(app),
+        None => {
+            let earlier = earlier_registration(api, me, saved.as_ref(), progress).await?;
+            found_other = earlier.is_some();
+            earlier
+        }
+    };
+    let created = existing.is_none();
+    // By the registration's age, not by who made it: an earlier run that
+    // failed after making it, or another computer, leaves one just as new.
+    let fresh = existing.as_ref().is_none_or(|app| made_just_now(&text(app, "createdDateTime"), chrono::Utc::now()));
+    let app = match existing {
+        Some(app) => {
+            progress("Updating the existing lab app registration...".into());
+            api.call(crate::api::Method::Patch, &url(&format!("applications/{}", text(&app, "id"))), Some(body)).await?;
+            app
+        }
+        None => {
+            progress("Creating the lab app registration...".into());
+            api.call(crate::api::Method::Post, &url("applications"), Some(body)).await?
+        }
+    };
+    let app_id = text(&app, "appId");
+    if uuid::Uuid::parse_str(&app_id).is_err() {
+        return Err(ApiError::Failed("Microsoft Graph did not return the new app registration's ID.".into()));
+    }
+    claim(api, &text(&app, "id"), me, &mut *progress).await;
+    let sp_id = text(&lab_service_principal(api, &app_id, pause).await?, "id");
 
     progress(format!("Granting permissions to {} only...", if admin.upn.is_empty() { "you" } else { admin.upn.as_str() }));
-    let mut grant_scopes: Vec<&str> = offered.clone();
-    for name in ["offline_access", "openid", "profile"] {
-        if id_of(name).is_some() && !grant_scopes.contains(&name) {
-            grant_scopes.push(name);
+    for service in &services {
+        let mut names = service.names();
+        if service.app == GRAPH_APP {
+            // What every sign-in asks for besides.
+            for name in ["offline_access", "openid", "profile"] {
+                if scope(Some(&graph_sp), name).is_some() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
         }
-    }
-    set_grant(api, &sp_id, &text(&graph_sp, "id"), me, &grant_scopes.join(" ")).await?;
-    set_grant(api, &sp_id, &text(&arm_sp, "id"), me, "user_impersonation").await?;
-    if let (Some(sp), Some(_)) = (&foundry_sp, &foundry_scope) {
-        set_grant(api, &sp_id, &text(sp, "id"), me, "user_impersonation").await?;
-    }
-    if let (Some(sp), false) = (&easm_sp, easm_scopes.is_empty()) {
-        let names: Vec<String> = easm_scopes.iter().map(|s| text(s, "value")).collect();
-        set_grant(api, &sp_id, &text(sp, "id"), me, &names.join(" ")).await?;
-    }
-    if let (Some(sp), Some(_)) = (&perception_sp, &perception_scope) {
-        set_grant(api, &sp_id, &text(sp, "id"), me, PERCEPTION_OPERATE).await?;
-    }
-    if let (Some(sp), Some(_)) = (&exchange_sp, &exchange_scope) {
-        set_grant(api, &sp_id, &text(sp, "id"), me, "Exchange.Manage").await?;
+        set_grant(api, &sp_id, &service.sp_id, me, &names.join(" ")).await?;
     }
 
     // The tenant's name is only shown; without it the tenant ID from the sign-in does.

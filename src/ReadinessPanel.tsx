@@ -52,7 +52,7 @@ function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: 
 }
 
 /** Read-only readiness scan for the signed-in lab tenant and its subscription. */
-export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId: string; subscriptionId: string; onError: (message: string) => void }) {
+export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId: string; subscriptionId: string; onError: (value: unknown) => void }) {
   const [report, setReport] = useState<ScanReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [scenario, setScenario] = useState<ScenarioId | "all">("all");
@@ -64,14 +64,14 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
       const result = await invoke<ScanReport>("scan_readiness", { subscriptionId: subscriptionId || null });
       if (result.tenantId !== tenantId) throw new Error(t("The scan returned a different tenant. Sign out and reconnect before scanning again."));
       setReport(result);
-    } catch (value) { onError(errorText(value)); }
+    } catch (value) { onError(value); }
     finally { setBusy(false); }
   }
 
   const scopedChecks = checksForScenario(report?.checks ?? [], scenario);
   const counts = countsForChecks(scopedChecks);
   const visibleChecks = filterChecks(scopedChecks, filter);
-  const open = (url: string) => { openLink(url).catch(value => onError(errorText(value))); };
+  const open = (url: string) => { openLink(url).catch(value => onError(value)); };
   const filters: [StatusFilter, string][] = [["all", t("All findings")], ["missing", t("Missing")], ["unverified", t("Need verification")], ["ready", t("Detected")]];
 
   return <>
@@ -81,7 +81,7 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
       const checks = (report?.checks ?? []).filter(check => check.scenarios.includes(item.id));
       const missing = checks.filter(check => check.status === "missing").length;
       const unverified = checks.filter(isUnverified).length;
-      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{report ? t("{count} checks", { count: checks.length }) : t("In scope")}</span></div><h3>{t(item.name)}</h3><p className="scenario-products">{t(item.products)}</p><div className="scenario-foot">{report ? <><span><T text="{count} missing" count={<strong>{missing}</strong>} /></span><span><T text="{count} need verification" count={<strong>{unverified}</strong>} /></span></> : <span className="not-scanned">{t("Waiting for the first scan")}</span>}</div></button>;
+      return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{!report ? t("In scope") : checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div><h3>{t(item.name)}</h3><p className="scenario-products">{t(item.products)}</p><div className="scenario-foot">{report ? <><span><T text="{count} missing" count={<strong>{missing}</strong>} /></span><span><T text="{count} need verification" count={<strong>{unverified}</strong>} /></span></> : <span className="not-scanned">{t("Waiting for the first scan")}</span>}</div></button>;
     })}</div>
     <section aria-labelledby="findings-heading" aria-busy={busy}>
       <div className="scan-topline"><h2 id="findings-heading">{t("Readiness findings")}</h2><div className="timestamp"><Icon name="clock" size={13} />{report ? t("Last scanned {when}", { when: readableDate(report.scannedAt) }) : t("Not scanned yet")}</div></div>

@@ -232,7 +232,8 @@ pub(crate) fn initial_options() -> LabOptions {
         shutdown_time: "1900".into(),
         // Replaced by the computer's own zone for a new lab (new_lab_options).
         time_zone: "UTC".into(),
-        budget_usd: 300,
+        // A little above what a lab with every option on costs in a normal month.
+        budget_usd: 500,
         include_vm: true,
         // New labs get the desktop that runs every ME7 feature, the GSA client included.
         single_session: true,
@@ -272,7 +273,7 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
     let clock = options.shutdown_time.as_bytes();
     let shutdown_ok = clock.len() == 4 && clock.iter().all(u8::is_ascii_digit) && &options.shutdown_time[..2] < "24" && clock[2] < b'6';
     if !shutdown_ok {
-        return Err("Shutdown time must be HHMM, for example 1900.".into());
+        return Err("The daily shutdown must be a time such as 19:00.".into());
     }
     // The zone only schedules the VM's shutdown.
     if options.include_vm && options.time_zone.trim().is_empty() {

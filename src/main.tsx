@@ -7,6 +7,7 @@ import "@fontsource/cascadia-mono/latin-400.css";
 import "@fontsource/cascadia-mono/latin-600.css";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
+import { Boundary } from "./components/Boundary";
 import { pickLang, setLang } from "./i18n";
 import "./styles.css";
 
@@ -21,7 +22,7 @@ async function start() {
   setLang(pickLang(saved, navigator.languages ?? [navigator.language]));
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <App />
+      <Boundary whole><App /></Boundary>
     </React.StrictMode>,
   );
 }

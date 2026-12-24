@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
 import { gapsUnread, type CommandResult, type LabGaps } from "./lab-view";
-import { Icon, desktop, errorText, openLink, readableDate } from "./ui";
+import { Icon, desktop, engineError, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
@@ -123,7 +123,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
           .then(([found, blocker]) => { setEntries(found); setRemovalBlocker(blocker); }),
         fromRecord(),
       ])),
-    ]).catch(value => setLoadProblem(errorText(value))).finally(() => setLoading(false));
+    ]).catch(value => setLoadProblem(engineError(value))).finally(() => setLoading(false));
   }, [lab.labId, onError]);
   useEffect(() => { load(); }, [load]);
   // When an operation ends (a run started elsewhere, or by the command line),
@@ -230,7 +230,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     </section>}
 
     {!entries && loading && <section className="panel form-panel"><div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what this lab changed, also on another computer…")}</span><small>{t("Usually a few seconds. If Microsoft does not answer within about a minute, the page goes on with what this computer has on record.")}</small></div></section>}
-    {loadProblem && <ReadProblem text={t("What this lab changed could not be read: {error}", { error: loadProblem })} reading={loading} onAgain={() => void load()} />}
+    {loadProblem && <ReadProblem text={t("What this lab changed could not be read: {error}", { error: tx(loadProblem) })} reading={loading} onAgain={() => void load()} />}
     {entries && (entries.length > 0 || signedIn) && <section className="panel form-panel danger">
       <div className="panel-title"><Icon name="undo" size={19} /><h2>{keptOnly ? t("Tenant-wide changes you kept") : entries.length > 0 ? t("Dehydrate this lab") : t("Dehydrate again")}</h2></div>
       {keptOnly
@@ -255,8 +255,8 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
           </div>
         </fieldset>)}
       </div>}
-      <label className="field"><T text="Type the lab ID {id} to confirm" id={<code>{lab.labId}</code>} /><input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
-      <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={locked || confirm !== lab.labId} title={lockReason}><Icon name={busy === "dehydrate" ? "refresh" : "undo"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? t("Dehydrating…") : t("Dehydrate lab")}</button></div>
+      <label className="field"><span><T text="Type the lab ID {id} to confirm" id={<code>{lab.labId}</code>} /></span><input value={confirm} onChange={event => setConfirm(event.target.value)} spellCheck={false} autoComplete="off" /></label>
+      <div className="form-actions"><button className="button primary danger" onClick={dehydrate} disabled={locked || confirm.trim() !== lab.labId} title={lockReason}><Icon name={busy === "dehydrate" ? "refresh" : "undo"} size={15} spin={busy === "dehydrate"} />{busy === "dehydrate" ? t("Dehydrating…") : t("Dehydrate lab")}</button></div>
     </section>}
 
     <section className="panel form-panel">
@@ -282,13 +282,13 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div className="panel-title"><Icon name="search" size={19} /><h2>{t("Other labs in this tenant")}</h2></div>
       <p className="panel-copy">{t("Labs this app made earlier, or that another computer started, found by their lab group, their personas and their tagged Azure resource groups. Removing one deletes what carries its marker, the way Leftovers does for this lab. Tenant settings that lab changed are not undone here, apart from those that cost money (Defender plans on the subscription, Front Door for Juice Shop): those are undone, as Dehydrate does. A lab saved on this computer is removed with its own Dehydrate instead.")}</p>
       {others && others.labs.length === 0 && others.unchecked.length === 0 && <div className="verdict ok slim"><Icon name="check" size={18} /><div><strong>{t("No other labs: this is the only one in the tenant.")}</strong></div></div>}
-      {others && others.labs.map(other => <div key={other.labId} className="panel-copy">
+      {others && others.labs.map(other => <div key={other.labId} className="panel-copy other-lab">
         <div className="mini-head"><T text="Lab {lab}" lab={<strong>{other.labId}</strong>} /></div>
         <ul className="change-list">{other.seen.map((seen, index) => <li key={index}>{tx(seen)}</li>)}</ul>
         {other.running
           ? <div className="notice turn"><Icon name="warning" size={17} /><div>{sentences(t("In use, so it cannot be removed now."), tx(other.running))}</div></div>
           : <>
-            <label className="field"><T text="Type {id} to remove this lab's objects" id={<code>{other.labId}</code>} /><input value={confirmOther[other.labId] ?? ""} onChange={event => setConfirmOther(previous => ({ ...previous, [other.labId]: event.target.value }))} spellCheck={false} autoComplete="off" /></label>
+            <label className="field"><span><T text="Type {id} to remove this lab's objects" id={<code>{other.labId}</code>} /></span><input value={confirmOther[other.labId] ?? ""} onChange={event => setConfirmOther(previous => ({ ...previous, [other.labId]: event.target.value }))} spellCheck={false} autoComplete="off" /></label>
             <div className="form-actions"><button className="button danger" onClick={() => removeOtherLab(other.labId)} disabled={locked || (confirmOther[other.labId] ?? "").trim() !== other.labId} title={lockReason}><Icon name="trash" size={15} />{t("Remove lab {lab}'s objects", { lab: other.labId })}</button></div>
           </>}
       </div>)}
@@ -310,7 +310,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
         : t("This computer has no recorded changes of this lab left."), t("Once Dehydrate ends Clean, finish a full teardown by removing the small sign-in app (the app registration) this tool created in the tenant. This also signs you out of this lab on every computer, and any other lab using the same tenant setup stops working until you set it up again. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant."))}</p>
       {perceptionOnly && <div className="notice turn"><Icon name="warning" size={17} /><div>{tx(removalBlocker)}</div></div>}
       {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.")}</div></div>}
-      <label className="field"><T text="Type {word} to confirm" word={<code>remove</code>} /><input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
+      <label className="field"><span><T text="Type {word} to confirm" word={<code>remove</code>} /></span><input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
       <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button></div>
     </section>}
   </>;

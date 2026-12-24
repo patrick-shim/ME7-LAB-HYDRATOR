@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { mark, t, tx } from "../i18n";
-import { Icon } from "../ui";
+import { Icon, useCopy } from "../ui";
 import type { DnsRecord } from "../types";
 
 /** What each status says, in the same words as the command line's juice-dns (translated where shown). */
@@ -25,15 +25,9 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
   records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean; frontDoor?: boolean; waiting?: boolean;
   onSaveToken: (token: string) => Promise<void>; onError: (value: unknown) => void;
 }) {
-  const [copied, setCopied] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const { copied, refused, copy } = useCopy();
   const [draft, setDraft] = useState(token);
   const [saving, setSaving] = useState(false);
-  const copy = (key: string, text: string) => {
-    const done = () => { setFailed(false); setCopied(key); window.setTimeout(() => setCopied(null), 1500); };
-    if (!navigator.clipboard) { setFailed(true); return; }
-    navigator.clipboard.writeText(text).then(done).catch(() => setFailed(true));
-  };
   const tokenProblem = draft.trim().length > 255 || !/^[!#-~]*$/.test(draft.trim()) ? t("Paste the token as Perception shows it: no spaces or quotes.") : "";
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -85,7 +79,7 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
         </div>;
       })}
     </div>
-    {failed && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+    {refused && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
     <form className="dns-token" onSubmit={save}>
       <label className="field">{t("Perception token")}
         <input value={draft} onChange={event => setDraft(event.target.value)} placeholder={t("Paste the token for this host name")} spellCheck={false} autoComplete="off" disabled={locked || saving} />

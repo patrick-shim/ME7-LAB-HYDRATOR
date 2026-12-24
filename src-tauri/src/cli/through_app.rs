@@ -98,40 +98,19 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
 pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
     // First, because what follows waits for the window.
     println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
-    // A lab that started over as a new lab is found by its old id too.
-    let saved = AppState::new().ok();
-    let resolve = |l: &str| saved.as_ref().map(|s| s.profiles.resolve(l)).unwrap_or_else(|| l.to_owned());
-    let mut lab = args.value("lab").map(resolve);
+    let mut follow = Follow::new(args);
     let mut undo = Value::Null;
     if command == "dehydrate" {
-        let items: Vec<crate::engine::TenantWideItem> = serde_json::from_value(crate::control::send(endpoint, "tenant-wide", json!({ "lab": lab })).await?).map_err(|e| e.to_string())?;
+        let items: Vec<crate::engine::TenantWideItem> = serde_json::from_value(crate::control::send(endpoint, "tenant-wide", json!({ "lab": follow.lab })).await?).map_err(|e| e.to_string())?;
         undo = json!(tenant_choice(args, &items)?);
     }
     // hydrate --only a,b and retry --step a: the window runs just those steps.
     let only: Vec<String> = if command == "hydrate" { args.value("only").or(args.value("step")).map(step_list).unwrap_or_default() } else { vec![] };
-    if matches!(command, "hydrate") && !args.flag("yes") {
-        // What the chosen steps start, as when the command runs here.
-        let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab, "only": only })).await?;
-        let items = cost.as_array().ok_or("The app did not say what this run would cost, so nothing was started.")?;
-        if !items.is_empty() {
-            let total: u64 = items.iter().filter_map(|i| i["usd"].as_u64()).sum();
-            for item in items {
-                println!("COST {}: about US${} a month", item["title"].as_str().unwrap_or(""), item["usd"]);
-            }
-            return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
-        }
-    }
-    if matches!(command, "dehydrate") && !args.flag("yes") {
-        return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
-    }
-    if matches!(command, "remove-billable") && !args.flag("yes") {
-        return Err("Save cost deletes the lab's billable resources. Pass --yes.".into());
-    }
-    if matches!(command, "remove-setup") && !args.flag("yes") {
-        return Err(super::setup::REMOVE_SETUP_NEEDS_YES.into());
+    if !args.flag("yes") {
+        needs_yes(endpoint, command, &follow.lab, &only).await?;
     }
     let request = json!({
-        "lab": lab,
+        "lab": follow.lab,
         "only": only,
         "step": args.value("step"),
         "alias": args.value("alias"),
@@ -150,168 +129,202 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "host": args.value("host"),
         "session": args.value("session"),
     });
-    let print_line = |v: &Value| println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), super::output::setup_line_for_command_line(v["text"].as_str().unwrap_or("")));
-    let mut seen = lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
     let started = chrono::Utc::now();
-    let call = crate::control::send(endpoint, command, request);
-    tokio::pin!(call);
-    let result = loop {
-        tokio::select! {
-            result = &mut call => break result,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-                // Hydrate may start a new lab with a new id: follow its log.
-                if let Some(now) = lab.as_deref().map(resolve).filter(|now| Some(now.as_str()) != lab.as_deref()) {
-                    println!("NEW LAB {now}: the window builds lab {} as a new lab, {now}.", lab.as_deref().unwrap_or("?"));
-                    lab = Some(now);
-                    seen = 0;
-                }
-                if let Some(l) = lab.as_deref() {
-                    let all = crate::activitylog::read(l, None);
-                    if all.len() < seen { seen = 0; }
-                    all.iter().skip(seen).for_each(print_line);
-                    seen = all.len();
-                }
-            }
-        }
-    };
-    if let Some(now) = lab.as_deref().map(resolve).filter(|now| Some(now.as_str()) != lab.as_deref()) {
-        println!("NEW LAB {now}: the window built lab {} as a new lab, {now}.", lab.as_deref().unwrap_or("?"));
-        lab = Some(now);
-        seen = 0;
-    }
-    if let Some(l) = lab.as_deref() {
-        crate::activitylog::read(l, None).iter().skip(seen).for_each(print_line);
-    }
+    let result = follow.until_done(crate::control::send(endpoint, command, request)).await;
+    let lab = follow.lab.as_deref();
     // The window, not this command, needs the sign-in: say so, and how to
     // use the one saved by cli sign-in --remember instead.
     let result = result.map_err(|e| {
         if e.starts_with("Sign in to this lab's tenant first.") {
-            format!("{WINDOW_NOT_SIGNED_IN} {}. Sign in there on Connect, or add --local to run here with the sign-in saved by cli sign-in --remember.", lab.as_deref().unwrap_or("?"))
+            format!("{WINDOW_NOT_SIGNED_IN} {}. Sign in there on Connect, or add --local to run here with the sign-in saved by cli sign-in --remember.", lab.unwrap_or("?"))
         } else if command == "remove-setup" {
             // The app worded the way on for its button.
-            super::output::removal_for_command_line(&e, lab.as_deref().unwrap_or("<id>"))
+            super::output::removal_for_command_line(&e, lab.unwrap_or("<id>"))
         } else {
             e
         }
     });
     if command == "hydrate" {
-        // The same lines and exit code as a run here, also when a step failed
-        // (the window then answers with the error alone: read the record).
-        let mut steps: Vec<crate::engine::journal::StepRecord> = match &result {
-            Ok(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
-            Err(_) => match (lab.as_deref(), AppState::new()) {
-                (Some(l), Ok(state)) => state.journal.steps(l).unwrap_or_default(),
-                _ => vec![],
-            },
-        };
-        // Only rows this run wrote: a run refused before it started (busy,
-        // another computer, sign-in) has no steps of its own.
-        steps.retain(|s| chrono::DateTime::parse_from_rfc3339(&s.updated_at).is_ok_and(|t| t >= started));
-        if let Ok(value) = &result {
-            print(value);
+        return say_hydrated(args, lab, &only, started, result);
+    }
+    say(command, args, lab, result?)
+}
+
+/// What costs money or deletes something waits for --yes, as when the
+/// command runs here.
+async fn needs_yes(endpoint: &crate::control::Endpoint, command: &str, lab: &Option<String>, only: &[String]) -> Result<(), String> {
+    match command {
+        "dehydrate" => Err("Dehydrate deletes the lab's resources. Pass --yes.".into()),
+        "remove-billable" => Err("Save cost deletes the lab's billable resources. Pass --yes.".into()),
+        "remove-setup" => Err(super::setup::REMOVE_SETUP_NEEDS_YES.into()),
+        "hydrate" => {
+            // What the chosen steps start.
+            let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab, "only": only })).await?;
+            let items = cost.as_array().ok_or("The app did not say what this run would cost, so nothing was started.")?;
+            if items.is_empty() {
+                return Ok(());
+            }
+            let total: u64 = items.iter().filter_map(|i| i["usd"].as_u64()).sum();
+            for item in items {
+                println!("COST {}: about US${} a month", item["title"].as_str().unwrap_or(""), item["usd"]);
+            }
+            Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."))
         }
-        let yours = turns(&steps, &only, !args.flag(SUMMARY_LATER));
-        // The whole lab's record, not only this run's rows: a step built
-        // before and left as it was counts as done.
-        if !args.flag(SUMMARY_LATER) {
-            if let (Some(l), Ok(state)) = (lab.as_deref(), AppState::new()) {
-                if let Ok(line) = super::until_ready::summary_line(&state.journal, l, &only) {
-                    println!("{line}");
-                }
+        _ => Ok(()),
+    }
+}
+
+/// The lab a command works on in the window, and how much of its activity
+/// log was printed here.
+struct Follow {
+    saved: Option<AppState>,
+    lab: Option<String>,
+    seen: usize,
+}
+
+impl Follow {
+    fn new(args: &Args) -> Self {
+        let mut follow = Self { saved: AppState::new().ok(), lab: None, seen: 0 };
+        follow.lab = args.value("lab").map(|l| follow.now(l));
+        follow.seen = follow.lab.as_deref().map(|l| crate::activitylog::read(l, None).len()).unwrap_or(0);
+        follow
+    }
+
+    /// A lab that started over as a new lab is found by its old id too.
+    fn now(&self, lab: &str) -> String {
+        self.saved.as_ref().map(|s| s.profiles.resolve(lab)).unwrap_or_else(|| lab.to_owned())
+    }
+
+    /// Prints the log as the window writes it, until `call` answers.
+    async fn until_done(&mut self, call: impl std::future::Future<Output = Result<Value, String>>) -> Result<Value, String> {
+        tokio::pin!(call);
+        let result = loop {
+            tokio::select! {
+                result = &mut call => break result,
+                _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => self.print_new("builds"),
+            }
+        };
+        self.print_new("built");
+        result
+    }
+
+    fn print_new(&mut self, builds: &str) {
+        // Hydrate may start a new lab with a new id: follow its log.
+        if let Some(lab) = self.lab.clone() {
+            let now = self.now(&lab);
+            if now != lab {
+                println!("NEW LAB {now}: the window {builds} lab {lab} as a new lab, {now}.");
+                self.lab = Some(now);
+                self.seen = 0;
             }
         }
-        result?;
-        return if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) };
-    }
-    let value = result?;
-    // The same lines as a run here (an older window answers with the plan alone).
-    if let (true, Some(changes)) = (command == "plan", value.get("changes").and_then(Value::as_array)) {
-        print(&value["plan"]);
-        for line in changes {
-            println!("{}", line.as_str().unwrap_or_default());
+        let Some(lab) = self.lab.as_deref() else { return };
+        let all = crate::activitylog::read(lab, None);
+        // Shorter than before: the log was started over.
+        if all.len() < self.seen {
+            self.seen = 0;
         }
-        return Ok(());
-    }
-    // The same lines as when remove-setup runs here.
-    if let (true, Some(kept)) = (command == "remove-setup", value.as_str()) {
-        if kept.is_empty() {
-            println!("Tenant setup removed.");
-            println!("{}", super::setup::REMOVED_SETUP_NOTE);
-        } else {
-            println!("KEPT {kept}");
+        for v in &all[self.seen..] {
+            println!("LOG {} {} {}: {}", v["t"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""), v["step"].as_str().unwrap_or(""), super::output::setup_line_for_command_line(v["text"].as_str().unwrap_or("")));
         }
-        println!("FORGOTTEN {}", lab.as_deref().unwrap_or_default());
-        return Ok(());
+        self.seen = all.len();
     }
-    if let (true, Some(message)) = (command == "forget-lab", value.as_str()) {
-        println!("FORGOTTEN {}", lab.as_deref().unwrap_or_default());
-        println!("NOTE {message}");
-        return Ok(());
+}
+
+/// The same lines and exit code as a run here, also when a step failed
+/// (the window then answers with the error alone: read the record).
+fn say_hydrated(args: &Args, lab: Option<&str>, only: &[String], started: chrono::DateTime<chrono::Utc>, result: Result<Value, String>) -> Result<(), String> {
+    let mut steps: Vec<crate::engine::journal::StepRecord> = match &result {
+        Ok(value) => serde_json::from_value(value.clone()).unwrap_or_default(),
+        Err(_) => match (lab, AppState::new()) {
+            (Some(l), Ok(state)) => state.journal.steps(l).unwrap_or_default(),
+            _ => vec![],
+        },
+    };
+    // Only rows this run wrote: a run refused before it started (busy,
+    // another computer, sign-in) has no steps of its own.
+    steps.retain(|s| chrono::DateTime::parse_from_rfc3339(&s.updated_at).is_ok_and(|t| t >= started));
+    if let Ok(value) = &result {
+        print(value);
     }
-    if command == "check" && value == Value::Bool(false) {
-        let step = args.value("step").unwrap_or_default();
-        let message = lab
-            .as_deref()
-            .and_then(|l| AppState::new().ok().and_then(|state| state.journal.steps(l).ok()))
-            .and_then(|rows| rows.into_iter().find(|r| r.step_id == step).map(|r| r.message))
-            .unwrap_or_default();
-        return Err(format!("Not confirmed yet: {message}"));
-    }
-    if command == "access-pass" && value.get("copied").and_then(Value::as_bool) == Some(true) {
-        println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
-        return Ok(());
-    }
-    // The same lines as when the command runs here.
-    if command == "agent-chat" {
-        let reply: engine::agentchat::AgentReply = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        for line in agent_lines(&reply) {
-            println!("{line}");
-        }
-        return Ok(());
-    }
-    if command == "exposure" {
-        if args.value("action").is_none() {
-            let view: engine::exposure::ExposureView = serde_json::from_value(value).map_err(|e| e.to_string())?;
-            for line in engine::exposure::lines(&view) {
+    let yours = turns(&steps, only, !args.flag(SUMMARY_LATER));
+    // The whole lab's record, not only this run's rows: a step built
+    // before and left as it was counts as done.
+    if !args.flag(SUMMARY_LATER) {
+        if let (Some(l), Ok(state)) = (lab, AppState::new()) {
+            if let Ok(line) = super::until_ready::summary_line(&state.journal, l, only) {
                 println!("{line}");
             }
-        } else {
-            println!("{value}");
-        }
-        return Ok(());
-    }
-    if command == "scenario-alerts" {
-        let alerts: engine::scenario_alerts::SignalAlerts = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        for line in engine::scenario_alerts::lines(&alerts) {
-            println!("{line}");
-        }
-        return Ok(());
-    }
-    if command == "perception-cost" {
-        let cost: engine::perception_cost::PerceptionCost = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        for line in engine::perception_cost::cost_lines(&cost) {
-            println!("{line}");
-        }
-        return Ok(());
-    }
-    if command == "permissions" {
-        let gaps: Vec<String> = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        for gap in &gaps {
-            println!("MISSING {gap}");
-        }
-        if gaps.is_empty() {
-            println!("LAB APP PERMISSIONS OK");
         }
     }
-    if command == "tenant-wide" {
-        for item in serde_json::from_value::<Vec<engine::TenantWideItem>>(value.clone()).map_err(|e| e.to_string())? {
-            tenant_wide_line(&item);
+    result?;
+    if yours.is_empty() { Ok(()) } else { Err(format!("Waiting for you on: {}", yours.join(", "))) }
+}
+
+/// The same lines and exit code as when the command runs here.
+fn say(command: &str, args: &Args, lab: Option<&str>, value: Value) -> Result<(), String> {
+    match command {
+        // An older window answers with the plan alone.
+        "plan" if value["changes"].is_array() => {
+            print(&value["plan"]);
+            print_lines(value["changes"].as_array().into_iter().flatten().map(|line| line.as_str().unwrap_or_default().to_owned()));
+        }
+        "remove-setup" if value.is_string() => {
+            let kept = value.as_str().unwrap_or_default();
+            if kept.is_empty() {
+                println!("Tenant setup removed.");
+                println!("{}", super::setup::REMOVED_SETUP_NOTE);
+            } else {
+                println!("KEPT {kept}");
+            }
+            println!("FORGOTTEN {}", lab.unwrap_or_default());
+        }
+        "forget-lab" if value.is_string() => {
+            println!("FORGOTTEN {}", lab.unwrap_or_default());
+            println!("NOTE {}", value.as_str().unwrap_or_default());
+        }
+        "check" if value == Value::Bool(false) => {
+            let step = args.value("step").unwrap_or_default();
+            let rows = lab.and_then(|l| AppState::new().ok()?.journal.steps(l).ok()).unwrap_or_default();
+            let message = rows.into_iter().find(|r| r.step_id == step).map(|r| r.message).unwrap_or_default();
+            return Err(format!("Not confirmed yet: {message}"));
+        }
+        "access-pass" if value["copied"] == Value::Bool(true) => {
+            println!("COPIED the access pass for {}. The app clears it from the clipboard in {} seconds.", args.value("alias").unwrap_or_default(), value["clearedAfterSeconds"]);
+        }
+        "agent-chat" => print_lines(agent_lines(&answer(value)?)),
+        "exposure" if args.value("action").is_none() => print_lines(engine::exposure::lines(&answer(value)?)),
+        "exposure" => println!("{value}"),
+        "scenario-alerts" => print_lines(engine::scenario_alerts::lines(&answer(value)?)),
+        "perception-cost" => print_lines(engine::perception_cost::cost_lines(&answer(value)?)),
+        _ => {
+            if command == "permissions" {
+                let gaps: Vec<String> = answer(value.clone())?;
+                print_lines(gaps.iter().map(|gap| format!("MISSING {gap}")));
+                if gaps.is_empty() {
+                    println!("LAB APP PERMISSIONS OK");
+                }
+            }
+            if command == "tenant-wide" {
+                answer::<Vec<engine::TenantWideItem>>(value.clone())?.iter().for_each(tenant_wide_line);
+            }
+            // An access pass is shown once and never logged.
+            print(&value);
+            headlines(command, &value)?;
         }
     }
-    // An access pass is shown once and never logged.
-    print(&value);
-    // The same headlines and exit code as when the command runs here.
-    headlines(command, &value)
+    Ok(())
+}
+
+/// The window's answer as what the command here would have.
+fn answer<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+fn print_lines(lines: impl IntoIterator<Item = String>) {
+    for line in lines {
+        println!("{line}");
+    }
 }
 
 /// Starts the answer when the open window has no sign-in for the lab.

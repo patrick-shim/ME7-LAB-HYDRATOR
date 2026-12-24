@@ -11,7 +11,7 @@ import { DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
 import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
-import { Icon, copyText, errorText, openLink, type IconName } from "./ui";
+import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
 import { dateLocale, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
 import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
@@ -36,7 +36,7 @@ interface Props {
   stepStarted: Record<string, number>;
   cached: CachedPlan | null;
   /** Keeps the plan just read for this lab. The same function on every render: the automatic checks start over when it changes. */
-  onPlan: (labId: string, plan: CachedPlan) => void;
+  onPlan: (labId: string, plan: CachedPlan, readFrom: number) => void;
   onDone: () => void;
   /** Opens the Dehydrate page, where what an option left in the lab is removed. */
   onDehydrate: () => void;
@@ -113,7 +113,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     const started = Date.now();
     try {
       const plan = await invoke<PlannedStep[]>("plan_lab", { labId: lab.labId });
-      setPlan(plan); setReadAt(Date.now()); onPlan(lab.labId, { plan, at: Date.now() });
+      setPlan(plan); setReadAt(Date.now()); onPlan(lab.labId, { plan, at: Date.now() }, started);
       // Keep what a running operation reported while the plan was being read.
       setLive(previous => keepNewer(previous, liveAt.current, started));
     }
@@ -297,14 +297,15 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
 // ------------------------------------------------------------------ cost confirmation
 
+/** Cancel has the focus, so a second Enter never starts charges. */
 function CostDialog({ cost, locked, onCancel, onConfirm }: { cost: { steps: { title: string; usd: number }[]; total: number }; locked: boolean; onCancel: () => void; onConfirm: () => void }) {
   const dialog = useRef<HTMLDialogElement | null>(null);
-  const start = useRef<HTMLButtonElement | null>(null);
+  const cancel = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     const element = dialog.current;
     const opener = document.activeElement as HTMLElement | null;
     if (element && !element.open) element.showModal?.();
-    start.current?.focus();
+    cancel.current?.focus();
     return () => { opener?.focus?.(); };
   }, []);
   return <dialog ref={dialog} className="cost-dialog" aria-labelledby="cost-title" onCancel={event => { event.preventDefault(); onCancel(); }}>
@@ -313,8 +314,8 @@ function CostDialog({ cost, locked, onCancel, onConfirm }: { cost: { steps: { ti
         <p>{t("They run until you choose Dehydrate or Save cost. Licenses and Perception usage are not included.")}</p></div></div>
     <ul className="cost-lines">{cost.steps.map(item => <li key={item.title}><span>{tx(item.title)}</span><strong>{t("US${amount} a month", { amount: item.usd })}</strong></li>)}</ul>
     <div className="dialog-actions">
-      <button className="button ghost" onClick={onCancel}>{t("Cancel")}</button>
-      <button ref={start} className="button primary" onClick={onConfirm} disabled={locked}><Icon name="play" size={15} />{t("Start, {cost}", { cost: monthlyUsdText(cost.total) })}</button>
+      <button ref={cancel} className="button" onClick={onCancel}>{t("Cancel")}</button>
+      <button className="button primary" onClick={onConfirm} disabled={locked}><Icon name="play" size={15} />{t("Start, {cost}", { cost: monthlyUsdText(cost.total) })}</button>
     </div>
   </dialog>;
 }
@@ -536,7 +537,7 @@ const LOG_MARK: Record<LogLine["level"], string> = { info: "›", done: "✓", w
 export function ActivityLog({ lines, live = false, title }: { lines: LogLine[]; live?: boolean; title?: string }) {
   const heading = title ?? t("Live log");
   const [open, setOpen] = useState(true);
-  const [copied, setCopied] = useState<boolean | "refused">(false);
+  const { copied, refused, copy } = useCopy();
   const box = useRef<HTMLDivElement | null>(null);
   const pinned = useRef(true);
   useEffect(() => {
@@ -545,13 +546,12 @@ export function ActivityLog({ lines, live = false, title }: { lines: LogLine[]; 
   }, [lines, open]);
   // Copied as written, in English, for whoever helps.
   const text = lines.map(line => `${timeOfDay(line.at)}  ${line.step ? `${line.step}: ` : ""}${line.text}`).join("\n");
-  const copy = () => copyText(text).then(ok => { setCopied(ok || "refused"); if (ok) window.setTimeout(() => setCopied(false), 1500); });
   return <section className={`terminal ${live ? "live" : ""}`}>
     <div className="terminal-head">
       <button className="terminal-toggle" onClick={() => setOpen(!open)} aria-expanded={open}><Icon name="terminal" size={16} />{heading}<span>{lines.length === 1 ? t("1 line") : lines.length ? t("{count} lines", { count: lines.length }) : t("Nothing yet")}</span>{live && <i className="live-dot" aria-hidden="true" />}</button>
-      {lines.length > 0 && <button className="button ghost small on-dark" onClick={copy}><Icon name="copy" size={13} />{copied === true ? t("Copied") : t("Copy log")}</button>}
+      {lines.length > 0 && <button className="button ghost small on-dark" onClick={() => copy("log", text)}><Icon name="copy" size={13} />{copied ? t("Copied") : t("Copy log")}</button>}
     </div>
-    {copied === "refused" && <p className="terminal-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+    {refused && <p className="terminal-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
     {open && <div className="terminal-body" ref={box} role="log" aria-label={heading} onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
       {lines.length === 0 ? <div className="terminal-empty">{t("Every action and every check the app makes shows up here as it happens.")}<span className="caret" aria-hidden="true" /></div>
         : lines.map((line, index) => <div key={index} className={`log-line ${line.level}`}><time>{timeOfDay(line.at)}</time><b aria-hidden="true">{LOG_MARK[line.level]}</b><span>{line.step ? `${tx(line.step)}: ` : ""}{tx(line.text)}{live && index === lines.length - 1 && <span className="caret" aria-hidden="true" />}</span></div>)}
@@ -695,12 +695,7 @@ function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, hydrat
 }) {
   const appBuilt = step.info.mode !== "guided";
   const inApp = IN_APP_PORTAL_STEPS.includes(step.info.id);
-  const [copied, setCopied] = useState<number | null>(null);
-  const [refused, setRefused] = useState<number | null>(null);
-  const copy = (index: number, value: string) => copyText(value).then(ok => {
-    setRefused(ok ? null : index);
-    if (ok) { setCopied(index); window.setTimeout(() => setCopied(null), 1500); }
-  });
+  const { copied, refused, copy } = useCopy();
   return <div className="turn-box">
     {message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
     {inApp && <div className="turn-primary">
@@ -711,8 +706,8 @@ function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, hydrat
       <summary>{inApp ? t("Or do it yourself in the portal") : step.guide.length === 1 ? t("1 click in the Microsoft portal") : t("{count} clicks in the Microsoft portal", { count: step.guide.length })}</summary>
       <ol className="guide-steps">{step.guide.map((item, index) => <li key={index}>
         <div className="guide-action">{fillGuide(item.action, lab)}{item.control && <> <span className="ui-chip">{fillGuide(item.control, lab)}</span></>}</div>
-        {item.value && <div className="guide-value"><code>{fillValue(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(index, fillValue(item.value!, lab))}><Icon name="copy" size={13} />{copied === index ? t("Copied") : t("Copy")}</button></div>}
-        {refused === index && <p className="guide-note" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+        {item.value && <div className="guide-value"><code>{fillValue(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(`${index}`, fillValue(item.value!, lab))}><Icon name="copy" size={13} />{copied === `${index}` ? t("Copied") : t("Copy")}</button></div>}
+        {refused === `${index}` && <p className="guide-note" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
         {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{fillGuide(item.expect, lab)}</div>}
         {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>{t("Open this page")}<Icon name="external" size={13} /></button>}
       </li>)}</ol>
@@ -733,13 +728,7 @@ function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, hydrat
 
 /** Ready-made queries for Defender advanced hunting, each with a Copy button. */
 export function HuntingQueries({ queries, open, onError }: { queries: HuntingQuery[]; open: boolean; onError: (value: unknown) => void }) {
-  const [copied, setCopied] = useState<number | null>(null);
-  const [failed, setFailed] = useState<number | null>(null);
-  const copy = (index: number, text: string) => {
-    const done = () => { setFailed(null); setCopied(index); window.setTimeout(() => setCopied(null), 1500); };
-    if (!navigator.clipboard) { setFailed(index); return; }
-    navigator.clipboard.writeText(text).then(done).catch(() => setFailed(index));
-  };
+  const { copied, refused, copy } = useCopy();
   return <details className="hunt" open={open}>
     <summary>{queries.length === 1 ? t("Watch it in Defender advanced hunting (1 query)") : t("Watch it in Defender advanced hunting ({count} queries)", { count: queries.length })}</summary>
     <div className="hunt-how">
@@ -749,10 +738,10 @@ export function HuntingQueries({ queries, open, onError }: { queries: HuntingQue
     {queries.map((query, index) => <div className="hunt-query" key={query.title}>
       <div className="hunt-title">
         <strong>{tx(query.title)}</strong>
-        <button className="button ghost small" onClick={() => copy(index, query.text)}><Icon name="copy" size={13} />{copied === index ? t("Copied") : t("Copy query")}</button>
+        <button className="button ghost small" onClick={() => copy(query.title, query.text)}><Icon name="copy" size={13} />{copied === query.title ? t("Copied") : t("Copy query")}</button>
       </div>
       <p className="hunt-purpose">{tx(query.purpose)}</p>
-      {failed === index && <p className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+      {refused === query.title && <p className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
       <pre className="hunt-text" tabIndex={0} aria-label={t("Query: {title}", { title: tx(query.title) })}><code>{query.text}</code></pre>
     </div>)}
   </details>;
@@ -767,7 +756,7 @@ function StopButton({ labId }: { labId: string }) {
   const question = useConfirmFocus<HTMLSpanElement>(state === "asking", stopButton);
   const stop = useCallback(() => {
     setState("stopping");
-    invoke<string>("stop_operation", { labId }).catch(e => { setError(errorText(e)); setState("idle"); });
+    invoke<string>("stop_operation", { labId }).catch(e => { setError(engineError(e)); setState("idle"); });
   }, [labId]);
   if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />{t("Stopping after the change under way…")}</span>;
   if (state === "asking") return <span ref={question} tabIndex={-1} className="chip turn" role="alertdialog" aria-label={t("Stop")}>
@@ -777,6 +766,6 @@ function StopButton({ labId }: { labId: string }) {
   </span>;
   return <>
     <button ref={stopButton} className="chip" onClick={() => setState("asking")} title={t("Stops safely: the change under way is finished first")}>{t("Stop")}</button>
-    {error && <span className="chip bad">{error}</span>}
+    {error && <span className="chip bad">{tx(error)}</span>}
   </>;
 }

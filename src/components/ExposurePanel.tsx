@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, t, tx } from "../i18n";
 import { useConfirmFocus } from "../confirm-focus";
 import { useOneRead } from "../one-read";
-import { Icon, copyText, errorText, openLink } from "../ui";
+import { Icon, useCopy, engineError, openLink } from "../ui";
 import { BrandChip, ReadProblem } from "./PageParts";
 import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../types";
 
@@ -83,18 +83,18 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
   const [view, setView] = useState<ExposureView | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ reason: string; started?: string; other?: string } | null>(null);
   // Why the page could not be read, apart from what a button's action said.
   const [unread, setUnread] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [asking, setAsking] = useState<{ host: string; playbook: Playbook } | null>(null);
   const [record, setRecord] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
+  const { copied, refused, copy } = useCopy();
   const question = useConfirmFocus<HTMLDivElement>(!!asking);
 
   const read = useOneRead(useCallback(async () => {
     setReading(true);
-    try { setView(await invoke<ExposureView>("exposure_view", { labId: lab.labId })); setUnread(null); } catch (value) { setUnread(errorText(value)); } finally { setReading(false); }
+    try { setView(await invoke<ExposureView>("exposure_view", { labId: lab.labId })); setUnread(null); } catch (value) { setUnread(engineError(value)); } finally { setReading(false); }
   }, [lab.labId]));
 
   useEffect(() => { if (signedIn) void read(); }, [signedIn, read]);
@@ -120,7 +120,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
         : action === "set-aside" ? t("Set aside what EASM confirmed that is not the lab's, so EASM stops billing it.")
         : action === "pen-test" ? t("Perception started a pen test on {host}. In a few minutes it shows its test plan in the Defender portal, under Perception > Sessions: approve it there and the tests begin. Follow the run here.", { host: host ?? "" })
         : t("Perception started {playbook} on {host}. Follow it here and in the Defender portal.", { playbook: t("Protect web app"), host: host ?? "" }));
-    } catch (value) { setProblem(errorText(value)); }
+    } catch (value) { setProblem({ reason: engineError(value) }); }
     setBusy(null);
     await read();
   }
@@ -136,14 +136,10 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
       }
       setDone(t("Perception started a pen test on both hosts. In a few minutes each shows its test plan in the Defender portal, under Perception > Sessions: approve both and the tests begin. When both are done, compare their reports: what only {open} shows is what the WAF stops.", { open: openHost }));
     } catch (value) {
-      setProblem(started.length ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: protectedHost, other: openHost, reason: errorText(value) }) : errorText(value));
+      setProblem({ reason: engineError(value), started: started[0], other: openHost });
     }
     setBusy(null);
     await read();
-  }
-
-  async function copy(key: string, text: string) {
-    setCopied((await copyText(text)) ? key : `${key}:no`);
   }
 
   const heading = <div className="panel-title"><BrandChip brand="security" icon="globe" /><h2>{t("External attack surface")}</h2></div>;
@@ -153,6 +149,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
     <div className="notice turn"><Icon name="key" size={17} /><div>{t("Sign in on Connect to see what Defender EASM found.")} <button className="button small" onClick={onSignIn}>{t("Open Connect")}</button></div></div>
   </section>;
 
+  const problemText = problem && (problem.started ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: problem.started, other: problem.other ?? "", reason: tx(problem.reason) }) : tx(problem.reason));
   const discovery = view ? discoveryText(view) : null;
   const outside = view?.discovery?.outside.length ?? 0;
   // Not read is not the same as never tested.
@@ -164,8 +161,8 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
     {heading}
     {intro}
     {!view && reading && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what Defender EASM and Perception know…")}</span><small>{t("Usually a few seconds. If Microsoft does not answer within a minute, the page shows the rest and says what is missing.")}</small></div>}
-    {unread && !(reading && !view) && <ReadProblem text={unread} reading={reading} onAgain={() => void read()} />}
-    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
+    {unread && !(reading && !view) && <ReadProblem text={tx(unread)} reading={reading} onAgain={() => void read()} />}
+    {problemText && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problemText}</div></div>}
     {done && <div className="notice ok" role="status"><Icon name="check" size={17} /><div>{done}</div></div>}
     {view && !view.workspace && <div className="notice turn"><Icon name="hand" size={17} /><div>{t("Hydrate has not made the Defender EASM workspace yet. Choose Continue hydrating on Hydrate, which shows its cost first.")}</div></div>}
     {view?.easmProblem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(view.easmProblem)}</div></div>}
@@ -179,12 +176,12 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
     {found.length > 0 && <div className="notice turn" role="status"><Icon name="sparkle" size={17} /><div>
       {t("Defender EASM found a host nobody has tested yet: {hosts}. Prove you own it (Show TXT record), then choose Pen test on its row.", { hosts: found.map(h => h.host).join(", ") })}
     </div></div>}
-    {view && view.hosts.length > 0 && <div className="exposure-rows" role="table" aria-label={t("Hosts EASM found")}>
-      <div className="exposure-row head" role="row"><span>{t("Host")}</span><span>{t("Owner check")}</span><span>{t("Last Perception run")}</span><span>{t("WAF")}</span><span /></div>
+    {view && view.hosts.length > 0 && <div className="exposure-rows" role="list" aria-label={t("Hosts EASM found")}>
+      <div className="exposure-row head" aria-hidden="true"><span>{t("Host")}</span><span>{t("Owner check")}</span><span>{t("Last Perception run")}</span><span>{t("WAF")}</span><span /></div>
       {view.hosts.map(row => {
         const tone = runTone(row.lastRun);
         const showRecord = record === row.host && row.record;
-        return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="row">
+        return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="listitem">
           <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
             {row.origin === "found" && !row.lastRun && !view.perceptionProblem && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
             {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
@@ -210,7 +207,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
             <div className="record-line"><code>{row.record.kind} {row.record.name}</code> <code>{row.record.value || t("(the token Perception shows)")}</code></div>
             <div className="form-actions">
               <button className="button small" onClick={() => copy(row.host, row.record?.name ?? "")}>{copied === row.host ? t("Copied") : t("Copy the record name")}</button>
-              {copied === `${row.host}:no` && <span className="faint">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
+              {refused === row.host && <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
             </div>
           </div></div>}
           {asking?.host === row.host && <div ref={question} tabIndex={-1} className="notice turn exposure-confirm" role="alertdialog" aria-label={asking.playbook === "protect" ? t("Start Protect web app") : t("Start the pen test")}><Icon name="hand" size={17} /><div>
@@ -232,6 +229,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
       <button className="button ghost" onClick={() => void read()} disabled={!!busy || reading}><Icon name="refresh" size={15} spin={reading} />{t("Read again")}</button>
       {view.workspace && <button className="button ghost" onClick={() => openLink(view.portalUrl).catch(onError)}>{t("Open EASM inventory")}<Icon name="external" size={13} /></button>}
       <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>
+      {refused === "hosts" && <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
     </div>}
     <span className="field-hint">{t("A new host EASM found is tested only after you prove you own it: Show TXT record gives the _msft-verify record to add at your DNS provider, and Perception checks it when the run starts.")}</span>
   </section>;

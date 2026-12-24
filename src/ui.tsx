@@ -1,4 +1,4 @@
-import type { ComponentType, CSSProperties } from "react";
+import { useCallback, useEffect, useState, type ComponentType, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, t, tx } from "./i18n";
 import {
@@ -44,7 +44,27 @@ export async function copyText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
 
-/** An error to show: the engine's message in the window's language. */
+/**
+ * Copy buttons: which one just copied (its label says so for a moment), and
+ * which one this computer refused (said until the next copy). `write` copies
+ * and answers whether it could.
+ */
+export function useCopy(write: (text: string) => Promise<boolean> = copyText): { copied: string | null; refused: string | null; copy: (key: string, text: string) => Promise<void> } {
+  const [last, setLast] = useState<{ key: string; ok: boolean } | null>(null);
+  useEffect(() => {
+    if (!last?.ok) return;
+    const timer = window.setTimeout(() => setLast(null), 1500);
+    return () => window.clearTimeout(timer);
+  }, [last]);
+  const copy = useCallback(async (key: string, text: string) => { setLast({ key, ok: await write(text) }); }, [write]);
+  return { copied: last?.ok ? last.key : null, refused: last && !last.ok ? last.key : null, copy };
+}
+
+/**
+ * An error to show at once: the engine's message in the window's language.
+ * One that is kept (a state drawn later) is kept with [`engineError`] and
+ * translated with tx() where it is drawn, so it follows a change of language.
+ */
 export function errorText(value: unknown): string {
   return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("The request could not be completed. Please try again.");
 }

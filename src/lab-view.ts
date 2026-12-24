@@ -167,12 +167,21 @@ export function gapsUnread(shown: LabGaps, labId: string): LabGaps {
   return shown.labId === labId ? shown : { labId, gaps: [] };
 }
 
+/** A time as the engine keeps it, such as 1900. */
+const SHUTDOWN_TIME = /^([01]\d|2[0-3])[0-5]\d$/;
+
+/** The options with the VM on or off. The shutdown time cannot be changed while
+ *  it is off, so one left empty goes back to the default instead of blocking Save. */
+export function withVm(options: LabOptions, includeVm: boolean): LabOptions {
+  return { ...options, includeVm, shutdownTime: SHUTDOWN_TIME.test(options.shutdownTime) ? options.shutdownTime : "1900" };
+}
+
 /** Client-side mirror of the backend checks, so the form can explain problems before saving. */
 export function optionProblems(options: LabOptions): string[] {
   const problems: string[] = [];
   if (!/^[a-z0-9]+$/.test(options.region)) problems.push(t("Region must be an Azure region name such as eastus2."));
   if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push(t("VM size must look like Standard_D4s_v5."));
-  if (!/^([01]\d|2[0-3])[0-5]\d$/.test(options.shutdownTime)) problems.push(t("Shutdown time must be HHMM, for example 1900."));
+  if (!SHUTDOWN_TIME.test(options.shutdownTime)) problems.push(t("Choose a time for the daily shutdown."));
   if (options.includeVm && !options.timeZone.trim()) problems.push(t("Choose a time zone for the shutdown schedule."));
   if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push(t("Budget must be between US$10 and US$5,000 a month."));
   if (!options.personas.length) problems.push(t("Pick at least one persona."));

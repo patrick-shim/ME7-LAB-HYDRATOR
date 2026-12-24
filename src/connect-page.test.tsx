@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ConnectPage } from "./ConnectPage";
-import type { LabProfile } from "./types";
+import type { ConnectFlow, Connecting } from "./connect";
+import type { ActiveSession, LabProfile } from "./types";
 import { txIn } from "./i18n";
 import { appMissing } from "./lab-view";
 
@@ -12,11 +13,12 @@ const source = Object.values(import.meta.glob("./ConnectPage.tsx", { eager: true
 const app = Object.values(import.meta.glob("./App.tsx", { eager: true, query: "?raw", import: "default" }) as Record<string, string>)[0].replace(/\r\n/g, "\n");
 
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", clientId: "11111111-2222-3333-4444-555555555555", subscriptionId: "" } as LabProfile;
+const connect: ConnectFlow = { setup: async () => {}, findApp: async () => {}, signIn: async () => {}, cancel: async () => {} };
 const page0 = (resuming: boolean, running: { label: string; here: boolean } | null = null) => renderToStaticMarkup(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={[]} updating={false} running={running} resuming={resuming}
-  onLab={() => {}} onSession={() => {}} onNotice={async () => {}} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
+  onLab={() => {}} connect={connect} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
 
 const gonePage = (running: { label: string; here: boolean } | null = null) => renderToStaticMarkup(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={["The lab app in this tenant lacks Mail.Send."]} updating={false} running={running} appMissing={GONE}
-  onAppMissing={() => {}} onLab={() => {}} onSession={() => {}} onNotice={async () => {}} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
+  onAppMissing={() => {}} onLab={() => {}} connect={connect} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
 
 describe("Connect when the lab's sign-in app is no longer in the tenant", () => {
   it("recognises the engine's message, alone or inside a step's, and nothing else", () => {
@@ -60,30 +62,18 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
   it("holds the button back while a run is going on the lab, like Set up this tenant", () => {
     expect(gonePage({ label: "Hydrating lab abc123", here: false })).toContain("Set up this tenant can start when it ends.");
     expect(gonePage()).not.toContain("can start when it ends");
-    expect(source).toContain('<button className="button primary" onClick={findApp} disabled={!desktop || !!busy || updating || setupWaits}');
-  });
-
-  it("runs the tenant setup and then the sign-in from the one button", () => {
-    const findApp = source.slice(source.indexOf("async function findApp()"), source.indexOf("async function signIn()"));
-    const setup = findApp.indexOf('invoke<LabProfile>("setup_tenant", { labId: lab.labId })');
-    expect(setup).toBeGreaterThan(0);
-    // A setup that failed or was cancelled stops there: no sign-in opens after it.
-    expect(findApp.indexOf("catch (value) { onError(value); setBusy(null); return; }")).toBeGreaterThan(setup);
-    expect(findApp.indexOf("await signIn();")).toBeGreaterThan(findApp.indexOf("onAppMissing?.(null);"));
-    // A sign-in that finds the app missing says so in step 1, not as an error at the top.
-    const signIn = source.slice(source.indexOf("async function signIn()"), source.indexOf("async function cancel()"));
-    expect(signIn).toContain("if (missing && onAppMissing) onAppMissing(missing.message); else onError(value);");
+    expect(source).toContain('<button className="button primary" onClick={() => connect.findApp(lab.labId)} disabled={!desktop || busy || updating || setupWaits}');
   });
 
   it("hands a subscription list that found the app missing to step 1, as a result or as an error", () => {
-    const loadSubs = source.slice(source.indexOf("const loadSubs = useCallback("), source.indexOf("useEffect(() => {\n    if (session) void loadSubs(false);"));
+    const loadSubs = source.slice(source.indexOf("const loadSubs = useCallback("), source.indexOf("useEffect(() => {\n    // The list belongs"));
     // The command answers with the message as a warning of a successful result.
     expect(loadSubs).toContain("const gone = appMissingIn(result.warning);");
     expect(loadSubs).toContain("if (gone && appMissingSeen.current) { appMissingSeen.current(gone.message); setSubs([]); setSubsWarning(null); }");
     expect(loadSubs).toContain("else { setSubs(result.subscriptions); setSubsWarning(result.warning); }");
     // Or it fails with it.
     expect(loadSubs).toContain("const gone = appMissingIn(value);");
-    expect(loadSubs).toContain("if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(errorText(value));");
+    expect(loadSubs).toContain("if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(engineError(value));");
     // The list stays one function, so opening Connect does not load it twice.
     expect(loadSubs).toMatch(/\}, \[\]\);\s*$/);
     expect(source).toContain("const appMissingSeen = useRef(onAppMissing);\n  appMissingSeen.current = onAppMissing;");
@@ -93,7 +83,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
   });
 
   it("says what to do about AADSTS700016 while a browser sign-in waits", () => {
-    const hint = source.slice(source.indexOf('{busy === "sign-in" && <p className="field-hint">'));
+    const hint = source.slice(source.indexOf('{work === "sign-in" && <p className="field-hint">'));
     expect(hint).toContain('t("If the page says the application was not found (AADSTS700016), choose Cancel, then Set up this tenant again.")');
     expect(hint.indexOf("If the page says the application was not found")).toBeGreaterThan(hint.indexOf("Finish the sign-in in your browser."));
   });
@@ -109,6 +99,33 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
 });
 
 describe("Connect", () => {
+  const connecting = (now: Connecting | null, over: Partial<LabProfile> = {}, session: ActiveSession | null = null) => renderToStaticMarkup(<ConnectPage lab={{ ...lab, ...over }} session={session} log={[]} notice={null} gaps={[]} updating={false}
+    connecting={now} connect={connect} onLab={() => {}} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
+
+  // The window holds what is under way: coming back to the page finds the wait and its Cancel again.
+  it("shows a setup or sign-in under way with its Cancel, also a setup run again", () => {
+    for (const clientId of ["", lab.clientId]) {
+      const page = connecting({ labId: lab.labId, work: "setup" }, { clientId });
+      expect(page).toContain("Setting up…");
+      expect(page).toContain("Stops waiting for the browser sign-in.");
+    }
+    const page = connecting({ labId: lab.labId, work: "sign-in" });
+    expect(page).toContain("Waiting for Microsoft sign-in…");
+    expect(page).toContain(">Cancel</button>");
+  });
+
+  it("says which other lab is being connected, and holds this one's buttons back", () => {
+    const page = connecting({ labId: "other1", work: "sign-in" });
+    expect(page).toContain("Lab <strong>other1</strong> is being set up or signed in now. This lab can go on when that ends.");
+    expect(page).toMatch(/<button class="button primary"[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Sign in with Microsoft/);
+    expect(connecting(null)).not.toContain("is being set up or signed in now");
+  });
+
+  it("shows the warning that came with the sign-in", () => {
+    const info = { displayName: "Admin", userPrincipalName: "admin@contoso.onmicrosoft.com" } as ActiveSession["info"];
+    expect(connecting(null, {}, { labId: lab.labId, info, roleWarning: "This account is not a Global Administrator." })).toContain("This account is not a Global Administrator.");
+  });
+
   it("waits for the sign-in kept on this computer instead of offering a browser sign-in that would replace it", () => {
     const resuming = page0(true);
     expect(resuming).toContain("Signing in with the sign-in kept on this computer…");

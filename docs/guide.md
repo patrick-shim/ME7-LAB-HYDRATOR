@@ -38,7 +38,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | VM size | `Standard_D4s_v5` (4 vCPU, 16 GB) | When the region has no room for it or it is closed to the subscription, the app tries equivalent 4-vCPU sizes until Azure builds one. That also holds when Azure runs out of room while it builds the VM: the run goes on with the next size by itself, and the step names the size it chose |
 | Desktop type | Single-session | Multi-session lets up to four people sign in at once, but skips the Global Secure Access client, which does not support it |
 | Daily shutdown | 19:00, in your computer's time zone | An Azure schedule that shuts the VM down every day. Hydrate starts the VM only when a step needs it running |
-| Monthly budget alert | US$300 | An Azure budget on the lab's resource group that emails you at 50, 80 and 100 percent. It notifies; it does not stop spending |
+| Monthly budget alert | US$500 | An Azure budget on the lab's resource group that emails you at 50, 80 and 100 percent. It notifies; it does not stop spending |
 | Claude Desktop and OpenClaw on the VM | On | Intune installs both on the desktop so Defender has AI agents to discover |
 | MCP server behind Azure AI Gateway | On | A weather MCP server published through Azure AI Gateway, used by the lab's agent and listed in Agent 365 (about US$6 a month; [details](lab-reference.md#mcp-server-behind-azure-ai-gateway-lab-option)) |
 | Share the sample agent with your organization | On | Off: the agent is published to Teams and Microsoft 365 Copilot for you only. On: for everyone in the tenant, after you approve it in the Microsoft 365 admin center |

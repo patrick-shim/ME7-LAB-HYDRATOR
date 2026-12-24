@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { useConfirmFocus } from "../confirm-focus";
 import { HuntingQueries } from "../HydratePage";
-import { Icon, desktop, errorText, openLink } from "../ui";
+import { Icon, desktop, engineError, openLink, useCopy } from "../ui";
 import { AgentChips, TeamLegend } from "./AgentChip";
 import { gapsUnread, type CommandResult, type LabGaps } from "../lab-view";
 import type { LabProfile, Operation, Playbook, ScenarioView, SignalAlerts, WafView } from "../types";
@@ -54,7 +54,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
   const question = useConfirmFocus<HTMLDivElement>(!!asking);
   const read = useCallback(() => {
     if (!desktop) return;
-    invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(value => { setView(value); setProblem(null); }).catch(value => setProblem(errorText(value)));
+    invoke<ScenarioView>("scenario_view", { labId: lab.labId }).then(value => { setView(value); setProblem(null); }).catch(value => setProblem(engineError(value)));
   }, [lab.labId]);
   // Permissions the signals need that this tenant's lab app was set up without.
   useEffect(() => {
@@ -89,7 +89,7 @@ export function ScenariosPage({ lab, signedIn, operation, runOperation, focus, o
     <h1>{t("Give Perception something to find.")}</h1>
     <p>{t("The lab sends test alerts and keeps a few Azure resources set up wrong on purpose, so Perception's playbooks have real input. Pick a ready playbook below, run it in the Defender portal, and give it the value shown.")}</p>
   </div></div>
-    {problem && <ReadProblem text={problem} onAgain={read} />}
+    {problem && <ReadProblem text={tx(problem)} onAgain={read} />}
   </>;
 
   const waf = view?.waf && <WafPanel lab={lab} waf={view.waf} locked={locked} why={why} runOperation={runOperation} onDone={read} onError={onError} />;
@@ -193,14 +193,14 @@ export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled:
   const [problem, setProblem] = useState<string | null>(null);
   async function check() {
     setBusy(true); setProblem(null);
-    try { setAlerts(await invoke<SignalAlerts>("scenario_alerts", { labId })); } catch (value) { setProblem(errorText(value)); } finally { setBusy(false); }
+    try { setAlerts(await invoke<SignalAlerts>("scenario_alerts", { labId })); } catch (value) { setProblem(engineError(value)); } finally { setBusy(false); }
   }
   const time = (value: string) => new Date(value).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
   return <div className="alerts-check">
     <div className="form-actions">
       <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Asks Defender which alerts the last set raised so far. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the alerts")}</button>
     </div>
-    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
+    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(problem)}</div></div>}
     {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
       <Icon name={item.count > 0 ? "check" : "hourglass"} size={13} /> <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
       {item.count > 0
@@ -224,7 +224,7 @@ export function PlaybookList({ view, shown, onError }: { view: ScenarioView; sho
 
 /** `shown`: when the row was last chosen elsewhere (0: not chosen), to bring it into view. */
 function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
-  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
+  const { copied, refused, copy } = useCopy();
   const row = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
     if (!shown || !row.current) return;
@@ -233,10 +233,6 @@ function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
     row.current.focus({ preventScroll: true });
   }, [shown]);
   const state = STATES[item.state];
-  function copy() {
-    if (!navigator.clipboard) { setCopied("no"); return; }
-    navigator.clipboard.writeText(item.value).then(() => { setCopied("yes"); window.setTimeout(() => setCopied(null), 1500); }, () => setCopied("no"));
-  }
   return <li ref={row} id={playbookId(item.name)} tabIndex={-1} className={`playbook ${item.state}${shown ? " shown" : ""}`}>
     <div className="playbook-head">
       {/* The Defender portal names its playbooks and agents in English. */}
@@ -248,8 +244,8 @@ function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
     <p>{tx(item.how)}</p>
     {item.value && <div className="playbook-value">
       <code>{item.value}</code>
-      <button className="button ghost small" onClick={copy}><Icon name="copy" size={13} />{copied === "yes" ? t("Copied") : t("Copy")}</button>
-      {copied === "no" && <span role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</span>}
+      <button className="button ghost small" onClick={() => copy(item.name, item.value)}><Icon name="copy" size={13} />{copied ? t("Copied") : t("Copy")}</button>
+      {refused && <span role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</span>}
     </div>}
   </li>;
 }

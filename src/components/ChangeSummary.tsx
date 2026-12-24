@@ -45,7 +45,7 @@ export function ChangeSummary({ plan, states, lab, cost, minutes, readAt, now, o
     <header className="cs-head">
       <div>
         <h2 id="change-set-title">{firstRun ? t("What hydrating changes") : t("What continuing changes")}</h2>
-        <p>{ago < 1 ? t("Read from {tenant} just now, with your Lab options. Nothing has changed yet.", { tenant }) : t("Read from {tenant} {minutes} min ago, with your Lab options. Nothing has changed yet.", { tenant, minutes: ago })}</p>
+        <p>{ago < 1 ? t("Read from {tenant} just now, with your Lab options. Reading it changed nothing.", { tenant }) : t("Read from {tenant} {minutes} min ago, with your Lab options. Reading it changed nothing.", { tenant, minutes: ago })}</p>
       </div>
       <button className="button small ghost" aria-expanded={open} aria-controls="change-set-places" onClick={() => setOpen(value => !value)}>
         <Icon name="chevron" size={13} />{open ? t("Hide the list") : t("Show the list")}</button>

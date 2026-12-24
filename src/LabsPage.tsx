@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type FormEvent } from "react";
 import { useConfirmFocus } from "./confirm-focus";
 import { invoke } from "@tauri-apps/api/core";
 import { labLabel } from "./lab-view";
-import { Icon, desktop, errorText } from "./ui";
+import { Icon, desktop, engineError } from "./ui";
 import { JourneyRail } from "./components/JourneyRail";
 import { areaProgress } from "./journey";
 import { HOW_IT_WORKS, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
@@ -45,7 +45,7 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
   async function forget(id: string) {
     setForgetting(null);
     try { setForgetResult({ labId: id, text: await onForget(id), failed: false }); }
-    catch (value) { setForgetResult({ labId: id, text: errorText(value), failed: true }); }
+    catch (value) { setForgetResult({ labId: id, text: engineError(value), failed: true }); }
   }
 
   async function create(event: FormEvent) {

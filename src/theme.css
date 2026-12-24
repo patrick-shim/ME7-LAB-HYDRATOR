@@ -56,6 +56,8 @@
   --j-ai: #d86ac4;
   --j-perception: #f0865e;
   --j-isoc: #f5b32e;
+  /* how much of a journey colour its text keeps: the rest is the text colour, so it reads on the panels */
+  --ink: 85%;
   --spectrum: linear-gradient(90deg, var(--j-identity), var(--j-network) 25%, var(--j-signals) 50%, var(--j-ai) 70%, var(--j-perception) 85%, var(--j-isoc));
 
   /* always-dark chrome */
@@ -124,4 +126,5 @@
   --info: #0a7499;
   --info-soft: rgba(10, 116, 153, 0.1);
   --focus: #1f6be0;
+  --ink: 50%;
 }

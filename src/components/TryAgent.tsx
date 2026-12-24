@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { T, t, tx } from "../i18n";
-import { Icon, errorText, openLink } from "../ui";
+import { Icon, engineError, openLink } from "../ui";
 import type { AgentReply, LabProfile, PerceptionCost, StepRecord } from "../types";
 
 /** Microsoft 365 Copilot, where Agents lists an agent published for you. */
@@ -56,12 +56,12 @@ export function TurnView({ turn }: { turn: Turn }) {
       {tool.error ? <p>{tx(tool.error)}</p> : <p><T text="{label} {value}" label={<strong>{t("Answered:")}</strong>} value={<code>{tool.output}</code>} /></p>}
     </details>)}
     {reply?.problems.map((problem, index) => <p key={index} className="chat-problem"><Icon name="warning" size={13} />{tx(problem)}</p>)}
-    {turn.error ? <p className="chat-problem"><Icon name="warning" size={13} />{errorText(turn.error)}</p> : <p>{turn.text}</p>}
+    {turn.error ? <p className="chat-problem"><Icon name="warning" size={13} />{tx(turn.error)}</p> : <p>{turn.text}</p>}
   </div>;
 }
 
 /** Lab overview > Try the agent: chat with the lab's Foundry agent, and where else to find it. */
-export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labId) }: { lab: LabProfile; signedIn: boolean; steps: StepRecord[]; agent?: string }) {
+export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labId), onError }: { lab: LabProfile; signedIn: boolean; steps: StepRecord[]; agent?: string; onError: (value: unknown) => void }) {
   const state = agentState(lab, steps);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [conversation, setConversation] = useState<string | null>(null);
@@ -78,7 +78,7 @@ export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labI
       setConversation(reply.conversation);
       setTurns(previous => [...previous, { who: "agent", text: reply.text, reply }]);
     } catch (value) {
-      setTurns(previous => [...previous, { who: "agent", text: "", error: String(value) }]);
+      setTurns(previous => [...previous, { who: "agent", text: "", error: engineError(value) }]);
     } finally {
       setBusy(false);
     }
@@ -100,7 +100,7 @@ export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labI
       {busy && <div className="chat-turn agent waiting"><span className="chat-who">{agent}</span><p><Icon name="refresh" size={13} spin />{t("Thinking… a tool call can take up to half a minute.")}</p></div>}
     </div>}
     <form className="chat-form" onSubmit={submit}>
-      <input value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE} placeholder={state.weather ? t("Ask about the weather, or about signing in and devices") : t("Ask about signing in, devices or Microsoft 365")} aria-label={t("Message for the agent")} disabled={!signedIn || !state.built || busy} />
+      <input value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE} placeholder={state.weather ? t("Ask about the weather, or about signing in and devices") : t("Ask about signing in, devices or Microsoft 365")} aria-label={t("Message for the agent")} disabled={!signedIn || !state.built} readOnly={busy} />
       <button className="button primary" type="submit" disabled={!signedIn || !state.built || busy || !draft.trim()}><Icon name={busy ? "refresh" : "arrow"} size={14} spin={busy} />{t("Send")}</button>
       {conversation && <button className="button ghost" type="button" onClick={() => { setTurns([]); setConversation(null); }} disabled={busy}>{t("New conversation")}</button>}
     </form>
@@ -115,9 +115,9 @@ export function TryAgentPanel({ lab, signedIn, steps, agent = agentName(lab.labI
             : <T text="Sent to your organization as {name}. It shows for everyone once you approve it in the Microsoft 365 admin center under Agents > Requests." name={<strong>{publishedName(lab.labId)}</strong>} />
           : <T text="Also in Microsoft 365 Copilot and Teams, only for you, as {name}: Copilot > Agents, or Teams > Apps. A new agent can take up to an hour to show there." name={<strong>{publishedName(lab.labId)}</strong>} />}</p>
         <div className="form-actions">
-          <button className="button small" type="button" onClick={() => void openLink(COPILOT_URL)}><Icon name="external" size={13} />{t("Open Microsoft 365 Copilot")}</button>
-          <button className="button small" type="button" onClick={() => void openLink(TEAMS_URL)}><Icon name="external" size={13} />{t("Open Teams")}</button>
-          {state.organization && !state.approved && <button className="button small" type="button" onClick={() => void openLink(AGENT_REQUESTS_URL)}><Icon name="external" size={13} />{t("Approve it (Agents > Requests)")}</button>}
+          <button className="button small" type="button" onClick={() => openLink(COPILOT_URL).catch(onError)}><Icon name="external" size={13} />{t("Open Microsoft 365 Copilot")}</button>
+          <button className="button small" type="button" onClick={() => openLink(TEAMS_URL).catch(onError)}><Icon name="external" size={13} />{t("Open Teams")}</button>
+          {state.organization && !state.approved && <button className="button small" type="button" onClick={() => openLink(AGENT_REQUESTS_URL).catch(onError)}><Icon name="external" size={13} />{t("Approve it (Agents > Requests)")}</button>}
         </div>
       </> : state.built && <p className="field-hint">{t("Hydrate also publishes it to Teams and Microsoft 365 Copilot (step Publish the sample agent to Teams and Microsoft 365 Copilot).")}</p>}
     </div>
@@ -141,24 +141,24 @@ export function CostView({ cost }: { cost: PerceptionCost }) {
 }
 
 /** Lab overview > Perception cost this month: read from Cost Management, never changed. */
-export function PerceptionCostPanel({ lab, signedIn }: { lab: LabProfile; signedIn: boolean }) {
+export function PerceptionCostPanel({ lab, signedIn, onError }: { lab: LabProfile; signedIn: boolean; onError: (value: unknown) => void }) {
   const [cost, setCost] = useState<PerceptionCost | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function check() {
     setBusy(true); setFailed(null);
-    try { setCost(await invoke<PerceptionCost>("perception_cost", { labId: lab.labId })); } catch (value) { setCost(null); setFailed(String(value)); } finally { setBusy(false); }
+    try { setCost(await invoke<PerceptionCost>("perception_cost", { labId: lab.labId })); } catch (value) { setCost(null); setFailed(engineError(value)); } finally { setBusy(false); }
   }
 
   return <section className="panel form-panel">
     <div className="panel-title"><span className="brand-chip"><Icon name="billing" size={20} /></span><h2>{t("Perception cost this month")}</h2></div>
     <p className="panel-copy">{t("Read from Cost Management in the resource group where Perception pay-as-you-go bills. The Defender portal's Cost & usage page reads the billing account, which Microsoft's internal billing accounts refuse; the resource group's costs can be read wherever your account may read that group. This only reads: it changes nothing of Perception's billing.")}</p>
     {cost && <CostView cost={cost} />}
-    {failed && <p className="guide-note" role="alert">{errorText(failed)}</p>}
+    {failed && <p className="guide-note" role="alert">{tx(failed)}</p>}
     <div className="form-actions">
       <button className="button" type="button" onClick={() => void check()} disabled={!signedIn || busy}><Icon name={busy ? "refresh" : "billing"} size={14} spin={busy} />{cost ? t("Check again") : t("Check Perception cost")}</button>
-      {cost?.portalUrl && <button className="button ghost" type="button" onClick={() => void openLink(cost.portalUrl)}><Icon name="external" size={14} />{t("Open Cost analysis")}</button>}
+      {cost?.portalUrl && <button className="button ghost" type="button" onClick={() => openLink(cost.portalUrl).catch(onError)}><Icon name="external" size={14} />{t("Open Cost analysis")}</button>}
     </div>
   </section>;
 }
