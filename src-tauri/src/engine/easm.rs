@@ -70,8 +70,11 @@ pub fn region(lab_region: &str) -> &'static str {
     }
 }
 
+/// EASM takes letters and digits only in a workspace name (no hyphens),
+/// so the lab id goes in without its hyphen: easme7lab202612241313.
 pub fn workspace_name(lab_id: &str) -> String {
-    format!("easm-e7lab-{lab_id}")
+    let id: String = lab_id.chars().filter(char::is_ascii_alphanumeric).collect();
+    format!("easme7lab{}", id.to_ascii_lowercase())
 }
 
 pub fn group_name(lab_id: &str) -> String {
@@ -114,7 +117,7 @@ pub fn portal_url(lab: &LabContext) -> String {
 }
 
 /// The data plane's address of the lab's workspace, such as
-/// https://eastus.easm.defender.microsoft.com/subscriptions/…/workspaces/easm-e7lab-….
+/// https://eastus.easm.defender.microsoft.com/subscriptions/…/workspaces/easme7lab….
 fn data_base(lab: &LabContext, endpoint: &str) -> String {
     let endpoint = endpoint.trim().trim_end_matches('/');
     let endpoint = if endpoint.starts_with("https://") { endpoint.to_owned() } else { format!("https://{endpoint}") };

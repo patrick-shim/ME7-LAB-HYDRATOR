@@ -119,7 +119,7 @@ Microsoft Defender External Attack Surface Management (EASM) looks at the lab fr
 
 | Step | How | What the app does |
 | --- | --- | --- |
-| Make a Defender EASM workspace | Automatic | Registers the `Microsoft.Easm` provider on the lab subscription if needed, and makes the workspace `easm-e7lab-<lab id>` in the lab's resource group, in a region EASM offers (East US for East US 2, the nearest one elsewhere) |
+| Make a Defender EASM workspace | Automatic | Registers the `Microsoft.Easm` provider on the lab subscription if needed, and makes the workspace `easme7lab<lab id without its hyphen>` in the lab's resource group, in a region EASM offers (East US for East US 2, the nearest one elsewhere) |
 | Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `e7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, and the WAF host name with that option), never your whole domain, runs it, and runs it again every week. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
 
 The panel **External attack surface** on the **Perception scenarios** page shows the last discovery, the hosts, what EASM confirmed that is not the lab's, and what EASM bills today. For each host:

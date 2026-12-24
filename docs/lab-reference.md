@@ -27,7 +27,7 @@ The lab id is the date and local time the lab was made, on the computer that mad
 | MCP server option | `cae-e7lab-<id>`, `e7lab-<id>-weather`, gateway `aigw-e7-<MMDD-HHMM>-<tenant>` (`aigw-e7lab-<id>` for a lab made before 1.0.40), Foundry connection `e7lab-<id>-weather-mcp` |
 | Juice Shop option | `e7lab-juice-shop` in its home `cae-e7lab-juice-home` (resource group `rg-e7lab-shared`), shared by the labs of a subscription |
 | Juice Shop behind Azure WAF option | `e7lab-juice-waf` in the same home; resource group `rg-e7lab-juice-waf` (tag `e7lab-home=juice-waf`) with Front Door `afd-e7lab-juice-waf`, endpoint `e7lab-juice-waf` and WAF policy `e7labjuicewaf` |
-| Defender EASM option | Workspace `easm-e7lab-<lab id>` in the lab's resource group, in a region EASM offers (East US for East US 2), with the discovery group `e7lab-<lab id>` |
+| Defender EASM option | Workspace `easme7lab<lab id without its hyphen>` in the lab's resource group, in a region EASM offers (East US for East US 2), with the discovery group `e7lab-<lab id>` |
 | Active Directory and Defender for Identity option | Resource group `rg-e7lab-<id>-identity` with the network `vnet-e7lab-<id>-identity` and the servers `vm-e7lab-<id>-dc` and `vm-e7lab-<id>-ws` (Windows names `e7dc-MMDD-HHMM` and `e7ws-MMDD-HHMM`, or `e7dc-<id>` and `e7ws-<id>` for a lab made before 1.0.40); the domain `e7lab-<id>.internal` (NetBIOS `E7LABMMDDHHMM`, or `E7LAB<ID>`) with its accounts `e7lab-…` in the OU `E7 Lab`. Once the domain is made, the domain controller's VM carries the tag `e7lab-domain`, so another computer that continues the lab sees it as made |
 | Tenant setup | the app registration tagged `e7-lab-hydrator` |
 

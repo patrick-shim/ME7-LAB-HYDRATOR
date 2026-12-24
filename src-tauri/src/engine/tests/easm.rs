@@ -22,6 +22,14 @@ fn regions_map_to_ones_easm_offers() {
 }
 
 #[test]
+fn the_workspace_name_is_letters_and_digits_only() {
+    // Azure refuses any other character: "Only alphanumeric characters are allowed."
+    let name = easm::workspace_name("20261224-1313");
+    assert_eq!(name, "easme7lab202612241313");
+    assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && name.len() <= 63);
+}
+
+#[test]
 fn seeds_are_the_lab_hosts_only() {
     let mut lab = easm_lab();
     assert_eq!(easm::seeds(&lab.options), vec!["juice.contoso.com"]);
@@ -54,11 +62,11 @@ async fn off_means_nothing_to_do() {
 async fn a_new_workspace_is_planned_with_its_cost_in_an_easm_region() {
     let lab = easm_lab();
     let api = FakeApi::lenient();
-    api.expect(Method::Get, "Microsoft.Easm/workspaces/easm-e7lab-abc123", 404, json!({ "error": { "code": "ResourceNotFound" } }));
+    api.expect(Method::Get, "Microsoft.Easm/workspaces/easme7lababc123", 404, json!({ "error": { "code": "ResourceNotFound" } }));
     let journal = Journal::in_memory().unwrap();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "easm-workspace" };
     let Inspection::Needed { changes } = EasmWorkspace.inspect(&ctx).await.unwrap() else { panic!("needed") };
-    assert!(changes[0].contains("easm-e7lab-abc123") && changes[0].contains("eastus)"), "{changes:?}");
+    assert!(changes[0].contains("easme7lababc123") && changes[0].contains("eastus)"), "{changes:?}");
     assert!(changes[1].starts_with("Cost: free for the first 30 days"), "{changes:?}");
 }
 
