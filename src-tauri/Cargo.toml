@@ -42,4 +42,5 @@ ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"
 arboard = { version = "3", default-features = false }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 serde_path_to_error = "0.1"

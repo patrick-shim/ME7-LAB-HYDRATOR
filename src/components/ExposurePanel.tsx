@@ -133,7 +133,7 @@ export function ExposurePanel({ lab, signedIn, locked, why, onSignIn, onError }:
   return <section className="panel form-panel">
     {heading}
     {intro}
-    {!view && busy === "read" && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what Defender EASM found…")}</span></div>}
+    {!view && busy === "read" && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading what Defender EASM and Perception know…")}</span><small>{t("Usually a few seconds. If Microsoft does not answer within a minute, the page shows the rest and says what is missing.")}</small></div>}
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
     {done && <div className="notice ok" role="status"><Icon name="check" size={17} /><div>{done}</div></div>}
     {view && !view.workspace && <div className="notice turn"><Icon name="hand" size={17} /><div>{t("Hydrate has not made the Defender EASM workspace yet. Choose Continue hydrating on Hydrate, which shows its cost first.")}</div></div>}

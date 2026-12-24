@@ -44,6 +44,41 @@ async fn the_hosts_show_their_last_perception_run() {
     assert!(lines.iter().any(|l| l.contains("finished with no report")), "{lines:?}");
 }
 
+/// Answers what is scripted, and never answers an address that holds `silent`.
+struct Silent(FakeApi, &'static str);
+
+#[async_trait::async_trait]
+impl Api for Silent {
+    async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+        if url.contains(self.1) {
+            std::future::pending::<()>().await;
+        }
+        self.0.send(method, url, body).await
+    }
+}
+
+/// A service that never answers does not keep the panel from showing the rest.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
+    let lab = exposure_lab();
+    let sessions = json!({ "value": [{ "id": "s-1", "displayName": "Run web pen test", "status": "running", "statusDetail": "inProgress", "createdDateTime": "2026-12-24T19:47:07Z" }] });
+    let scripted = || {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, sessions.clone());
+        api.expect(Method::Get, "sessions/s-1/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] }));
+        api
+    };
+    let view = exposure::view(&Silent(scripted(), "easm"), &lab, Some("https://eastus.easm.defender.microsoft.com".into())).await;
+    assert!(view.easm_problem.as_deref().unwrap().contains("did not answer in time"), "{:?}", view.easm_problem);
+    assert!(view.workspace, "it must not ask to make a workspace it could not read");
+    assert!(view.hosts[0].last_run.as_ref().unwrap().running(), "Perception's part still shows");
+    let view = exposure::view(&Silent(scripted(), "agenticSecurity"), &lab, None).await;
+    assert!(view.perception_problem.as_deref().unwrap().contains("did not answer in time"), "{:?}", view.perception_problem);
+    assert_eq!(view.hosts.len(), 2);
+    let view = exposure::view(&Silent(scripted(), "agentRuns"), &lab, None).await;
+    assert!(view.perception_problem.is_none() && view.hosts[0].last_run.as_ref().unwrap().running(), "the session's own state shows");
+}
+
 #[tokio::test]
 async fn a_session_is_done_when_its_last_agent_is() {
     let session = json!({ "id": "s-1", "displayName": "Protect web app", "status": "succeeded", "statusDetail": "completed", "createdDateTime": "2026-12-24T16:38:33Z", "lastModifiedDateTime": "2026-12-24T17:11:26.2217873Z" });

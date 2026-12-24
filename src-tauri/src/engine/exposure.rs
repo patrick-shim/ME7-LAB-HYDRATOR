@@ -16,8 +16,11 @@ use super::mcp::text;
 use super::perception_mcp;
 use super::LabContext;
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::time::timeout;
 
 /// Perception's playbooks the panel starts, by their unique names.
 pub const PEN_TEST: &str = "red-web-pentest";
@@ -177,43 +180,59 @@ fn host_list(options: &super::LabOptions, discovery: Option<&Discovery>) -> Vec<
     hosts
 }
 
+/// How long the panel waits for one Microsoft service before it shows the
+/// rest without it. A read is several requests, each with its own retries.
+const PATIENCE: Duration = Duration::from_secs(25);
+/// How long it waits for a session's own details; the session's state shows
+/// without them.
+const DETAILS: Duration = Duration::from_secs(10);
+const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
+
+/// The host a session was started on, with the session.
+async fn target(api: &dyn Api, session: Value) -> Option<(String, RunRow)> {
+    let inputs = api.get(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await.ok()?;
+    let host = inputs.get("value").and_then(Value::as_array)?.iter().find(|i| text(i, "/kind") == "target").map(|i| text(i, "/value"))?;
+    Some((host.trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase(), session_row(&session)))
+}
+
 /// The newest session of each host, from Perception's recent sessions.
-async fn last_runs(api: &dyn Api, hosts: &[String]) -> Result<Vec<(String, RunRow)>, String> {
+async fn last_sessions(api: &dyn Api, hosts: &[String]) -> Result<Vec<(String, RunRow)>, String> {
     let page = api.get(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}")).await?;
     let mut sessions: Vec<Value> = page.get("value").and_then(Value::as_array).cloned().unwrap_or_default();
     sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
+    sessions.truncate(RECENT);
+    // A few at a time, newest first, until every host has its session.
+    let reads: Vec<_> = sessions.into_iter().map(|session| target(api, session)).collect();
+    let mut read = futures_util::stream::iter(reads).buffered(4);
     let mut found: Vec<(String, RunRow)> = Vec::new();
-    for session in sessions.iter().take(RECENT) {
-        if found.len() == hosts.len() {
-            break;
-        }
-        let id = text(session, "/id");
-        let Ok(inputs) = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/inputs")).await else { continue };
-        let target = inputs
-            .get("value")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|i| text(i, "/kind") == "target")
-            .map(|i| text(i, "/value").trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase());
-        if let Some(host) = target.filter(|t| hosts.contains(t) && !found.iter().any(|(h, _)| h == t)) {
-            let mut row = session_row(session);
-            if ["running", "succeeded"].contains(&row.status.as_str()) {
-                // Without this read the session's own state still shows.
-                if let Ok(runs) = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await {
-                    by_agent_runs(&mut row, &runs);
-                }
+    while found.len() < hosts.len() {
+        let Some(next) = read.next().await else { break };
+        if let Some((host, row)) = next {
+            if hosts.contains(&host) && !found.iter().any(|(h, _)| *h == host) {
+                found.push((host, row));
             }
-            if row.status == "succeeded" {
-                // A finished run leaves its report as outputs; none means it did not test.
-                if let Ok(outputs) = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await {
-                    row.no_report = outputs.get("value").and_then(Value::as_array).is_some_and(|v| v.is_empty());
-                }
-            }
-            found.push((host, row));
         }
     }
     Ok(found)
+}
+
+/// The session as its agents left it, and whether it left a report. Without
+/// these reads the session's own state still shows.
+async fn details(api: &dyn Api, host: String, mut row: RunRow) -> (String, RunRow) {
+    let url = |part: &str| format!("{GRAPH}/{SESSIONS}/{}/{part}", row.id);
+    let (agents, outputs) = (url("agentRuns"), url("outputs"));
+    if ["running", "succeeded"].contains(&row.status.as_str()) {
+        if let Ok(Ok(runs)) = timeout(DETAILS, api.list(&agents)).await {
+            by_agent_runs(&mut row, &runs);
+        }
+    }
+    if row.status == "succeeded" {
+        // A finished run leaves its report as outputs; none means it did not test.
+        if let Ok(Ok(outputs)) = timeout(DETAILS, api.get(&outputs)).await {
+            row.no_report = outputs.get("value").and_then(Value::as_array).is_some_and(|v| v.is_empty());
+        }
+    }
+    (host, row)
 }
 
 async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
@@ -224,36 +243,55 @@ async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
 /// Everything the panel shows. Reads only.
 pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> ExposureView {
     let mut view = ExposureView { portal_url: easm::portal_url(lab), ..Default::default() };
-    match easm::lab_endpoint(api, lab, endpoint).await {
-        Ok(Some(endpoint)) => {
-            view.workspace = true;
-            match easm::discovery(api, lab, &endpoint).await {
-                Ok(discovery) => view.discovery = Some(discovery),
-                Err(e) => view.easm_problem = Some(format!("Defender EASM could not be read: {e}")),
+    // The host behind the WAF needs no answer from EASM, so read both at once.
+    let easm = async {
+        match easm::lab_endpoint(api, lab, endpoint).await? {
+            Some(endpoint) => Ok::<_, String>((true, Some(easm::discovery(api, lab, &endpoint).await))),
+            None => Ok((false, None)),
+        }
+    };
+    let waf = async { if lab.options.juice_waf { timeout(PATIENCE, waf_summary(api, lab)).await.ok().flatten() } else { None } };
+    let (easm, waf) = tokio::join!(timeout(PATIENCE, easm), waf);
+    let unread = |e: &str| Some(format!("Defender EASM could not be read: {e}"));
+    match easm {
+        Ok(Ok((made, discovery))) => {
+            view.workspace = made;
+            match discovery {
+                Some(Ok(discovery)) => view.discovery = Some(discovery),
+                Some(Err(e)) => view.easm_problem = unread(&e),
+                None => {}
             }
         }
-        Ok(None) => {}
-        Err(e) => view.easm_problem = Some(format!("Defender EASM could not be read: {e}")),
+        Ok(Err(e)) => view.easm_problem = unread(&e),
+        // Whether the workspace is made is not known: do not ask to make it.
+        Err(_) => (view.workspace, view.easm_problem) = (true, unread(NO_ANSWER)),
     }
     let hosts = host_list(&lab.options, view.discovery.as_ref());
     let mut records: Vec<DnsRecord> = hosts.iter().map(|(h, _)| owner_record(&lab.options, h)).collect();
     // Only a record with a token is worth asking public DNS about.
     let mut asked: Vec<DnsRecord> = records.iter().filter(|r| !r.value.is_empty()).cloned().collect();
-    juice::look_up(&mut asked).await;
+    let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
+    let (_, sessions) = tokio::join!(juice::look_up(&mut asked), timeout(PATIENCE, last_sessions(api, &names)));
     for record in records.iter_mut() {
         if let Some(seen) = asked.iter().find(|a| a.fqdn == record.fqdn) {
             *record = seen.clone();
         }
     }
-    let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
-    let runs = match last_runs(api, &names).await {
-        Ok(runs) => runs,
-        Err(e) => {
-            view.perception_problem = Some(format!("Perception's sessions could not be read: {e}"));
+    let unread = |e: &str| Some(format!("Perception's sessions could not be read: {e}"));
+    let runs = match sessions {
+        Ok(Ok(found)) => {
+            let reads: Vec<_> = found.into_iter().map(|(host, row)| details(api, host, row)).collect();
+            futures_util::future::join_all(reads).await
+        }
+        Ok(Err(e)) => {
+            view.perception_problem = unread(&e);
+            Vec::new()
+        }
+        Err(_) => {
+            view.perception_problem = unread(NO_ANSWER);
             Vec::new()
         }
     };
-    let waf = if lab.options.juice_waf { waf_summary(api, lab).await } else { None };
     let seen: Vec<String> = view.discovery.as_ref().map(|d| d.hosts.iter().map(|h| h.name.clone()).collect()).unwrap_or_default();
     view.hosts = hosts
         .into_iter()
