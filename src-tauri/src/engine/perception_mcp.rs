@@ -2,8 +2,8 @@
 //! portal does. Microsoft Graph can make a Run web pen test session too, but
 //! has no way to say it is started by hand, and that session never runs.
 //!
-//! The app calls three of its tools: `list_playbooks` (what a playbook takes),
-//! `list_sessions` and `start_session`. It signs in as you, with
+//! The app calls four of its tools: `list_playbooks` (what a playbook takes),
+//! `list_sessions`, `list_agent_runs` and `start_session`. It signs in as you, with
 //! Perception.Operate.All.
 
 use super::exposure;
@@ -71,6 +71,12 @@ impl<'a> Perception<'a> {
     pub async fn sessions(&mut self) -> Result<Vec<Value>, ApiError> {
         let page = self.tool("list_sessions", json!({ "pageSize": SESSIONS_AT_ONCE })).await?;
         page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of sessions.".into()))
+    }
+
+    /// The agents' runs in one session.
+    pub async fn agent_runs(&mut self, session: &str) -> Result<Vec<Value>, ApiError> {
+        let page = self.tool("list_agent_runs", json!({ "sessionId": session })).await?;
+        page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of agent runs.".into()))
     }
 
     /// Starts the playbook and returns Perception's session. Billed.

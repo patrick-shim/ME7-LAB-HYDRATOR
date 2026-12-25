@@ -17,10 +17,10 @@ const TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// prompt comes to the front instead of waiting as a flashing taskbar button.
 pub static OWNER_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-/// Lets the next window (the administrator prompt) come to the front: only
+/// Lets the next window (the administrator prompt, a sign-in) come to the front: only
 /// the app in the foreground can hand that on.
 #[cfg(windows)]
-fn allow_prompt_to_front() {
+pub(crate) fn allow_next_window_to_front() {
     #[link(name = "user32")]
     extern "system" {
         fn AllowSetForegroundWindow(process: u32) -> i32;
@@ -64,7 +64,7 @@ where
     let mut waiting_for_approval = false;
     #[cfg(windows)]
     if !check_only {
-        allow_prompt_to_front();
+        allow_next_window_to_front();
     }
     let mut spawn_error = None;
     for shell in shells() {

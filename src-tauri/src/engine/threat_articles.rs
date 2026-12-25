@@ -71,25 +71,27 @@ pub struct Look {
     pub problem: String,
 }
 
-/// The newest article Microsoft published.
-pub async fn newest_article() -> Result<Article, String> {
+/// The articles Microsoft published last, newest first.
+pub async fn newest_articles() -> Result<Vec<Article>, String> {
     let read = async {
         let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(30)).user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION"))).build()?;
         client.get(FEED).send().await?.error_for_status()?.text().await
     };
     let feed = read.await.map_err(|e| format!("The Microsoft Security Blog could not be read: {}.", e.without_url()))?;
-    newest(&feed).ok_or_else(|| "The Microsoft Security Blog's feed named no threat article the app could read.".into())
+    let articles = in_feed(&feed);
+    if articles.is_empty() { Err("The Microsoft Security Blog's feed named no threat article the app could read.".into()) } else { Ok(articles) }
 }
 
-/// The newest article in an RSS feed.
-pub fn newest(feed: &str) -> Option<Article> {
+/// The articles in an RSS feed, newest first; none when it is not one.
+pub fn in_feed(feed: &str) -> Vec<Article> {
     let mut reader = quick_xml::Reader::from_str(feed);
     let mut articles = vec![];
     // Title, link and publication date of the item being read, and which of them the text belongs to.
     let mut item = [const { String::new() }; 3];
     let mut part = None;
     loop {
-        match reader.read_event().ok()? {
+        let Ok(event) = reader.read_event() else { return vec![] };
+        match event {
             Event::Start(tag) => match tag.name().as_ref() {
                 "item" => item = Default::default(),
                 "title" => part = Some(0),
@@ -115,7 +117,8 @@ pub fn newest(feed: &str) -> Option<Article> {
             _ => {}
         }
     }
-    articles.into_iter().max_by_key(|a| a.published)
+    articles.sort_by_key(|a: &Article| std::cmp::Reverse(a.published));
+    articles
 }
 
 fn article([title, link, date]: &[String; 3]) -> Option<Article> {
@@ -179,10 +182,8 @@ fn why_not(sessions: &[Value], last_start: Option<&str>, article: &Article, now:
     })
 }
 
-/// By its tag; one without it, by the name Perception gave the session.
 fn of_playbook(session: &Value) -> bool {
-    let tags = session.get("tags").map(Value::to_string).unwrap_or_default();
-    if tags.contains("playbookId=") { tags.contains(&format!("playbookId={PLAYBOOK}")) } else { text(session, "/displayName").contains(PROTECT_THREAT) }
+    super::playbooks::of_playbook(session, PLAYBOOK, PROTECT_THREAT)
 }
 
 /// Which of a session's fields names the article differs by how it was

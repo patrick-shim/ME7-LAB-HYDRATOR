@@ -26,8 +26,8 @@ The app gives the lab an id from the date and local time it is made, for example
 
 ## 2. Connect
 
-1. **Set up tenant**, once per tenant. Sign in as a Global Administrator of the lab tenant (**Cancel** stops it; nothing changes before the sign-in finishes). Setup creates an app registration tagged `me7-lab-hydrator` and consents to its permissions for your account only. It reuses the lab's own registration when it finds one that nobody else owns or has consented to, and stops with what to undo when someone has added an owner or a secret to it. The permissions and why each is needed are in [setup](setup.md). To use a registration an admin made instead, choose **Advanced: use an app registration an admin already made**.
-2. **Open sign-ins and portals in**: the Edge profile signed in to the lab tenant, an **Edge InPrivate window** (nothing saved; best on a shared or work computer), or the default browser.
+1. **Open sign-ins and portals in**: the Edge profile signed in to the lab tenant, an **Edge InPrivate window** (nothing saved; best on a shared or work computer), or the default browser. In Edge a sign-in opens as a small window of its own. While the app waits for it, a message over the page says where it opened and how much time is left. **Show the sign-in window** brings it to the front; if you closed it, **Open sign-in again** opens it once more. The app closes that window when the sign-in is over.
+2. **Set up tenant**, once per tenant. Sign in as a Global Administrator of the lab tenant (**Cancel** stops it; nothing changes before the sign-in finishes). Setup creates an app registration tagged `me7-lab-hydrator` and consents to its permissions for your account only. It reuses the lab's own registration when it finds one that nobody else owns or has consented to, and stops with what to undo when someone has added an owner or a secret to it. The permissions and why each is needed are in [setup](setup.md). To use a registration an admin made instead, choose **Advanced: use an app registration an admin already made**.
 3. **Sign in with Microsoft**, with MFA as usual. The app keeps the sign-in in Windows Credential Manager or the macOS Keychain, so it signs in by itself after a restart or an update; **Sign out** forgets it. **Sign in again** picks up a role you just activated in PIM, or another account of the tenant. When the tenant asks for more verification for Azure, Foundry or Exchange Online, the browser opens for it before a run, never in the middle of one.
 4. **Choose the Azure subscription** that pays for the lab. You need Owner on it: if you are not, the first Hydrate step tries to assign it, and otherwise says what a subscription Owner must do.
 
@@ -129,7 +129,7 @@ Needs the Perception scenarios option ([details](perception.md#perception-scenar
 Needs the OWASP Juice Shop option.
 
 - **With Defender EASM** ([details](perception.md#defender-easm-lab-option)), the page lists the lab's web hosts with their owner check and last Perception run. It starts Perception's playbooks, after it asks, because Perception bills each run: **Start the pen test** on one host, **Test both hosts** to compare Juice Shop with and without the WAF, and **Start Protect web app** on the host behind the WAF.
-- **Without Defender EASM**, the page gives the host names, and you start the playbooks yourself in the Defender portal.
+- **Without Defender EASM**, the page gives the host names, and you start the playbooks on **Perception playbooks**.
 - **Reset WAF** (with the Juice Shop behind Azure WAF option) puts the WAF policy back as it started. **Run discovery again** asks EASM to look again, and **Set aside what is not the lab's** stops EASM billing assets that are not the lab's.
 
 ### Active Directory
@@ -140,7 +140,7 @@ Needs the Active Directory and Defender for Identity option ([details](perceptio
 
 - **What this lab gives Perception:** what the scenario built, the findings in it, and which playbooks work on each.
 - **New threat articles:** whether the lab starts **Protect against a threat** by itself ([details](perception.md#new-threat-articles-lab-option)).
-- **The playbook list**, those you can run now first: each playbook with the Perception agents it runs (each on its team's red, blue or green tile, as the Defender portal shows them), what it asks for, and the value to give it with **Copy**. You run it in the Defender portal, and its result shows there under **Perception > Sessions**.
+- **The playbook list**, those you can run now first: each playbook with the Perception agents it runs (each on its team's red, blue or green tile, as the Defender portal shows them), what it asks for, and the value to give it with **Copy**. **Start** shows what the playbook works on and about what a run costs, and starts it once you agree. The page then shows whether it runs, waits for you or is done, and which agents work in it; the app tells you when it ends. You read the result in Perception, which the page links to ([details](perception.md#start-a-playbook-from-the-app)).
 
 ## 7. Save cost or Dehydrate
 

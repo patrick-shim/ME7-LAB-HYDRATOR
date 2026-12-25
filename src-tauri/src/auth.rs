@@ -9,6 +9,7 @@
 //! https://learn.microsoft.com/entra/identity-platform/reply-url
 //! https://docs.rs/oauth2/5.0.0/oauth2/
 
+use crate::signin_wait::Purpose;
 use oauth2::basic::{BasicClient, BasicTokenResponse, BasicTokenType};
 use oauth2::{
     AccessToken, AuthUrl, AuthorizationCode, ClientId, CsrfToken, EndpointNotSet, EndpointSet,
@@ -291,7 +292,7 @@ impl BrowserSignIn {
         let signed_in = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("The browser sign-in was cancelled.".into()),
-            result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, self.hint.as_deref(), crate::browser::open)) => {
+            result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, self.hint.as_deref(), (Purpose::Access(resource_name(self.resource)), cancel.clone()), crate::browser::open_sign_in)) => {
                 result.map_err(|_| "The browser sign-in timed out after five minutes.".to_string())??
             }
         };
@@ -616,7 +617,7 @@ where
     let graph = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Sign-in was cancelled.".into()),
-        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config.clone(), &scopes, None, open_browser)) => {
+        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config.clone(), &scopes, None, (Purpose::Connect, cancel.clone()), open_browser)) => {
             result.map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())??
         }
     };
@@ -632,7 +633,7 @@ const GRAPH_POWERSHELL_CLIENT: &str = "14d82eec-204b-4c2f-b7e8-296a70dab67e";
 
 /// Browser sign-in for tenant setup, through this app's own loopback flow
 /// rather than PowerShell's (which needs a console window on Windows).
-pub async fn admin_setup_token<F>(tenant: &str, open_browser: F) -> Result<String, String>
+pub async fn admin_setup_token<F>(tenant: &str, cancel: CancellationToken, open_browser: F) -> Result<String, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
@@ -643,7 +644,7 @@ where
         .iter()
         .map(|s| format!("https://graph.microsoft.com/{s}"))
         .collect();
-    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config, &scopes, None, open_browser))
+    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config, &scopes, None, (Purpose::Setup, cancel), open_browser))
         .await
         .map_err(|_| SETUP_SIGN_IN_TIMED_OUT.to_string())??;
     Ok(signed_in.token.value.secret().to_owned())
@@ -680,8 +681,9 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
 ];
 
 /// One browser sign-in for `scopes`: the access token, and the refresh token
-/// that comes with it.
-async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<Refreshed, String>
+/// that comes with it. `wait` is what it is for and the token its caller
+/// waits with, for the message the window shows meanwhile.
+async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, wait: (Purpose, CancellationToken), open_browser: F) -> Result<Refreshed, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
@@ -711,10 +713,11 @@ where
         request = request.add_scope(Scope::new(scope.clone()));
     }
     let (authorization_url, state) = request.url();
-    open_browser(authorization_url.as_str())
+    let waiting = crate::signin_wait::begin(authorization_url.as_str(), SIGN_IN_TIMEOUT, wait.0, wait.1, open_browser)
         .map_err(|_| "Could not open your default browser. Check your default browser settings and retry sign-in.".to_string())?;
-
-    let code = wait_for_callback(&listener, port, state.secret()).await?;
+    let code = wait_for_callback(&listener, port, state.secret()).await;
+    waiting.answered();
+    let code = code?;
     let http = token_http_client()?;
     let response = client.exchange_code(AuthorizationCode::new(code))
         .set_pkce_verifier(verifier)
@@ -1173,9 +1176,9 @@ async fn wait_for_callback(
             };
         let outcome = parse_callback(&request, port, state);
         let (status, body) = match &outcome {
-            Callback::Invalid => ("400 Bad Request", "This request is not a valid sign-in callback. Return to the app or finish sign-in in the original browser tab."),
+            Callback::Invalid => ("400 Bad Request", "This request is not a valid sign-in callback. Return to the app or finish sign-in in the original browser window."),
             Callback::Denied(_) => ("200 OK", "Microsoft sign-in was not completed. Return to Microsoft ME7 Lab Hydrator: it shows why and what to do."),
-            Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this tab and return to Microsoft ME7 Lab Hydrator."),
+            Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this window and return to Microsoft ME7 Lab Hydrator."),
         };
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}", body.len());
         let _ = tokio::time::timeout(

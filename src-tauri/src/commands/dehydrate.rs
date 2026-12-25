@@ -340,13 +340,16 @@ pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, s
                     give_back(slot, &cancel);
                 }
             }
+            activitylog::note(&lab_id, "", &format!("Removing the tenant setup: {step}"));
             let _ = app.emit("setup-progress", step);
         })
         .await;
         give_back(state.setup_cancel.lock().await, &cancel);
         kept = removed
         // The setup's own words name setup buttons; this is the removal.
-        .map_err(|e| bootstrap::removal_message(&e, None))?
+        .map_err(|e| bootstrap::removal_message(&e, None))
+        // The log's "ended" line alone reads like a removal that worked.
+        .inspect_err(|why| activitylog::note(&lab_id, "", &format!("Removing the tenant setup failed: {why}")))?
         .kept;
     }
     cancel_sign_in(state.clone()).await?;

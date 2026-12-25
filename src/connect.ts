@@ -54,7 +54,7 @@ export function connectFlow(host: ConnectHost): ConnectFlow {
       return true;
     } catch (value) {
       // Cancel ends only the wait for the browser: any other end is said.
-      if (!(isFor(cancelled, now) && /was cancelled/.test(engineError(value)))) host.onError(value);
+      if (!ownCancel(value)) host.onError(value);
       return false;
     } finally { host.onEnd(now); }
   }
@@ -75,7 +75,7 @@ export function connectFlow(host: ConnectHost): ConnectFlow {
     } catch (value) {
       const missing = appMissing(value);
       if (missing) host.onAppMissing(labId, missing.message);
-      else if (!isFor(cancelled, now)) host.onError(value);
+      else if (!isFor(cancelled, now) && !ownCancel(value)) host.onError(value);
       host.onSession(await goBack(before));
     } finally { host.onEnd(now); }
   }
@@ -104,6 +104,11 @@ export function connectFlow(host: ConnectHost): ConnectFlow {
       try { await host.call(now.work === "setup" ? "cancel_setup" : "cancel_sign_in"); } catch (value) { host.onError(value); }
     },
   };
+}
+
+/** The person chose Cancel, on Connect or on the sign-in message over the page: nothing to report. */
+function ownCancel(value: unknown): boolean {
+  return /was cancelled/.test(engineError(value));
 }
 
 function isFor(cancelled: Connecting | null, now: Connecting): boolean {

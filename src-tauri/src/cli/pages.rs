@@ -202,3 +202,25 @@ pub(super) async fn log(args: &Args, id: String) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `cli playbook`: the last runs; --name shows what a run would be, --yes starts it.
+pub(super) async fn playbook(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    match args.value("name") {
+        None => {
+            let runs = crate::playbook_runs_for(state, &id).await;
+            save_rotated(state, &id).await?;
+            runs?.iter().for_each(|run| println!("{}", engine::playbooks::run_line(run)));
+        }
+        Some(name) if !args.flag("yes") => {
+            let offer = crate::playbook_offer_for(state, &id, name).await;
+            save_rotated(state, &id).await?;
+            engine::playbooks::offer_lines(&offer?).iter().for_each(|line| println!("{line}"));
+        }
+        Some(name) => {
+            let run = crate::playbook_start_for(state, &id, name, args.value("target")).await;
+            save_rotated(state, &id).await?;
+            println!("{}", engine::playbooks::run_line(&run?));
+        }
+    }
+    Ok(())
+}

@@ -94,9 +94,7 @@ pub(super) async fn sign_in(state: &AppState, args: &Args, id: String) -> Result
         return Err(super::output::for_command_line(&message, Some(&id)));
     }
     eprintln!("Opening the browser for sign-in (5 minute limit)...");
-    let auth = auth::sign_in(config, CancellationToken::new(), |url| {
-        crate::browser::open(url)
-    })
+    let auth = auth::sign_in(config, CancellationToken::new(), crate::browser::open_sign_in)
     .await?;
     // A sign-in kept earlier is replaced by this one: left as it was,
     // an expired one would fail every later command again.
@@ -112,7 +110,6 @@ pub(super) async fn sign_in(state: &AppState, args: &Args, id: String) -> Result
         strict: false,
         again: "Run cli sign-in again to finish it.",
         cancel: "press Ctrl+C to stop waiting.",
-        shown: &|_: Option<&str>| {},
     };
     for resource in [Resource::GraphWrite, Resource::Azure, Resource::Foundry, Resource::Exchange] {
         if let Err(error) = crate::ensure_access(state, &id, resource, &|message: &str| eprintln!("{message}"), &ask).await {
@@ -226,10 +223,14 @@ pub(super) async fn remove_setup(state: &AppState, args: &Args, id: String) -> R
     let mut kept = String::new();
     if !profile.client_id.is_empty() {
         let keep = state.profiles.client_ids_of_other_labs(&id)?;
-        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| eprintln!("SETUP: {step}"))
-            .await
-            .map_err(|e| bootstrap::removal_message(&e, Some(&id)))?
-            .kept;
+        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| {
+            crate::activitylog::note(&id, "", &format!("Removing the tenant setup: {step}"));
+            eprintln!("SETUP: {step}");
+        })
+        .await
+        .map_err(|e| bootstrap::removal_message(&e, Some(&id)))
+        .inspect_err(|why| crate::activitylog::note(&id, "", &format!("Removing the tenant setup failed: {why}")))?
+        .kept;
     }
     // As in the window: the lab leaves this PC with its setup. Its app is
     // deleted, so a sign-in the credential store would not remove opens nothing.

@@ -188,6 +188,13 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     // running lab's, whatever URL they were recorded under.
     if !search.known.live_device {
         search.devices().await;
+        // The Active Directory servers' too, once their group is off the
+        // record. One Dehydrate could not delete stays on it: they may run.
+        let group = key(&super::identity::group_url(&lab.subscription_id, &lab.lab_id));
+        let recorded = journal.open_entries(&lab.lab_id)?.iter().any(|entry| matches!(&entry.change, Change::Created { delete_url, .. } | Change::Pending { delete_url, .. } if key(delete_url) == group));
+        if !recorded {
+            search.server_devices().await;
+        }
     }
     Ok(Findings { leftovers: search.found, unchecked: search.unchecked, notes: vec![] })
 }
@@ -471,16 +478,30 @@ impl Search<'_> {
                 });
             }
         }
-        for d in entra {
-            self.add(Leftover {
-                kind: "Entra device".into(),
-                name: s(&d, "displayName"),
-                delete_url: Some(format!("{GRAPH}/v1.0/devices/{}", s(&d, "id"))),
-                purge_url: None,
-                billable: false,
-                held: false,
-            });
+        for d in &entra {
+            self.entra_device(d);
         }
+    }
+
+    /// The Entra records Defender for Endpoint gives the Active Directory servers.
+    async fn server_devices(&mut self) {
+        let names = [super::identity::Role::Dc, super::identity::Role::Ws].map(|role| super::identity::computer_name(&self.lab.lab_id, role));
+        let filter = names.iter().map(|name| format!("displayName eq '{}'", quote(name))).collect::<Vec<_>>().join(" or ");
+        let found = self.read(self.api.list(&format!("{GRAPH}/v1.0/devices?$filter={filter}&$select=id,displayName")).await, "Entra devices");
+        for d in found.iter().filter(|d| names.iter().any(|name| name.eq_ignore_ascii_case(&s(d, "displayName")))) {
+            self.entra_device(d);
+        }
+    }
+
+    fn entra_device(&mut self, device: &Value) {
+        self.add(Leftover {
+            kind: "Entra device".into(),
+            name: s(device, "displayName"),
+            delete_url: Some(format!("{GRAPH}/v1.0/devices/{}", s(device, "id"))),
+            purge_url: None,
+            billable: false,
+            held: false,
+        });
     }
 }
 

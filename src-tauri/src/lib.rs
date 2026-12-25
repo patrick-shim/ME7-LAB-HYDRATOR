@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod bootstrap;
 mod browser;
+mod edge_window;
 mod closing;
 pub mod cli;
 mod computer;
@@ -20,6 +21,7 @@ mod prereqs;
 mod purview;
 mod readiness;
 mod secretclip;
+mod signin_wait;
 mod timezone;
 mod updater;
 mod commands;
@@ -34,7 +36,7 @@ pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_optio
 pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, window_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::{once_off, turn_identity_off, turn_threat_articles_off};
-pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
+pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
@@ -260,6 +262,17 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            let shown = handle.clone();
+            signin_wait::watch(move |now, answered| {
+                let _ = shown.emit("sign-in-waiting", now);
+                // The browser is done: back to the app, which goes on.
+                if answered {
+                    if let Some(window) = shown.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
+            });
             engine::activity::set_sink(Box::new(move |lab_id, step_id, message| {
                 let _ = handle.emit("lab-activity", json!({ "labId": lab_id, "stepId": step_id, "message": message }));
             }));
@@ -279,10 +292,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::labs::copy_secret, commands::labs::list_labs, commands::labs::start_lab, commands::labs::forget_lab, commands::labs::setup_tenant, commands::labs::set_client_id,
-            commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_access_sign_in, commands::session::cancel_setup, commands::session::sign_out, commands::session::stop_operation,
+            commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_setup, commands::session::waiting_sign_in, commands::session::show_sign_in, commands::session::cancel_waiting_sign_in, commands::session::sign_out, commands::session::stop_operation,
             commands::options::list_subscriptions, commands::options::select_subscription, commands::options::list_license_skus, commands::options::license_plan, commands::options::persona_catalog, commands::options::default_options, commands::options::time_zones, commands::options::save_options, commands::options::scan_readiness,
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
-            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::threat_article_look, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
+            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::threat_article_look, commands::scenarios::playbook_runs, commands::scenarios::playbook_offer, commands::scenarios::playbook_start, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
             commands::status::vm_access, commands::status::lab_status, commands::status::issue_access_pass, commands::status::vm_power,
             commands::dehydrate::tenant_wide_preview, commands::dehydrate::dehydrate_preview, commands::dehydrate::dehydrate_lab, commands::dehydrate::remove_tenant_setup, commands::dehydrate::setup_removal_blocker, commands::dehydrate::grants_checked,
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,

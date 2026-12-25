@@ -1,6 +1,6 @@
 /** The frame every practice page shares: its heading, its three numbered parts, and a row in one of them. */
 
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useConfirmFocus } from "../confirm-focus";
 import { Icon, type IconName } from "../ui";
 import { t } from "../i18n";
@@ -54,8 +54,9 @@ export function Confirm({ open, label, icon = "play", disabled, onStart, onCance
   open: boolean; label: string; icon?: IconName; disabled: boolean; onStart: () => void; onCancel: () => void; children: ReactNode;
 }) {
   const question = useConfirmFocus<HTMLDivElement>(open);
-  return open && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={label}><Icon name="hand" size={17} /><div>
-    {children}
+  const about = useId();
+  return open && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={label} aria-describedby={about}><Icon name="hand" size={17} /><div>
+    <div id={about}>{children}</div>
     <div className="form-actions">
       <button className="button primary small" onClick={onStart} disabled={disabled}><Icon name={icon} size={13} />{label}</button>
       <button className="button ghost small" onClick={onCancel}>{t("Cancel")}</button>

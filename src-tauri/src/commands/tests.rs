@@ -799,6 +799,16 @@ fn removing_the_tenant_setup_is_an_operation_that_an_update_waits_for() {
     assert!(removal.find("take_busy(&state, &app, &lab_id").unwrap() < removal.find("bootstrap::run").unwrap());
 }
 
+/// A removal whose sign-in never came ended after five minutes with only
+/// "started" and "ended" in the log, as one that worked does.
+#[test]
+fn a_tenant_setup_removal_logs_its_steps_and_why_it_failed() {
+    for source in [include_str!("dehydrate.rs"), include_str!("../cli/setup.rs")] {
+        assert!(source.contains("Removing the tenant setup: {step}"));
+        assert!(source.contains("Removing the tenant setup failed: {why}"));
+    }
+}
+
 /// "Cannot tell" is not "nothing is missing": a read of the lab app's
 /// permissions that could not renew its token is an error, so the window
 /// keeps the notices it shows and the command line does not print OK.
@@ -875,12 +885,12 @@ fn a_missing_app_registration_stops_a_sign_in_before_the_browser_opens() {
     assert!(sign_in.find("auth::sign_in(config, cancel.clone()").is_some_and(|at| at > asked), "the browser opens after the answer");
     assert!(sign_in[..asked].contains("_ = cancel.cancelled() =>"), "Cancel ends the wait for the answer too");
     // The kept sign-in at start: the same state, not only a line in the log.
-    let resume = part("pub(crate) async fn resume_sign_in(", "\n/// Cancel on Connect");
+    let resume = part("pub(crate) async fn resume_sign_in(", "\n/// The browser sign-in the app waits for now");
     assert!(resume.contains("Err(error) if auth::is_app_missing(&error) => {"), "{resume}");
     let arm = &resume[resume.find("Err(error) if auth::is_app_missing(&error) => {").unwrap()..];
     assert!(arm[..arm.find("Err(error) => {").expect("the other refusals")].contains("{ Err(error) } else { Ok(None) }"), "the window gets the message");
     // A renewal: refused with the code for any resource, and asked before its browser fallback.
-    let access = part("pub(crate) async fn ensure_access(", "\n/// Cancel sign-in:");
+    let access = part("pub(crate) async fn ensure_access(", "\n}\n");
     let gone = access.find("Err(e @ auth::RefreshError::AppMissing(_)) =>").expect("a renewal that finds the app gone");
     assert!(access.find("Err(e) if resource == Resource::GraphWrite").is_some_and(|at| at > gone), "before the arms that only note it");
     let fallback = access.find("auth::app_registration_state(&config).await").expect("asked before the browser fallback");

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { groupUrl } from "./lab-links";
 import { PlaybookList } from "./practice/PlaybooksPage";
+import type { Starting } from "./practice/PlaybookStart";
 import { Results } from "./practice/WebAppPage";
 import { playbookId, sortedFindings, sortedPlaybooks } from "./components/scenario-states";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
@@ -17,7 +18,7 @@ const TEAM_OF: Record<string, Playbook["teams"][number]> = {
 };
 
 const playbook = (name: string, state: Playbook["state"], agents: string[], source: Playbook["source"], value = ""): Playbook =>
-  ({ name, agents, teams: agents.map(agent => TEAM_OF[agent] ?? ""), source, input: "An alert", state, value, how: `How to run ${name}.` });
+  ({ name, agents, teams: agents.map(agent => TEAM_OF[agent] ?? ""), source, input: "An alert", state, value, how: `How to run ${name}.`, startable: true });
 
 const finding = (id: string, resource: string, short: string, state: ScenarioFinding["state"], playbooks: string[], note = ""): ScenarioFinding =>
   ({ id, resource, short, text: `The whole sentence for ${id}.`, state, note, playbooks });
@@ -56,6 +57,8 @@ const view: ScenarioView = {
   queries: [],
 };
 
+const starting: Starting = { labId: "abc123", runs: { runs: [], problem: null, read: async () => {}, started: () => {} }, locked: false };
+
 describe("Perception playbooks page", () => {
   it("lists what can run now first", () => {
     expect(sortedPlaybooks(view.playbooks).map(item => item.state)).toEqual(["ready", "ready", "ready", "ready", "ready", "ready", "partly", "waiting", "unavailable"]);
@@ -63,7 +66,7 @@ describe("Perception playbooks page", () => {
   });
 
   it("shows each playbook with what it asks for, its agents, how to run it, and a Copy button only for a value", () => {
-    const html = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
+    const html = renderToStaticMarkup(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
     expect(html).toContain("Perception &gt; Playbooks");
     expect(html).toContain("<strong lang=\"en\">Assess identity risks</strong>");
     expect(html).toContain(`id="${playbookId("Assess identity risks")}"`);
@@ -96,7 +99,7 @@ describe("Perception playbooks page", () => {
     expect(unknown).toBeDefined();
     expect([hunting, remediation]).not.toContain(unknown);
     // The two views and the playbook list name the teams' colours.
-    const list = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
+    const list = renderToStaticMarkup(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
     expect(list).toContain("Agents, by Perception team:");
     expect(list).toContain("Red team: attacks the way an attacker would");
     expect(list).toContain('class="tree-agent team-green" title="Posture Prioritization Agent: Green team"');

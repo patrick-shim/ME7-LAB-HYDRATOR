@@ -8,6 +8,7 @@ import { Icon, desktop, engineError, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
+import { useEvent } from "./events";
 import type { BillablePreview, CleanupKind, IdentityRemoval, TenantWideItem, Leftover, SweepResult, OtherLabs, LogLine, Operation, DehydrateReport, JournalEntry, LabProfile } from "./types";
 import { Heading, NeedSignIn, BrandChip, ReadProblem } from "./components/PageParts";
 
@@ -23,6 +24,8 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const [entries, setEntries] = useState<JournalEntry[] | null>(null);
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState<"dehydrate" | "remove" | "billable" | "identity" | null>(null);
+  const [removalStep, setRemovalStep] = useState("");
+  useEvent<string>("setup-progress", setRemovalStep);
   const [identity, setIdentity] = useState<IdentityRemoval | null>(null);
   const [confirmIdentity, setConfirmIdentity] = useState(false);
   const [billable, setBillable] = useState<BillablePreview | null>(null);
@@ -154,7 +157,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   }
 
   async function removeSetup() {
-    setBusy("remove"); setLogFrom(Date.now());
+    setBusy("remove"); setLogFrom(Date.now()); setRemovalStep("");
     // A registration left in place (another admin's, or co-owned) is named once the lab is gone.
     try { onRemoved(await invoke<string>("remove_tenant_setup", { labId: lab.labId })); } catch (value) { onError(value); } finally { setBusy(null); }
   }
@@ -301,6 +304,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <label className="field"><span><T text="Type {word} to confirm" word={<code>remove</code>} /></span><input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
       <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button>
         {busy === "remove" && <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)}>{t("Cancel sign-in")}</button>}</div>
+      {busy === "remove" && removalStep && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><div>{tx(removalStep)}</div></div>}
     </section>}
   </>;
 }

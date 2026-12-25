@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::api::PERCEPTION_MCP;
-use crate::engine::threat_articles::{lines, newest, Article, Look, StartOn, LAST_START, PLAYBOOK};
+use crate::engine::threat_articles::{in_feed, lines, Article, Look, StartOn, LAST_START, PLAYBOOK};
 use chrono::{DateTime, Utc};
 
 const LINK: &str = "https://www.microsoft.com/en-us/security/blog/2026/12/23/what-attackers-reveal/";
@@ -63,10 +63,12 @@ fn the_newest_article_of_the_feed_is_taken() {
         <item><title>Not on the blog</title><link>https://example.com/x/</link><pubDate>Thu, 24 Dec 2026 10:00:00 +0000</pubDate></item>
         <item><title>No date</title><link>https://www.microsoft.com/en-us/security/blog/undated/</link></item>
         </channel></rss>"#;
-    let newest = newest(feed).unwrap();
+    let found = in_feed(feed);
+    assert_eq!(found.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["Attackers’ tools & <habits>", "Older"], "newest first");
+    let newest = &found[0];
     assert_eq!((newest.title.as_str(), newest.link.as_str()), ("Attackers’ tools & <habits>", "https://www.microsoft.com/en-us/security/blog/newer/"));
     assert_eq!(newest.published, at("2026-12-23T22:22:29Z"));
-    assert_eq!(crate::engine::threat_articles::newest("<html>sign in to this network</html>"), None);
+    assert_eq!(in_feed("<html>sign in to this network</html>"), []);
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ mod run;
 mod save_cost;
 mod secure_access;
 mod sources;
+mod playbooks;
 mod threat_articles;
 mod undoing;
 mod vm_apps;

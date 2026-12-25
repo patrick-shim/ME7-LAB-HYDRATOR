@@ -95,12 +95,12 @@ impl RunRow {
     }
 
     /// Started within a day; also when it does not say when it started.
-    fn recent(&self) -> bool {
+    pub(super) fn recent(&self) -> bool {
         chrono::DateTime::parse_from_rfc3339(&self.created).map_or(true, |at| chrono::Utc::now().signed_duration_since(at) < A_DAY)
     }
 }
 
-fn session_row(session: &Value) -> RunRow {
+pub(super) fn session_row(session: &Value) -> RunRow {
     // Graph and Perception's MCP server name the times differently.
     let time = |graph: &str, mcp: &str| Some(text(session, graph)).filter(|t| !t.is_empty()).unwrap_or_else(|| text(session, mcp));
     let mut row = RunRow {
@@ -120,7 +120,7 @@ fn session_row(session: &Value) -> RunRow {
 /// Reads the session by its agents' runs. The session's own time can stop an
 /// hour before its last agent ends, so a session is done once no agent
 /// works any more, at the time the last one ended.
-fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
+pub(super) fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
     let working: Vec<&Value> = runs.iter().filter(|r| ["running", "notStarted"].contains(&text(r, "/status").as_str())).collect();
     if row.status == "succeeded" && !working.is_empty() {
         row.status = "running".into();
@@ -132,7 +132,7 @@ fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
     }
     if row.status == "succeeded" {
         let moment = |at: &str| chrono::DateTime::parse_from_rfc3339(at).ok();
-        for ended in runs.iter().map(|r| text(r, "/completedDateTime")) {
+        for ended in runs.iter().flat_map(|r| [text(r, "/completedDateTime"), text(r, "/completedAt")]) {
             if moment(&ended).is_some_and(|e| moment(&row.modified).is_none_or(|m| e > m)) {
                 row.modified = ended;
             }

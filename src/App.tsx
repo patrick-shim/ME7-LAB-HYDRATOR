@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import pkg from "../package.json";
 import { useEvent } from "./events";
+import { SignInDialog, useSignInWait } from "./components/SignInDialog";
 import { HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerPanel, useComputerCheck } from "./ComputerCheck";
@@ -13,7 +14,7 @@ import { Sidebar } from "./components/Sidebar";
 import { AUTHOR, CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
 import { recall, remember } from "./remembered";
 import { T, english, sentences, t, tx, useLang } from "./i18n";
-import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
+import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, PlaybookRun, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
 import { Heading, NeedSignIn } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
@@ -33,6 +34,7 @@ import { Boundary } from "./components/Boundary";
 import { DehydratePage } from "./DehydratePage";
 import { computerNeedsYou } from "./computer-view";
 import { isCleanup } from "./cleanup";
+import { usePlaybookRuns } from "./playbook-runs";
 import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
@@ -108,12 +110,15 @@ export default function App() {
       if (granted && look.sessionId) sendNotification({ title: PRODUCT_NAME, body: t("Perception started Protect against a threat on a new article: {title}", { title: look.article.title }) });
     }).catch(() => {});
   }, []));
+  const playbookRuns = usePlaybookRuns(signedIn ? lab.labId : null, page === "playbooks", useCallback((run: PlaybookRun) => {
+    isPermissionGranted().then(granted => {
+      if (granted) sendNotification({ title: PRODUCT_NAME, body: run.status === "succeeded" ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }) });
+    }).catch(() => {});
+  }, []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
-  // A browser sign-in an operation waits for: named here, with a way to stop waiting.
-  const [accessSignIn, setAccessSignIn] = useState<string | null>(null);
+  const signInWait = useSignInWait();
   const [resuming, setResuming] = useState(false);
-  useEvent<{ labId: string; name: string | null }>("access-sign-in", useCallback(next => setAccessSignIn(next.name), []));
   // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
   useEffect(() => {
     if (!desktop) return;
@@ -470,8 +475,7 @@ export default function App() {
           <button className="dismiss" onClick={() => setArticleRun(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
         {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><div>{t("Signing in with the sign-in kept on this computer…")}</div></div>}
-        {accessSignIn && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div><strong>{t("Your turn: sign in for {name} in the browser window that opened.", { name: tx(accessSignIn) })}</strong> {t("Microsoft asks for it (extra verification, or the sign-in ended). Use the same account; the app waits up to 5 minutes.")}
-          {" "}<button className="button small ghost" onClick={() => invoke("cancel_access_sign_in").catch(fail)}>{t("Cancel sign-in")}</button></div></div>}
+        {signInWait && <SignInDialog key={signInWait.id} waiting={signInWait} />}
         {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><div>{tx(error)}</div><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}
 
         {(page === "hydrate" || page === "overview") && signedIn && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={() => go("connect")}>{t("Open Connect")}</button></div></div>)}
@@ -506,7 +510,7 @@ export default function App() {
           {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
-          {page === "playbooks" && lab && <PlaybooksPage key={lab.labId} lab={lab} operation={operation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onError={fail} />}
+          {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void notifyAllowed(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
           {page === "settings" && <SettingsPage lang={lang} theme={theme} version={VERSION} updates={updates} busy={!!operation} onTheme={setTheme} onUpdates={setUpdates} />}
           {page === "dehydrate" && lab && <DehydratePage key={lab.labId} lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ say: () => ({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [] }), labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
         </Boundary>

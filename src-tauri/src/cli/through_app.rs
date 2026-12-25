@@ -52,6 +52,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "scenario-alerts" => "scenario-alerts",
         "exposure" => "exposure",
         "threat-article" => "threat-article",
+        "playbook" => "playbook",
         "permissions" => "permissions",
         // Dehydrate > Remove tenant setup and forget this lab, with the window's sign-in.
         "remove-setup" if !args.flag("check-only") => "remove-setup",
@@ -129,6 +130,8 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "conversation": args.value("conversation"),
         "host": args.value("host"),
         "session": args.value("session"),
+        "playbook": args.value("name"),
+        "target": args.value("target"),
     });
     let started = chrono::Utc::now();
     let result = follow.until_done(crate::control::send(endpoint, command, request)).await;
@@ -302,6 +305,11 @@ fn say(command: &str, args: &Args, lab: Option<&str>, value: Value) -> Result<()
         "exposure" if args.value("action").is_none() => print_lines(engine::exposure::lines(&answer(value)?)),
         "exposure" => println!("{value}"),
         "threat-article" => print_lines(engine::threat_articles::lines(&answer(value)?)?),
+        "playbook" => match (args.value("name"), args.flag("yes")) {
+            (None, _) => print_lines(answer::<Vec<engine::playbooks::PlaybookRun>>(value)?.iter().map(engine::playbooks::run_line)),
+            (Some(_), false) => print_lines(engine::playbooks::offer_lines(&answer(value)?)),
+            (Some(_), true) => println!("{}", engine::playbooks::run_line(&answer(value)?)),
+        },
         "scenario-alerts" => print_lines(engine::scenario_alerts::lines(&answer(value)?)),
         "perception-cost" => print_lines(engine::perception_cost::cost_lines(&answer(value)?)),
         _ => {

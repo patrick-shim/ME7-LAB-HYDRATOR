@@ -173,7 +173,19 @@ Once the scenario is built, its step on **Hydrate** opens on **What this lab giv
 | Run web pen test, Protect web app | Web App Pen Test Agent; Web App Pen Test and Web App Risk Reduction Agents | Juice Shop, with the [Juice Shop option](#owasp-juice-shop-for-perceptions-pen-test-lab-option). Protect web app's WAF part needs [Juice Shop behind Azure WAF](#juice-shop-behind-azure-waf-lab-option) |
 | Close identity attack paths used in your environment | Identity Risk Reduction Agent | The lab's own domain with its weak spots, with the [Active Directory and Defender for Identity option](#active-directory-and-defender-for-identity-lab-option). Allow up to a day after its sensor runs |
 
-To run one: in the Defender portal choose **Perception > Playbooks**, the playbook, **New session**, give it what the **Perception playbooks** page shows (**Copy** copies it) and choose **Start session**. Perception bills each run through its pay-as-you-go.
+### Start a playbook from the app
+
+On **Perception playbooks**, a playbook the lab has something for has **Start**:
+
+1. The app shows what the playbook works on, and asks you to pick when there are several: one of the lab's newest alerts, a Microsoft Security Blog threat article, the lab subscription, the scenario's identity or a Juice Shop host name. Some playbooks look at the whole tenant and take nothing.
+2. It shows about what a run costs and how long it takes. These are estimates from earlier runs in a lab; Perception bills what the run really uses to its pay-as-you-go plan.
+3. When you agree, Perception runs the playbook as you. The app starts nothing while the same playbook is still running, or when it cannot tell.
+
+The page shows each playbook's last run, also one started in the portal: whether it runs, waits for your answer, is done or stopped, how long it took, and the agents in it. It reads this every half minute while a run goes on, and a notification tells you when a run you saw here ends, also when you are on another page by then. **See the result in Perception** opens the run in the Defender portal, where its report is.
+
+**Run web pen test** shows a test plan first and waits. Approve it in Perception, or the tests do not begin.
+
+Detect emerging threats and Reduce exposures risk start in the Defender portal only: choose **Perception > Playbooks**, the playbook, **New session**, give it what the page shows (**Copy** copies it) and choose **Start session**. You can start the others there too.
 
 The test phish needs three things. The lab app's permission to send mail as you (`Mail.Send`): when the tenant's setup lacks it, the **Threat signals** page says so; choose **Set up this tenant again** on **Connect** once, as a Global Administrator. An Exchange Online mailbox on your account. And user reporting in Outlook, which is on in a new tenant (Defender portal > **Settings** > **Email & collaboration** > **User reported settings**: **Monitor reported messages in Outlook** on, with the built-in **Report** button). Defender's built-in alert tuning may close the alert the moment it is raised (**Resolved**, assigned to **Suppression rule**), and **Perception playbooks** says so next to the phish. To triage it, open it, choose **Manage alert** and set its status back to **New**. For the Triage Agent to take it by itself, turn the tuning rule "Auto-Resolve – Email reported by user as malware or phish" off under **Alert tuning**: that is a tenant-wide setting, so the app leaves it to you.
 

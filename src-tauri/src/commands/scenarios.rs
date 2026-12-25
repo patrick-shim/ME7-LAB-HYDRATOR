@@ -233,9 +233,9 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
     }
 }
 
-/// One look at a time: each run is billed, and a second look must see the
-/// run the first one started.
-static LOOKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One start at a time: each run is billed, and a second start or look must
+/// see the run the first one started.
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Lab option New threat articles: the window asks every hour while it is
 /// open and signed in. Starts Perception's Protect against a threat when a
@@ -254,9 +254,9 @@ fn threat_articles_on(state: &AppState, lab_id: &str) -> bool {
 
 pub(crate) async fn threat_article_for(state: &AppState, lab_id: &str, on: StartOn) -> Result<engine::threat_articles::Look, String> {
     signed_in(state, lab_id).await?;
-    let _one = LOOKING.lock().await;
+    let _one = STARTING.lock().await;
     let api = engine_api(state, lab_id, on != StartOn::Nothing);
-    let article = engine::threat_articles::newest_article().await?;
+    let article = engine::threat_articles::newest_articles().await?.remove(0);
     // Turned off, or the lab cleaned up, while this look was reading.
     let still_wanted = || on == StartOn::Now || threat_articles_on(state, lab_id);
     let look = engine::threat_articles::look(&api, &state.journal, lab_id, article, on, chrono::Utc::now(), &still_wanted).await?;
@@ -267,4 +267,53 @@ pub(crate) async fn threat_article_for(state: &AppState, lab_id: &str, on: Start
         activitylog::write(lab_id, "error", "", &format!("New threat articles: {}", look.problem));
     }
     Ok(look)
+}
+
+/// Perception playbooks: each one's last run in this tenant. Reads only.
+#[tauri::command]
+pub(crate) async fn playbook_runs(lab_id: String, state: State<'_, AppState>) -> Result<Vec<engine::playbooks::PlaybookRun>, String> {
+    playbook_runs_for(&state, &lab_id).await
+}
+
+pub(crate) async fn playbook_runs_for(state: &AppState, lab_id: &str) -> Result<Vec<engine::playbooks::PlaybookRun>, String> {
+    signed_in(state, lab_id).await?;
+    engine::playbooks::runs(&page_api(state, lab_id)).await
+}
+
+/// What a playbook can work on in this lab and about what a run costs, asked
+/// before it starts. Reads only.
+#[tauri::command]
+pub(crate) async fn playbook_offer(lab_id: String, playbook: String, state: State<'_, AppState>) -> Result<engine::playbooks::Offer, String> {
+    playbook_offer_for(&state, &lab_id, &playbook).await
+}
+
+pub(crate) async fn playbook_offer_for(state: &AppState, lab_id: &str, name: &str) -> Result<engine::playbooks::Offer, String> {
+    let playbook = engine::playbooks::find(name)?;
+    let lab = super::runs::lab_context(state, lab_id).await?;
+    // A playbook the lab has nothing for would only cost money.
+    let view = scenario_view_for(state, lab_id)?;
+    if let Some(waits) = view.playbooks.iter().find(|p| p.name == playbook.name && !matches!(p.state, "ready" | "partly")) {
+        return Err(waits.how.clone());
+    }
+    let mut articles = if playbook.takes == engine::playbooks::Takes::Article { engine::threat_articles::newest_articles().await? } else { vec![] };
+    articles.truncate(5);
+    engine::playbooks::offer(&page_api(state, lab_id), &lab, playbook, &articles, view.waf.is_some()).await
+}
+
+/// Starts a playbook on one of its offer's targets (billed).
+#[tauri::command]
+pub(crate) async fn playbook_start(lab_id: String, playbook: String, target: Option<String>, state: State<'_, AppState>) -> Result<engine::playbooks::PlaybookRun, String> {
+    playbook_start_for(&state, &lab_id, &playbook, target.as_deref()).await
+}
+
+pub(crate) async fn playbook_start_for(state: &AppState, lab_id: &str, name: &str, target: Option<&str>) -> Result<engine::playbooks::PlaybookRun, String> {
+    let offer = playbook_offer_for(state, lab_id, name).await?;
+    let playbook = engine::playbooks::find(name)?;
+    let lab = super::runs::lab_context(state, lab_id).await?;
+    let _one = STARTING.lock().await;
+    let started = engine::playbooks::start(&engine_api(state, lab_id, true), &lab, playbook, &offer, target.unwrap_or_default()).await;
+    // Also when no session came back: Perception may have started one all the same.
+    let run = started.inspect_err(|e| activitylog::write(lab_id, "error", "", &format!("{}: {e}", playbook.name)))?;
+    activitylog::write(lab_id, "decision", "", &format!("Started Perception's {} (session {}).", playbook.name, run.run.id));
+    Ok(run)
 }

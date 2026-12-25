@@ -13,7 +13,9 @@ use chrono::{Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::identity::{computer_name, Role};
 use super::journal::Journal;
+use super::playbooks::Target;
 use super::scenario_phish;
 use super::scenarios::{KINDS_BEFORE_1029, SIGNALS_AT, SIGNAL_KINDS};
 
@@ -87,13 +89,7 @@ pub async fn read(api: &dyn Api, journal: &Journal, lab_id: &str) -> Result<Sign
     // As the scenarios page reads it: a set sent before 1.0.29 named no kinds.
     let kinds = journal.output(lab_id, SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into());
     let sent: Vec<String> = kinds.split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
-    let result = match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query(&since, &super::hunting::vm_prefix(lab_id)) }))).await {
-        Ok(result) => result,
-        Err(ApiError::Permission(_)) => {
-            return Err("The lab app needs Defender hunting read (ThreatHunting.Read.All) to see the alerts. On Connect, choose Set up this tenant again and sign in as a Global Administrator.".into())
-        }
-        Err(e) => return Err(format!("Defender advanced hunting did not answer: {e}")),
-    };
+    let result = hunt(api, query(&since, &super::hunting::vm_prefix(lab_id))).await?;
     Ok(SignalAlerts { signals_at, kinds: by_kind(&result, &sent) })
 }
 
@@ -142,6 +138,48 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
         out.push(format!("NOTE {}: check again later.", waits.join(", and ")));
     }
     out
+}
+
+/// The query for the newest alerts Defender raised on the lab, three of each
+/// kind: from its computers, the test phish and Defender for Cloud's samples.
+fn on_the_lab_query(lab_id: &str) -> String {
+    let computers = [super::hunting::vm_prefix(lab_id), computer_name(lab_id, Role::Dc), computer_name(lab_id, Role::Ws)];
+    let on_the_lab: Vec<String> = computers.iter().map(|name| format!(r#"DeviceName startswith "{name}""#)).collect();
+    format!(
+        "let OnLab = AlertEvidence
+| where Timestamp > ago(30d) and ({on_the_lab})
+| distinct AlertId;
+AlertInfo
+| where Timestamp > ago(30d)
+| summarize arg_max(Timestamp, Title, ServiceSource) by AlertId
+| where AlertId in (OnLab) or Title has \"sample alert\" or Title == \"{phish}\"
+| extend Kind = case(Title == \"{phish}\", 1, ServiceSource == \"Microsoft Defender for Cloud\" or Title has \"sample alert\", 3, 2)
+| sort by Kind asc, Timestamp desc
+| extend Place = row_number(1, prev(Kind) != Kind)
+| where Place <= 3
+| project AlertId, Title, Timestamp",
+        on_the_lab = on_the_lab.join(" or "),
+        phish = scenario_phish::ALERT
+    )
+}
+
+/// The newest alerts of the lab, for a playbook that works on one.
+pub async fn on_the_lab(api: &dyn Api, lab_id: &str) -> Result<Vec<Target>, String> {
+    let result = hunt(api, on_the_lab_query(lab_id)).await?;
+    let rows = result.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+    let cell = |row: &Value, column: &str| row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned();
+    Ok(rows.iter().map(|row| Target { value: cell(row, "AlertId"), label: cell(row, "Title"), at: cell(row, "Timestamp") }).filter(|t| !t.value.is_empty()).collect())
+}
+
+/// Runs a query in Defender advanced hunting.
+async fn hunt(api: &dyn Api, query: String) -> Result<Value, String> {
+    match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query }))).await {
+        Ok(result) => Ok(result),
+        Err(ApiError::Permission(_)) => {
+            Err("The lab app needs Defender hunting read (ThreatHunting.Read.All) to see the alerts. On Connect, choose Set up this tenant again and sign in as a Global Administrator.".into())
+        }
+        Err(e) => Err(format!("Defender advanced hunting did not answer: {e}")),
+    }
 }
 
 #[cfg(test)]

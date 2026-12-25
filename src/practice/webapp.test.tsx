@@ -59,11 +59,11 @@ describe("Web app attack and defense", () => {
     expect(html).toMatch(/<button class="button primary" disabled=""[^>]*>.*Start the pen test/);
   });
 
-  it("points to the Defender portal without EASM, and to the option that turns the page on", () => {
+  it("points to Perception playbooks without EASM, and to the option that turns the page on", () => {
     const html = page({ juiceShop: true, juiceWaf: true, juiceDomain: "contoso.com", juiceHost: "juice" }, true);
     expect(html).toContain("juice.contoso.com");
     expect(html).toContain("juice-waf.contoso.com");
-    expect(html).toContain("in the Defender portal, under Perception &gt; Playbooks");
+    expect(html).toContain("Protect web app on Perception playbooks");
     expect(html).not.toContain("Start the pen test");
     expect(page({ juiceShop: false })).toContain("Juice Shop is off for this lab.");
   });

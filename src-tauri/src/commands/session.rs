@@ -149,9 +149,7 @@ pub(crate) async fn sign_in(lab_id: String, app: tauri::AppHandle, state: State<
             activitylog::note(&lab_id, "", &message);
             return Err(message);
         }
-        let mut authenticated = auth::sign_in(config, cancel.clone(), |url| {
-            browser::open(url)
-        })
+        let mut authenticated = auth::sign_in(config, cancel.clone(), browser::open_sign_in)
         .await?;
         let graph_token = authenticated.access_token(Resource::Graph).await?;
         let info = readiness::get_profile(&state.client, &graph_token, authenticated.requested_tenant()).await?;
@@ -292,6 +290,25 @@ pub(crate) async fn resume_sign_in(lab_id: String, app: tauri::AppHandle, state:
     Ok(Some(SignedIn { lab_id: now, info, notice, role_warning }))
 }
 
+/// The browser sign-in the app waits for now, for a window that opens or reloads meanwhile.
+#[tauri::command]
+pub(crate) fn waiting_sign_in() -> Option<crate::signin_wait::Now> {
+    crate::signin_wait::current()
+}
+
+/// Show the sign-in window, or Open sign-in again once it was closed.
+#[tauri::command]
+pub(crate) fn show_sign_in(id: u64) -> Result<(), String> {
+    crate::signin_wait::show(id)
+}
+
+/// Cancel sign-in: ends the wait for that sign-in, whatever it is for. What
+/// waited for it stops before it changed anything.
+#[tauri::command]
+pub(crate) fn cancel_waiting_sign_in(id: u64) -> Result<(), String> {
+    crate::signin_wait::cancel(id)
+}
+
 /// Cancel on Connect while tenant setup waits for the browser sign-in.
 #[tauri::command]
 pub(crate) async fn cancel_setup(state: State<'_, AppState>) -> Result<(), String> {
@@ -410,9 +427,6 @@ pub(super) async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle
         activitylog::note(lab_id, "", message);
         let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
     };
-    let shown = |open: Option<&str>| {
-        let _ = app.emit("access-sign-in", json!({ "labId": lab_id, "name": open }));
-    };
     let (resources, again): (&[Resource], &str) = match purpose {
         // Graph write access is needed for every run; the others are tried so
         // their verification happens now, not as a failed step later.
@@ -425,7 +439,7 @@ pub(super) async fn ensure_write_access(state: &AppState, app: &tauri::AppHandle
         Purpose::RemoveIdentity => (&[Resource::GraphWrite, Resource::Azure], "Choose Remove Active Directory again and sign in when the browser opens."),
         Purpose::OtherLab => (&[Resource::GraphWrite, Resource::Azure, Resource::Foundry], "Choose to remove that lab's objects again and sign in when the browser opens."),
     };
-    let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in at the top of the window to stop waiting.", shown: &shown };
+    let ask = Ask { browser: true, run: true, strict: purpose == Purpose::Hydrate, again, cancel: "choose Cancel sign-in in the app to stop waiting." };
     for &resource in resources {
         ensure_access(state, lab_id, resource, &notify, &ask).await?;
     }
@@ -458,8 +472,6 @@ pub(crate) struct Ask<'a> {
     pub(crate) again: &'a str,
     /// How to stop waiting for the browser sign-in.
     pub(crate) cancel: &'a str,
-    /// Told when a browser sign-in opens (its resource) and when it ends (None).
-    pub(crate) shown: &'a (dyn Fn(Option<&str>) + Sync),
 }
 
 /// One resource's access token, renewed silently and, when only a browser
@@ -507,7 +519,6 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
                 "Microsoft asks for a sign-in for {name}.{reason} A browser window opens: sign in there with the same account and finish any verification it asks for. The app waits up to 5 minutes; {}",
                 ask.cancel
             ));
-            (ask.shown)(Some(name));
             let stopped = async {
                 while !engine::stop::requested(lab_id) {
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -525,7 +536,6 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
             if let Ok(mut open) = state.access_open.lock() {
                 open.retain(|(r, _)| *r != resource);
             }
-            (ask.shown)(None);
             match result {
                 Ok(refreshed) => refreshed,
                 Err(_) if cancel.is_cancelled() => {
@@ -565,19 +575,5 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or_else(crate::state::signed_out_message)?;
     session.store(resource, refreshed);
-    Ok(())
-}
-
-/// Cancel sign-in: ends the browser sign-in an operation waits for. The
-/// session stays; the operation stops before it changed anything.
-#[tauri::command]
-pub(crate) async fn cancel_access_sign_in(state: State<'_, AppState>) -> Result<(), String> {
-    let open: Vec<CancellationToken> = state.access_open.lock().map(|o| o.iter().map(|(_, c)| c.clone()).collect()).unwrap_or_default();
-    if open.is_empty() {
-        return Err("No browser sign-in is open: the run has gone on, or it already stopped.".into());
-    }
-    for cancel in open {
-        cancel.cancel();
-    }
     Ok(())
 }

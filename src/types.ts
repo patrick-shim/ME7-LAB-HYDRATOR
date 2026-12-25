@@ -117,6 +117,8 @@ export interface Playbook {
   value: string;
   /** What to pick, or what is still missing. */
   how: string;
+  /** Whether the app can start it; Perception offers the others in its portal only. */
+  startable: boolean;
 }
 
 /** Something the cloud scenario sets up wrong on purpose (engine/scenario_findings.rs FindingView). */
@@ -667,3 +669,26 @@ export interface PerceptionRun {
   /** Perception works on the host with it, so no other run starts there. A run left behind for a day does not count. */
   holds?: boolean;
 }
+
+/** A playbook's last run (engine/playbooks.rs PlaybookRun). */
+export interface PlaybookRun extends PerceptionRun {
+  /** The playbook's name in the Defender portal. */
+  playbook: string;
+  agents: { name: string; status: string }[];
+}
+
+/** What a playbook can work on and about what a run costs (engine/playbooks.rs Offer). */
+export interface PlaybookOffer {
+  playbook: string;
+  /** Empty: it looks at the whole tenant. `at` is when an alert or an article came. */
+  targets: { value: string; label: string; at: string }[];
+  usdFrom: number;
+  usdTo: number;
+  minutes: number;
+}
+
+/** A browser sign-in the app waits for: when the wait ends, the Edge profile it
+ *  opened in ("inprivate", or null for the default browser) and what it is for. */
+export interface WaitingSignIn { id: number; endsAt: number; profile: string | null; purpose: { kind: "setup" } | { kind: "connect" } | { kind: "access"; name: string }; window: "opening" | "open" | "closed" | "unknown" }
+/** The newest one, or null; `change` counts up, so one that arrives late is ignored. */
+export interface SignInNow { change: number; waiting: WaitingSignIn | null }

@@ -367,6 +367,28 @@ async fn the_sweep_finds_the_devices_of_a_rebuilt_vm_with_another_name() {
     assert!(!names.iter().any(|(_, n)| *n == "e7lab-abc123-old"), "a name the app never gives is not the lab's: {names:?}");
 }
 
+/// Seen after a full Dehydrate with 1.0.61: Defender for Endpoint had given
+/// the Active Directory servers Entra records, and the sweep found nothing.
+#[tokio::test]
+async fn the_sweep_finds_the_entra_records_of_the_active_directory_servers() {
+    let servers = json!({"value": [{"id": "d1", "displayName": "e7dc-abc123"}, {"id": "d2", "displayName": "E7WS-abc123"}, {"id": "d3", "displayName": "other"}]});
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "displayName eq 'e7dc-abc123' or displayName eq 'e7ws-abc123'", 200, servers.clone());
+    let journal = Journal::in_memory().unwrap();
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    let devices: Vec<&str> = found.iter().filter(|l| l.kind == "Entra device").map(|l| l.name.as_str()).collect();
+    assert_eq!(devices, ["e7dc-abc123", "E7WS-abc123"]);
+    // While their group is recorded, they are the running servers'.
+    let group = crate::engine::identity::group_url(&lab().subscription_id, &lab().lab_id);
+    let entry = journal.record(&lab().lab_id, "identity-servers", &Change::Created { label: "Resource group".into(), delete_url: group, purge_url: None }).unwrap();
+    // Also when a Dehydrate could not delete it.
+    journal.set_output(&lab().lab_id, &crate::engine::sweep::undo_failed_key(entry), "locked").unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "displayName eq 'e7dc-abc123' or displayName eq 'e7ws-abc123'", 200, servers);
+    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
+    assert!(!found.iter().any(|l| l.kind == "Entra device"), "{found:?}");
+}
+
 #[tokio::test]
 async fn a_lost_network_stops_removing_leftovers_after_one_failed_delete() {
     let leftovers: Vec<super::sweep::Leftover> = ["a", "b", "c"]

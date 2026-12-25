@@ -27,16 +27,12 @@ pub(crate) async fn list_subscriptions(interactive: Option<bool>, app: tauri::Ap
         activitylog::note(&lab_id, "", message);
         let _ = app.emit("lab-activity", json!({ "labId": lab_id, "stepId": "", "message": message }));
     };
-    let shown = |open: Option<&str>| {
-        let _ = app.emit("access-sign-in", json!({ "labId": lab_id, "name": open }));
-    };
     let ask = Ask {
         browser: interactive.unwrap_or(false),
         run: false,
         strict: true,
         again: "Choose Refresh beside the subscription list and sign in when the browser opens.",
-        cancel: "choose Cancel sign-in at the top of the window to stop waiting.",
-        shown: &shown,
+        cancel: "choose Cancel sign-in in the app to stop waiting.",
     };
     let access = ensure_access(&state, &lab_id, Resource::Azure, &notify, &ask);
     // A person needs time in the browser; without one the page stops waiting.

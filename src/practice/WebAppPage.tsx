@@ -198,7 +198,7 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
         : !juiceHostName(lab.options)
         ? <OptionOff text={t("Perception tests a web app only at a host name you own. Enter your domain for Juice Shop in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />
         : <>
-          <p className="panel-copy">{t("Start Run web pen test or Protect web app yourself in the Defender portal, under Perception > Playbooks, and give it a host name from above. Perception tests a host name only after you verify it: in Perception > Approved targets, add it and its _msft-verify TXT record.")}</p>
+          <p className="panel-copy">{t("Start Run web pen test or Protect web app on Perception playbooks. Perception tests a host name only after you verify it: in Perception > Approved targets, add it and its _msft-verify TXT record.")}</p>
           <OptionOff text={t("With the Defender EASM option on, this page starts them for you and follows each run.")} onOptions={onOptions} />
         </>}
     </Part>

@@ -4,20 +4,21 @@ import { Icon, openLink, useCopy } from "../ui";
 import { useScenario } from "../lab-reads";
 import { DEFENDER_URL } from "../lab-links";
 import { AgentChips, TeamLegend } from "../components/AgentChip";
-import { ReadProblem } from "../components/PageParts";
-import { OptionOff, Part, PracticeHeading, Row, StateChip } from "../components/Practice";
+import { NeedSignIn, ReadProblem } from "../components/PageParts";
+import { OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { ScenarioTree } from "../components/ScenarioTree";
 import { STATES, playbookId, sortedPlaybooks } from "../components/scenario-states";
+import type { PlaybookRuns } from "../playbook-runs";
+import { PlaybookStart, type Starting } from "./PlaybookStart";
 import { practiceState } from "./states";
-import type { LabProfile, Operation, Playbook, ScenarioView } from "../types";
+import type { Playbook, ScenarioView } from "../types";
 
 /** Try the lab > Perception playbooks: which can run now, what to give each, and where its results show. */
-export function PlaybooksPage({ lab, operation, focus, onFocused, onOptions, onError }: {
-  lab: LabProfile; operation: Operation | null;
+export function PlaybooksPage({ lab, signedIn, operation, locked, why, runs, focus, onFocused, onConnect, onOptions, onError }: PracticeProps & {
+  runs: PlaybookRuns;
   /** A playbook chosen in Hydrate's tree, to show once the page opens. */
   focus?: string | null;
   onFocused?: () => void;
-  onOptions: () => void; onError: (value: unknown) => void;
 }) {
   const { view, problem, read } = useScenario(lab, operation);
   // The playbook row to bring into view and highlight for a moment.
@@ -33,7 +34,8 @@ export function PlaybooksPage({ lab, operation, focus, onFocused, onOptions, onE
   const articles = !!lab.options?.threatArticles;
 
   return <>
-    <PracticeHeading practice="playbooks" text={t("The lab keeps something real for Perception's playbooks to find. Pick a ready playbook, run it in the Defender portal, and give it the value shown here.")} />
+    <PracticeHeading practice="playbooks" text={t("The lab keeps something real for Perception's playbooks to find. Pick a ready playbook and start it here. Its report opens in Perception, in the Defender portal.")} />
+    {!signedIn && <NeedSignIn onGo={onConnect} />}
     {problem && <ReadProblem text={tx(problem)} onAgain={() => void read()} />}
     {!view && !problem && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
     {view && <>
@@ -46,9 +48,12 @@ export function PlaybooksPage({ lab, operation, focus, onFocused, onOptions, onE
         {!chosen && <OptionOff text={t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />}
         {view.resources.length > 0 && <ScenarioTree view={view} onPlaybook={show} />}
       </Part>
-      <Part name="try"><PlaybookList view={view} shown={shown} onError={onError} /></Part>
+      <Part name="try">
+        {runs.problem && <ReadProblem text={tx(runs.problem)} onAgain={() => void runs.read()} />}
+        <PlaybookList view={view} shown={shown} starting={{ labId: lab.labId, runs, locked, why }} onError={onError} />
+      </Part>
       <Part name="results">
-        <p className="panel-copy">{t("Each run shows in the Defender portal under Perception > Sessions, with its steps and its report. Perception bills each run to its pay-as-you-go plan; Overview shows what Perception has cost so far.")}</p>
+        <p className="panel-copy">{t("This page shows how each run goes, and the app tells you when one ends. What it found is in the Defender portal under Perception > Sessions, with its steps and its report. Perception bills each run to its pay-as-you-go plan; Overview shows what Perception has cost so far.")}</p>
         <div className="form-actions"><button className="button ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open the Defender portal")}<Icon name="external" size={13} /></button></div>
         <span className="field-hint">{t("To undo what a playbook fixed: Reset the scenario on Threat signals, Reset WAF on Web app attack and defense, or Set up the weak spots again on Active Directory.")}</span>
       </Part>
@@ -56,17 +61,17 @@ export function PlaybooksPage({ lab, operation, focus, onFocused, onOptions, onE
   </>;
 }
 
-export function PlaybookList({ view, shown, onError }: { view: ScenarioView; shown?: { name: string; at: number } | null; onError: (value: unknown) => void }) {
+export function PlaybookList({ view, shown, starting, onError }: { view: ScenarioView; shown?: { name: string; at: number } | null; starting: Starting; onError: (value: unknown) => void }) {
   return <>
-    <p className="panel-copy">{t("In the Defender portal, choose Perception > Playbooks, then the playbook, then New session. Give it what it asks for and choose Start session; the run shows under Sessions.")}
+    <p className="panel-copy">{t("Choose Start: the app shows what the playbook works on and about what a run costs, and starts it when you agree. You can also start it yourself in the Defender portal, under Perception > Playbooks, with the value shown here.")}
       {" "}<button className="link-button" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open the Defender portal")}<Icon name="external" size={13} /></button></p>
     <p className="tree-legend">{t("Agents, by Perception team:")} <TeamLegend /></p>
-    <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} shown={shown?.name === item.name ? shown.at : 0} />)}</ul>
+    <ul className="playbooks">{sortedPlaybooks(view.playbooks).map(item => <PlaybookRow key={item.name} item={item} shown={shown?.name === item.name ? shown.at : 0} starting={starting} onError={onError} />)}</ul>
   </>;
 }
 
 /** `shown`: when the row was last chosen elsewhere (0: not chosen), to bring it into view. */
-function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
+function PlaybookRow({ item, shown, starting, onError }: { item: Playbook; shown: number; starting: Starting; onError: (value: unknown) => void }) {
   const { copied, refused, copy } = useCopy();
   const row = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
@@ -90,5 +95,6 @@ function PlaybookRow({ item, shown }: { item: Playbook; shown: number }) {
       <button className="button ghost small" onClick={() => copy(item.name, item.value)}><Icon name="copy" size={13} />{copied ? t("Copied") : t("Copy")}</button>
       {refused && <span role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</span>}
     </div>}
+    <PlaybookStart item={item} starting={starting} onError={onError} />
   </li>;
 }

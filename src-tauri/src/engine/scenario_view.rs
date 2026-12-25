@@ -82,6 +82,8 @@ pub struct Playbook {
     pub value: String,
     /// What to pick, or what is still missing, in whole sentences.
     pub how: String,
+    /// Whether the app can start it (`playbooks::STARTABLE`).
+    pub startable: bool,
 }
 
 /// Juice Shop behind Azure Front Door's WAF (`juice_waf`).
@@ -482,7 +484,7 @@ impl<'a> Facts<'a> {
 fn playbook(name: &'static str, input: &'static str, (state, how): Ready, value: String) -> Playbook {
     let (agents, source) = PLAYBOOK_AGENTS.iter().find(|(n, _, _)| *n == name).map(|(_, a, s)| (*a, *s)).unwrap_or((&[], source::NONE));
     let teams = agents.iter().map(|agent| super::perception::agent_team(agent).unwrap_or("")).collect();
-    Playbook { name, agents, teams, source, input, state, value, how }
+    Playbook { name, agents, teams, source, input, state, value, how, startable: super::playbooks::find(name).is_ok() }
 }
 
 /// What the Scenarios page shows. Reads only what the app recorded, so it

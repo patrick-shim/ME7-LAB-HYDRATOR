@@ -284,7 +284,7 @@ where
     let token = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(SETUP_CANCELLED.into()),
-        token = crate::auth::admin_setup_token(tenant, crate::browser::open) => token?,
+        token = crate::auth::admin_setup_token(tenant, cancel.clone(), crate::browser::open_sign_in) => token?,
     };
     progress(SIGNED_IN.into());
     // The Graph calls are made here, in the app: no PowerShell, so no

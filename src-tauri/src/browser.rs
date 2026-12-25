@@ -120,17 +120,52 @@ pub fn edge_installed() -> bool {
     edge_exe().is_some()
 }
 
+/// Where a page opens: a tab, or a small window of its own (Edge only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Tab,
+    Popup,
+}
+
 /// Edge's arguments for a choice: a profile folder, or an InPrivate window.
-pub(crate) fn edge_args(choice: &str, url: &str) -> Vec<String> {
+pub(crate) fn edge_args(choice: &str, url: &str, place: Place) -> Vec<String> {
     let first = if choice == INPRIVATE { "--inprivate".to_owned() } else { format!("--profile-directory={choice}") };
-    vec![first, url.to_owned()]
+    vec![first, if place == Place::Popup { format!("--app={url}") } else { url.to_owned() }]
+}
+
+/// How the window names where a sign-in opened: the Edge profile's name,
+/// "inprivate", or none for the default browser.
+pub fn shown_name(choice: Option<&str>) -> Option<String> {
+    let choice = choice.filter(|_| edge_installed())?;
+    if choice == INPRIVATE {
+        return Some(choice.to_owned());
+    }
+    Some(edge_profiles().into_iter().find(|p| p.directory == choice).map_or(choice.to_owned(), |p| p.name))
 }
 
 /// Open a URL in the lab's Edge profile or an InPrivate window, or else the
 /// default browser.
 pub fn open(url: &str) -> Result<(), String> {
-    if let (Some(choice), Some(edge)) = (current(), edge_exe()) {
-        let args = edge_args(&choice, url);
+    open_in(url, Place::Tab, current().as_deref())
+}
+
+/// Open a Microsoft sign-in: in Edge as a small window of its own, in front,
+/// with the profile's saved accounts and passkeys. As a tab it can stay
+/// unseen in an Edge window behind the app.
+pub fn open_sign_in(url: &str) -> Result<(), String> {
+    open_sign_in_with(url, current().as_deref())
+}
+
+/// `open_sign_in` in a browser chosen earlier.
+pub fn open_sign_in_with(url: &str, choice: Option<&str>) -> Result<(), String> {
+    #[cfg(windows)]
+    crate::prereqs::allow_next_window_to_front();
+    open_in(url, Place::Popup, choice)
+}
+
+fn open_in(url: &str, place: Place, choice: Option<&str>) -> Result<(), String> {
+    if let (Some(choice), Some(edge)) = (choice, edge_exe()) {
+        let args = edge_args(choice, url, place);
         let launched = if cfg!(target_os = "macos") {
             // A new instance hands the window to a running Edge with these arguments.
             std::process::Command::new("open").arg("-na").arg(&edge).arg("--args").args(&args).spawn()
@@ -175,7 +210,8 @@ mod tests {
 
     #[test]
     fn inprivate_opens_a_private_window_and_a_profile_its_folder() {
-        assert_eq!(edge_args(INPRIVATE, "https://login.microsoftonline.com/x"), vec!["--inprivate".to_owned(), "https://login.microsoftonline.com/x".to_owned()]);
-        assert_eq!(edge_args("Profile 1", "https://x"), vec!["--profile-directory=Profile 1".to_owned(), "https://x".to_owned()]);
+        assert_eq!(edge_args(INPRIVATE, "https://login.microsoftonline.com/x", Place::Tab), vec!["--inprivate".to_owned(), "https://login.microsoftonline.com/x".to_owned()]);
+        assert_eq!(edge_args("Profile 1", "https://x", Place::Tab), vec!["--profile-directory=Profile 1".to_owned(), "https://x".to_owned()]);
+        assert_eq!(edge_args("Profile 1", "https://x?a=b&c=d", Place::Popup), vec!["--profile-directory=Profile 1".to_owned(), "--app=https://x?a=b&c=d".to_owned()]);
     }
 }

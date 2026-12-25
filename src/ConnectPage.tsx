@@ -15,7 +15,8 @@ const SUBSCRIPTION_STATES: Record<string, string> = {
 };
 const subscriptionState = (state: string) => SUBSCRIPTION_STATES[state.toLowerCase()] ? t(SUBSCRIPTION_STATES[state.toLowerCase()]) : state;
 
-/** Where this lab's sign-ins and portal pages open: the default browser, an
+/** Above the steps, since tenant setup already opens a sign-in. Where this
+ *  lab's sign-ins and portal pages open: the default browser, an
  *  Edge InPrivate window, or one Edge profile (Windows and Mac, when Edge is installed). */
 function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
   const [profiles, setProfiles] = useState<EdgeProfile[]>([]);
@@ -33,7 +34,7 @@ function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab:
   }
   const label = (p: EdgeProfile) => p.userName ? `${p.name} (${p.userName})` : p.name;
   const value = using ?? "default";
-  return <label className="field browser-field">{t("Open sign-ins and portals in")}
+  return <section className="panel form-panel"><label className="field browser-field">{t("Open sign-ins and portals in")}
     <select value={value} onChange={event => choose(event.target.value)}>
       <option value="default">{t("Default browser")}</option>
       <option value="inprivate">{t("Edge InPrivate window (sign in fresh, nothing saved)")}</option>
@@ -42,7 +43,7 @@ function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab:
     <span className="field-hint">{value === "inprivate"
       ? t("Each sign-in opens a new InPrivate window, so no other account or saved sign-in gets in the way. Use it on a shared or work computer.")
       : t("Pick the Edge profile signed in to this lab tenant, or an InPrivate window, so pages never open in your work profile.")}</span>
-  </label>;
+  </label></section>;
 }
 
 function StepPanel({ n, done, locked, brand, icon, title, children, text }: { n: number; done: boolean; locked?: boolean; brand: BrandName; icon: IconName; title: string; text: ReactNode; children?: ReactNode }) {
@@ -158,6 +159,8 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
       <T text="Lab {lab} is being set up or signed in now. This lab can go on when that ends." lab={<strong>{elsewhere.labId}</strong>} />{" "}
       <button className="button small ghost" onClick={() => connect.cancel(elsewhere)} disabled={cancelling}>{t("Cancel")}</button></div></div>}
 
+    <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
+
     <StepPanel n={1} done={ready} brand="entra-id" icon="key" title={t("Set up this tenant (one time)")}
       text={<T text={"Creates a small sign-in app (an \"app registration\", named Microsoft ME7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>me7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
       {ready && !again && work !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)}</div></div>)}
@@ -180,7 +183,6 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 
     <StepPanel n={2} done={!!session} locked={!ready} brand="entra-id" icon="user" title={t("Sign in")}
       text={t("Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in on this computer, so it signs in by itself when you restart or update it; Sign out forgets it. If another of your computers already made a lab in this tenant, this computer continues that lab.")}>
-      <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
       {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{tx(notice.message)}</div></div>}
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{t("{tenant}, tenant {id}", { tenant: session.info.tenantName, id: session.info.tenantId })}</div></div>
           <button className="button small" onClick={() => connect.signIn(lab.labId)} disabled={!desktop || !ready || busy || updating || signInWaits} title={updating ? t("Wait for the running operation to end.") : t("Sign in again, for example after activating a role in PIM or with another account of this tenant.")}><Icon name="refresh" size={14} spin={work === "sign-in"} />{work === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in again")}</button>

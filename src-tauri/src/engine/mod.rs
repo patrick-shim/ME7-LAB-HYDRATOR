@@ -38,6 +38,7 @@ pub mod perception_mcp;
 pub mod juice;
 pub mod juice_waf;
 pub mod licenses;
+pub mod playbooks;
 pub mod preflight;
 pub mod mcp;
 pub mod naming;
