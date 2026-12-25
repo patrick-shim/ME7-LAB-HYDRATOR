@@ -37,6 +37,7 @@ pub mod exposure;
 pub mod perception_mcp;
 pub mod juice;
 pub mod juice_waf;
+pub mod targets;
 pub mod licenses;
 pub mod playbooks;
 pub mod preflight;
@@ -239,6 +240,26 @@ pub struct LabOptions {
     /// scenarios page starts Perception's web playbooks on what it found (1.0.50).
     #[serde(default)]
     pub easm: bool,
+    /// Lab option: DVWA, a second kind of vulnerable web app, in an isolated
+    /// network, for Defender EASM to find and for pen tests (1.0.64).
+    #[serde(default)]
+    pub dvwa: bool,
+    /// Lab option: WebGoat, beside or instead of DVWA (1.0.64).
+    #[serde(default)]
+    pub webgoat: bool,
+    /// The name under Juice Shop's domain their host names are under; empty:
+    /// lab, such as dvwa.lab.contoso.com.
+    #[serde(default)]
+    pub targets_label: String,
+    /// The one public IPv4 address the two may connect to, for a pen test
+    /// tool that needs a call back; empty: none.
+    #[serde(default)]
+    pub targets_callback: String,
+    /// The tokens Perception shows for their host names under Approved targets.
+    #[serde(default)]
+    pub dvwa_token: String,
+    #[serde(default)]
+    pub webgoat_token: String,
     /// Lab option: while the app is open, it starts Perception's Protect
     /// against a threat by itself on a new threat article (1.0.60).
     #[serde(default)]

@@ -160,6 +160,12 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("DNS only"), expect: Some("The cloud icon is grey, not orange."), ..item("In Cloudflare, set the CNAME record to") },
             item("Wait here: the app reads public DNS by itself and marks this step done once the required records are there. Front Door then checks the _dnsauth record and issues its certificate, from a few minutes up to an hour; after that, use the Verify button on the target in Perception"),
         ],
+        "targets-dns" => vec![
+            GuideItem { url: Some("https://learn.microsoft.com/en-us/azure/dns/delegate-subdomain"), ..item("If you have not done this before, read how one name of a domain is handed to Azure DNS at") },
+            item("Open the DNS records of your domain where they are kept. Most providers add the domain to the name themselves"),
+            item("Add one NS record for each row below, with names and values exactly as shown. All have the same name, and only the value differs"),
+            item("Wait here: the app reads public DNS by itself and marks this step done once all of them are there. You do not do this again, and the app writes every other record of DVWA and WebGoat"),
+        ],
         "purview-dspm" => vec![
             GuideItem { url: Some(super::governance::DSPM_TASKS_URL), control: Some("DSPM > Tasks and actions > Setup tasks"), ..item("Open the Purview portal at") },
             GuideItem { control: Some("Activate Microsoft Purview Audit"), expect: Some("The task shows a green check (Completed)."), ..item("If this task has no green check, open it and turn auditing on. Audit data takes up to a day to appear") },

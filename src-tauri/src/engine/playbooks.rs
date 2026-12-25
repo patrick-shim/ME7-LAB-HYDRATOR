@@ -11,7 +11,7 @@ use super::mcp::text;
 use super::perception_mcp::Perception;
 use super::scenario_view::{ASSESS_IDENTITY, ATTACK_PATHS, EXTRACT_TI, IDENTITY_PATHS, INVESTIGATE, PHISHING_RISK, POSTURE, PROTECT_THREAT, PROTECT_WEB, TRIAGE, WEB_PEN_TEST};
 use super::threat_articles::Article;
-use super::{juice, juice_waf, scenario_alerts, scenarios, LabContext};
+use super::{juice, juice_waf, scenario_alerts, scenarios, targets, LabContext};
 use crate::api::{Api, ApiError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -134,7 +134,8 @@ fn identity_id(lab: &LabContext) -> String {
 fn hosts(lab: &LabContext, playbook: &Startable, waf: bool) -> Vec<String> {
     let open = (playbook.unique == exposure::PEN_TEST).then_some(&lab.options).and_then(juice::host_name);
     let behind_waf = waf.then_some(&lab.options).and_then(juice_waf::host_name);
-    open.into_iter().chain(behind_waf).collect()
+    let vulnerable = targets::hosts(&lab.options).into_iter().map(|(_, host)| host).filter(|_| playbook.unique == exposure::PEN_TEST);
+    open.into_iter().chain(behind_waf).chain(vulnerable).collect()
 }
 
 /// Starts the playbook on one of the offer's targets. Billed.

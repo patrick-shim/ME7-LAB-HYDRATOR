@@ -639,6 +639,8 @@ fn juice_shop_has_its_options_and_a_dns_command() {
     // Free text may still start with dashes.
     assert_eq!(parse_args(&v(&["agent-chat", "--lab", "abc123", "--message", "--what is this?"])).unwrap().value("message"), Some("--what is this?"));
     assert!(parse_args(&v(&["juice-dns", "--lab", "abc123", "--wait"])).is_ok());
+    assert!(parse_args(&v(&["juice-dns", "--lab", "abc123", "--targets", "--wait"])).is_ok());
+    assert!(parse_args(&v(&["options", "--lab", "abc123", "--dvwa", "on", "--webgoat", "off", "--targets-name", "lab", "--targets-callback", "none", "--dvwa-token", "tok"])).is_ok());
     assert!(needs_session("juice-dns"));
     let options = engine::LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..crate::initial_options() };
     let lines = juice_lines(&engine::juice::expected_records(&options, "app.azurecontainerapps.io", ""));

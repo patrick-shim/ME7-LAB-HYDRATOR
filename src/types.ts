@@ -84,6 +84,17 @@ export interface LabOptions {
   juiceWafTier?: string;
   /** The token Perception shows for the WAF host name under Approved targets. */
   juiceWafToken?: string;
+  /** Lab option: DVWA, a vulnerable web app in an isolated network (1.0.64). */
+  dvwa?: boolean;
+  /** Lab option: WebGoat, beside or instead of DVWA (1.0.64). */
+  webgoat?: boolean;
+  /** The name under the domain their host names are under; empty: lab. */
+  targetsLabel?: string;
+  /** The one public IPv4 address the two may connect to; empty: none. */
+  targetsCallback?: string;
+  /** The tokens Perception shows for their host names under Approved targets. */
+  dvwaToken?: string;
+  webgoatToken?: string;
   /** Lab option: Defender EASM looks at the lab from the internet, from the Juice Shop host names (1.0.50). */
   easm?: boolean;
   /** Lab option: the open app starts Perception's Protect against a threat by itself on a new threat article (1.0.60). */
@@ -396,7 +407,7 @@ export interface PlannedStep {
 
 /** One DNS record for Juice Shop (engine/juice.rs DnsRecord). */
 export interface DnsRecord {
-  kind: "CNAME" | "TXT" | "CAA";
+  kind: "CNAME" | "TXT" | "CAA" | "NS";
   /** The name as most DNS providers want it, relative to the domain. */
   name: string;
   fqdn: string;
@@ -647,12 +658,14 @@ export interface EasmDiscovery {
 
 export interface ExposureHost {
   host: string;
-  origin: "juice" | "juice-waf" | "found";
+  origin: "juice" | "juice-waf" | "dvwa" | "webgoat" | "found";
   seen: boolean;
   owner: "verified" | "missing" | "unchecked";
   record?: DnsRecord | null;
   lastRun?: PerceptionRun | null;
   waf?: string | null;
+  /** DVWA or WebGoat, stopped by you: it answers nobody. */
+  stopped?: boolean;
 }
 
 /** One Perception session (Microsoft Graph security/agenticSecurity/sessions). */

@@ -251,6 +251,13 @@ pub(crate) fn initial_options() -> LabOptions {
         perception_scenarios: true,
         identity: true,
         easm: true,
+        // Off until you choose them: apps made to be broken into, on the internet.
+        dvwa: false,
+        webgoat: false,
+        targets_label: String::new(),
+        targets_callback: String::new(),
+        dvwa_token: String::new(),
+        webgoat_token: String::new(),
         // Off until you choose it: it starts Perception runs by itself, and Perception bills each one.
         threat_articles: false,
         lab_tenant: String::new(),
@@ -291,6 +298,7 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
     }
     engine::juice::check_options(options)?;
     engine::juice_waf::check_options(options)?;
+    engine::targets::check_options(options)?;
     engine::easm::check_options(options)
 }
 

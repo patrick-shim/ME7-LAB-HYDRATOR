@@ -61,7 +61,7 @@ struct Bounds {
 
 /// Microsoft's sign-in page with a few accounts fits in this, at 100 %.
 #[cfg_attr(not(windows), allow(dead_code))]
-const SIGN_IN_SIZE: (i32, i32) = (540, 710);
+const SIGN_IN_SIZE: (i32, i32) = (480, 600);
 
 /// The sign-in window in the middle of the app's window (`over`) and wholly on
 /// its screen (`area`). 96 `dots` an inch are 100 %.
@@ -259,11 +259,11 @@ mod tests {
     fn the_sign_in_window_is_small_in_the_middle_of_the_app_and_on_its_screen() {
         let at = |left, top, right, bottom| Bounds { left, top, right, bottom };
         let screen = at(0, 0, 1920, 1040);
-        assert_eq!(sign_in_bounds(at(100, 100, 1380, 980), screen, 96), at(470, 185, 1010, 895));
-        assert_eq!(sign_in_bounds(at(152, 152, 2094, 1528), at(0, 0, 2304, 1464), 144), at(718, 307, 1528, 1372), "150 %");
-        assert_eq!(sign_in_bounds(at(-900, 700, 300, 1500), screen, 96), at(0, 330, 540, 1040), "an app half off the screen");
-        assert_eq!(sign_in_bounds(at(-1920, 0, -640, 900), at(-1920, 0, 0, 1040), 96), at(-1550, 95, -1010, 805), "a screen on the left");
-        assert_eq!(sign_in_bounds(at(0, 0, 1280, 600), at(0, 0, 1280, 600), 96), at(370, 0, 910, 600), "a low screen");
+        assert_eq!(sign_in_bounds(at(100, 100, 1380, 980), screen, 96), at(500, 240, 980, 840));
+        assert_eq!(sign_in_bounds(at(152, 152, 2094, 1528), at(0, 0, 2304, 1464), 144), at(763, 390, 1483, 1290), "150 %");
+        assert_eq!(sign_in_bounds(at(-900, 700, 300, 1500), screen, 96), at(0, 440, 480, 1040), "an app half off the screen");
+        assert_eq!(sign_in_bounds(at(-1920, 0, -640, 900), at(-1920, 0, 0, 1040), 96), at(-1520, 150, -1040, 750), "a screen on the left");
+        assert_eq!(sign_in_bounds(at(0, 0, 1280, 600), at(0, 0, 1280, 600), 96), at(400, 0, 880, 600), "a low screen");
     }
 
     #[test]

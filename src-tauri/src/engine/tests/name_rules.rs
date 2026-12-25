@@ -10,7 +10,7 @@
 use super::*;
 use crate::engine::identity::{self, Role};
 use crate::engine::steps::session_host;
-use crate::engine::{foundry, mcp, scenarios};
+use crate::engine::{foundry, mcp, scenarios, targets};
 
 const TENANTS: [&str; 2] = ["ff8b1e46-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002"];
 /// Ids of today, the latest minute of a year among them, and of the two
@@ -111,6 +111,8 @@ const FOUNDRY_AGENT: Rule = rule("Foundry agent (1-63, letters, digits, hyphens 
 const FOUNDRY_CONNECTION: Rule = rule("Foundry connection (3-128, ^[a-zA-Z0-9][a-zA-Z0-9_-]{2,127}$)", 3, 128, alnum_hyphen_underscore, alnum, any);
 const CONTAINER_APP: Rule = Rule { no_double_hyphen: true, ..rule("container app (2-32 lowercase letters, digits, hyphens; starts with a letter)", 2, 32, lower_alnum_hyphen, lower_letter, lower_alnum) };
 const CONTAINER_ENV: Rule = Rule { no_double_hyphen: true, ..rule("Container Apps environment (2-60 lowercase letters, digits, hyphens)", 2, 60, lower_alnum_hyphen, lower_letter, lower_alnum) };
+const MANAGED_CERTIFICATE: Rule = Rule { no_double_hyphen: true, ..rule("Container Apps managed certificate (1-60 lowercase letters, digits, hyphens)", 1, 60, lower_alnum_hyphen, lower_letter, lower_alnum) };
+const REGISTRY: Rule = rule("container registry (5-50 letters and digits)", 5, 50, alnum, alnum, alnum);
 /// Microsoft.ApiManagement/aigateways, as Azure answered on 21 Dec 2026:
 /// "AI Gateway name must be 3-24 characters long and can contain only
 /// lowercase letters, numbers and hyphens."
@@ -173,6 +175,16 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         (mcp::app_name(lab_id), CONTAINER_APP),
         (mcp::gateway_name(lab_id, tenant_id), AI_GATEWAY),
         (mcp::connection_name(lab_id), FOUNDRY_CONNECTION),
+        (targets::rg_name(lab_id), RESOURCE_GROUP),
+        (targets::infrastructure_group(lab_id), RESOURCE_GROUP),
+        (targets::environment_name(lab_id), CONTAINER_ENV),
+        (targets::security_group_name(lab_id), NSG),
+        (targets::network_name(lab_id), VNET),
+        (targets::identity_name(lab_id), MANAGED_IDENTITY),
+        (targets::registry_name(lab_id, tenant_id), REGISTRY),
+        // The longest host name a certificate allows, and a usual one.
+        (targets::certificate_name(lab_id, &format!("webgoat.lab.{}.com", "contoso-".repeat(6).trim_end_matches('-'))), MANAGED_CERTIFICATE),
+        (targets::certificate_name(lab_id, "dvwa.lab.contoso.com"), MANAGED_CERTIFICATE),
         (lab.group_name(), DISPLAY_TEXT),
         (lab.group_name().to_lowercase(), GROUP_MAIL_NICKNAME),
         // Built in place: steps/azure.rs and secops.rs (workspace, budget,
@@ -184,6 +196,7 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         (named(format!("dag-me7lab-{lab_id}")), AVD),
         (named(format!("ws-me7lab-{lab_id}")), AVD),
     ];
+    names.extend(targets::Target::all().map(|target| (target.app_name(lab_id), CONTAINER_APP)));
     for role in [Role::Dc, Role::Ws] {
         let vm = identity::vm_name(lab_id, role);
         names.push((format!("nic-{vm}"), NIC));

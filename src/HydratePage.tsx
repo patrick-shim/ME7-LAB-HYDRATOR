@@ -7,7 +7,7 @@ import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { TenantDialog } from "./components/TenantDialog";
 import { ChangeSummary } from "./components/ChangeSummary";
-import { DnsRecords } from "./components/DnsRecords";
+import { DelegationRecords, DnsRecords } from "./components/DnsRecords";
 import { JourneyRail } from "./components/JourneyRail";
 import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
@@ -652,7 +652,9 @@ export function Timeline(props: {
               {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><p>{message}</p></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} hydrating={!!props.hydrating} held={!!props.held} checkLocked={checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
-              {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "juice-waf-dns"
+              {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "targets-dns"
+                ? <DelegationRecords waiting={shown === "waiting"} records={step.records!} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} />
+                : step.info.id === "juice-waf-dns"
                 ? <DnsRecords frontDoor waiting={shown === "waiting"} records={step.records!} host={juiceWafHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceWafToken")} onError={props.onError} />
                 : <DnsRecords waiting={shown === "waiting"} records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceToken")} onError={props.onError} />)}
               {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}

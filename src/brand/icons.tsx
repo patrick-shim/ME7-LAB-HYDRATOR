@@ -67,6 +67,10 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   "juice-waf": null,
   "juice-waf-dns": null,
   "juice-waf-domain": null,
+  "targets-dns": null,
+  "targets-network": null,
+  dvwa: null,
+  webgoat: null,
   "local-agents": "device-security-windows",
 };
 

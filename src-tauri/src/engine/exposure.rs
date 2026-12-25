@@ -14,6 +14,7 @@ use super::juice::{self, DnsRecord, RecordStatus};
 use super::juice_waf;
 use super::mcp::text;
 use super::perception_mcp;
+use super::targets;
 use super::LabContext;
 use crate::api::{Api, ApiError, Method, GRAPH};
 use futures_util::StreamExt;
@@ -49,7 +50,7 @@ pub struct ExposureView {
 #[serde(rename_all = "camelCase")]
 pub struct HostRow {
     pub host: String,
-    /// juice, juice-waf or found (by EASM only).
+    /// juice, juice-waf, dvwa, webgoat or found (by EASM only).
     pub origin: String,
     /// EASM confirmed it.
     pub seen: bool,
@@ -63,6 +64,9 @@ pub struct HostRow {
     pub last_run: Option<RunRow>,
     /// The WAF policy in front of it, in plain words; none without a WAF.
     pub waf: Option<String>,
+    /// DVWA or WebGoat, stopped by you: it answers nobody.
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -147,6 +151,8 @@ fn owner_record(options: &super::LabOptions, host: &str) -> DnsRecord {
         options.juice_token.trim()
     } else if Some(host) == juice_waf::host_name(options).as_deref() {
         options.juice_waf_token.trim()
+    } else if let Some((target, _)) = targets::hosts(options).into_iter().find(|(_, h)| h == host) {
+        target.token(options)
     } else {
         ""
     };
@@ -190,6 +196,7 @@ fn host_list(options: &super::LabOptions, discovery: Option<&Discovery>) -> Vec<
             hosts.push((host, "juice-waf"));
         }
     }
+    hosts.extend(targets::hosts(options).into_iter().map(|(target, host)| (host, target.id)));
     for found in discovery.map(|d| d.hosts.as_slice()).unwrap_or_default() {
         if !hosts.iter().any(|(h, _)| *h == found.name) {
             hosts.push((found.name.clone(), "found"));
@@ -296,7 +303,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         }
     };
     let waf = async { if lab.options.juice_waf { waf_summary(api, lab).await } else { None } };
-    let (easm, waf) = tokio::join!(timeout(PATIENCE, easm), waf);
+    let (easm, waf, built) = tokio::join!(timeout(PATIENCE, easm), waf, targets::built(api, lab));
     let unread = |e: &str| Some(format!("Defender EASM could not be read: {e}"));
     match easm {
         Ok(Ok((made, discovery))) => {
@@ -311,7 +318,14 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         // Whether the workspace is made is not known: do not ask to make it.
         Err(_) => (view.workspace, view.easm_problem) = (true, unread(NO_ANSWER)),
     }
-    let hosts = host_list(&lab.options, view.discovery.as_ref());
+    let mut hosts = host_list(&lab.options, view.discovery.as_ref());
+    // One you turned off in Lab options still runs until it is removed.
+    for app in &built {
+        match hosts.iter_mut().find(|(host, _)| *host == app.host) {
+            Some((_, origin)) => *origin = app.id,
+            None => hosts.push((app.host.clone(), app.id)),
+        }
+    }
     let mut records: Vec<DnsRecord> = hosts.iter().map(|(h, _)| owner_record(&lab.options, h)).collect();
     // Only a record with a token is worth asking public DNS about.
     let mut asked: Vec<DnsRecord> = records.iter().filter(|r| !r.value.is_empty()).cloned().collect();
@@ -347,7 +361,8 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         .zip(records)
         .map(|((host, origin), record)| HostRow {
             seen: seen.contains(&host),
-            // The app knows Perception's token for the lab's two hosts only;
+            stopped: built.iter().any(|app| app.stopped && app.host == host),
+            // The app knows Perception's token for the lab's own hosts only;
             // for a host EASM found, Perception checks the record itself.
             owner: if origin == "found" { "unchecked".to_owned() } else { owner_state(&record).to_owned() },
             last_run: runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone()),
@@ -358,6 +373,13 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         })
         .collect();
     view
+}
+
+/// DVWA and WebGoat alone, for a lab without Defender EASM: which of them
+/// run, and which you stopped.
+pub async fn targets_only(api: &dyn Api, lab: &LabContext) -> Vec<HostRow> {
+    let built = targets::built(api, lab).await;
+    built.into_iter().map(|app| HostRow { host: app.host, origin: app.id.to_owned(), stopped: app.stopped, owner: "unchecked".into(), ..Default::default() }).collect()
 }
 
 /// Perception's playbook id for its unique name.
@@ -377,10 +399,11 @@ pub fn playbook_title(unique: &str) -> &'static str {
     if unique == PROTECT { "Protect web app" } else { "Run web pen test" }
 }
 
-/// Which hosts Perception may be started on from the panel: the lab's own,
+/// Which hosts Perception may be started on from the panel: the lab's own
+/// (also DVWA and WebGoat when turned off in Lab options but still there),
 /// and those EASM found under them.
 pub fn allowed_host(lab: &LabContext, discovery: Option<&Discovery>, host: &str) -> bool {
-    host_list(&lab.options, discovery).iter().any(|(h, _)| h == host)
+    host_list(&lab.options, discovery).iter().any(|(h, _)| h == host) || targets::is_host(&lab.options, host)
 }
 
 /// What the session is given: Protect web app takes the target only.
@@ -493,8 +516,14 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
         one[0].clone()
     };
     let lab_host = host_list(&lab.options, None).iter().any(|(h, _)| h == host);
+    if lab_host && owner_state(&record) == "missing" && targets::hosts(&lab.options).iter().any(|(_, h)| h == host) {
+        return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host} and copy its token. Paste it in Lab options, then choose Continue hydrating: the app writes the record itself."));
+    }
     if lab_host && owner_state(&record) == "missing" {
         return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
+    }
+    if targets::is_host(&lab.options, host) && targets::built(api, lab).await.iter().any(|app| app.stopped && app.host == host) {
+        return Err(format!("{host} is stopped, so there is nothing to test. Start it first."));
     }
     let _starting = Starting::on(lab, host)?;
     refuse_if_running(api, host).await?;
@@ -557,9 +586,10 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
             format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))
         }).unwrap_or_else(|| "no Perception run yet".into());
         out.push(format!(
-            "HOST {} [{}] easm:{} owner:{} last run: {}{}",
+            "HOST {} [{}]{} easm:{} owner:{} last run: {}{}",
             row.host,
             row.origin,
+            if row.stopped { " stopped" } else { "" },
             if row.seen { "seen" } else { "not yet" },
             row.owner,
             run,

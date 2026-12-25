@@ -98,10 +98,12 @@ fn apply(args: &Args, options: &mut LabOptions) -> Result<(), String> {
     on_off(args, "identity", &mut options.identity)?;
     match args.value("juice") {
         Some("on") => options.juice_shop = true,
-        // As in the window: WAF and EASM go with it (--juice-waf on or --easm on is then refused).
+        // As in the window: what needs its domain goes with it (--juice-waf on or --easm on is then refused).
         Some("off") => {
             options.juice_shop = false;
             options.juice_waf = false;
+            options.dvwa = false;
+            options.webgoat = false;
             options.easm = false;
         }
         Some(_) => return Err("--juice must be on or off.".into()),
@@ -129,6 +131,20 @@ fn apply(args: &Args, options: &mut LabOptions) -> Result<(), String> {
     }
     if let Some(t) = args.value("juice-waf-token") {
         options.juice_waf_token = cleared(t);
+    }
+    on_off(args, "dvwa", &mut options.dvwa)?;
+    on_off(args, "webgoat", &mut options.webgoat)?;
+    if let Some(n) = args.value("targets-name") {
+        options.targets_label = cleared(n).to_ascii_lowercase();
+    }
+    if let Some(a) = args.value("targets-callback") {
+        options.targets_callback = cleared(a);
+    }
+    if let Some(t) = args.value("dvwa-token") {
+        options.dvwa_token = cleared(t);
+    }
+    if let Some(t) = args.value("webgoat-token") {
+        options.webgoat_token = cleared(t);
     }
     on_off(args, "easm", &mut options.easm)?;
     on_off(args, "threat-articles", &mut options.threat_articles)?;

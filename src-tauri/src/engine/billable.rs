@@ -22,6 +22,7 @@ pub const BILLABLE_STEPS: &[&str] = &[
     "mcp-agent-tool", "mcp-gateway", "mcp-server", "juice-domain", "juice-shop", "juice-waf-home", "juice-waf",
     "foundry-agent", "foundry-access", "foundry-model", "foundry-project", "foundry-account", "resource-group",
     "scenario-cloud", "scenario-defender", "identity-servers", "easm-workspace",
+    "dvwa", "webgoat", "targets-network",
 ];
 
 #[derive(Clone, Debug, Serialize)]

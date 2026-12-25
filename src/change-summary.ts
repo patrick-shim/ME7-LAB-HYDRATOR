@@ -1,5 +1,5 @@
 import { t, tx } from "./i18n";
-import { isDependencyBlock, isLeftBehind, stepStatus } from "./lab-view";
+import { isDependencyBlock, isLeftBehind, stepStatus, targetsZone } from "./lab-view";
 import type { LabOptions, PlannedStep, StepEffect, StepState } from "./types";
 
 /** One line of the change set: a step, what the run does there, and the detail that says how (in the window's language). */
@@ -163,6 +163,10 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
       const label = (options.juiceWafHost ?? "").trim().toLowerCase() || (host ? `${host.toLowerCase()}-waf` : "juice-waf");
       facts.push({ icon: "shield", text: t("A second Juice Shop behind Azure Front Door's WAF at {address} (Front Door {tier})", { address: `${label}.${domain}`.toLowerCase(), tier: options.juiceWafTier === "premium" ? "Premium" : "Standard" }) });
     }
+  }
+  if (options.juiceShop) {
+    if (options.dvwa && targetsZone(options)) facts.push({ icon: "globe", text: t("{app} at {address}, in an isolated network", { app: "DVWA", address: `dvwa.${targetsZone(options)}` }) });
+    if (options.webgoat && targetsZone(options)) facts.push({ icon: "globe", text: t("{app} at {address}, in an isolated network", { app: "WebGoat", address: `webgoat.${targetsZone(options)}` }) });
   }
   if (options.easm && options.juiceShop) facts.push({ icon: "globe", text: t("Defender EASM looks at the lab's host names from the internet") });
   if (options.identity) facts.push({ icon: "shield", text: t("An Active Directory domain watched by Defender for Identity") });

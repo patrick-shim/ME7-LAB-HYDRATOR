@@ -42,34 +42,45 @@ pub(super) fn status(state: &AppState, id: String) -> Result<(), String> {
 
 /// `cli juice-dns`.
 pub(super) async fn juice_dns(state: &AppState, args: &Args, id: String) -> Result<(), String> {
-    // The Juice Shop DNS records the window lists with Copy buttons,
-    // with what public DNS shows for each; --wait checks every 20
-    // seconds until the required ones are there.
-    // --waf: the records of Juice Shop behind Azure WAF instead.
+    // The DNS records the window lists with Copy buttons, with what public
+    // DNS shows for each; --wait checks every 20 seconds until the required
+    // ones are there. Juice Shop's, or --waf: those of Juice Shop behind
+    // Azure WAF, or --targets: those of DVWA and WebGoat. For each: its step,
+    // what to say when the option is off, and once the records are there.
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);
-    let waf = args.flag("waf");
-    let step_id = if waf { engine::juice_waf::DNS_STEP } else { "juice-dns" };
+    let (dns, off, ready): (&dyn engine::Step, _, _) = if args.flag("targets") {
+        (
+            &engine::targets::TargetsDns,
+            "DVWA and WebGoat are off in Lab options, or their DNS zone is not made yet. Turn them on: options --juice on --juice-domain <your domain> --juice-host <name> --dvwa on --webgoat on; then hydrate --yes makes the zone.",
+            "READY: the NS records are there. Continue hydrating (hydrate --yes) builds the apps and writes their other DNS records itself.",
+        )
+    } else if args.flag("waf") {
+        (
+            &engine::juice_waf::JuiceWafDns,
+            "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-domain <your domain> --juice-host <name> --juice-waf on.",
+            "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-waf-domain) waits for Front Door's certificate, from a few minutes up to an hour; the host name opens in a browser only once that step is done.",
+        )
+    } else {
+        (
+            &engine::juice::JuiceDns,
+            "No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.",
+            "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done.",
+        )
+    };
+    let step_id = dns.info().id;
     let step = engine::StepCtx { lab: &ctx, api: &api, journal: &state.journal, step_id };
     loop {
-        let records = if waf { engine::juice_waf::current_records(&step).await? } else { engine::juice::current_records(&step).await? };
+        let records = dns.records(&step).await?;
         if records.is_empty() {
-            println!("{}", if waf {
-                "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-domain <your domain> --juice-host <name> --juice-waf on."
-            } else {
-                "No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>."
-            });
+            println!("{off}");
             break;
         }
         for line in juice_lines(&records) {
             println!("{line}");
         }
         if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
-            println!("{}", if waf {
-                "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-waf-domain) waits for Front Door's certificate, from a few minutes up to an hour; the host name opens in a browser only once that step is done."
-            } else {
-                "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done."
-            });
+            println!("{ready}");
             break;
         }
         if !args.flag("wait") {

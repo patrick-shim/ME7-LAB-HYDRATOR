@@ -13,6 +13,57 @@ export const RECORD_STATUS: Record<DnsRecord["status"], string> = {
   waiting: mark("Waiting"),
 };
 
+/** The records as rows, each with Copy buttons. `unknown`: said in place of a value the lab does not have yet. */
+function RecordRows({ records, unknown }: { records: DnsRecord[]; unknown: string }) {
+  const { copied, refused, copy } = useCopy();
+  return <>
+    <div className="dns-rows" role="table" aria-label={t("DNS records")}>
+      <div className="dns-row head" role="row"><span role="columnheader">{t("Status")}</span><span role="columnheader">{t("Type")}</span><span role="columnheader">{t("Name")}</span><span role="columnheader">{t("Value")}</span></div>
+      {records.map(record => {
+        // NS records share one name.
+        const key = record.kind === "NS" ? `${record.fqdn} ${record.value}` : record.fqdn;
+        return <div className={`dns-row ${record.status}`} role="row" key={key}>
+          <span role="cell" className={`dns-status ${record.status}`}>
+            <Icon name={record.status === "found" ? "check" : record.status === "wrong" || record.status === "addresses" ? "warning" : record.status === "unchecked" ? "info" : "clock"} size={13} />
+            {t(RECORD_STATUS[record.status])}{!record.required && <em>{t("optional")}</em>}
+          </span>
+          <span role="cell" className="dns-kind">{record.kind}</span>
+          <span role="cell" className="dns-name">
+            <code>{record.name}</code>
+            <button type="button" className="button ghost small" onClick={() => copy(`${key}-name`, record.name)} aria-label={t("Copy the name {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-name` ? t("Copied") : t("Copy")}</button>
+            <small>{record.fqdn}</small>
+          </span>
+          <span role="cell" className="dns-value">
+            {record.value ? <><code>{record.value}</code>
+              <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={t("Copy the value for {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-value` ? t("Copied") : t("Copy")}</button></>
+              : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : unknown}</em>}
+          </span>
+          {record.status !== "found" && <p className="dns-note" role="cell">{tx(record.note)}</p>}
+        </div>;
+      })}
+    </div>
+    {refused && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+  </>;
+}
+
+/** The NS records that point one name of your domain at the lab's own DNS zone (engine/targets.rs). */
+export function DelegationRecords({ records, domain, waiting = false }: { records: DnsRecord[]; domain: string; waiting?: boolean }) {
+  const zone = records[0]?.fqdn ?? "";
+  return <section className="dns" aria-label={t("DNS records for {host}", { host: zone })}>
+    <div className="dns-head">
+      <strong>{t("Records for {host}", { host: zone })}</strong>
+      <span>{t("Add all of them where the DNS of {domain} is kept, once. They hand the name {zone} to the lab's DNS zone in Azure; nothing else of {domain} changes. Records you already have under {zone} would no longer be found: if there are any, choose another name in Lab options first.", { domain, zone })}</span>
+    </div>
+    <ol className="dns-howto" aria-label={t("How to add them")}>
+      <li>{t("Open the DNS records of {domain} at your DNS provider. In Cloudflare: {domain} > DNS > Records > Add record.", { domain })}</li>
+      <li>{t("For each row below, choose Type NS, then copy its Name and its Value. The name is the same in every row. Cloudflare calls the value Nameserver. Leave TTL at Auto.")}</li>
+      <li>{waiting ? t("Save. Public DNS usually has the records within a minute or two, and the app then marks this step done by itself. To see each row's status sooner, choose Check now while no run is going.")
+        : t("Save. Public DNS usually has the records within a minute or two.")}</li>
+    </ol>
+    <RecordRows records={records} unknown="" />
+  </section>;
+}
+
 /**
  * Juice Shop's DNS records, to add at the person's own DNS provider, each
  * with Copy buttons and what public DNS shows now (engine/juice.rs). With
@@ -25,7 +76,6 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
   records: DnsRecord[]; host: string; domain: string; token: string; locked: boolean; frontDoor?: boolean; waiting?: boolean;
   onSaveToken: (token: string) => Promise<void>; onError: (value: unknown) => void;
 }) {
-  const { copied, refused, copy } = useCopy();
   const [draft, setDraft] = useState(token);
   const [saving, setSaving] = useState(false);
   const tokenProblem = draft.trim().length > 255 || !/^[!#-~]*$/.test(draft.trim()) ? t("Paste the token as Perception shows it: no spaces or quotes.") : "";
@@ -55,31 +105,7 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
     <p className="dns-next"><Icon name="info" size={14} /><span>{frontDoor
       ? t("A run that is still going goes on by itself once the records are found; after it has ended, choose Continue hydrating. Front Door checks the _dnsauth record and gives {host} its free certificate, from a few minutes up to an hour. Until that step is done, https://{host} does not open in a browser: a connection or certificate error is expected.", { host })
       : t("A run that is still going goes on by itself once the records are found; after it has ended, choose Continue hydrating. The next step connects {host} and gets Azure's free certificate, usually 5 to 15 minutes. Until that step is done, https://{host} does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected.", { host })}</span></p>
-    <div className="dns-rows" role="table" aria-label={t("DNS records")}>
-      <div className="dns-row head" role="row"><span role="columnheader">{t("Status")}</span><span role="columnheader">{t("Type")}</span><span role="columnheader">{t("Name")}</span><span role="columnheader">{t("Value")}</span></div>
-      {records.map(record => {
-        const key = record.fqdn;
-        return <div className={`dns-row ${record.status}`} role="row" key={key}>
-          <span role="cell" className={`dns-status ${record.status}`}>
-            <Icon name={record.status === "found" ? "check" : record.status === "wrong" || record.status === "addresses" ? "warning" : record.status === "unchecked" ? "info" : "clock"} size={13} />
-            {t(RECORD_STATUS[record.status])}{!record.required && <em>{t("optional")}</em>}
-          </span>
-          <span role="cell" className="dns-kind">{record.kind}</span>
-          <span role="cell" className="dns-name">
-            <code>{record.name}</code>
-            <button type="button" className="button ghost small" onClick={() => copy(`${key}-name`, record.name)} aria-label={t("Copy the name {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-name` ? t("Copied") : t("Copy")}</button>
-            <small>{record.fqdn}</small>
-          </span>
-          <span role="cell" className="dns-value">
-            {record.value ? <><code>{record.value}</code>
-              <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={t("Copy the value for {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-value` ? t("Copied") : t("Copy")}</button></>
-              : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : frontDoor ? t("Known once Front Door is ready") : t("Known once Juice Shop runs")}</em>}
-          </span>
-          {record.status !== "found" && <p className="dns-note" role="cell">{tx(record.note)}</p>}
-        </div>;
-      })}
-    </div>
-    {refused && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+    <RecordRows records={records} unknown={frontDoor ? t("Known once Front Door is ready") : t("Known once Juice Shop runs")} />
     <form className="dns-token" onSubmit={save}>
       <label className="field">{t("Perception token")}
         <input value={draft} onChange={event => setDraft(event.target.value)} placeholder={t("Paste the token for this host name")} spellCheck={false} autoComplete="off" disabled={locked || saving} />

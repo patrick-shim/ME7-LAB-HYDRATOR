@@ -174,10 +174,15 @@ pub(crate) async fn exposure_view(lab_id: String, state: State<'_, AppState>) ->
 
 pub(crate) async fn exposure_view_for(state: &AppState, lab_id: &str) -> Result<engine::exposure::ExposureView, String> {
     let lab = super::runs::lab_context(state, lab_id).await?;
-    if !engine::easm::chosen(&lab.options) {
-        return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
-    }
     let api = engine_api(state, lab_id, false);
+    if !engine::easm::chosen(&lab.options) {
+        // DVWA and WebGoat run, stop and start without it.
+        let hosts = engine::exposure::targets_only(&api, &lab).await;
+        if hosts.is_empty() {
+            return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
+        }
+        return Ok(engine::exposure::ExposureView { hosts, ..Default::default() });
+    }
     let endpoint = state.journal.output(lab_id, engine::easm::ENDPOINT_KEY)?;
     Ok(engine::exposure::view(&api, &lab, endpoint).await)
 }
@@ -185,7 +190,7 @@ pub(crate) async fn exposure_view_for(state: &AppState, lab_id: &str) -> Result<
 /// Web app attack and defense's buttons: discover (Run
 /// discovery again), set-aside (set aside what is not the lab's), pen-test
 /// or protect on one host (starts a Perception session, billed), session
-/// (one session's status now).
+/// (one session's status now), stop or start (DVWA or WebGoat).
 #[tauri::command]
 pub(crate) async fn exposure_action(lab_id: String, action: String, host: Option<String>, session: Option<String>, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     exposure_action_for(&state, &lab_id, &action, host.as_deref(), session.as_deref()).await
@@ -193,10 +198,16 @@ pub(crate) async fn exposure_action(lab_id: String, action: String, host: Option
 
 pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: &str, host: Option<&str>, session: Option<&str>) -> Result<serde_json::Value, String> {
     let lab = super::runs::lab_context(state, lab_id).await?;
+    let api = engine_api(state, lab_id, true);
+    if matches!(action, "stop" | "start") {
+        let host = host.map(str::trim).filter(|h| !h.is_empty()).ok_or("Name the host to stop or start.")?;
+        let said = engine::targets::stop_or_start(&api, &lab, host, action == "start").await?;
+        activitylog::write(lab_id, "decision", "", &said);
+        return Ok(serde_json::json!({ "message": said }));
+    }
     if !engine::easm::chosen(&lab.options) {
         return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
     }
-    let api = engine_api(state, lab_id, true);
     let recorded = state.journal.output(lab_id, engine::easm::ENDPOINT_KEY)?;
     let endpoint = || async {
         engine::easm::lab_endpoint(&api, &lab, recorded.clone()).await?.ok_or_else(|| "The Defender EASM workspace is not made yet: choose Continue hydrating on Hydrate, which shows its cost first.".to_owned())
@@ -229,7 +240,7 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
             serde_json::to_value(run).map_err(|e| e.to_string())
         }
         "session" => serde_json::to_value(engine::exposure::session(&api, session.unwrap_or_default()).await?).map_err(|e| e.to_string()),
-        _ => Err("The action must be discover, set-aside, pen-test, protect or session.".into()),
+        _ => Err("The action must be discover, set-aside, pen-test, protect, session, stop or start.".into()),
     }
 }
 

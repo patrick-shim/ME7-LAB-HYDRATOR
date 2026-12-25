@@ -166,7 +166,7 @@ pub(crate) async fn remove_other<F: FnMut(String) + Send + Copy>(lab: &LabContex
     let other_labs = std::iter::once(engine::OtherLab { lab_id: lab.lab_id.clone(), subscription_id: lab.subscription_id.clone() }).chain(lab.other_labs.iter().cloned()).collect();
     // The options are this lab's: they must not claim a Front Door that is
     // this lab's for the other one, nor name this lab's host names.
-    let options = engine::LabOptions { juice_shop: false, juice_waf: false, juice_domain: String::new(), ..lab.options.clone() };
+    let options = engine::LabOptions { juice_shop: false, juice_waf: false, dvwa: false, webgoat: false, juice_domain: String::new(), ..lab.options.clone() };
     let ctx = LabContext { lab_id: other.to_owned(), subscription_id, other_labs, options, ..lab.clone() };
     // Marked as running for the whole removal, so that no computer starts
     // that lab while its objects are being deleted.

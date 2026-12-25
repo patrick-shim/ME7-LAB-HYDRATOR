@@ -98,6 +98,10 @@ pub fn seeds(options: &LabOptions) -> Vec<String> {
     if options.juice_waf {
         hosts.extend(juice_waf::host_name(options));
     }
+    // DVWA and WebGoat are not named: finding them is EASM's part.
+    if super::targets::chosen(options) {
+        hosts.extend(super::targets::zone_name(options));
+    }
     hosts.dedup();
     hosts
 }
@@ -269,7 +273,7 @@ impl Step for EasmDiscovery {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: DISCOVERY_STEP, stage: "Security operations", title: "Start Defender EASM's discovery from the lab's host names",
-            why: "EASM discovers what belongs to the lab by starting from known names, its seeds. The only seeds are the lab's own host names, never your whole domain, and the discovery runs again every week. EASM may still confirm things that are not the lab's, such as the domain itself; each confirmed asset is billed, so the app sets those aside. A first discovery can take a few hours and does not hold up the rest of Hydrate: Web app attack and defense shows what it found.",
+            why: "EASM discovers what belongs to the lab by starting from known names, its seeds. The only seeds are the lab's own names, never your whole domain, and the discovery runs again every week. EASM may still confirm things that are not the lab's, such as the domain itself; each confirmed asset is billed, so the app sets those aside. A first discovery can take a few hours and does not hold up the rest of Hydrate: Web app attack and defense shows what it found.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: LEARN_URL,
             portal_url: None,
@@ -356,6 +360,28 @@ pub async fn run(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<(), 
     let name = group_name(&lab.lab_id);
     api.call(Method::Post, &data_url(&base, &format!("/discoGroups/{name}:run"), ""), None).await.map_err(|e| format!("EASM did not start the discovery: {e}"))?;
     Ok(())
+}
+
+/// A new app of the lab is up after the discovery was set up: asks EASM to
+/// look again now, not next week. If it cannot, next week's run finds the app.
+pub(super) async fn look_again(ctx: &StepCtx<'_>, app: &str) {
+    if !chosen(&ctx.lab.options) {
+        return;
+    }
+    let asked = async {
+        let Some(endpoint) = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await? else { return Ok::<_, String>(false) };
+        let group = ctx.api.get_opt(&data_url(&data_base(ctx.lab, &endpoint), &format!("/discoGroups/{}", group_name(&ctx.lab.lab_id)), "")).await?;
+        // Not set up from today's names yet: its own step does that, and starts it.
+        if group.is_none_or(|g| group_seeds(&g) != sorted(seeds(&ctx.lab.options))) {
+            return Ok(false);
+        }
+        run(ctx.api, ctx.lab, &endpoint).await.map(|()| true)
+    };
+    match asked.await {
+        Ok(true) => ctx.note(format!("Asked Defender EASM to look again, now that {app} is up.")),
+        Ok(false) => {}
+        Err(e) => ctx.note(format!("Defender EASM did not start another discovery now ({e}); its weekly one still finds {app}.")),
+    }
 }
 
 // ---------------------------------------------------------------- assets

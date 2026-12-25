@@ -32,12 +32,13 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 | ✦ **Perception** | Perception's prerequisites, its setup (you turn on its billing), the access its agents need beyond that setup, and a readiness check |
 | <img src="docs/img/brand/microsoft-sentinel.svg" width="20" alt=""> **iSOC** | Incidents, hunting, Sentinel and Perception together in the Defender portal |
 
-**Lab options** add more. All but New threat articles are on for a new lab, and yours to turn off:
+**Lab options** add more. All but DVWA, WebGoat and New threat articles are on for a new lab, and yours to turn off:
 
 - **MCP server behind Azure AI Gateway**: a weather tool the agent calls through the gateway, governed in Agent 365 (about US$6 a month).
 - **OWASP Juice Shop** on your own host name, a target for Perception's Web App Pen Test Agent (about US$12 a month), and optionally a second one behind Azure Front Door's WAF, whose policy Perception's Web App Risk Reduction Agent may change (about US$47 a month more).
 - **Defender EASM**: looks at the lab's web apps from the internet, so you can start Perception's pen test on what it finds (free for 30 days, then about US$2 a month).
 - **Perception scenarios**: Azure resources set up wrong on purpose, Defender for Cloud plans and test alerts, so Perception's playbooks have work to do (about US$39 a month plus the plans).
+- **DVWA and WebGoat**: two more vulnerable web apps in an isolated network, for Defender EASM to find by itself and for your own pen tests (off until you choose them; about US$55 a month for both).
 - **New threat articles**: while the app is open, starts Perception's Protect against a threat by itself when Microsoft publishes a threat article, at most once a day (off until you choose it; Perception bills each run).
 - **Active Directory and Defender for Identity**: a small domain of the lab's own, watched by Defender for Identity, with weak spots and identity signals for Perception's identity playbooks (about US$288 a month).
 - **Share the sample agent** with everyone in the organization, not just you.
@@ -56,7 +57,7 @@ The installers are not code-signed yet, so Windows and macOS warn once: choose *
 
 **2. Connect.** On **Labs**, add the lab tenant. On **Connect**, choose **Set up tenant** once as a Global Administrator, sign in, and pick the subscription.
 
-**3. Choose lab options.** A new lab starts with every option on except **New threat articles**. Turn off what you do not need; the page adds up the monthly cost. Two options need a domain whose DNS you control: enter it, or choose **I have no domain: turn both off**.
+**3. Choose lab options.** A new lab starts with every option on except **DVWA**, **WebGoat** and **New threat articles**. Turn off what you do not need; the page adds up the monthly cost. Two options need a domain whose DNS you control: enter it, or choose **I have no domain: turn both off**.
 
 **4. Hydrate.** Read what it will add and change and what it costs, then choose **Hydrate lab**. The status bar always says whether the app is working, waiting on Microsoft or waiting on you. A step that needs you shows the exact clicks, or makes the change itself in its own Defender window.
 
@@ -99,7 +100,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.63.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.64.md) | What changed in this version |
 
 This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](docs/ME7-Lab-Overview.pdf).
 
@@ -112,7 +113,7 @@ This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](
 - **Stop is safe.** **Stop**, `cli stop` and closing the window during a Hydrate all end the run after the change under way, never in the middle of one. Dehydrate and Save cost finish what they started; the window then closes when they end. Closing the window asks first.
 - **Right tenant only.** **Do it for me** refuses to act when the Defender window is signed in to any tenant other than the lab's.
 - **Signed updates only.** The app checks this repository's latest published release when it starts (and every 6 hours while it stays open, only to say a newer version is ready). When a newer version is out and no lab run is going on, it downloads it, checks that it is signed with the project's update key built into the app, installs it and restarts. Draft releases never reach anyone. Turn this off with **Install updates automatically** under **App settings**, or `cli update --auto off`.
-- **No telemetry.** The app talks only to these hosts: Microsoft sign-in and Microsoft APIs (Graph, Azure Resource Manager, Defender and the other Microsoft 365 services the lab sets up) for the tenant and subscription you signed in to; GitHub (app updates, and PowerShell 7 release information in the **This computer** check); the PowerShell Gallery, or your PC's own registered module feed (optional PowerShell module installs in the **This computer** check); and public DNS resolvers (Cloudflare's or Google's, to check the Juice Shop custom domain, which sees the host name). With the Juice Shop option it also asks Juice Shop for its version, directly and, with the WAF option, through Front Door. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
+- **No telemetry.** The app talks only to these hosts: Microsoft sign-in and Microsoft APIs (Graph, Azure Resource Manager, Defender and the other Microsoft 365 services the lab sets up) for the tenant and subscription you signed in to; GitHub (app updates, and PowerShell 7 release information in the **This computer** check); the PowerShell Gallery, or your PC's own registered module feed (optional PowerShell module installs in the **This computer** check); and public DNS resolvers (Cloudflare's or Google's, to check the host names of the lab's web apps, which see those names). With the Juice Shop option it also asks Juice Shop for its version, directly and, with the WAF option, through Front Door, and it opens one page of DVWA and WebGoat to see that they answer. Logs stay on your computer, with tokens and secrets removed; nothing is sent anywhere unless you send a diagnostics file yourself.
 
 ## Code signing policy
 

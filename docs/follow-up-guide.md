@@ -107,6 +107,15 @@ In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only
 
 **Done when:** each required record shows **Found**. A run that is still going then goes on by itself; after the run has ended, choose **Continue hydrating**. The next step connects the host name with Azure's free certificate, usually 5 to 15 minutes, at most about 20. Until that step is done, the host name does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected. Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
 
+## DVWA and WebGoat: four NS records
+
+In the app: the **Point one name of your domain at the vulnerable web apps** step, only with the DVWA or WebGoat option. The app makes a DNS zone for one name of your domain, such as `lab.contoso.com`, and shows the four NS records that hand the name to it. You add them once; the app writes every record inside the zone itself.
+
+1. If your domain already has records under that name, choose another **Name for their host names** in Lab options first: once the NS records are there, the old ones are no longer found.
+2. Where your domain's DNS is kept (in Cloudflare: your domain > **DNS** > **Records** > **Add record**), add one record for each row of the step: type **NS**, the name shown (the same in every row, such as `lab`) and the row's value. Cloudflare calls the value **Nameserver**. Leave TTL at **Auto**.
+
+**Done when:** all four records show **Found**. A run that is still going then goes on by itself; after the run has ended, choose **Continue hydrating**. Keep the records while you keep the Juice Shop home. When a Dehydrate removes the home, it lists them for you to remove: do it then, because records that point at a DNS zone that is gone could let someone else answer for the name.
+
 ## Defender for Identity: activate the lab's sensor (only if Microsoft Graph refuses it)
 
 In the app: the step **Watch the domain with Defender for Identity**, only with the Active Directory and Defender for Identity option. The app activates the sensor on the lab's domain controller itself through Microsoft Graph. Some demo tenants refuse that API although the lab app has the permission; there the step shows **Your turn** with these clicks.

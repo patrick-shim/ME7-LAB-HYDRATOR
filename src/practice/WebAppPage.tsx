@@ -6,7 +6,7 @@ import { Icon, useCopy, engineError, openLink } from "../ui";
 import { MissingPermissions } from "../components/MissingPermissions";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
 import { Confirm, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
-import { juiceHostName, juiceWafHostName, type RunOperation } from "../lab-view";
+import { juiceHostName, juiceWafHostName, targetsZone, type RunOperation } from "../lab-view";
 import { useLabStatus, useScenario } from "../lab-reads";
 import { DEFENDER_URL, groupUrl } from "../lab-links";
 import { practiceState, type PracticeState } from "./states";
@@ -43,6 +43,7 @@ function runText(run?: PerceptionRun | null): string {
 function originText(origin: ExposureHost["origin"]): string {
   if (origin === "juice-waf") return t("Azure Front Door with WAF");
   if (origin === "juice") return t("Juice Shop, no WAF");
+  if (origin === "dvwa" || origin === "webgoat") return t("{app}, no WAF, isolated network", { app: origin === "dvwa" ? "DVWA" : "WebGoat" });
   return t("Found by EASM only");
 }
 
@@ -66,9 +67,9 @@ export function working(view: ExposureView | null): boolean {
   return !!view && (view.hosts.some(h => h.lastRun?.holds) || (!!discovery && !["completed", "failed"].includes(discovery)));
 }
 
-/** Whether Perception can start on the host now: its owner check is not missing, and no run holds it. */
+/** Whether Perception can start on the host now: its owner check is not missing, it is not stopped, and no run holds it. */
 export function testable(host: ExposureHost): boolean {
-  return host.owner !== "missing" && !host.lastRun?.holds;
+  return host.owner !== "missing" && !host.stopped && !host.lastRun?.holds;
 }
 
 /** How often the page reads by itself while something goes on. */
@@ -79,7 +80,7 @@ export function newHosts(hosts: ExposureHost[]): ExposureHost[] {
   return hosts.filter(h => h.origin === "found" && !h.lastRun);
 }
 
-type Action = Test | "discover" | "set-aside";
+type Action = Test | "discover" | "set-aside" | "stop" | "start";
 
 /** How the last action ended; said beside the button that started it. */
 interface Outcome { action: Action; text: string; failed: boolean }
@@ -123,7 +124,7 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onError: (va
     return () => window.clearInterval(timer);
   }, [follow, read]);
 
-  const call = (action: "discover" | "set-aside" | "pen-test" | "protect", host?: string) =>
+  const call = (action: "discover" | "set-aside" | "pen-test" | "protect" | "stop" | "start", host?: string) =>
     invoke("exposure_action", { labId: lab.labId, action, host: host ?? null, session: null });
 
   /** Runs one action and says how it went, then reads the page again. */
@@ -153,6 +154,11 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onError: (va
     await call("protect", host);
     return t("Perception started {playbook} on {host}. Follow it here and in the Defender portal.", { playbook: t("Protect web app"), host });
   });
+  /** Stops DVWA or WebGoat, or starts it again. */
+  const run = (action: "stop" | "start", host: string) => act(action, async () => {
+    await call(action, host);
+    return action === "start" ? t("{host} is starting: it answers in a minute or two.", { host }) : t("{host} is stopping. It then answers nobody, and the app itself costs nothing until you start it.", { host });
+  });
   /** Pen tests the host behind the WAF and the same app without it, to compare. */
   const testBoth = (protectedHost: string, openHost: string) => {
     const started: string[] = [];
@@ -164,7 +170,7 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onError: (va
       return t("Perception started a pen test on both hosts. In a few minutes each shows its test plan in the Defender portal, under Perception > Sessions: approve both and the tests begin. When both are done, compare their reports: what only {open} shows is what the WAF stops.", { open: openHost });
     }, reason => started.length > 0 ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: started[0], other: openHost, reason }) : reason);
   };
-  return { view, busy, reading, unread, outcome, read, discover, setAside, penTest, protect, testBoth };
+  return { view, busy, reading, unread, outcome, read, discover, setAside, penTest, protect, testBoth, run };
 }
 
 type Exposure = ReturnType<typeof useExposure>;
@@ -178,8 +184,9 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
   const { view: scenario, problem: scenarioProblem, read: readScenario } = useScenario(lab, operation);
   const { status } = useLabStatus(lab, operation);
   const easm = !!lab.options?.easm;
-  const exposure = useExposure(lab, easm && signedIn, locked, onError);
-  const heading = <PracticeHeading practice="webapp" text={t("Juice Shop is a web app with weak spots on purpose. Let Perception attack it, and see what a web application firewall (WAF) stops.")} />;
+  // Without EASM it is read for DVWA and WebGoat: which of them run.
+  const exposure = useExposure(lab, signedIn && (easm || !!targetsZone(lab.options)), locked, onError);
+  const heading = <PracticeHeading practice="webapp" text={t("The lab's web apps have weak spots on purpose. Let Perception attack them, and see what a web application firewall (WAF) stops.")} />;
 
   if (!lab.options?.juiceShop) return <>{heading}
     <OptionOff text={t("Juice Shop is off for this lab. Turn it on in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} /></>;
@@ -190,8 +197,8 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
     {easm && <MissingPermissions page="webapp" labId={lab.labId} signedIn={signedIn} onConnect={onConnect} />}
     {scenarioProblem && <ReadProblem text={tx(scenarioProblem)} onAgain={() => void readScenario()} />}
     <Part name="ready">
-      {easm ? signedIn ? <Hosts exposure={exposure} onError={onError} /> : <p className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</p>
-        : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} />}
+      {easm ? signedIn ? <Hosts exposure={exposure} locked={locked} why={why} onError={onError} /> : <p className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</p>
+        : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} exposure={exposure} locked={locked} why={why} />}
     </Part>
     <Part name="try">
       {easm ? <Tests exposure={exposure} locked={locked} why={why} onOptions={onOptions} hasWaf={!!lab.options.juiceWaf} />
@@ -206,17 +213,30 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
   </>;
 }
 
-/** The host names the lab serves Juice Shop on, for a lab without Defender EASM. */
-export function PlainHosts({ lab, state, waf }: { lab: LabProfile; state: PracticeState; /** Front Door with the WAF is built; undefined until the lab's record was read. */ waf?: boolean }) {
+/** The lab's web apps by their host names, for a lab without Defender EASM. */
+export function PlainHosts({ lab, state, waf, exposure, locked, why }: { lab: LabProfile; state: PracticeState; /** Front Door with the WAF is built; undefined until the lab's record was read. */ waf?: boolean; exposure?: Pick<Exposure, "view" | "busy" | "reading" | "outcome" | "run">; locked?: boolean; why?: string }) {
   const options = lab.options!;
+  const view = exposure?.view;
+  // Also one turned off in Lab options that still runs.
+  const apps = (["dvwa", "webgoat"] as const).map(app => ({ app, row: view?.hosts.find(host => host.origin === app) })).filter(({ app, row }) => options[app] || row);
   return <>
     <Row title={juiceHostName(options) || t("Juice Shop")} text={t("Juice Shop, no WAF")}><StateChip state={state} /></Row>
     {options.juiceWaf && <Row title={juiceWafHostName(options)} text={t("Azure Front Door with WAF")}>{waf !== undefined && <StateChip state={waf ? { tone: "ok", text: t("Ready") } : { tone: "turn", text: t("Not built yet") }} />}</Row>}
+    {apps.map(({ app, row }) => <Row key={app} title={`${app}.${targetsZone(options)}`} text={originText(app)}>
+      {row && <><StateChip state={row.stopped ? { tone: "off", text: t("Stopped") } : { tone: "ok", text: t("Ready") }} />
+        <StopOrStart row={row} exposure={exposure!} locked={locked} why={why} /></>}
+    </Row>)}
+    <Said outcome={exposure?.outcome ?? null} by={["stop", "start"]} />
   </>;
 }
 
+/** Stops DVWA or WebGoat, or starts it again. */
+function StopOrStart({ row, exposure, locked, why }: { row: ExposureHost; exposure: Pick<Exposure, "busy" | "reading" | "run">; locked?: boolean; why?: string }) {
+  return <button className="button small ghost" onClick={() => void exposure.run(row.stopped ? "start" : "stop", row.host)} disabled={locked || !!exposure.busy || exposure.reading} title={why}>{row.stopped ? t("Start") : t("Stop")}</button>;
+}
+
 /** What EASM found of the lab, whether Perception may test each host, and its last run. */
-export function Hosts({ exposure, onError }: { exposure: Exposure; onError: (value: unknown) => void }) {
+export function Hosts({ exposure, locked, why, onError }: { exposure: Exposure; locked: boolean; why?: string; onError: (value: unknown) => void }) {
   const { view, reading, unread, read } = exposure;
   const [record, setRecord] = useState<string | null>(null);
   const { copied, refused, copy } = useCopy();
@@ -249,10 +269,12 @@ export function Hosts({ exposure, onError }: { exposure: Exposure; onError: (val
         const tone = runTone(row.lastRun);
         const open = record === row.host && row.record;
         // Verified hosts of the lab need no record any more.
+        const vulnerable = row.origin === "dvwa" || row.origin === "webgoat";
         const needsRecord = row.owner === "missing" || (!row.lastRun?.holds && (row.origin === "found" || !row.record?.value));
         return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="listitem">
           <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
             {row.origin === "found" && !row.lastRun && !view.perceptionProblem && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
+            {row.stopped && <em className="chip"><Icon name="clock" size={12} />{t("Stopped")}</em>}
             {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
           <span>{row.owner === "verified" ? <span className="chip ok"><Icon name="check" size={12} />{t("Verified")}</span>
             : row.owner === "unchecked" ? <span className="chip" title={t("Perception checks the _msft-verify record itself when the run starts.")}><Icon name="clock" size={12} />{row.origin === "found" || !row.record?.value ? t("Perception checks") : t("DNS not checked")}</span>
@@ -261,12 +283,14 @@ export function Hosts({ exposure, onError }: { exposure: Exposure; onError: (val
           <span className="exposure-waf">{row.waf ? tx(row.waf) : <span className="faint">{t("No WAF")}</span>}</span>
           <span className="exposure-actions">
             {needsRecord && <button className={`button small${row.owner === "missing" ? "" : " ghost"}`} onClick={() => setRecord(record === row.host ? null : row.host)}>{record === row.host ? t("Hide TXT record") : t("Show TXT record")}</button>}
+            {vulnerable && <StopOrStart row={row} exposure={exposure} locked={locked} why={why} />}
             {row.lastRun && <button className="button small ghost" onClick={() => openLink(DEFENDER_URL).catch(onError)}>{t("Open in Defender")}<Icon name="external" size={12} /></button>}
           </span>
           {row.lastRun?.noReport && <div className="notice turn exposure-confirm"><Icon name="warning" size={17} /><div>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</div></div>}
           {open && row.record && <div className="notice turn exposure-confirm"><Icon name="key" size={17} /><div>
             {row.origin === "found"
               ? t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Add this TXT record at your DNS provider with that token as its value.", { host: row.host })
+              : vulnerable ? t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Paste it in Lab options, then choose Continue hydrating: the app writes this TXT record itself.", { host: row.host })
               : t("Perception tests {host} only after you prove you own it. In Perception > Approved targets, add {host}; Perception shows a token. Add this TXT record at your DNS provider, and paste the token in Lab options so the app checks it.", { host: row.host })}
             <div className="record-line"><code>{row.record.kind} {row.record.name}</code> <code>{row.record.value || t("(the token Perception shows)")}</code></div>
             <div className="form-actions">
@@ -277,6 +301,7 @@ export function Hosts({ exposure, onError }: { exposure: Exposure; onError: (val
         </div>;
       })}
     </div>}
+    <Said outcome={exposure.outcome} by={["stop", "start"]} />
     <div className="form-actions">
       <button className="button ghost" onClick={() => void read()} disabled={!!exposure.busy || reading}><Icon name="refresh" size={15} spin={reading} />{t("Read again")}</button>
       <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>

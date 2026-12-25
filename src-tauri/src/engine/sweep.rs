@@ -264,10 +264,11 @@ impl Search<'_> {
 
     fn azure_group(&mut self, row: &Value) {
         let id = self.lab.lab_id.as_str();
-        // The lab's own groups: the lab's, the Perception scenario's and the
-        // Active Directory's. Deleted only when both the name and the tag say
-        // it is this lab's.
-        let own = [self.lab.resource_group(), super::scenarios::rg_name(id), super::identity::rg_name(id)];
+        // The lab's own groups: the lab's, the Perception scenario's, the
+        // Active Directory's, and the one of DVWA and WebGoat with the one
+        // Azure makes for its network. Deleted only when both the name and
+        // the tag say it is this lab's.
+        let own = [self.lab.resource_group(), super::scenarios::rg_name(id), super::identity::rg_name(id), super::targets::rg_name(id), super::targets::infrastructure_group(id)];
         let name = s(row, "name");
         let ours = own.iter().any(|g| name.eq_ignore_ascii_case(g)) && s(row, "lab").eq_ignore_ascii_case(id);
         let deleting = s(row, "state").eq_ignore_ascii_case("deleting");

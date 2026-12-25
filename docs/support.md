@@ -104,6 +104,8 @@ The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says
 - **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
 - A **CAA** row: your domain has CAA records that leave out DigiCert, which issues Azure's free certificate. Add the CAA record the row shows next to the ones you have.
 
+The step for DVWA and WebGoat (**Point one name of your domain at the vulnerable web apps**, and `cli juice-dns --lab <lab> --targets`) reads its four NS records the same way. It is done only when all four are there, so on a network that blocks public DNS over HTTPS, choose **Check now** from another network once.
+
 **The host name gives a connection error in the browser** (such as ERR_CONNECTION_RESET) right after the records show **Found**: that is expected until the step **Connect your host name to Juice Shop with a free certificate** is done. A run that is still going builds that step by itself; after the run has ended, choose **Continue hydrating**. The step usually takes 5 to 15 minutes and says what it is doing. If you just changed the CNAME, Azure's DNS can keep the old answer for a few minutes: the step waits for it, up to 10 minutes.
 
 If the certificate step says Azure could not issue the certificate, check the same CNAME (pointing straight at Juice Shop, **DNS only**) and any CAA records, then choose **Continue hydrating**.

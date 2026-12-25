@@ -8,7 +8,7 @@ use super::plan::built_steps;
 use super::tenant_wide::{affects, is_tenant_wide, still_used_by};
 use super::removal::{Cleanup, Removal};
 use super::undo::{undo, UndoOutcome, DEVICE_KEPT_ON_LIST, STILL_DELETING};
-use super::{foundry, hunting, identity, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, LabContext, StepCtx};
+use super::{foundry, hunting, identity, juice, juice_waf, ledger, licenses, perception, secops, steps, stop, targets, LabContext, StepCtx};
 use crate::api::{Api, Method};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -186,14 +186,25 @@ pub fn dehydrate_preview(journal: &Journal, lab_id: &str) -> Result<Vec<journal:
     Ok(entries)
 }
 
+/// Which of the DNS records you add are on the lab's record, whose own
+/// entry then says what to remove.
+struct DnsOnRecord {
+    juice: bool,
+    waf: bool,
+    targets: bool,
+}
+
 /// A Juice Shop home removed while its DNS step never finished: the records
 /// you may have added still point at it, so say what to remove.
-fn dns_reminder(step_id: &str, lab: &LabContext, dns_on_record: bool, waf_dns_on_record: bool) -> Option<Residual> {
-    if step_id == juice::HOME_STEP && !dns_on_record {
+fn dns_reminder(step_id: &str, label: &str, lab: &LabContext, on_record: &DnsOnRecord) -> Option<Residual> {
+    if let Some(zone) = targets::zone_of(label).filter(|_| step_id == juice::HOME_STEP) {
+        return (!on_record.targets).then(|| targets::ns_reminder(zone));
+    }
+    if step_id == juice::HOME_STEP && !on_record.juice {
         let label = format!("DNS records for {}", juice::host_name(&lab.options)?);
         return Some(Residual { reason: juice::dns_remove_hint(&label), label, portal_url: Some(juice::CUSTOM_DOMAINS_DOC.into()) });
     }
-    if step_id == juice_waf::HOME_STEP && !waf_dns_on_record {
+    if step_id == juice_waf::HOME_STEP && !on_record.waf {
         let label = format!("DNS records for {}", juice_waf::host_name(&lab.options)?);
         return Some(Residual { reason: juice_waf::dns_hint(&label), label, portal_url: Some(juice_waf::FRONT_DOOR_DOC.into()) });
     }
@@ -425,8 +436,8 @@ pub fn unread_group(label: &str, error: &str, again: &str) -> Residual {
 /// What this lab built outside its own resource group on another computer
 /// (or in a run this computer has no record of), recorded here too, so
 /// Save cost, Remove Active Directory and Dehydrate remove it and price it
-/// like on the computer that built it: the Active Directory group and the
-/// Perception scenario's group, the lab's by name and tag, the two Juice
+/// like on the computer that built it: the groups of Active Directory, of
+/// the Perception scenario and of DVWA and WebGoat, the lab's by name and tag, the two Juice
 /// Shops with the lab's tag in the home they share, and Front Door
 /// while the second Juice Shop behind it carries this lab's tag.
 async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<(usize, Vec<(String, String)>), String> {
@@ -448,6 +459,7 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
     for (step, url, label) in [
         (super::identity::SERVERS_STEP, super::identity::group_url(sub, id), super::identity::group_label(id)),
         (super::scenarios::CLOUD_STEP, super::scenarios::group_url(sub, id), super::scenarios::group_label(id)),
+        (targets::NETWORK_STEP, targets::group_url(sub, id), targets::group_label(id)),
     ] {
         if recorded(&url) {
             continue;
@@ -469,6 +481,17 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
             Ok(Some(app)) if there(&app) && super::naming::lab_of(&app) == id => adopt(step, label, url)?,
             Ok(_) => {}
             Err(e) => unchecked.push((label, e)),
+        }
+    }
+    // DVWA's and WebGoat's records, in the zone that may stay with the home.
+    for home in &homes {
+        match targets::records_there(api, lab, home).await {
+            Ok(records) => {
+                for (step, url, label) in records.into_iter().filter(|(_, url, _)| !recorded(url)) {
+                    adopt(step, label, url)?;
+                }
+            }
+            Err(e) => unchecked.push(("DNS records of DVWA and WebGoat".into(), e)),
         }
     }
     // Front Door is shared by name, not marked as one lab's: it is this
@@ -651,6 +674,7 @@ async fn keep_setting(lab: &LabContext, api: &dyn Api, journal: &Journal, entry:
         return Ok(());
     }
     let reason = match entry.step_id.as_str() {
+        juice::HOME_STEP if targets::is_zone(&entry.change) => targets::ZONE_KEPT.to_owned(),
         juice::HOME_STEP => juice::HOME_KEPT.to_owned(),
         juice_waf::HOME_STEP => juice_waf::HOME_KEPT.to_owned(),
         step => format!("Kept: you chose to leave it. {} You can undo it later from Dehydrate.", affects(step).0),
@@ -692,6 +716,12 @@ async fn undo_for_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, 
             UndoOutcome::Drifted(juice::DNS_KEPT.into())
         } else {
             UndoOutcome::Manual(juice::dns_remove_hint(label), portal_url.clone())
+        }),
+        // The NS records of DVWA and WebGoat point at the zone in the same home.
+        (Change::Manual { label, portal_url, .. }, targets::DNS_STEP) => Ok(if home_stays(juice::HOME_STEP)? {
+            UndoOutcome::Drifted(targets::NS_KEPT.into())
+        } else {
+            UndoOutcome::Manual(targets::ns_remove_hint(label), portal_url.clone())
         }),
         // The WAF host name's records keep working while Front Door stays;
         // a new Front Door keeps the CNAME's value too.
@@ -760,8 +790,8 @@ impl Teardown {
         }
         // Records added before this lab (found by the DNS step, so not on its
         // record) still need removing once the Juice Shop home goes.
-        let dns_on_record = order.iter().any(|e| e.step_id == "juice-dns");
-        let waf_dns_on_record = order.iter().any(|e| e.step_id == juice_waf::DNS_STEP);
+        let on = |step: &str| order.iter().any(|e| e.step_id == step);
+        let on_record = DnsOnRecord { juice: on("juice-dns"), waf: on(juice_waf::DNS_STEP), targets: on(targets::DNS_STEP) };
         let mut removal = Removal::new(Cleanup::Dehydrate, &lab.lab_id, api, journal);
         for entry in order {
             if !removal.goes_on() {
@@ -797,12 +827,12 @@ impl Teardown {
                 if matches!(&entry.change, Change::Created { delete_url, .. } if entry.step_id == "lab-group" && delete_url.contains("/groups/") && !delete_url.contains("/members")) {
                     journal.delete_output(&lab.lab_id, "groupId")?;
                 }
-                remind_once(report, dns_reminder(&entry.step_id, lab, dns_on_record, waf_dns_on_record));
+                remind_once(report, dns_reminder(&entry.step_id, entry.change.label(), lab, &on_record));
             }
         }
         let finished = removal.finish(report, notify).await?;
         for item in finished.gone {
-            remind_once(report, dns_reminder(&item.step_id, lab, dns_on_record, waf_dns_on_record));
+            remind_once(report, dns_reminder(&item.step_id, &item.label, lab, &on_record));
         }
         self.halted = finished.halted;
         Ok(())
@@ -885,8 +915,14 @@ async fn home_group_gone(lab: &LabContext, api: &dyn Api, report: &mut Dehydrate
     let Some(home) = homes.iter().find(|home| report.removed.contains(&home.label())) else { return };
     let label = format!("Resource group {}", home.group());
     match juice::remove_empty_home_group(api, home).await {
-        Ok(true) => report.removed.push(label),
-        Ok(false) => report.residuals.push(Residual { label, reason: "Left as is: it holds something other than Juice Shop's home, or the app did not make it. It costs nothing while empty.".into(), portal_url: None }),
+        Ok(Some(zones)) => {
+            report.removed.push(label);
+            // A zone this computer had no record of goes with the group.
+            for zone in zones {
+                remind_once(report, Some(targets::ns_reminder(&zone)));
+            }
+        }
+        Ok(None) => report.residuals.push(Residual { label, reason: "Left as is: it holds something other than Juice Shop's home, or the app did not make it. It costs nothing while empty.".into(), portal_url: None }),
         Err(e) => {
             crate::activitylog::write(&lab.lab_id, "error", juice::HOME_STEP, &format!("Dehydrate: could not delete {label}: {e}"));
             report.residuals.push(Residual { label, reason: "Left as is: it is empty and costs nothing. Delete it in the Azure portal when you like.".into(), portal_url: None });

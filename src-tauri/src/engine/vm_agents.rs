@@ -146,6 +146,9 @@ Say 'Started the OpenClaw gateway.'
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskPath '\ME7Lab\' -TaskName 'Start AI agents' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Say 'Claude Desktop and OpenClaw start when someone signs in.'
+} catch {
+    Say "Not finished: $($_.Exception.Message)"
+    throw
 } finally {
     $mutex.ReleaseMutex()
 }
@@ -264,6 +267,31 @@ pub(super) struct RunInput<'a> {
     pub run_as: Option<(&'a str, &'a str)>,
 }
 
+/// Why a Run Command did not finish.
+struct Ended {
+    said: String,
+    /// The VM ended the script and says no reason: a restart in the middle.
+    cut_short: bool,
+}
+
+impl From<String> for Ended {
+    fn from(said: String) -> Self {
+        Self { said, cut_short: false }
+    }
+}
+
+impl From<ApiError> for Ended {
+    fn from(e: ApiError) -> Self {
+        String::from(e).into()
+    }
+}
+
+impl From<Ended> for String {
+    fn from(ended: Ended) -> Self {
+        ended.said
+    }
+}
+
 /// What to do when a Run Command for the AI agents fails.
 fn again(lab_id: &str) -> String {
     format!("The VM keeps a log in {}. Choose Continue hydrating; the script only adds what is missing.", install_log(lab_id))
@@ -328,10 +356,20 @@ impl VmAgents {
         Self::ensure_running_at(ctx, url, vm, format!("Starting {vm} again after the restart…")).await
     }
 
-    /// Runs `script` on the VM as SYSTEM with Azure Run Command and returns
-    /// its output. The command is removed afterwards.
+    /// Runs `script` on the lab VM as SYSTEM with Azure Run Command and
+    /// returns its output. The command is removed afterwards. Whoever uses
+    /// the VM can restart it at any time: a script that a restart cut short
+    /// runs once more, so `script` must be safe to run again.
     pub(super) async fn run_on_vm(ctx: &StepCtx<'_>, vm: &str, what: &str, script: &str, timeout: Duration, again: &str) -> Result<String, String> {
-        Self::run_at(ctx, &Self::vm_url(ctx, vm), vm, what, script, timeout, again).await
+        let url = Self::vm_url(ctx, vm);
+        match Self::run_once(ctx, &url, vm, what, script, &RunInput::default(), timeout, again).await {
+            Err(ended) if ended.cut_short => {
+                ctx.note(format!("{vm} stopped the script before it finished, as when someone restarts it. Waiting for {vm}, then running it once more: {what}…"));
+                Self::ensure_running_at(ctx, &url, vm, format!("Starting {vm} again…")).await?;
+                Ok(Self::run_once(ctx, &url, vm, what, script, &RunInput::default(), timeout, again).await?)
+            }
+            other => Ok(other?),
+        }
     }
 
     /// As [`Self::run_on_vm`], for the VM at `vm_url` (its ARM address
@@ -345,6 +383,11 @@ impl VmAgents {
     /// and, when given, the account it runs as instead of SYSTEM.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_with(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, input: &RunInput<'_>, timeout: Duration, again: &str) -> Result<String, String> {
+        Ok(Self::run_once(ctx, vm_url, vm, what, script, input, timeout, again).await?)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_once(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, input: &RunInput<'_>, timeout: Duration, again: &str) -> Result<String, Ended> {
         let name = super::naming::named(&ctx.lab.lab_id, format!("me7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S")));
         let url = format!("{vm_url}/runCommands/{name}?api-version=2024-07-01");
         let pairs = |list: &[(&str, &str)]| list.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
@@ -380,7 +423,7 @@ impl VmAgents {
                 break rc;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("Not finished on {vm} after {} minutes: {what}. Choose Continue hydrating; the app picks up what is already done.", (timeout.as_secs() + 300) / 60));
+                return Err(format!("Not finished on {vm} after {} minutes: {what}. Choose Continue hydrating; the app picks up what is already done.", (timeout.as_secs() + 300) / 60).into());
             }
             ctx.note(format!("Still running on {vm} ({} min so far): {what}…", started.elapsed().as_secs() / 60));
         };
@@ -394,11 +437,19 @@ impl VmAgents {
         if state == "Succeeded" && exit == 0 {
             return Ok(output);
         }
+        // A script that fails by itself always writes why to its error stream.
+        if state == "Failed" && error.trim().is_empty() {
+            return Err(Ended {
+                said: format!("Ended on {vm} with {state} (exit code {exit}): {what}. It gave no reason, as when {vm} restarts in the middle. {again}"),
+                cut_short: true,
+            });
+        }
         let detail: Vec<&str> = error.lines().chain(output.lines()).map(str::trim).filter(|l| !l.is_empty()).take(6).collect();
         Err(format!(
             "Ended on {vm} with {state} (exit code {exit}): {what}. It said: {}. {again}",
             if detail.is_empty() { "no output".to_owned() } else { detail.join(" | ") }
-        ))
+        )
+        .into())
     }
 
     /// Runs `script` on the VM as SYSTEM with the VM's Run Command action

@@ -35,6 +35,7 @@ mod save_cost;
 mod secure_access;
 mod sources;
 mod playbooks;
+mod targets;
 mod threat_articles;
 mod undoing;
 mod vm_apps;
@@ -74,6 +75,12 @@ fn lab() -> LabContext {
             perception_scenarios: false,
             identity: false,
             easm: false,
+            dvwa: false,
+            webgoat: false,
+            targets_label: String::new(),
+            targets_callback: String::new(),
+            dvwa_token: String::new(),
+            webgoat_token: String::new(),
             threat_articles: false,
         },
         other_labs: vec![],

@@ -57,11 +57,12 @@
         <div class="total" style="--c:#0b7a72"><b>About US$83 a month</b><p><b>Save cost</b> removes only these and keeps the rest, so the next Hydrate is quick. <b>Dehydrate</b> removes everything, then checks that nothing the lab made still bills.</p></div>
       </section>
       <section class="zone" style="--c:#6b7a90">
-        <h2>Lab options</h2><small>On for a new lab; not in the total</small>
+        <h2>Lab options</h2><small>Not in the total</small>
         <div class="card opt" style="--c: var(--ai-d)"><span class="cost">~US$6</span><h3>Weather MCP server behind Azure AI Gateway</h3><p>The agent calls one real tool with its own identity; Agent 365 lists it</p></div>
         <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$12</span><h3>OWASP Juice Shop</h3><p>A web app for Perception's pen test, in a shared home kept between labs</p></div>
         <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$47</span><h3>Juice Shop behind Azure WAF</h3><p>A second Juice Shop behind Azure Front Door, whose WAF policy Perception may change</p></div>
-        <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$2</span><h3>Defender EASM</h3><p>Looks at the Juice Shop host names from the internet; free for 30 days</p></div>
+        <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$2</span><h3>Defender EASM</h3><p>Looks at the lab's web apps from the internet; free for 30 days</p></div>
+        <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$55</span><h3>DVWA and WebGoat <span class="mono">rg-me7lab-&lt;id&gt;-targets</span></h3><p>Two more vulnerable web apps in an isolated network, for EASM to find by itself</p></div>
         <div class="card opt" style="--c: var(--perception-d)"><span class="cost">~US$39</span><h3>Perception scenarios <span class="mono">rg-me7lab-&lt;id&gt;-scenario</span></h3><p>Resources set up wrong on purpose, Defender for Cloud plans, test alerts</p></div>
         <div class="card opt" style="--c: var(--identity-d)"><span class="cost">~US$288</span><h3>Active Directory and Defender for Identity</h3><p>A domain controller and a member server in <span class="mono">rg-me7lab-&lt;id&gt;-identity</span>, watched by Defender for Identity, with weak spots and identity signals</p></div>
       </section>

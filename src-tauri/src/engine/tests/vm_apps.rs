@@ -95,6 +95,52 @@ async fn a_failed_install_says_what_is_missing_and_where_the_log_is() {
     assert!(matches!(super::vm_agents::VmAgents.inspect(&StepCtx { lab: &off, api: &api, journal: &journal, step_id: "vm-agents" }).await.unwrap(), Inspection::Done { evidence } if evidence.ends_with("on the VM is off.")));
 }
 
+fn expect_cut_short(api: &FakeApi, verb: &str) {
+    let command = format!("runCommands/e7lab-{verb}");
+    api.expect(Method::Put, &command, 201, json!({}))
+        .expect(Method::Get, &command, 200, json!({"properties": {"instanceView": {"executionState": "Failed", "exitCode": 1, "output": "", "error": ""}}}))
+        .expect(Method::Delete, &command, 200, json!({}));
+}
+
+/// Seen 2026-12-25: someone restarted the lab VM from its Start menu during
+/// the install, and Azure reported exit code 1 with no output.
+#[tokio::test]
+async fn an_install_cut_short_by_a_restart_of_the_vm_runs_once_more() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    expect_agents_script(&api);
+    expect_run(&api, "checking", NOTHING);
+    api.expect(Method::Get, "sc9/deviceRunStates", 200, json!({"value": []}));
+    expect_cut_short(&api, "installing");
+    vm_running(&api);
+    expect_run(&api, "installing", "Claude Desktop: already installed for every user.");
+    expect_run(&api, "checking", ALL_THERE);
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "vm-agents" };
+    let message = super::vm_agents::VmAgents.apply(&ctx).await.unwrap();
+    assert!(message.contains("with Azure Run Command"), "{message}");
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_second_cut_ends_the_step_and_says_the_vm_restarted() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    expect_agents_script(&api);
+    expect_run(&api, "checking", NOTHING);
+    api.expect(Method::Get, "sc9/deviceRunStates", 200, json!({"value": []}));
+    expect_cut_short(&api, "installing");
+    vm_running(&api);
+    expect_cut_short(&api, "installing");
+    let lab = agents_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "vm-agents" };
+    let err = super::vm_agents::VmAgents.apply(&ctx).await.unwrap_err();
+    assert!(err.contains("restarts in the middle") && err.contains("Continue hydrating") && !err.contains("no output"), "{err}");
+    assert_eq!(api.remaining(), 0);
+}
+
 const OLD_PLATFORM: &str = "4.18.25080.5";
 
 fn expect_protection(api: &FakeApi, version: &str) {

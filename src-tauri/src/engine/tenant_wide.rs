@@ -3,7 +3,7 @@
 //! still uses it.
 
 use super::journal::{self, Change, Journal};
-use super::{juice, juice_waf, LabContext, Step};
+use super::{juice, juice_waf, targets, LabContext, Step};
 use serde::{Deserialize, Serialize};
 
 /// The other lab in this tenant that still uses a tenant-wide object this lab
@@ -133,12 +133,18 @@ pub(super) fn affects(step_id: &str) -> (&'static str, bool) {
     }
 }
 
+/// Said with the Juice Shop home when it holds the DNS zone of DVWA and WebGoat.
+const ZONE_TOO: &str = "The DNS zone of DVWA and WebGoat is in it too (about US$0.50 a month): removed, you also remove its NS records at your DNS provider.";
+
 /// The tenant-wide changes of this lab that Dehydrate asks about, one per step.
 pub fn tenant_wide_items(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step>]) -> Result<Vec<TenantWideItem>, String> {
     let mut items: Vec<TenantWideItem> = Vec::new();
     for entry in journal.open_entries(lab_id)?.iter().filter(|e| is_tenant_wide(e)) {
         if let Some(item) = items.iter_mut().find(|i| i.step_id == entry.step_id) {
             item.changes.push(entry.change.label().to_owned());
+            if targets::is_zone(&entry.change) {
+                item.affects = [item.affects.as_str(), ZONE_TOO].join(" ");
+            }
             continue;
         }
         let (affects, billing) = affects(&entry.step_id);

@@ -1,6 +1,6 @@
 # Microsoft Perception in the lab
 
-How the app gets Microsoft Perception ready, the access it gives Perception's agents, what Perception costs, and the lab options that give its playbooks something to work on: OWASP Juice Shop for the Web App Pen Test Agent (also behind Azure WAF), Perception scenarios, and Active Directory and Defender for Identity. The steps themselves are listed in the [lab reference](lab-reference.md#security-operations).
+How the app gets Microsoft Perception ready, the access it gives Perception's agents, what Perception costs, and the lab options that give its playbooks something to work on: OWASP Juice Shop for the Web App Pen Test Agent (also behind Azure WAF), DVWA and WebGoat for Defender EASM to find, Perception scenarios, and Active Directory and Defender for Identity. The steps themselves are listed in the [lab reference](lab-reference.md#security-operations).
 
 **What it is.** Microsoft Perception is the set of AI security agents in the Microsoft Defender portal. The agents triage alerts, investigate incidents, turn threat reports into detections, look for attack paths, and plan fixes that a person approves. Each agent has its own Microsoft Entra agent identity, and may have an agent user that belongs to it. Use is billed per agent outcome through pay-as-you-go on an Azure subscription.
 
@@ -120,11 +120,11 @@ Microsoft Defender External Attack Surface Management (EASM) looks at the lab fr
 | Step | How | What the app does |
 | --- | --- | --- |
 | Make a Defender EASM workspace | Automatic | Registers the `Microsoft.Easm` provider on the lab subscription if needed, and makes the workspace `easmme7lab<lab id without its hyphen>` in the lab's resource group, in a region EASM offers (East US for East US 2, the nearest one elsewhere) |
-| Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `me7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, and the WAF host name with that option), never your whole domain, runs it, and runs it again every week. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
+| Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `me7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, the WAF host name with that option, and with DVWA or WebGoat the one name they are under), never your whole domain, runs it, and runs it again every week. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
 
 The **Web app attack and defense** page shows, under **1. What is ready**, the last discovery, the hosts, what EASM confirmed that is not the lab's, and what EASM bills today. For each host:
 
-- **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. When you paste a host's token in Lab options (Juice Shop's two host names), the app checks the record and starts nothing until it is there; otherwise, and for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
+- **Owner check**: Perception tests a host only after you prove you own it with a `_msft-verify.<host>` TXT record holding the token Perception shows under **Approved targets**. When you paste a host's token in Lab options (those of Juice Shop, DVWA and WebGoat), the app checks the record and starts nothing until it is there; otherwise, and for a host EASM found, Perception checks it when the run starts. **Show TXT record** gives the record.
 - **Last Perception run**: the newest Perception session whose target is the host, read from Microsoft Graph. It counts as done once the last of its agents has ended, at that time: the session's own "last activity" can stop earlier. A finished run with no report is marked so: Perception did not test, and its page in the Defender portal says why.
 
 Under **2. Try it**, the page starts Perception's playbooks:
@@ -134,7 +134,39 @@ Under **2. Try it**, the page starts Perception's playbooks:
 - **Start Protect web app** (the Front Door host name only) starts the playbook that also drafts WAF rules. The app asks first: Perception bills each run to its pay-as-you-go plan. Perception can submit the rules for your approval in the Defender portal, or leave them in its report for you to add by hand. In our tests (December 2026) it left them in the report, because it had read the WAF policy more than 15 minutes before it prepared the change (*The policy or association snapshot is stale*). The lab's setup is not the cause, and the rules it drafts first only log.
 - **One run at a time**: just before a start, the app reads again whether Perception already works on the host. If it does, or if that cannot be read, the app starts nothing and says why, because each run is billed. A run that Perception still lists as working a day after its start was left behind and holds nothing back.
 
-Under **3. See the results, and undo**, buttons open the Defender portal and the EASM inventory in the Azure portal, run the discovery again, and set aside what is not the lab's. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The discovery repeats every week; a host it finds that Perception has not tested yet is pointed out above the hosts. The lab app needs Defender EASM's permissions, Microsoft Graph Perception.Manage.All, and Perception.Operate.All of the Security Copilot API: choose **Set up this tenant again** on Connect after updating to 1.0.52. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|pen-test|protect|session]`.
+Under **3. See the results, and undo**, buttons open the Defender portal and the EASM inventory in the Azure portal, run the discovery again, and set aside what is not the lab's. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The discovery repeats every week; a host it finds that Perception has not tested yet is pointed out above the hosts. The lab app needs Defender EASM's permissions, Microsoft Graph Perception.Manage.All, and Perception.Operate.All of the Security Copilot API: choose **Set up this tenant again** on Connect after updating to 1.0.52. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|pen-test|protect|session|stop|start]`.
+
+## DVWA and WebGoat (lab option)
+
+Juice Shop is a host you name to Defender EASM. These two are hosts it has to find. The option adds one or both of two classic training apps, with no WAF in front:
+
+- **DVWA** ([Damn Vulnerable Web Application](https://github.com/digininja/DVWA)), a PHP app with SQL injection, command injection, file upload and cross-site scripting. It runs at security level **low** with its sign-in turned off, so a pen test reaches every page. When a test breaks its database, the app makes the database again by itself.
+- **WebGoat** ([OWASP](https://owasp.org/www-project-webgoat/) v2026.5), a Java app of lessons on web security holes. Its lessons are behind a sign-in, and anyone can register on its first page. A pen test that is given no account sees only what is in front of the sign-in: start it in the Defender portal and give it an account you registered to go further.
+
+Both are off for a new lab. They need the Juice Shop option with your domain. Turning them on in a lab you already built adds only their steps: choose **Continue hydrating**.
+
+| Step | How | What the app does |
+| --- | --- | --- |
+| Point one name of your domain at the vulnerable web apps | You, once (the app checks) | Makes the public DNS zone `lab.<your domain>` in the Juice Shop home (the name `lab` is yours to change) and shows its four NS records to add at your DNS provider, each with **Copy** buttons. They hand that one name to Azure; nothing else of your domain changes. The step is done once public DNS shows all four. The zone has a CAA record that lets DigiCert issue Azure's free certificates |
+| Build an isolated network for the vulnerable web apps | Automatic | Makes the resource group `rg-me7lab-<id>-targets` with a private network, a small registry, an identity that may only download from it, and a Container Apps environment inside the network (about five minutes) |
+| Run DVWA; Run WebGoat | Automatic | Copies the app's images, pinned by digest, into the registry, starts the app (0.5 vCPU and 1 GiB, one copy), writes its DNS records, and connects `dvwa.lab.<your domain>` or `webgoat.lab.<your domain>` with Azure's free certificate, usually 5 to 15 minutes |
+
+**How they are kept apart.** A break-in is the point of these apps, so it has to end where it began:
+
+- They are in a resource group, network and Container Apps environment of their own. No other part of the lab is in that network.
+- The network's rules deny all outbound traffic except what Azure needs to start a Container App: Microsoft's image registries, the storage behind the lab's registry, Microsoft's sign-in service and Azure's DNS ([Microsoft's list](https://learn.microsoft.com/en-us/azure/container-apps/firewall-integration)). Those rules name Azure services, not single servers, which is as narrow as Container Apps allows: name lookups, and those Microsoft services, stay in reach of someone who breaks in.
+- The identity that downloads the images is kept out of the apps' reach, and the apps hold no secrets.
+- Some tools need the app to connect back to them, such as for a reverse shell. For those, **Pen test tool's address** in Lab options opens one public IPv4 address and nothing else. Without it, every tool can still reach the apps.
+
+DVWA and WebGoat share the network, so one can reach the other. Anyone on the internet can open them: put nothing of your own in them, and stop them when you do not need them.
+
+**Let EASM find them.** The [Defender EASM option](#defender-easm-lab-option) is given only the name `lab.<your domain>`, not the two hosts, and the app asks it to look again when one of them comes up. **Web app attack and defense** lists a host once EASM has seen it. How long EASM takes is Microsoft's: a first discovery can take a few hours, and it repeats every week.
+
+**Pen test them.** In **Perception > Approved targets**, add the host name and copy its token, paste the token in Lab options and choose **Continue hydrating**: the app writes the `_msft-verify` record itself. Then start the pen test on **Web app attack and defense**. A tool of your own needs nothing from the app: point it at `https://dvwa.lab.<your domain>`. Test only this lab's copies, and only with tools you are allowed to use.
+
+**Stop and start.** **Web app attack and defense** has **Stop** and **Start** for each. A stopped app answers nobody and costs nothing, and **Continue hydrating** leaves it stopped. Turning an app off in Lab options removes nothing: until **Save cost** or **Dehydrate** removes it, it stays on this page, where you can stop it.
+
+Cost: about US$31 a month for the network (load balancer, public addresses, registry) while it exists, plus about US$12 for each app that runs, and about US$0.50 for the DNS zone (US list prices, December 2026). **Save cost** and **Dehydrate** remove the apps, their network and their DNS records. The zone stays with the Juice Shop home, so your NS records keep working. When you choose **Remove** for the home, the zone goes too, and Dehydrate lists the NS records for you to remove: left in place, they could let someone else answer for that name. On the command line: `options --dvwa on|off --webgoat on|off [--targets-name <name>] [--targets-callback <address>|none] [--dvwa-token <token>] [--webgoat-token <token>]`, `juice-dns --targets [--wait]` for the NS records, and `exposure --action stop|start --host <host>`.
 
 ## New threat articles (lab option)
 
@@ -170,14 +202,14 @@ Once the scenario is built, its step on **Hydrate** opens on **What this lab giv
 | Plan for posture remediation, Reduce exposures risk | Posture Prioritization Agent; Risk Reduction Agent | The scenario's findings that are there to find (**What this lab gives Perception** lists them), which Defender for Cloud shows as recommendations within a few hours. With the [Active Directory option](#active-directory-and-defender-for-identity-lab-option), also the weak spots of the lab's domain |
 | Reduce credential phishing risk | Identity Risk Reduction Agent | The lab's admin personas, which sign in with an access pass rather than phishing-resistant sign-in |
 | Assess identity risks | Recon Agent | The subscription and the managed identity `id-me7lab-<id>-web` |
-| Run web pen test, Protect web app | Web App Pen Test Agent; Web App Pen Test and Web App Risk Reduction Agents | Juice Shop, with the [Juice Shop option](#owasp-juice-shop-for-perceptions-pen-test-lab-option). Protect web app's WAF part needs [Juice Shop behind Azure WAF](#juice-shop-behind-azure-waf-lab-option) |
+| Run web pen test, Protect web app | Web App Pen Test Agent; Web App Pen Test and Web App Risk Reduction Agents | Juice Shop, with the [Juice Shop option](#owasp-juice-shop-for-perceptions-pen-test-lab-option); [DVWA and WebGoat](#dvwa-and-webgoat-lab-option) for the pen test. Protect web app's WAF part needs [Juice Shop behind Azure WAF](#juice-shop-behind-azure-waf-lab-option) |
 | Close identity attack paths used in your environment | Identity Risk Reduction Agent | The lab's own domain with its weak spots, with the [Active Directory and Defender for Identity option](#active-directory-and-defender-for-identity-lab-option). Allow up to a day after its sensor runs |
 
 ### Start a playbook from the app
 
 On **Perception playbooks**, a playbook the lab has something for has **Start**:
 
-1. The app shows what the playbook works on, and asks you to pick when there are several: one of the lab's newest alerts, a Microsoft Security Blog threat article, the lab subscription, the scenario's identity or a Juice Shop host name. Some playbooks look at the whole tenant and take nothing.
+1. The app shows what the playbook works on, and asks you to pick when there are several: one of the lab's newest alerts, a Microsoft Security Blog threat article, the lab subscription, the scenario's identity or a host name of the lab's web apps. Some playbooks look at the whole tenant and take nothing.
 2. It shows about what a run costs and how long it takes. These are estimates from earlier runs in a lab; Perception bills what the run really uses to its pay-as-you-go plan.
 3. When you agree, Perception runs the playbook as you. The app starts nothing while the same playbook is still running, or when it cannot tell.
 

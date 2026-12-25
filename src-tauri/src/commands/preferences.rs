@@ -28,12 +28,15 @@ pub(super) fn validate_external_url(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// Whether `value` is the front page of a Juice Shop of a lab saved on this
-/// computer.
+/// Whether `value` is the front page of a vulnerable web app of a lab saved
+/// on this computer.
 pub(super) fn is_a_labs_site(value: &str, labs: &[LabProfile]) -> bool {
-    let sites = labs.iter().filter_map(|lab| lab.options.as_ref()).flat_map(|o| [crate::engine::juice::host_name(o), crate::engine::juice_waf::host_name(o)]);
+    let sites = labs.iter().filter_map(|lab| lab.options.as_ref()).flat_map(|o| {
+        let juice_shops = [crate::engine::juice::host_name(o), crate::engine::juice_waf::host_name(o)];
+        juice_shops.into_iter().flatten().chain(crate::engine::targets::hosts(o).into_iter().map(|(_, host)| host))
+    });
     let value = value.trim_end_matches('/').to_ascii_lowercase();
-    sites.flatten().any(|host| value == format!("https://{host}"))
+    sites.into_iter().any(|host| value == format!("https://{host}"))
 }
 
 /// Edge profiles on this computer, the choice this lab uses (None = default

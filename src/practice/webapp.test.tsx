@@ -75,6 +75,14 @@ describe("Web app attack and defense", () => {
   });
 
   it("says the WAF's host is ready only once Front Door is built", () => {
+    const apps = (options: object, rows: object[], outcome = null) => renderToStaticMarkup(<PlainHosts lab={{ labId: "abc", options: { juiceShop: true, juiceDomain: "contoso.com", juiceHost: "juice", ...options } } as unknown as LabProfile} state={{ tone: "ok", text: "Ready" }}
+      exposure={{ view: { hosts: rows } as unknown as ExposureView, busy: null, reading: false, outcome, run: async () => {} }} />);
+    // Without EASM, an app can be stopped too, also one turned off in Lab options that still runs.
+    expect(apps({ dvwa: true }, [])).toContain("dvwa.lab.contoso.com");
+    expect(apps({ dvwa: true }, [])).not.toContain("Stop");
+    expect(apps({}, [])).not.toContain("dvwa");
+    expect(apps({}, [{ host: "dvwa.lab.contoso.com", origin: "dvwa" }])).toContain(">Stop<");
+    expect(apps({}, [{ host: "dvwa.lab.contoso.com", origin: "dvwa", stopped: true }])).toContain(">Start<");
     const hosts = (waf?: boolean) => renderToStaticMarkup(<PlainHosts lab={{ labId: "abc", options: { juiceShop: true, juiceWaf: true, juiceDomain: "contoso.com", juiceHost: "juice" } } as unknown as LabProfile} state={{ tone: "ok", text: "Ready" }} waf={waf} />);
     expect(hosts(true).match(/Ready/g)).toHaveLength(2);
     expect(hosts(false).match(/Ready/g)).toHaveLength(1);

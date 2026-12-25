@@ -14,7 +14,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("scenario_run", "scenario-signals (or scenario-reset, waf-reset, identity-signals, identity-reset)"),
     ("scenario_alerts", "scenario-alerts"),
     ("exposure_view", "exposure"),
-    ("exposure_action", "exposure --action discover|set-aside|session [--session <id>] (or pen-test|protect --host <host> --yes)"),
+    ("exposure_action", "exposure --action discover|set-aside|session [--session <id>] (or stop|start --host <host>, or pen-test|protect --host <host> --yes)"),
     ("threat_article_look", "threat-article [--yes]"),
     ("playbook_runs", "playbook"),
     ("playbook_offer", "playbook --name <playbook>"),
@@ -46,7 +46,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--easm/--threat-articles/--lab-tenant/--borrow/--scenarios/--identity"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--dvwa/--webgoat/--targets-name/--targets-callback/--dvwa-token/--webgoat-token/--easm/--threat-articles/--lab-tenant/--borrow/--scenarios/--identity"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
@@ -85,7 +85,7 @@ pub(super) fn usage(asked: bool) {
     for (action, command) in PARITY {
         text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
-    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
+    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf|--targets] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
     text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
     if asked {
         println!("{text}");

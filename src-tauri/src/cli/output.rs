@@ -243,7 +243,7 @@ const UNREAD_IDENTITY_GROUP: &str = "Active Directory resource group ";
 /// would keep the thing again, so the command that removes it is named.
 fn kept_advice(reason: &str) -> String {
     let removes = |home: &str| reason.replace(HOME_REMOVE_CHOICE, &format!("To remove it, run dehydrate --yes --undo-tenant-wide {home}."));
-    if reason == engine::juice::HOME_KEPT {
+    if reason == engine::juice::HOME_KEPT || reason == engine::targets::ZONE_KEPT {
         removes(engine::juice::HOME_STEP)
     } else if reason == engine::juice_waf::HOME_KEPT || reason == engine::juice_waf::HOME_KEPT_BILLING {
         removes(engine::juice_waf::HOME_STEP)
