@@ -39,7 +39,7 @@ export function TenantDialog({ question, plan, states, locked, onCancel, onConfi
     try { await onConfirm(question.domain); } catch (value) { onError(value); } finally { setSaving(false); }
   }
 
-  return <dialog ref={dialog} className="cost-dialog tenant-dialog" aria-labelledby="tenant-title" onCancel={event => { event.preventDefault(); onCancel(); }}>
+  return <dialog ref={dialog} className="cost-dialog tenant-dialog" aria-labelledby="tenant-title" onCancel={event => { event.preventDefault(); if (!saving) onCancel(); }}>
     <div className="cost-head"><span className="cost-icon"><Icon name="warning" size={22} /></span>
       <h2 id="tenant-title">{t("Go on in {domain}?", { domain: question.domain })}</h2></div>
     <p>{t("This may be a production tenant. The app saw:")}</p>

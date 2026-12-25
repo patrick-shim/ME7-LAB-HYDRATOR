@@ -8,7 +8,7 @@ use super::help::PARITY;
 use super::output::{ascii_json, headlines, juice_lines, print_queries, turns};
 use super::run::{needs_session, COMMANDS};
 use super::sign_in::{checksum, first_error, parse_manifest, split_secret, WriteOrder};
-use super::through_app::{app_command, WINDOW_NOT_SIGNED_IN};
+use super::through_app::{app_command, needs_yes, WINDOW_NOT_SIGNED_IN};
 use super::until_ready::{is_refusal, summary, summary_line};
 use crate::engine;
 use crate::engine::journal::StepState;
@@ -713,6 +713,18 @@ fn parses_values_and_flags() {
 }
 
 #[test]
+fn hydrate_and_retry_run_only_the_step_they_name() {
+    for line in [&["hydrate", "--step", "easm-workspace"][..], &["retry", "--step", "easm-workspace"], &["hydrate", "--only", "easm-workspace"]] {
+        let mut args = parse_args(&v(line)).unwrap();
+        super::run::as_engine_command(&mut args).unwrap();
+        assert_eq!((args.command.as_str(), args.value("only")), ("hydrate", Some("easm-workspace")), "{line:?}");
+    }
+    let mut whole = parse_args(&v(&["hydrate", "--yes"])).unwrap();
+    super::run::as_engine_command(&mut whole).unwrap();
+    assert_eq!(whole.value("only"), None);
+}
+
+#[test]
 fn a_token_from_mixed_chunks_is_refused() {
     let token = "a".repeat(2500);
     let sum = checksum(token.as_bytes());
@@ -1021,5 +1033,14 @@ fn a_scenario_is_marked_to_run_again_only_once_it_runs() {
     let marked = runs.find("scenario_prepare(").expect("the run marks it");
     for before in ["lablock::acquire(&id, &format!(\"Hydrating lab", "args.flag(\"yes\")", "mark_run(state, &id, \"Hydrate\")"] {
         assert!(runs.find(before).is_some_and(|at| at < marked), "{before}");
+    }
+}
+
+/// The window that is open may be an earlier version, which does not ask.
+#[tokio::test]
+async fn what_starts_a_billed_session_waits_for_yes_before_the_window_is_asked() {
+    let endpoint = crate::control::Endpoint { port: 1, key: String::new(), pid: 0, version: "1.0.53".into() };
+    for (action, asks) in [(Some("pen-test"), true), (Some("protect"), true), (Some("discover"), false), (None, false)] {
+        assert_eq!(needs_yes(&endpoint, "exposure", action, &None, &[]).await.is_err(), asks, "{action:?}");
     }
 }

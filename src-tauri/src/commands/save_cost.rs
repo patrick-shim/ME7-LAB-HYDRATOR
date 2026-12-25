@@ -6,8 +6,10 @@ use super::runs::{lab_context, mark_run};
 use super::session::{ensure_write_access, signed_in, Purpose};
 use crate::{activitylog, engine};
 use crate::api::{Api, GRAPH};
-use crate::engine::DehydrateReport;
+use crate::engine::{DehydrateReport, LabOptions};
+use crate::profiles::LabProfile;
 use crate::state::{engine_api, page_api, take_busy, AppState};
+use crate::tenantlab::RunMark;
 use tauri::{Emitter, State};
 
 fn persona_user_ids(state: &AppState, lab_id: &str) -> Result<Vec<String>, String> {
@@ -60,12 +62,13 @@ pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Ve
 /// licenses) and keeps the tenant configuration for a later rebuild.
 #[tauri::command]
 pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "remove-billable", format!("Removing billable resources of lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "remove-billable", format!("Removing billable resources of lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::SaveCost).await?;
     let api = engine_api(&state, &lab_id, true);
     let users = if remove_licenses { persona_user_ids(&state, &lab_id)? } else { vec![] };
     let mark = mark_run(&state, &lab_id, "Save cost").await?;
+    let mark = once_off(Some(&app), mark, turn_threat_articles_off(&state, &lab_id)).await?;
     // What this lab turned on from another computer (a subscription's
     // Defender plans): recorded here first, so Save cost turns it off too.
     let adopted = engine::adopt_lab_grants(&lab, &api, &state.journal).await;
@@ -91,20 +94,49 @@ pub(crate) fn identity_removal(lab_id: String, state: State<'_, AppState>) -> Re
     engine::identity::removal(&state.journal, &lab_id)
 }
 
-/// Turns Active Directory and Defender for Identity off in the lab's
-/// options, so no later Hydrate builds it again unasked.
+/// Turns a lab option off and says so in the activity log.
 /// Returns the lab as saved now when it changed, for the window to take.
-pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<Option<crate::profiles::LabProfile>, String> {
-    if state.profiles.get(lab_id)?.options.is_some_and(|o| o.identity) {
-        let profile = state.profiles.update(lab_id, |profile| {
-            if let Some(options) = profile.options.as_mut() {
-                options.identity = false;
-            }
-        })?;
-        activitylog::write(lab_id, "decision", "", "Remove Active Directory turned off Active Directory and Defender for Identity in Lab options.");
-        return Ok(Some(profile));
+fn turn_off(state: &AppState, lab_id: &str, option: fn(&mut LabOptions) -> &mut bool, said: &str) -> Result<Option<LabProfile>, String> {
+    if !state.profiles.get(lab_id)?.options.is_some_and(|mut options| *option(&mut options)) {
+        return Ok(None);
     }
-    Ok(None)
+    let profile = state.profiles.update(lab_id, |profile| {
+        if let Some(options) = profile.options.as_mut() {
+            *option(options) = false;
+        }
+    })?;
+    activitylog::write(lab_id, "decision", "", said);
+    Ok(Some(profile))
+}
+
+/// Remove Active Directory turns the option off, so no later Hydrate builds
+/// the domain again unasked.
+pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<Option<LabProfile>, String> {
+    turn_off(state, lab_id, |options| &mut options.identity, "Remove Active Directory turned off Active Directory and Defender for Identity in Lab options.")
+}
+
+/// Dehydrate and Save cost turn the option off: it would go on starting
+/// billed Perception runs for a lab you are done with, or pause.
+pub(crate) fn turn_threat_articles_off(state: &AppState, lab_id: &str) -> Result<Option<LabProfile>, String> {
+    turn_off(state, lab_id, |options| &mut options.threat_articles, "Dehydrate or Save cost turned off New threat articles in Lab options, so the app starts no more billed Perception runs.")
+}
+
+/// Goes on with a marked run once the option it turned off is saved. The
+/// window takes the lab as saved now: its own copy would turn the option back
+/// on with the next thing it saves.
+pub(crate) async fn once_off(app: Option<&tauri::AppHandle>, mark: RunMark, saved: Result<Option<LabProfile>, String>) -> Result<RunMark, String> {
+    match saved {
+        Ok(changed) => {
+            if let (Some(app), Some(profile)) = (app, changed) {
+                let _ = app.emit("lab-saved", &profile);
+            }
+            Ok(mark)
+        }
+        Err(e) => {
+            mark.end().await;
+            Err(e)
+        }
+    }
 }
 
 /// Dehydrate > Remove Active Directory: deletes the lab's domain controller
@@ -112,16 +144,13 @@ pub(crate) fn turn_identity_off(state: &AppState, lab_id: &str) -> Result<Option
 /// record of the sensor, and turns the option off. The rest of the lab stays.
 #[tauri::command]
 pub(crate) async fn remove_identity(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "identity-remove", format!("Removing the Active Directory of lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "identity-remove", format!("Removing the Active Directory of lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::RemoveIdentity).await?;
-    // The window takes the option as saved now: its own copy would turn
-    // Active Directory back on with the next thing it saves.
-    if let Some(profile) = turn_identity_off(&state, &lab_id)? {
-        let _ = app.emit("lab-saved", &profile);
-    }
     let api = engine_api(&state, &lab_id, true);
+    // Refused while another computer works on the lab: the option stays as it is.
     let mark = mark_run(&state, &lab_id, "Remove Active Directory").await?;
+    let mark = once_off(Some(&app), mark, turn_identity_off(&state, &lab_id)).await?;
     let report = engine::remove_identity(&lab, &api, &state.journal, |message| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);

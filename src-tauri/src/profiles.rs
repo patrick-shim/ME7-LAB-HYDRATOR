@@ -102,7 +102,11 @@ impl ProfileStore {
         self.save(&labs)?;
         // Forgotten no more, and only now that it is saved again.
         if known.is_none() {
-            self.drop_forgotten(&profile.lab_id)?;
+            // The lab is saved by now, so a list that cannot be read or
+            // written does not make this fail: it only names a lab too many.
+            if let Err(error) = self.drop_forgotten(&profile.lab_id) {
+                crate::activitylog::note(&profile.lab_id, "", &error);
+            }
         }
         crate::browser::use_for_lab(&profile);
         Ok(profile)
@@ -379,6 +383,12 @@ mod tests {
         let said = store.for_tenant("contoso.onmicrosoft.com").unwrap_err();
         assert!(said.contains("forgotten-labs.json") && said.contains("damaged"), "{said}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[{\"labId\": ");
+        // A lab that is saved is saved, whatever the list of forgotten ones holds.
+        std::fs::remove_file(&file).unwrap();
+        let lab = store.for_tenant("contoso.onmicrosoft.com").unwrap();
+        std::fs::write(&file, "[{\"labId\": ").unwrap();
+        store.upsert(lab.clone()).unwrap();
+        assert_eq!(store.get(&lab.lab_id).unwrap().tenant, lab.tenant);
         std::fs::remove_dir_all(dir).ok();
     }
 

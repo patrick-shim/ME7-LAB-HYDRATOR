@@ -1,10 +1,10 @@
 //! Defender portal actions that Microsoft exposes only to the portal itself.
 //!
 //! The app opens its own window on security.microsoft.com. The operator signs
-//! in there once (the window keeps its session). The app then runs a fixed
+//! in there once (until the window closes). The app then runs a fixed
 //! script in that page, which calls the portal's own endpoints with the
 //! portal's session, exactly as the portal's buttons do. The script reports
-//! back through the window title, so the remote page is never given access to
+//! back through the page's title, so the remote page is never given access to
 //! the app's commands. Tokens and cookies never leave the page.
 //!
 //! These endpoints are undocumented and can change; every action is verified
@@ -18,6 +18,8 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 const WINDOW: &str = "defender-portal";
 const ORIGIN: &str = "https://security.microsoft.com";
 const RESULT_PREFIX: &str = "E7RESULT:";
+/// How the readiness probe's answer starts.
+const READY_PREFIX: &str = "E7READY-";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -87,7 +89,7 @@ const __call = async (method, path, body, extra) => {
   const r = await fetch(path, { method, credentials: "include", headers: Object.assign({ "X-XSRF-TOKEN": __xsrf(), "Accept": "application/json", "Content-Type": "application/json" }, extra || {}), body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let data = null; try { data = JSON.parse(text); } catch (_) { data = text; }
-  if (r.status >= 400) throw new Error(method + " " + path.split("?")[0] + " returned " + r.status);
+  if (r.status >= 400) throw new Error("Defender answered " + r.status + ".");
   return data;
 };
 const __reply = (id, value) => { const t = "E7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
@@ -140,7 +142,7 @@ const URBAC_SCRIPT: &str = r#"
       await __call("POST", BASE + "/enablement/?workload=" + code, undefined, { "api-version": "2.0" });
       activated.push(code);
     } catch (e) {
-      skipped.push(name + " (Defender did not accept it: " + String(e && e.message || e) + "; usually not part of this tenant's licence)");
+      skipped.push(name + " (Defender did not accept it: " + String(e && e.message || e).replace(/\.$/, "") + "; usually not part of this tenant's licence)");
     }
   }
   // Wait until the portal shows what was just activated.
@@ -200,15 +202,30 @@ pub fn script(id: &str, action: &Action) -> String {
     )
 }
 
+/// The last answer a script gave through the page's title.
+static ANSWER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Keeps a page title that is a script's answer; the portal's own are none.
+fn hear(title: String) {
+    if title.starts_with(READY_PREFIX) || title.starts_with(RESULT_PREFIX) {
+        *ANSWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = title;
+    }
+}
+
+/// What the script with this marker answered, once it has.
+fn answer_to(marker: &str) -> Option<String> {
+    ANSWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).strip_prefix(marker).map(str::to_owned)
+}
+
 /// The tenant the open Defender window was signed in to.
 static WINDOW_TENANT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-/// Close the Defender window (sign-out, removed setup, another tenant). It is
-/// private (no stored cookies), so its sign-in ends with it.
 /// How a Defender window error ends when the change may or may not have
 /// been made; run_in_portal adds what to do for that step.
 pub const UNSURE: &str = "so the app does not know whether the change was made.";
 
+/// Close the Defender window (sign-out, removed setup, another tenant). It is
+/// private (no stored cookies), so its sign-in ends with it.
 pub fn close(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.destroy();
@@ -234,6 +251,9 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
                 .inner_size(1100.0, 780.0)
                 // No cookies kept on disk: the sign-in ends with the window.
                 .incognito(true)
+                // The page answers in its title. The window keeps its own
+                // title, so the answer is taken from the page here.
+                .on_document_title_changed(|_, title| hear(title))
                 .build()
                 .map_err(|e| format!("Could not open the Defender window: {e}"))?
         }
@@ -243,14 +263,15 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
 
     // Wait until the portal itself is loaded (not the Microsoft sign-in page).
     let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
+    // One marker for every round, so a slow portal's late answer still counts.
+    let probe = format!("{READY_PREFIX}{}", uuid::Uuid::new_v4().simple());
     let signed_in_to;
     loop {
         let on_portal = window.url().ok().is_some_and(|u| u.origin().ascii_serialization() == ORIGIN && !u.path().starts_with("/login"));
         if on_portal {
-            let probe = format!("E7READY-{}", uuid::Uuid::new_v4().simple());
             let _ = window.eval(readiness_probe(&probe));
             tokio::time::sleep(Duration::from_secs(3)).await;
-            if let Some(seen) = window.title().ok().and_then(|t| t.strip_prefix(&format!("{probe}:")).map(str::to_owned)) {
+            if let Some(seen) = answer_to(&format!("{probe}:")) {
                 signed_in_to = seen;
                 break;
             }
@@ -277,7 +298,7 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
     let marker = format!("{RESULT_PREFIX}{id}:");
     let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
     loop {
-        if let Some(raw) = window.title().ok().and_then(|t| t.strip_prefix(&marker).map(str::to_owned)) {
+        if let Some(raw) = answer_to(&marker) {
             let mut outcome: Outcome = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
             outcome.tenant = signed_in_to;
             let _ = window.hide();
@@ -324,6 +345,21 @@ mod tests {
         assert!(!same_tenant("", lab), "an unknown tenant is never assumed");
         assert!(!same_tenant("22222222-2222-2222-2222-222222222222", lab));
         assert!(readiness_probe("E7READY-x").contains("TenantContext"));
+    }
+
+    /// A window keeps the title it was made with: without the handler no
+    /// answer ever arrives, and the step waits until it gives up.
+    #[test]
+    fn answers_come_from_the_pages_title_and_only_to_the_script_that_asked() {
+        let (code, _) = include_str!("portal.rs").split_once("mod tests {").unwrap();
+        assert!(code.contains(".on_document_title_changed(|_, title| hear(title))"));
+        hear("E7READY-a1:11111111-1111-1111-1111-111111111111".into());
+        hear("Home - Microsoft Defender".into());
+        assert_eq!(answer_to("E7READY-a1:").as_deref(), Some("11111111-1111-1111-1111-111111111111"), "the portal's own title does not hide it");
+        assert_eq!(answer_to("E7RESULT:b2:"), None);
+        hear("E7RESULT:b2:{\"ok\":true}".into());
+        assert_eq!(answer_to("E7RESULT:b2:").as_deref(), Some("{\"ok\":true}"));
+        assert_eq!(answer_to("E7RESULT:c3:"), None);
     }
 
     #[test]
@@ -385,7 +421,7 @@ mod urbac_behaviour {
 const calls = []; const enabled = new Set({already}); const refuse = {refuse};
 const __call = async (m, p, b) => {{ calls.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
   const w = (p.match(/workload=(\w+)/) || [])[1];
-  if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw new Error("POST enablement returned 400"); enabled.add(w); }}
+  if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw new Error("Defender answered 400."); enabled.add(w); }}
   if (p.includes("tenantinfo")) return {{ workloads: ["Mde", "Mdo", "Mdi", "Mda"].map(x => ({{ workload: x, isEnabled: enabled.has(x) }})) }};
   if (m === "GET" && p.includes("importedRoleDefinitions")) return {pending}; return {{}}; }};
 const setTimeout = f => f();
@@ -410,7 +446,7 @@ const setTimeout = f => f();
             assert!(out.contains(&format!("enablement/?workload={w}")), "{w}: {out}");
         }
         assert!(out.contains(r#""ok":true"#) && out.contains(r#""active":["Mde","Mdo","Mda"]"#), "{out}");
-        assert!(out.contains("Not activated: Defender for Identity"), "{out}");
+        assert!(out.contains("Not activated: Defender for Identity (Defender did not accept it: Defender answered 400; usually"), "{out}");
     }
 
     #[test]

@@ -86,6 +86,8 @@ export interface LabOptions {
   juiceWafToken?: string;
   /** Lab option: Defender EASM looks at the lab from the internet, from the Juice Shop host names (1.0.50). */
   easm?: boolean;
+  /** Lab option: the open app starts Perception's Protect against a threat by itself on a new threat article (1.0.60). */
+  threatArticles?: boolean;
   /** The default domain of a tenant that looks like a production one, in which you chose to go on (1.0.52). */
   labTenant?: string;
   /** Users you agreed may lend their license to the lab when too few are free; Dehydrate gives them back. */
@@ -405,6 +407,17 @@ export interface DnsRecord {
   note: string;
 }
 
+/** Microsoft's newest threat article, and what the app did about it (engine/threat_articles.rs Look). */
+export interface ThreatArticleLook {
+  article: { title: string; link: string; published: string };
+  /** Why the playbook was not started on it; empty when it was due. */
+  whyNot: string;
+  /** Perception's session, when the playbook was started. */
+  sessionId: string;
+  /** Why a start that was sent brought no session. It may be under way. */
+  problem: string;
+}
+
 /** What hydrating does to one step (engine/plan.rs Effect). */
 export type StepEffect = "reused" | "built" | "skipped" | "create" | "tenant_wide" | "you" | "blocked" | "waits";
 
@@ -468,6 +481,8 @@ export interface LabStatus {
 
 export type Change =
   | { kind: "created"; label: string; delete_url: string; purge_url: string | null }
+  /** The run ended before Microsoft confirmed it was made: Dehydrate looks for it by name. */
+  | { kind: "pending"; label: string; delete_url: string; purge_url: string | null }
   | { kind: "patched"; label: string; url: string }
   | { kind: "role_assigned"; label: string }
   | { kind: "manual"; label: string; undo_hint: string; portal_url: string };

@@ -17,9 +17,11 @@ try { if (localStorage.getItem("e7lab.theme") === "light") document.documentElem
 // The window's language before the first paint: the choice saved in the window, on the command
 // line or by the Windows installer, else the computer's language.
 async function start() {
+  const system = pickLang(null, navigator.languages ?? [navigator.language]);
   let saved: string | null = null;
-  try { saved = await invoke<string | null>("ui_language"); } catch { /* outside the app */ }
-  setLang(pickLang(saved, navigator.languages ?? [navigator.language]));
+  // The app learns the computer's language too: it asks a question outside the window (closing.rs).
+  try { saved = await invoke<string | null>("ui_language", { system }); } catch { /* outside the app */ }
+  setLang(pickLang(saved, [system]));
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
       <Boundary whole><App /></Boundary>

@@ -607,6 +607,9 @@ impl IdentityServers {
         if existing.is_none() {
             ctx.set_output(role.unfinished_key(), "yes")?;
         }
+        // A server that was there before this version built one keeps its size,
+        // and only the person knows whether it ever ran.
+        let kept = existing.is_some() && ctx.output(role.unfinished_key())?.is_none();
         let mut last = String::new();
         for (n, size) in sizes.iter().enumerate() {
             ctx.note(format!("Starting the Azure deployment of {vm} ({}).", size.name));
@@ -642,13 +645,16 @@ impl IdentityServers {
                 }
             }
         }
-        Err([
+        let mut said = vec![
             format!("Azure had no room for, or its policy refused, each of the {} sizes {vm} tries in {region}.", sizes.len()),
             "Azure said last:".to_owned(),
             super::scenarios::said_by_azure(&last),
             "Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.".to_owned(),
-        ]
-        .join(" "))
+        ];
+        if kept {
+            said.push(format!("If {vm} never ran, choose Remove Active Directory on the Dehydrate page, then turn the option on again in Lab options and choose Continue hydrating: the app builds it new, in a size Azure has room for."));
+        }
+        Err(said.join(" "))
     }
 
     /// Defender for Servers for the two servers: the subscription's plan when

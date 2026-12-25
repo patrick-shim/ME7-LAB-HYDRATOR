@@ -470,6 +470,8 @@ jobs:
           bash scripts/install-test-mac.sh "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.dmg" "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz" "$version" install-test
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
+        # The logs are for reading: the test above decides, not their upload.
+        continue-on-error: true
         with:
           name: install-test-${{ matrix.name }}
           path: install-test

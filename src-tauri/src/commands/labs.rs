@@ -29,6 +29,7 @@ pub(crate) async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Re
     if let Some(running) = running_operation(&state).filter(|op| op.lab_id == lab_id) {
         return Err(format!("{} is still running. Stop it or wait for it to finish, then forget the lab.", running.label));
     }
+    crate::state::end_automatic_check(&state).await;
     let _lock = lablock::acquire(&lab_id, &format!("Forgetting lab {lab_id} on this computer"))?;
     forget_here(&state, &lab_id).await
 }
@@ -89,7 +90,9 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
         let slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
         match slot.as_ref() {
             Some(update) if update.kind == "update" => return Err(format!("{} is running, and the app restarts when it is done: set up the tenant after that.", update.label)),
-            Some(running) => return Err(format!("Wait until {} ends, then set up the tenant, or choose Stop first.", running.label)),
+            // Only a Hydrate stops part-way.
+            Some(running) if running.kind == "hydrate" => return Err(format!("Wait until {} ends, then set up the tenant, or choose Stop first.", running.label)),
+            Some(running) => return Err(format!("Wait until {} ends, then set up the tenant.", running.label)),
             None => SettingUp::start(),
         }
     };

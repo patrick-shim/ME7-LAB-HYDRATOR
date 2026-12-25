@@ -12,7 +12,7 @@ import { ScenariosPage } from "./components/Scenarios";
 import { Logo } from "./components/Logo";
 import { AUTHOR, CLOSING_LINE, PRODUCT_NAME, PRODUCT_TAGLINE } from "./copy/taglines";
 import { LANGUAGES, T, english, isLang, mark, sentences, setLang, t, tx, useLang } from "./i18n";
-import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, SignedIn, StepUpdate, TenantLabNotice, UpdateStatus } from "./types";
+import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
 import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
@@ -23,6 +23,7 @@ import { OverviewPage } from "./OverviewPage";
 import { Boundary } from "./components/Boundary";
 import { DehydratePage } from "./DehydratePage";
 import { isCleanup } from "./cleanup";
+import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
 
@@ -102,6 +103,14 @@ export default function App() {
   // The check at start reports here when it could not install (a run going on, no network).
   useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
+  // Lab option New threat articles: the last run it started by itself.
+  const [articleRun, setArticleRun] = useState<{ labId: string; look: ThreatArticleLook } | null>(null);
+  useThreatArticles(signedIn && lab.options?.threatArticles ? lab.labId : null, useCallback((forLab: string, look: ThreatArticleLook) => {
+    setArticleRun({ labId: forLab, look });
+    isPermissionGranted().then(granted => {
+      if (granted && look.sessionId) sendNotification({ title: PRODUCT_NAME, body: t("Perception started Protect against a threat on a new article: {title}", { title: look.article.title }) });
+    }).catch(() => {});
+  }, []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   // A browser sign-in an operation waits for: named here, with a way to stop waiting.
@@ -478,6 +487,11 @@ export default function App() {
             })()}</div>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button>
         </div>}
+        {articleRun && articleRun.labId === lab?.labId && <div className={`notice ${articleRun.look.problem ? "turn" : "success"}`} role="status"><Icon name={articleRun.look.problem ? "warning" : "pulse"} size={17} />
+          <div>{articleRun.look.problem
+            ? sentences(t("The app asked Perception to start Protect against a threat on a new article: {title}", { title: articleRun.look.article.title }), tx(articleRun.look.problem))
+            : <>{t("Perception started Protect against a threat on a new article: {title}", { title: articleRun.look.article.title })} <button className="button small ghost" onClick={() => openLink(sessionPage(articleRun.look.sessionId)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></>}</div>
+          <button className="dismiss" onClick={() => setArticleRun(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
         {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><div>{t("Signing in with the sign-in kept on this computer…")}</div></div>}
         {accessSignIn && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div><strong>{t("Your turn: sign in for {name} in the browser window that opened.", { name: tx(accessSignIn) })}</strong> {t("Microsoft asks for it (extra verification, or the sign-in ended). Use the same account; the app waits up to 5 minutes.")}
@@ -493,13 +507,16 @@ export default function App() {
             await refreshLabs();
             return message;
           }} onError={fail} />}
-          {page === "connect" && lab && <ConnectPage key={lab.labId} lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && operation.labId === lab.labId ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null} onAppMissing={message => noteAppGone(lab.labId, message)} connecting={connecting} cancelling={cancelling} setupFrom={setupFrom?.labId === lab.labId ? setupFrom.at : null} connect={connect} onLab={acceptLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+          {page === "connect" && lab && <ConnectPage key={lab.labId} lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && (operation.labId === lab.labId || operation.where !== "elsewhere") ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null} onAppMissing={message => noteAppGone(lab.labId, message)} connecting={connecting} cancelling={cancelling} setupFrom={setupFrom?.labId === lab.labId ? setupFrom.at : null} connect={connect} onLab={acceptLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
+          {page === "readiness" && lab && !signedIn && <><Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} /><NeedSignIn onGo={() => go("connect")} /></>}
           {page === "readiness" && lab && signedIn && <>
             <Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} />
             <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
-            <div className="form-actions end"><button className="button primary" disabled={!lab.subscriptionId} onClick={() => go("options")}>{t("Continue to lab options")}<Icon name="arrow" size={15} /></button></div>
+            <div className="form-actions end">{lab.subscriptionId
+              ? <button className="button primary" onClick={() => go("options")}>{t("Continue to lab options")}<Icon name="arrow" size={15} /></button>
+              : <><span className="faint">{t("Choose the Azure subscription on Connect first.")}</span><button className="button primary" onClick={() => go("connect")}>{t("Open Connect")}</button></>}</div>
           </>}
-          {page === "options" && lab && <OptionsPage key={lab.labId} lab={lab} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
+          {page === "options" && lab && <OptionsPage key={lab.labId} lab={lab} running={operation && operation.where !== "elsewhere" ? operation : null} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
           {page === "hydrate" && lab && (signedIn
             ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
             : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}

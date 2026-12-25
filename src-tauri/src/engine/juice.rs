@@ -179,8 +179,13 @@ pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Resu
             return Ok(Some(owner));
         }
     }
-    let group = format!("{ARM}/subscriptions/{}/resourcegroups/rg-e7lab-{owner}?{RG_API}", ctx.lab.subscription_id);
-    Ok(ctx.api.get_opt(&group).await?.filter(|g| text(g, "/properties/provisioningState") != "Deleting").map(|_| owner))
+    Ok(lab_group_there(ctx.api, &ctx.lab.subscription_id, &owner).await?.then_some(owner))
+}
+
+/// Whether a lab still has its resource group in this subscription.
+pub(super) async fn lab_group_there(api: &dyn super::Api, subscription: &str, lab_id: &str) -> Result<bool, String> {
+    let group = api.get_opt(&format!("{ARM}/subscriptions/{subscription}/resourcegroups/rg-e7lab-{lab_id}?{RG_API}")).await?;
+    Ok(group.is_some_and(|g| text(&g, "/properties/provisioningState") != "Deleting"))
 }
 
 /// Why this lab cannot take the shared Juice Shop app.

@@ -4,7 +4,7 @@ import { FRONT_DOOR_MONTHLY_USD, IDENTITY_MONTHLY_USD, JUICE_MONTHLY_USD, SCENAR
 import { Icon } from "./ui";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { T, t, tx } from "./i18n";
-import type { LabOptions, LabProfile, LicenseSku, PersonaInfo } from "./types";
+import type { LabOptions, LabProfile, LicenseSku, Operation, PersonaInfo } from "./types";
 import { BrandChip, Heading } from "./components/PageParts";
 
 /** A Windows time zone ID (what the Azure shutdown schedule takes) and its label, from the app (timezone.rs). */
@@ -35,7 +35,7 @@ function browserZone(): string | null {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone ?? null; } catch { return null; }
 }
 
-export function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
+export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: LabProfile; /** What this window runs: the app takes no new options meanwhile. */ running?: Pick<Operation, "kind" | "label"> | null; onSaved: (lab: LabProfile) => void; onError: (value: unknown) => void }) {
   // What the form shows, kept with what the page chose by itself: the saved
   // options it last took, or a new lab's defaults and recommended license.
   // A save made elsewhere while the page is open (the command line, seen
@@ -79,6 +79,11 @@ export function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSave
   if (!options) return <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the tenant's licenses…")}</span></div>;
   const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });
   const problems = optionProblems(options);
+  // A new lab's license is recommended from this list: saved before it is
+  // read, the lab would have none.
+  const wait = running?.kind === "update" ? t("{operation} is running, and the app restarts when it ends. Change the options after that.", { operation: tx(running.label) })
+    : running ? t("{operation} is running. You can save when it ends; what you changed here stays on this page.", { operation: tx(running.label) })
+    : isNew && skus === null ? t("You can save once the tenant's licenses are read.") : null;
   const shutdown = /^\d{4}$/.test(options.shutdownTime) ? `${options.shutdownTime.slice(0, 2)}:${options.shutdownTime.slice(2)}` : "";
   const knownZone = zones.some(zone => zone.id === options.timeZone);
 
@@ -210,6 +215,14 @@ export function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSave
     </section>
 
     <section className="panel form-panel">
+      <div className="panel-title"><BrandChip brand="security" icon="search" /><h2>{t("New threat articles")}</h2></div>
+      <label className="check-line"><input type="checkbox" checked={!!options.threatArticles} onChange={event => set("threatArticles", event.target.checked)} />{t("Start Perception's Protect against a threat by itself when Microsoft publishes a threat article")}</label>
+      <p className="panel-copy">{t("Optional, and off until you choose it. The Defender portal cannot start this playbook by itself. While this app is open and you are signed in, it looks every hour for a new threat article on the Microsoft Security Blog and starts the playbook on it, as you. It starts at most one run a day, never two on one article, and none when you ran the playbook yourself in the last 24 hours.")}</p>
+      <p className="panel-copy"><strong>{t("Cost: Perception bills each run it starts, up to one a day. Perception cost this month, on Lab overview, shows what the runs come to.")}</strong></p>
+      <span className="field-hint">{t("Nothing is built in Azure for it, and it takes effect as soon as you save. Save cost and Dehydrate lab turn it off. You see its runs in the Defender portal under Perception > Sessions.")}</span>
+    </section>
+
+    <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="security" icon="pulse" /><h2>{t("Perception scenarios")}</h2></div>
       <label className="check-line"><input type="checkbox" checked={!!options.perceptionScenarios} onChange={event => set("perceptionScenarios", event.target.checked)} />{t("Give Perception's playbooks something to find: test alerts, and a few Azure resources set up wrong on purpose")}</label>
       <StaysNote was={lab.options?.perceptionScenarios} now={options.perceptionScenarios} text={t("Turning this off removes nothing. If Hydrate already built the scenario, its resources and the Defender plans it turned on for the subscription stay and keep costing money until Save cost or Dehydrate lab removes them.")} />
@@ -242,7 +255,8 @@ export function OptionsPage({ lab, onSaved, onError }: { lab: LabProfile; onSave
         <button className="button small" type="button" onClick={() => setOptions(withoutDomainOptions(options))}>{t("I have no domain: turn both off")}</button>
         <span className="faint">{t("Juice Shop then runs at its Azure address. You can turn Juice Shop behind Azure WAF and Defender EASM on later.")}</span>
       </div>}</div></div>}
-    <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Save and review the plan")}</button></div>
+    {wait && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>{wait}</div></div>}
+    <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || !!wait || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Save and review the plan")}</button></div>
   </form>;
 }
 

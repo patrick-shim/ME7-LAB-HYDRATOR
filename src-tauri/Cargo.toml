@@ -1,6 +1,6 @@
 [package]
 name = "e7-lab-hydrator"
-version = "1.0.59"
+version = "1.0.60"
 authors = ["Patrick Shim <patrickshim@microsoft.com>"]
 repository = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR"
 license = "MIT"
@@ -37,6 +37,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native"] }
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"
 semver = "1"
+quick-xml = "0.42"
 minisign-verify = "0.3"
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 arboard = { version = "3", default-features = false }

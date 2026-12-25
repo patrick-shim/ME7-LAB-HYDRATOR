@@ -80,6 +80,7 @@ fn test_state() -> (AppState, std::path::PathBuf) {
         auth_cancel: Mutex::new(None),
         access_open: Default::default(),
         setup_cancel: Mutex::new(None),
+        automatic_check: Default::default(),
         generation: AtomicU64::new(0),
         client: reqwest::Client::new(),
         profiles: ProfileStore::new(&dir),
@@ -743,6 +744,7 @@ fn option_validation_rejects_injection_and_bad_values() {
     let start = default_options(Some("Europe/Madrid".into()));
     assert_eq!(start.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
     assert!(start.include_vm && start.vm_agents && start.mcp_gateway && start.agent_org_share && start.juice_shop && start.juice_waf && start.easm && start.perception_scenarios && start.identity, "a new lab starts with every option on");
+    assert!(!start.threat_articles, "but not with the one that starts billed Perception runs by itself");
     assert!(validate_options(&start).unwrap_err().contains("needs your domain"), "WAF and EASM ask for the domain first");
     let good = crate::engine::LabOptions { juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..start };
     assert!(validate_options(&good).is_ok());
@@ -910,4 +912,34 @@ async fn a_replaced_setup_leaves_the_other_s_cancel_in_place() {
     assert!(slot.lock().await.is_some());
     super::labs::give_back(slot.lock().await, &second);
     assert!(slot.lock().await.is_none());
+}
+
+/// What the person starts ends the window's automatic check and gets the lab
+/// at once; with no check under way there is nothing to wait for.
+#[tokio::test]
+async fn an_automatic_check_lets_go_of_the_lab_for_what_you_start() {
+    use crate::state::{end_automatic_check, AutomaticCheck};
+    let (state, _dir) = test_state();
+    let started = std::time::Instant::now();
+    end_automatic_check(&state).await;
+    let free = Mutex::new(());
+    let look = async {
+        let check = AutomaticCheck::start(&state);
+        let _lab = free.lock().await;
+        check.ended.cancelled().await;
+    };
+    let press = async {
+        end_automatic_check(&state).await;
+        assert!(free.try_lock().is_ok());
+    };
+    tokio::join!(look, press);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // Everything that takes a lab for the person ends the check before it does.
+    for (file, source) in [("state.rs", include_str!("../state.rs")), ("labs.rs", include_str!("labs.rs")), ("status.rs", include_str!("status.rs")), ("runs.rs", include_str!("runs.rs"))] {
+        let source = source.split("#[cfg(test)]").next().unwrap();
+        for (at, _) in source.match_indices("lablock::acquire(") {
+            let function = &source[source[..at].rfind("async fn ").unwrap()..at];
+            assert!(function.contains("end_automatic_check("), "{file}: {function}");
+        }
+    }
 }

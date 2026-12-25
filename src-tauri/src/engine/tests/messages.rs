@@ -10,6 +10,12 @@ fn api_errors_become_one_readable_sentence() {
 }
 
 #[test]
+fn the_apps_own_words_are_never_cut_because_they_say_returned() {
+    let own = "The download returned nothing. Check the network connection, then choose Continue hydrating.";
+    assert_eq!(crate::engine::summarize_error(own), own);
+}
+
+#[test]
 fn a_proxy_page_and_intune_json_read_as_plain_sentences() {
     use crate::api::{classify, ApiError, ApiResponse};
     // A proxy's own 403 page: the network, not a missing permission.

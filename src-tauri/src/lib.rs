@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod bootstrap;
 mod browser;
+mod closing;
 pub mod cli;
 mod computer;
 mod portal;
@@ -30,10 +31,10 @@ pub(crate) use commands::dehydrate::{after_dehydrate, dehydrate_everything, drop
 pub(crate) use commands::labs::forget_here;
 pub(crate) use commands::leftovers::{hold_live_lab, other_labs, remove_other};
 pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_options, persona_catalog, validate_options};
-pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, UI_LANGUAGES};
+pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, window_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
-pub(crate) use commands::save_cost::turn_identity_off;
-pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
+pub(crate) use commands::save_cost::{once_off, turn_identity_off, turn_threat_articles_off};
+pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
@@ -68,21 +69,8 @@ pub fn install_panic_log() {
 fn close_during_run(app: tauri::AppHandle, op: Operation) {
     // Only Hydrate stops part-way; a cleanup finishes what it started.
     let stoppable = op.kind == "hydrate";
-    // Windows shows Yes and No; the Mac dialog shows the buttons named here.
-    let yes_label = if stoppable { "Stop and close" } else { "Close when it finishes" };
-    let (yes, no) = if cfg!(windows) { ("Yes", "No") } else { (yes_label, "Keep open") };
-    let question = if stoppable {
-        format!(
-            "{} is still running.\n\n{yes}: stop it safely (after the change under way) and close.\n{no}: keep the window open; the run carries on.\n\nContinue hydrating picks up a stopped run later.",
-            op.label
-        )
-    } else {
-        format!(
-            "{} is still running and cannot be stopped part-way.\n\n{yes}: close the window by itself as soon as it finishes.\n{no}: keep the window open.",
-            op.label
-        )
-    };
-    if !ask_yes_no(&question, yes_label) {
+    let asked = closing::Question::new(window_language().as_deref(), &op, cfg!(windows));
+    if !ask_yes_no(&asked) {
         return;
     }
     if stoppable && engine::stop::request(&op.lab_id).is_err() {
@@ -143,9 +131,9 @@ fn quit_or_ask(app: tauri::AppHandle) {
     }
 }
 
-/// Yes / No on Windows; on the Mac, "Keep open" and `yes_label`.
-#[cfg_attr(windows, allow(unused_variables))]
-fn ask_yes_no(question: &str, yes_label: &str) -> bool {
+/// Yes / No on Windows, which names those buttons itself; on the Mac, the
+/// question's own two.
+fn ask_yes_no(asked: &closing::Question) -> bool {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -153,7 +141,7 @@ fn ask_yes_no(question: &str, yes_label: &str) -> bool {
             fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
         }
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (body, caption) = (wide(question), wide("E7 Lab Hydrator"));
+        let (body, caption) = (wide(&asked.text), wide("E7 Lab Hydrator"));
         // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST; IDYES = 6.
         // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
         unsafe { MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000) == 6 }
@@ -161,9 +149,9 @@ fn ask_yes_no(question: &str, yes_label: &str) -> bool {
     #[cfg(not(windows))]
     {
         std::process::Command::new("osascript")
-            .args(["-e", &format!("display dialog {:?} buttons {{\"Keep open\", {:?}}} default button \"Keep open\" with icon caution", question, yes_label)])
+            .args(["-e", &format!(r"display dialog {:?} buttons {{{:?}, {:?}}} default button {:?} with icon caution", asked.text, asked.no, asked.yes, asked.no)])
             .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(yes_label))
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(asked.yes))
             .unwrap_or(false)
     }
 }
@@ -274,7 +262,7 @@ pub fn run() {
             commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_access_sign_in, commands::session::cancel_setup, commands::session::sign_out, commands::session::stop_operation,
             commands::options::list_subscriptions, commands::options::select_subscription, commands::options::list_license_skus, commands::options::license_plan, commands::options::persona_catalog, commands::options::default_options, commands::options::time_zones, commands::options::save_options, commands::options::scan_readiness,
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
-            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
+            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::threat_article_look, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
             commands::status::vm_access, commands::status::lab_status, commands::status::issue_access_pass, commands::status::vm_power,
             commands::dehydrate::tenant_wide_preview, commands::dehydrate::dehydrate_preview, commands::dehydrate::dehydrate_lab, commands::dehydrate::remove_tenant_setup, commands::dehydrate::setup_removal_blocker, commands::dehydrate::grants_checked,
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,

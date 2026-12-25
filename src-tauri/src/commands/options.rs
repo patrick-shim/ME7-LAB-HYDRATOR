@@ -255,6 +255,8 @@ pub(crate) fn initial_options() -> LabOptions {
         perception_scenarios: true,
         identity: true,
         easm: true,
+        // Off until you choose it: it starts Perception runs by itself, and Perception bills each one.
+        threat_articles: false,
         lab_tenant: String::new(),
     }
 }

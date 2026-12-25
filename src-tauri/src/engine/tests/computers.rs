@@ -657,10 +657,12 @@ async fn what_another_lab_took_over_is_left_to_it() {
     use crate::engine::{juice, juice_waf, undo::UndoOutcome};
     let sub = "22222222-2222-2222-2222-222222222222";
     for (app, url) in [("e7lab-juice-shop", juice::shop_url(sub)), ("e7lab-juice-waf", juice_waf::home_app_url(sub)), ("e7lab-juice-waf", juice_waf::home_group_url(sub))] {
-        for (user, deletes) in [("20261224-1313", 0), ("abc123", 1)] {
+        // The last: tagged for a lab whose resource group is gone, so it would bill for nobody.
+        for (user, deletes) in [("20261224-1313", 0), ("abc123", 1), ("20261201-0900", 1)] {
             let api = FakeApi::lenient();
             let change = Change::Created { label: "shared".into(), delete_url: url.clone(), purge_url: None };
-            api.expect(Method::Get, &format!("containerApps/{app}?"), 200, json!({"tags": {"e7lab": user}}));
+            api.expect(Method::Get, &format!("containerApps/{app}?"), 200, json!({"tags": {"e7lab": user}}))
+                .expect(Method::Get, "resourcegroups/rg-e7lab-20261224-1313?", 200, json!({"properties": {"provisioningState": "Succeeded"}}));
             let outcome = crate::engine::undo::undo(&api, Some("abc123"), &change, true).await.unwrap();
             assert_eq!(api.calls_matching(Method::Delete, "").len(), deletes, "{user} {url}");
             assert_eq!(matches!(outcome, UndoOutcome::Drifted(_)), deletes == 0, "said as it is: {user} {url}");

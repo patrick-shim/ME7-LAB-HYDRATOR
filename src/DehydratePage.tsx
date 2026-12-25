@@ -182,7 +182,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   // Only tenant-wide changes you chose to keep are left on the record.
   const keptOnly = !!entries && entries.length > 0 && removalBlocker === null;
   const perceptionOnly = !!removalBlocker && removalBlocker.startsWith("Perception");
-  const kinds = { created: mark("Delete"), patched: mark("Restore setting"), role_assigned: mark("Remove role"), manual: mark("You undo in portal") } as const;
+  const kinds = { created: mark("Delete"), pending: mark("Delete"), patched: mark("Restore setting"), role_assigned: mark("Remove role"), manual: mark("You undo in portal") } as const;
   const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
   return <>
     <Heading kicker={t("Dehydrate lab {lab}", { lab: lab.labId })} title={t(DEHYDRATE_TAGLINE)} text={t("Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten.")} />
@@ -311,7 +311,8 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       {perceptionOnly && <div className="notice turn"><Icon name="warning" size={17} /><div>{tx(removalBlocker)}</div></div>}
       {(stillBilling || unchecked || notClean) && <div className="notice turn"><Icon name="warning" size={17} /><div>{t("Removing the setup also removes the app's access to check the bill and to Dehydrate again. Clear the items above first.")}</div></div>}
       <label className="field"><span><T text="Type {word} to confirm" word={<code>remove</code>} /></span><input value={confirmSetup} onChange={event => setConfirmSetup(event.target.value)} spellCheck={false} autoComplete="off" /></label>
-      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button></div>
+      <div className="form-actions"><button className="button danger" onClick={removeSetup} disabled={!desktop || !!busy || !!operation || perceptionOnly || stillBilling || unchecked || notClean || confirmSetup.trim().toLowerCase() !== "remove"}><Icon name={busy === "remove" ? "refresh" : "trash"} size={15} spin={busy === "remove"} />{t("Remove tenant setup and forget this lab")}</button>
+        {busy === "remove" && <button className="button ghost" onClick={() => invoke("cancel_setup").catch(onError)}>{t("Cancel sign-in")}</button>}</div>
     </section>}
   </>;
 }

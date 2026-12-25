@@ -164,6 +164,7 @@ pub(super) async fn dehydrate(state: &AppState, args: &Args, id: String) -> Resu
         println!("WARN {}", super::output::for_command_line(&gap, Some(&id)));
     }
     let mark = crate::mark_run(state, &id, "Dehydrate").await?;
+    let mark = crate::once_off(None, mark, crate::turn_threat_articles_off(state, &id)).await?;
     let progress = |m: String| {
         crate::activitylog::write(&id, "undo", "", &m);
         println!("UNDO {m}")
@@ -209,6 +210,7 @@ pub(super) async fn remove_billable(state: &AppState, args: &Args, id: String) -
         state.journal.outputs(&id)?.into_iter().filter(|(k, _)| k.starts_with("user:")).map(|(_, v)| v).collect()
     };
     let mark = crate::mark_run(state, &id, "Save cost").await?;
+    let mark = crate::once_off(None, mark, crate::turn_threat_articles_off(state, &id)).await?;
     // What this lab turned on from another computer: recorded here first.
     let adopted = engine::adopt_lab_grants(&ctx, &api, &state.journal).await;
     for line in adopted_lines(&adopted, &id) {
@@ -243,9 +245,10 @@ pub(super) async fn identity_remove(state: &AppState, args: &Args, id: String) -
     let _lock = crate::lablock::acquire(&id, &format!("Removing the Active Directory of lab {id}"))?;
     resume(state, &id).await?;
     let ctx = crate::lab_context(state, &id).await?;
-    crate::turn_identity_off(state, &id)?;
     let api = crate::engine_api(state, &id, true);
+    // Refused while another computer works on the lab: the option stays as it is.
     let mark = crate::mark_run(state, &id, "Remove Active Directory").await?;
+    let mark = crate::once_off(None, mark, crate::turn_identity_off(state, &id)).await?;
     let report = engine::remove_identity(&ctx, &api, &state.journal, |m| {
         crate::activitylog::write(&id, "undo", "", &m);
         println!("UNDO {m}")

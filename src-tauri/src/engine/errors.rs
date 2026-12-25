@@ -185,7 +185,7 @@ pub fn summarize_error(error: &str) -> String {
         };
     }
     // Not an API failure and no JSON: already the app's own words, with the next step.
-    if !error.contains("\"message\":\"") && !error.contains(" returned ") {
+    if !error.contains("\"message\":\"") && !(error.contains(" returned ") && error.contains('{')) {
         return error.to_owned();
     }
     let message = error

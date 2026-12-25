@@ -538,16 +538,16 @@ export const CHANGED_PREFIX = "Changed since it was built";
 
 /** Whether the step's plan has a "Cost: about US$… a month" line, which the engine adds only where a run builds something that bills. */
 function statesCost(step: PlannedStep): boolean {
-  return step.inspection.status === "needed" && step.inspection.changes.some(change => change.startsWith("Cost:"));
+  return step.inspection.status === "needed" && step.inspection.changes.some(change => change.startsWith("Cost: about US$"));
 }
 
 export function remainingCost(plan: PlannedStep[], live: Record<string, StepState> = {}): { steps: { title: string; usd: number }[]; total: number } {
   const steps = plan
-    // A step blocked for its own reason (say, a read error) may still be built; one that
-    // waits for another step is not started until that one is.
+    // A blocked step counts too, and one that waits for it: the run looks again,
+    // and builds both when what was in the way is gone.
     // A step built before and only changed since (a new shutdown time, say) already bills: it adds nothing.
     // Unless its plan states a price: the change builds something billable (Front Door made again as Premium, say).
-    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && !isDependencyBlock(step) && (!(step.message ?? "").startsWith(CHANGED_PREFIX) || statesCost(step)))
+    .filter(step => step.info.estMonthlyUsd > 0 && stepStatus(step, live) !== "done" && (!(step.message ?? "").startsWith(CHANGED_PREFIX) || statesCost(step)))
     .map(step => ({ title: step.info.title, usd: step.info.estMonthlyUsd }));
   return { steps, total: steps.reduce((sum, step) => sum + step.usd, 0) };
 }

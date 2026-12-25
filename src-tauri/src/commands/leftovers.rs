@@ -22,7 +22,7 @@ pub(crate) async fn sweep_lab(lab_id: String, remove: bool, confirmed: Option<bo
         return Err("Removing leftovers deletes them. Confirm first.".into());
     }
     let label = if remove { format!("Removing leftovers of lab {lab_id}") } else { format!("Looking for leftovers of lab {lab_id}") };
-    let _busy = take_busy(&state, &app, &lab_id, "sweep", label)?;
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", label).await?;
     let lab = lab_context(&state, &lab_id).await?;
     if remove {
         ensure_write_access(&state, &app, &lab_id, Purpose::Leftovers).await?;
@@ -108,7 +108,7 @@ pub(crate) async fn remove_other_lab(lab_id: String, other_lab_id: String, confi
     if confirmed != Some(true) {
         return Err("Removing another lab's objects deletes them. Confirm first.".into());
     }
-    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the objects of lab {other_lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the objects of lab {other_lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::OtherLab).await?;
     let api: Arc<dyn Api> = Arc::new(engine_api(&state, &lab_id, true));

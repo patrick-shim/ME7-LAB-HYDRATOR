@@ -396,7 +396,7 @@ fn policy_world(api: &FakeApi, https_only: bool) {
     api.expect(Method::Get, "storageAccounts/ste7abc123aaaa", 200, json!({"properties": {"allowBlobPublicAccess": false, "allowSharedKeyAccess": false, "supportsHttpsTrafficOnly": https_only, "publicNetworkAccess": "Disabled", "networkAcls": {"defaultAction": "Allow"}}}))
         .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({"properties": {"enableRbacAuthorization": false, "publicNetworkAccess": "Disabled"}}))
         .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb/secrets/payments-db-password", 200, json!({"properties": {"attributes": {"enabled": true}}}))
-        .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": {"access": "Allow"}}]}}))
+        .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": {"access": "Allow", "sourceAddressPrefix": "*"}}]}}))
         .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?", 200, json!({"properties": {"vmId": "vm-1", "hardwareProfile": {"vmSize": "Standard_B2ats_v2"}}}))
         .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"roleDefinitionId": "/subscriptions/s/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c"}}]}));
 }
@@ -417,6 +417,31 @@ async fn a_role_read_that_failed_is_never_taken_for_a_role_azure_policy_refused(
     let error = crate::engine::scenario_findings::observe(&ctx, &names).await.unwrap_err();
     assert!(error.contains("internal server error"), "{error}");
     assert!(journal.output("abc123", crate::engine::scenario_findings::BLOCKED_KEY).unwrap().is_none());
+}
+
+/// Narrowed instead of removed is fixed too: SSH from one address, or a
+/// private container in an account that still allows public ones.
+#[tokio::test]
+async fn a_narrowed_ssh_rule_and_a_private_container_count_as_fixed() {
+    use crate::engine::scenario_findings::{observe, Finding, Names};
+    let names = Names { lab_id: "abc123", storage: "ste7abc123aaaa", vault: "kv-e7lab-abc123-bbbb" };
+    let lab = scenario_lab();
+    for (source, access, open) in [
+        (json!({"sourceAddressPrefix": "*"}), "Blob", true),
+        (json!({"sourceAddressPrefixes": ["10.0.0.0/8", "Internet"]}), "Container", true),
+        (json!({"sourceAddressPrefix": "203.0.113.7/32"}), "None", false),
+    ] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        let mut rule = source.clone();
+        rule["access"] = json!("Allow");
+        api.expect(Method::Get, "storageAccounts/ste7abc123aaaa?", 200, json!({"properties": {"allowBlobPublicAccess": true}}))
+            .expect(Method::Get, "containers/customer-exports", 200, json!({"properties": {"publicAccess": access}}))
+            .expect(Method::Get, "networkSecurityGroups/nsg-e7lab-abc123-web", 200, json!({"properties": {"securityRules": [{"name": "allow-ssh-from-internet", "properties": rule}]}}));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+        let seen = observe(&ctx, &names).await.unwrap();
+        assert_eq!((seen.present.contains(&Finding::SshOpen), seen.present.contains(&Finding::PublicContainer)), (open, open), "{source} {access}");
+    }
 }
 
 #[test]

@@ -206,6 +206,13 @@ fn open_to_internet(resource: &Value) -> bool {
     !text(resource, "/properties/publicNetworkAccess").eq_ignore_ascii_case("Disabled") && !text(resource, "/properties/networkAcls/defaultAction").eq_ignore_ascii_case("Deny")
 }
 
+/// Whether a network rule takes any address on the internet as its source.
+fn from_anywhere(rule: &Value) -> bool {
+    let one = text(rule, "/properties/sourceAddressPrefix");
+    let more = rule.pointer("/properties/sourceAddressPrefixes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    std::iter::once(one.as_str()).chain(more).any(|source| ["*", "0.0.0.0/0", "::/0"].contains(&source) || source.eq_ignore_ascii_case("Internet"))
+}
+
 /// Reads the scenario's resources and says which findings are there.
 pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, String> {
     let id = names.lab_id;
@@ -222,7 +229,11 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     let vm = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?;
     if let Some(account) = &storage {
         found(Finding::StorageHttp, flag(account, "/properties/supportsHttpsTrafficOnly") == Some(false));
-        found(Finding::PublicContainer, flag(account, "/properties/allowBlobPublicAccess") == Some(true));
+        let public = flag(account, "/properties/allowBlobPublicAccess") == Some(true) && {
+            let container = in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{}/blobServices/default/containers/customer-exports?api-version=2023-05-01", names.storage));
+            ctx.api.get_opt(&container).await?.is_some_and(|c| ["Blob", "Container"].contains(&text(&c, "/properties/publicAccess").as_str()))
+        };
+        found(Finding::PublicContainer, public);
         found(Finding::StorageOpen, open_to_internet(account));
         found(Finding::SharedKey, flag(account, "/properties/allowSharedKeyAccess") != Some(false));
     }
@@ -239,7 +250,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     }
     if let Some(nsg) = &nsg {
         let open = nsg.pointer("/properties/securityRules").and_then(Value::as_array).is_some_and(|rules| {
-            rules.iter().any(|r| text(r, "/name") == "allow-ssh-from-internet" && text(r, "/properties/access").eq_ignore_ascii_case("Allow"))
+            rules.iter().any(|r| text(r, "/name") == "allow-ssh-from-internet" && text(r, "/properties/access").eq_ignore_ascii_case("Allow") && from_anywhere(r))
         });
         found(Finding::SshOpen, open);
     }

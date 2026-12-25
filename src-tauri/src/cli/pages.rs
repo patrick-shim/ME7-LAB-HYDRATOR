@@ -4,6 +4,7 @@ use super::args::Args;
 use super::output::{juice_lines, print, print_queries, steps_json};
 use super::sign_in::save_rotated;
 use crate::engine;
+use crate::engine::threat_articles::StartOn;
 use crate::AppState;
 use serde_json::{json, Value};
 
@@ -121,7 +122,7 @@ pub(super) fn identity(state: &AppState, id: String) -> Result<(), String> {
     }
     if !view.watched {
         let next = engine::identity::STEPS.iter().find(|s| !steps.iter().any(|r| r.step_id == **s && r.state == engine::journal::StepState::Done)).copied().unwrap_or(engine::identity::SENSOR_STEP);
-        return Err(format!("Waiting for you on: {next} (choose hydrate --yes; Microsoft can take up to an hour to switch the sensor on)"));
+        return Err(format!("Waiting for you on: {next} (run hydrate --yes; Microsoft can take up to an hour to switch the sensor on)"));
     }
     Ok(())
 }
@@ -144,6 +145,16 @@ pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Resul
             save_rotated(state, &id).await?;
             println!("{}", done?);
         }
+    }
+    Ok(())
+}
+
+/// `cli threat-article`: the newest one; --yes starts the playbook on it.
+pub(super) async fn threat_article(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    let look = crate::threat_article_for(state, &id, if args.flag("yes") { StartOn::Now } else { StartOn::Nothing }).await;
+    save_rotated(state, &id).await?;
+    for line in engine::threat_articles::lines(&look?)? {
+        println!("{line}");
     }
     Ok(())
 }

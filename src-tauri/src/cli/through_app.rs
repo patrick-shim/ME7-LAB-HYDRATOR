@@ -51,6 +51,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "perception-cost" => "perception-cost",
         "scenario-alerts" => "scenario-alerts",
         "exposure" => "exposure",
+        "threat-article" => "threat-article",
         "permissions" => "permissions",
         // Dehydrate > Remove tenant setup and forget this lab, with the window's sign-in.
         "remove-setup" if !args.flag("check-only") => "remove-setup",
@@ -107,7 +108,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
     // hydrate --only a,b and retry --step a: the window runs just those steps.
     let only: Vec<String> = if command == "hydrate" { args.value("only").or(args.value("step")).map(step_list).unwrap_or_default() } else { vec![] };
     if !args.flag("yes") {
-        needs_yes(endpoint, command, &follow.lab, &only).await?;
+        needs_yes(endpoint, command, args.value("action"), &follow.lab, &only).await?;
     }
     let request = json!({
         "lab": follow.lab,
@@ -151,12 +152,17 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
 }
 
 /// What costs money or deletes something waits for --yes, as when the
-/// command runs here.
-async fn needs_yes(endpoint: &crate::control::Endpoint, command: &str, lab: &Option<String>, only: &[String]) -> Result<(), String> {
+/// command runs here. Asked here and not left to the window, which may still
+/// be an earlier version.
+pub(super) async fn needs_yes(endpoint: &crate::control::Endpoint, command: &str, action: Option<&str>, lab: &Option<String>, only: &[String]) -> Result<(), String> {
     match command {
         "dehydrate" => Err("Dehydrate deletes the lab's resources. Pass --yes.".into()),
         "remove-billable" => Err("Save cost deletes the lab's billable resources. Pass --yes.".into()),
         "remove-setup" => Err(super::setup::REMOVE_SETUP_NEEDS_YES.into()),
+        "exposure" => match action.filter(|action| crate::engine::exposure::starts_a_session(action)) {
+            Some(action) => Err(crate::engine::exposure::needs_yes(action)),
+            None => Ok(()),
+        },
         "hydrate" => {
             // What the chosen steps start.
             let cost = crate::control::send(endpoint, "cost", json!({ "lab": lab, "only": only })).await?;
@@ -295,6 +301,7 @@ fn say(command: &str, args: &Args, lab: Option<&str>, value: Value) -> Result<()
         "agent-chat" => print_lines(agent_lines(&answer(value)?)),
         "exposure" if args.value("action").is_none() => print_lines(engine::exposure::lines(&answer(value)?)),
         "exposure" => println!("{value}"),
+        "threat-article" => print_lines(engine::threat_articles::lines(&answer(value)?)?),
         "scenario-alerts" => print_lines(engine::scenario_alerts::lines(&answer(value)?)),
         "perception-cost" => print_lines(engine::perception_cost::cost_lines(&answer(value)?)),
         _ => {

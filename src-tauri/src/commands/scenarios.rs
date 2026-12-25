@@ -6,6 +6,7 @@ use super::runs::run_steps;
 use super::session::signed_in;
 use crate::{activitylog, engine};
 use crate::engine::journal::StepRecord;
+use crate::engine::threat_articles::StartOn;
 use crate::state::{engine_api, page_api, take_busy, AppState};
 use tauri::State;
 
@@ -36,7 +37,7 @@ pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::App
         _ => format!("Sending Perception signals for lab {lab_id}"),
     };
     scenario_ready(&state.journal, &lab_id, &action)?;
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone())?;
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone()).await?;
     scenario_prepare(&state.journal, &lab_id, &action)?;
     activitylog::write(&lab_id, "decision", "", &format!("{label}."));
     run_steps(&lab_id, &[step.to_owned()], &app, &state).await
@@ -230,4 +231,40 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
         "session" => serde_json::to_value(engine::exposure::session(&api, session.unwrap_or_default()).await?).map_err(|e| e.to_string()),
         _ => Err("The action must be discover, set-aside, pen-test, protect or session.".into()),
     }
+}
+
+/// One look at a time: each run is billed, and a second look must see the
+/// run the first one started.
+static LOOKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Lab option New threat articles: the window asks every hour while it is
+/// open and signed in. Starts Perception's Protect against a threat when a
+/// new article came out and the playbook is due (billed).
+#[tauri::command]
+pub(crate) async fn threat_article_look(lab_id: String, state: State<'_, AppState>) -> Result<engine::threat_articles::Look, String> {
+    if !threat_articles_on(&state, &lab_id) {
+        return Err("Turn on New threat articles in Lab options first.".into());
+    }
+    threat_article_for(&state, &lab_id, StartOn::WhenDue).await.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("New threat articles: {e}")))
+}
+
+fn threat_articles_on(state: &AppState, lab_id: &str) -> bool {
+    state.profiles.get(lab_id).is_ok_and(|profile| profile.options.is_some_and(|o| o.threat_articles))
+}
+
+pub(crate) async fn threat_article_for(state: &AppState, lab_id: &str, on: StartOn) -> Result<engine::threat_articles::Look, String> {
+    signed_in(state, lab_id).await?;
+    let _one = LOOKING.lock().await;
+    let api = engine_api(state, lab_id, on != StartOn::Nothing);
+    let article = engine::threat_articles::newest_article().await?;
+    // Turned off, or the lab cleaned up, while this look was reading.
+    let still_wanted = || on == StartOn::Now || threat_articles_on(state, lab_id);
+    let look = engine::threat_articles::look(&api, &state.journal, lab_id, article, on, chrono::Utc::now(), &still_wanted).await?;
+    if !look.session_id.is_empty() {
+        activitylog::write(lab_id, "decision", "", &format!("Started Perception's Protect against a threat on the article {} (session {}).", look.article.link, look.session_id));
+    }
+    if !look.problem.is_empty() {
+        activitylog::write(lab_id, "error", "", &format!("New threat articles: {}", look.problem));
+    }
+    Ok(look)
 }

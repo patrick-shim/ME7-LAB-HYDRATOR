@@ -71,6 +71,9 @@ pub(crate) struct AppState {
     pub(crate) client: reqwest::Client,
     pub(crate) profiles: ProfileStore,
     pub(crate) journal: Journal,
+    /// Ends the window's automatic check of a step that waits for you, while
+    /// one is under way (it holds the lab).
+    pub(crate) automatic_check: std::sync::Mutex<Option<CancellationToken>>,
     /// The one long lab operation running now (hydrate, cleanup, portal step).
     pub(crate) busy: std::sync::Mutex<Option<Operation>>,
 }
@@ -112,6 +115,7 @@ impl AppState {
             journal: Journal::open(&dir.join("journal.db")).map_err(|e| {
                 format!("{e}. The lab journal is {}. Check that the folder can be written to and the disk is not full; if the file is damaged, move it aside (the app starts a new one) and contact support with Save diagnostics.", dir.join("journal.db").display())
             })?,
+            automatic_check: Default::default(),
             busy: std::sync::Mutex::new(None),
         })
     }
@@ -302,8 +306,48 @@ pub(crate) fn ensure_idle(state: &AppState) -> Result<(), String> {
     }
 }
 
+/// The window's automatic check of a step that waits for you, while it is
+/// under way. It only looks, so what the person starts ends it.
+pub(crate) struct AutomaticCheck<'a> {
+    slot: &'a std::sync::Mutex<Option<CancellationToken>>,
+    pub(crate) ended: CancellationToken,
+}
+
+impl<'a> AutomaticCheck<'a> {
+    pub(crate) fn start(state: &'a AppState) -> Self {
+        let ended = CancellationToken::new();
+        if let Ok(mut slot) = state.automatic_check.lock() {
+            *slot = Some(ended.clone());
+        }
+        Self { slot: &state.automatic_check, ended }
+    }
+}
+
+impl Drop for AutomaticCheck<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.take();
+        }
+    }
+}
+
+/// Before the lab is taken for something the person starts: an automatic
+/// check under way stops and lets go of the lab (at once; two seconds at most).
+pub(crate) async fn end_automatic_check(state: &AppState) {
+    let under_way = || state.automatic_check.lock().ok().and_then(|slot| slot.clone());
+    let started = std::time::Instant::now();
+    while let Some(check) = under_way() {
+        check.cancel();
+        if started.elapsed() > Duration::from_secs(2) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Claims the single lab-operation slot and tells every page what runs.
-pub(crate) fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: &str, label: String) -> Result<BusyGuard<'a>, String> {
+pub(crate) async fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: &str, label: String) -> Result<BusyGuard<'a>, String> {
+    end_automatic_check(state).await;
     let mut slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
     if let Some(running) = slot.as_ref() {
         let minutes = (chrono::Utc::now() - running.started_at).num_minutes();

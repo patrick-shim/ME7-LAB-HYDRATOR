@@ -6,7 +6,7 @@ use crate::{activitylog, api, engine, lablock, portal, tenantlab};
 use crate::api::Api;
 use crate::engine::{LabContext, PlannedStep, StepInfo, StepUpdate};
 use crate::engine::journal::StepRecord;
-use crate::state::{engine_api, running_operation, take_busy, AppState, Operation};
+use crate::state::{end_automatic_check, engine_api, running_operation, AutomaticCheck, take_busy, AppState, Operation};
 use serde_json::json;
 use std::sync::Arc;
 use tauri::{Emitter, State};
@@ -104,7 +104,7 @@ pub(crate) async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State
 #[tauri::command]
 pub(crate) async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
     let lab_id = new_lab_if_removed(&state, &app, lab_id).await?;
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}")).await?;
     // The operator's decision, kept with the lab's log.
     match cost_accepted_usd {
         Some(usd) => activitylog::write(&lab_id, "decision", "", &format!("Hydrate started; monthly cost accepted in the window: about US${usd:.0}.")),
@@ -141,7 +141,7 @@ pub(super) async fn hydrate_only(lab_id: String, only: Vec<String>, app: tauri::
     if let Some(unknown) = only.iter().find(|id| !catalog.iter().any(|s| s.info().id == id.as_str())) {
         return Err(format!("Unknown step {unknown}."));
     }
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}")).await?;
     activitylog::write(&lab_id, "decision", "", &format!("Hydrate started for these steps only: {}.", only.join(", ")));
     run_steps(&lab_id, &only, &app, &state).await
 }
@@ -223,21 +223,35 @@ pub(super) fn beside_running(running: &Operation, lab_id: &str, left: bool) -> R
 
 #[tauri::command]
 pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<bool>, automatic: Option<bool>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
+    end_automatic_check(&state).await;
     let waits = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::WaitingForUser;
-    let _lock = match running_operation(&state) {
+    let running = running_operation(&state);
+    // Declared before the lock: it says it is over once the lab is free again.
+    let check = (automatic == Some(true)).then(|| AutomaticCheck::start(&state));
+    let _lock = match running {
         None => Some(lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?),
         Some(running) => {
             beside_running(&running, &lab_id, waits && left_to_you(&lab_id, &step_id))?;
             None
         }
     };
-    let lab = lab_context(&state, &lab_id).await?;
-    let api = engine_api(&state, &lab_id, true);
     let catalog = engine::steps::catalog();
     let step = catalog.iter().find(|s| s.info().id == step_id).ok_or("Unknown step.")?;
     let done = done.unwrap_or(false);
     let already = state.journal.step_state(&lab_id, &step_id)? == engine::journal::StepState::Done;
-    let result = engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await;
+    let look = async {
+        let lab = lab_context(&state, &lab_id).await?;
+        let api = engine_api(&state, &lab_id, true);
+        Ok::<_, String>(engine::confirm_guided(&lab, &api, &state.journal, step.as_ref(), done).await)
+    };
+    let result = match &check {
+        None => look.await?,
+        Some(check) => tokio::select! {
+            result = look => result?,
+            // The person started something: the next check looks again.
+            () = check.ended.cancelled() => return Ok(false),
+        },
+    };
     if matches!(result, Ok(true)) && !already {
         // Every page (and a run's progress) shows it at once, without reading the tenant again.
         let message = state.journal.steps(&lab_id)?.into_iter().find(|r| r.step_id == step_id).map(|r| r.message).unwrap_or_default();
@@ -265,7 +279,7 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
     if !PORTAL_STEPS.contains(&step_id.as_str()) {
         return Err("This step has no in-app portal action.".into());
     }
-    let _busy = take_busy(&state, &app, &lab_id, "portal", "Working in the Microsoft Defender portal".into())?;
+    let _busy = take_busy(&state, &app, &lab_id, "portal", "Working in the Microsoft Defender portal".into()).await?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let action = if step_id == "defender-intune" {

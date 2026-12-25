@@ -131,6 +131,7 @@ fn apply(args: &Args, options: &mut LabOptions) -> Result<(), String> {
         options.juice_waf_token = cleared(t);
     }
     on_off(args, "easm", &mut options.easm)?;
+    on_off(args, "threat-articles", &mut options.threat_articles)?;
     if let Some(d) = args.value("lab-tenant") {
         options.lab_tenant = cleared(d).to_ascii_lowercase();
     }

@@ -273,24 +273,29 @@ pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Op
 
 /// What the labs of a subscription share by name (the two Juice Shops, and
 /// Front Door before the second one) belongs to the lab a Juice Shop's tag
-/// names. The address of that Juice Shop, or None for anything else.
-fn shared_shop(url: &str) -> Option<String> {
+/// names. The subscription and the address of that Juice Shop, or None for
+/// anything else.
+fn shared_shop(url: &str) -> Option<(&str, String)> {
     use super::{juice, juice_waf};
     let sub = url.split("/subscriptions/").nth(1)?.split('/').next()?;
     if url == juice::shop_url(sub) {
-        Some(juice::shop_url(sub))
+        Some((sub, juice::shop_url(sub)))
     } else if url == juice_waf::home_app_url(sub) || url == juice_waf::home_group_url(sub) {
-        Some(juice_waf::home_app_url(sub))
+        Some((sub, juice_waf::home_app_url(sub)))
     } else {
         None
     }
 }
 
-/// Whether another lab uses `url` by now, as [`shared_shop`] says.
+/// Whether another lab uses `url` by now, as [`shared_shop`] says. A lab
+/// whose resource group is gone uses nothing: left for it, the Juice Shop
+/// would bill for nobody (`juice::owner_of` takes it over then).
 async fn another_labs(api: &dyn Api, owner: &str, url: &str) -> Result<bool, String> {
-    let Some(shop) = shared_shop(url) else { return Ok(false) };
+    let Some((sub, shop)) = shared_shop(url) else { return Ok(false) };
     let app = super::get_opt_registered(api, &shop).await?;
-    Ok(app.as_ref().and_then(|a| a.pointer("/tags/e7lab")).and_then(Value::as_str).is_some_and(|lab| super::is_lab_id(lab) && lab != owner))
+    let tagged = app.as_ref().and_then(|a| a.pointer("/tags/e7lab")).and_then(Value::as_str).filter(|lab| super::is_lab_id(lab) && *lab != owner);
+    let Some(lab) = tagged else { return Ok(false) };
+    super::juice::lab_group_there(api, sub, lab).await
 }
 
 /// Undoes one recorded change. `at_end`: a slow Azure delete may come back

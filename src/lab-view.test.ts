@@ -172,11 +172,11 @@ describe("run status", () => {
     expect(runStatus(null, {}, null, "Sign in again.").kind).toBe("error");
   });
 
-  it("counts a step blocked by a read error but not one that waits for another", () => {
+  it("counts a blocked step and one that waits for it: the run builds both once the way is clear", () => {
     const costly = [step("a", "s", "blocked", 40), step("b", "s", "blocked", 30), step("c", "s", "done", 20)];
     costly[0].inspection = { status: "blocked", reason: "Could not read the workspace: 403" };
     costly[1].inspection = { status: "blocked", reason: "Waits for a." };
-    expect(remainingCost(costly)).toMatchObject({ total: 40, steps: [{ title: "a", usd: 40 }] });
+    expect(remainingCost(costly)).toMatchObject({ total: 70, steps: [{ title: "a", usd: 40 }, { title: "b", usd: 30 }] });
   });
 
   it("writes the monthly cost with the dollar sign", () => {
@@ -191,6 +191,9 @@ describe("run status", () => {
     changed[1].message = "Changed since it was built: Make Front Door again as Premium; Cost: about US$342 a month (Front Door Premium US$330 and the second Juice Shop US$12) while it runs. Continue hydrating puts it right.";
     changed[1].inspection = { status: "needed", changes: ["Make Front Door again as Premium", "Cost: about US$342 a month (Front Door Premium US$330 and the second Juice Shop US$12) while it runs"] };
     expect(remainingCost(changed)).toMatchObject({ total: 342, steps: [{ title: "juice-waf", usd: 342 }] });
+    // Only the line that states a price counts, not one that says there is none.
+    changed[1].inspection = { status: "needed", changes: ["Cost: none of its own"] };
+    expect(remainingCost(changed).total).toBe(0);
   });
 
   it("lists the recurring cost still to be started", () => {

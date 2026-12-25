@@ -171,10 +171,10 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
         <div className="form-actions"><button className="button primary" onClick={() => { setAgain(false); void connect.setup(lab.labId); }} disabled={!desktop || busy || updating || setupWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={work === "setup" ? "refresh" : "key"} size={15} spin={work === "setup"} />{work === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
           {work === "setup" ? <button className="button ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>
           : again ? <button className="button ghost" onClick={() => setAgain(false)}>{t("Cancel")}</button> : <button className="button ghost" onClick={() => setManual(value => !value)} title={t("Most people skip this")}>{t("Advanced: use an app registration an admin already made")}</button>}</div>
-        {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">{t("Application (client) ID")}<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit">{t("Use this app")}</button></form>}
+        {manual && !again && <form className="inline-form" onSubmit={saveClientId}><label className="field">{t("Application (client) ID")}<input value={clientId} onChange={event => setClientId(event.target.value)} placeholder="00000000-0000-0000-0000-000000000000" spellCheck={false} required /></label><button className="button" type="submit" disabled={!!setupWaits}>{t("Use this app")}</button></form>}
         <PowerShellNote />
       </>}
-      {setupWaits && waitNote(<T text="{operation} is running on this lab. Set up this tenant can start when it ends." operation={runningName} />)}
+      {setupWaits && waitNote(<T text="{operation} is running. Set up this tenant can start when it ends." operation={runningName} />)}
       {setupLines.length > 0 && <ActivityLog lines={setupLines} live={work === "setup"} title={t("Setup log")} />}
     </StepPanel>
 
@@ -187,7 +187,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
           {work === "sign-in" && <button className="button small ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling}>{t("Cancel")}</button>}</div>
         : <div className="form-actions"><button className="button primary" onClick={() => connect.signIn(lab.labId)} disabled={!desktop || !ready || busy || updating || resuming || signInWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={work === "sign-in" || resuming ? "refresh" : "arrow"} size={15} spin={work === "sign-in" || resuming} />{work === "sign-in" ? t("Waiting for Microsoft sign-in…") : resuming ? t("Signing in with the sign-in kept on this computer…") : t("Sign in with Microsoft")}</button>
           {work === "sign-in" && <button className="button ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling}>{t("Cancel")}</button>}</div>}
-      {signInWaits && waitNote(<T text="{operation} is running on this lab with this window's sign-in. Sign in can start when it ends." operation={runningName} />)}
+      {signInWaits && waitNote(<T text="{operation} is running in this window. Sign in and the choice of subscription wait until it ends." operation={runningName} />)}
       {session?.roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(session.roleWarning)}</div></div>}
       {work === "sign-in" && <p className="field-hint">{sentences(
         t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account."),
@@ -197,7 +197,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 
     <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title={t("Choose the Azure subscription")}
       text={t("The test VM, its logs (a Log Analytics workspace), Foundry and a budget alert go into a new resource group (a folder for the lab's Azure resources) in this subscription. You need the Owner role on it: Global Administrator does not include Azure access.")}>
-      {session && <div className="subscription-row"><label className="field">{t("Azure subscription")}<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={busy || loadingSubs}>
+      {session && <div className="subscription-row"><label className="field">{t("Azure subscription")}<select value={lab.subscriptionId} onChange={event => selectSub(event.target.value)} disabled={busy || loadingSubs || signInWaits}>
         <option value="">{loadingSubs ? t("Loading your subscriptions…") : t("Choose a subscription…")}</option>
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${subscriptionState(item.state)})` : ""}</option>)}
         {lab.subscriptionId && !subs.some(item => item.id === lab.subscriptionId) && <option value={lab.subscriptionId}>{lab.subscriptionName || lab.subscriptionId}</option>}

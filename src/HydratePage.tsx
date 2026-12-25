@@ -80,8 +80,9 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   runningNow.current = running;
   const rows = useRef<Record<string, HTMLDivElement | null>>({});
   const areas = useRef<Record<string, HTMLElement | null>>({});
-  // A background check in flight; a button press waits for it instead of colliding with it.
-  const checking = useRef<Promise<unknown> | null>(null);
+  // The automatic check in flight, so that none starts beside it. What you
+  // start meanwhile ends it (end_automatic_check in state.rs).
+  const checking = useRef<Promise<void> | null>(null);
 
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   // When each live update arrived, so a plan read keeps updates newer than itself.
@@ -140,7 +141,6 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   async function hydrate(costUsd: number) {
     setBusy("hydrate"); setNote(null);
-    await checking.current?.catch(() => undefined);
     await runOperation(lab.labId, "hydrate", () => invoke("hydrate_lab", { labId: lab.labId, costAcceptedUsd: costUsd }));
     setBusy(null);
     await loadPlan();
@@ -148,7 +148,6 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   async function runInPortal(stepId: string) {
     setBusy(stepId); setNote(null);
-    await checking.current?.catch(() => undefined);
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
     if (result.ok && typeof result.value === "string") setNote({ text: result.value });
     setBusy(null);
@@ -172,7 +171,6 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   async function verify(stepId: string) {
     setCheckingStep(stepId);
-    await checking.current?.catch(() => undefined);
     try {
       // The button reads "I've done it" only on steps Microsoft offers no way to check.
       const done = plan?.find(step => step.info.id === stepId)?.selfAttested ?? false;
@@ -244,6 +242,8 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
       const tick = (async () => {
         let failed: string | null = null;
         for (const stepId of watched.split(",")) {
+          // Left the page, or something started: the steps after this one can wait.
+          if (!current) return;
           try {
             if (await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done: false, automatic: true })) { if (current) setCheckError(null); await loadPlan(); return; }
           } catch (value) { failed = String(value); }

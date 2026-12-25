@@ -2,12 +2,14 @@
 //! check that nothing billable is left, and removing the tenant setup.
 
 use super::runs::{lab_context, mark_run, refuse_if_billing};
+use super::save_cost::{once_off, turn_threat_articles_off};
 use super::session::{cancel_sign_in, ensure_write_access, lab_app_gaps, signed_in, Purpose};
 use crate::{activitylog, bootstrap, cli, engine, portal};
 use crate::api::{Api, PAGE_PATIENCE};
 use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::{Entry, Journal};
 use crate::profiles::LabProfile;
+use super::labs::give_back;
 use crate::state::{engine_api, ensure_idle, take_busy, AppState};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
@@ -114,7 +116,7 @@ pub(crate) fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) 
 
 #[tauri::command]
 pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, shown: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::Dehydrate).await?;
     let api = engine_api(&state, &lab_id, true);
@@ -142,6 +144,7 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
     let keep = engine::kept_steps(&items, undo.as_deref());
     activitylog::write(&lab_id, "undo", "", &format!("Tenant-wide changes kept by choice: {}", if keep.is_empty() { "none".into() } else { keep.join(", ") }));
     let mark = mark_run(&state, &lab_id, "Dehydrate").await?;
+    let mark = once_off(Some(&app), mark, turn_threat_articles_off(&state, &lab_id)).await?;
     let progress = |message: String| {
         activitylog::write(&lab_id, "undo", "", &message);
         let _ = app.emit("dehydrate-progress", message);
@@ -313,20 +316,35 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
 pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     // An operation like the others: a run, a tenant setup and an update wait
     // for it, so nothing cuts it off after the registration is gone.
-    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the tenant setup of lab {lab_id}"))?;
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the tenant setup of lab {lab_id}")).await?;
     if let Some(why) = engine::setup_removal_blocker(&state.journal, &lab_id)? {
         return Err(why);
     }
     refuse_if_not_clean(&state.journal, &lab_id)?;
-    refuse_if_billing(&state, &lab_id).await?;
     let profile = state.profiles.get(&lab_id)?;
+    // Cancel (cancel_setup) ends the wait for the browser sign-in, as in Set up
+    // this tenant; pressed before that opens, it ends the removal there.
+    let cancel = CancellationToken::new();
+    state.setup_cancel.lock().await.replace(cancel.clone());
+    let billing = refuse_if_billing(&state, &lab_id).await;
+    if billing.is_err() || profile.client_id.is_empty() {
+        give_back(state.setup_cancel.lock().await, &cancel);
+    }
+    billing?;
     let mut kept = String::new();
     if !profile.client_id.is_empty() {
         let keep = state.profiles.client_ids_of_other_labs(&lab_id)?;
-        kept = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &CancellationToken::new(), |step| {
+        let removed = bootstrap::run(&profile.tenant, &[], Some(&profile.client_id), None, &keep, &cancel, |step| {
+            if step == bootstrap::SIGNED_IN {
+                if let Ok(slot) = state.setup_cancel.try_lock() {
+                    give_back(slot, &cancel);
+                }
+            }
             let _ = app.emit("setup-progress", step);
         })
-        .await
+        .await;
+        give_back(state.setup_cancel.lock().await, &cancel);
+        kept = removed
         // The setup's own words name setup buttons; this is the removal.
         .map_err(|e| bootstrap::removal_message(&e, None))?
         .kept;

@@ -81,8 +81,19 @@ pub(crate) fn save_ui_language(lang: &str) -> Result<(), String> {
     std::fs::write(&file, &lang).map_err(|e| format!("Could not save the language in {}: {e}", file.display()))
 }
 
+/// The language the window shows when none was chosen, as it says when it opens.
+static COMPUTER_LANGUAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The language the window shows.
+pub(crate) fn window_language() -> Option<String> {
+    saved_ui_language().or_else(|| COMPUTER_LANGUAGE.lock().ok()?.clone())
+}
+
 #[tauri::command]
-pub(crate) fn ui_language() -> Option<String> {
+pub(crate) fn ui_language(system: Option<String>) -> Option<String> {
+    if let Ok(mut language) = COMPUTER_LANGUAGE.lock() {
+        *language = system;
+    }
     saved_ui_language()
 }
 

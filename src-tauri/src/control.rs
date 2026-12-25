@@ -66,6 +66,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("perception-cost", "Perception's cost this month"),
     ("scenario-alerts", "Perception scenarios > Check the alerts: what the last set of signals raised so far"),
     ("exposure", "Perception scenarios > External attack surface (--action discover|set-aside|pen-test|protect|session, --host, --session, --yes)"),
+    ("threat-article", "The newest threat article (--yes starts Protect against a threat on it, billed)"),
     ("permissions", "Permissions added in later versions that the lab app was set up without"),
     ("sign-out", "Sign out"),
 ];

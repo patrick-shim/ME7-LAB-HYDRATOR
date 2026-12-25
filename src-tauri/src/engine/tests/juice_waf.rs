@@ -776,3 +776,16 @@ async fn dehydrate_handles_the_identitys_grant_and_the_agent_users_grant_alike()
     }
     assert_eq!(recorded_grants(&journal).len(), 2);
 }
+
+/// Before the first Hydrate every step waits for an earlier one: the price
+/// the person accepts is the chosen tier's all the same.
+#[tokio::test]
+async fn the_chosen_tiers_price_is_asked_about_before_the_first_run() {
+    let mut premium = waf_lab();
+    premium.options.juice_waf_tier = "premium".into();
+    let planned = plan(&premium, &FakeApi::lenient(), &Journal::in_memory().unwrap(), &steps::catalog()).await.unwrap();
+    let step = planned.iter().find(|p| p.info.id == juice_waf::STEP).unwrap();
+    assert!(matches!(&step.inspection, Inspection::Needed { changes } if changes[0].starts_with("Runs after") && changes[1].starts_with("Cost: about US$342")), "{:?}", step.inspection);
+    assert_eq!(step.info.est_monthly_usd, 342);
+    assert!(remaining_cost(&planned, &[]).contains(&(step.info.title.to_owned(), 342)), "{:?}", remaining_cost(&planned, &[]));
+}

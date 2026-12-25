@@ -137,7 +137,7 @@ describe("Connect", () => {
   // the page, out of sight: the page now says it next to the button.
   it("holds Sign in and Set up back while this window runs an operation on the lab, and says why there", () => {
     const here = page0(false, { label: "Hydrating lab abc123", here: true });
-    expect(here).toContain("is running on this lab with this window&#x27;s sign-in. Sign in can start when it ends.");
+    expect(here).toContain("is running in this window. Sign in and the choice of subscription wait until it ends.");
     expect(here).toMatch(/<button class="button primary"[^>]*disabled=""[^>]*>.*Sign in with Microsoft/);
     expect(here).toContain("Set up this tenant can start when it ends.");
     // A run elsewhere (the command line) holds back only the setup.

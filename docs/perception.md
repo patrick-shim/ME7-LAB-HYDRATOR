@@ -133,6 +133,20 @@ The panel **External attack surface** on the **Perception scenarios** page shows
 
 Buttons below the list run the discovery again, set aside what is not the lab's, and open the EASM inventory in the Azure portal. Cost: free for the first 30 days, then US$0.011 a day for each host, domain or address EASM confirms, about US$2 a month for this lab. **Save cost** and **Dehydrate** delete the workspace. The discovery repeats every week; a host it finds that Perception has not tested yet is pointed out above the list. The lab app needs Defender EASM's permissions, Microsoft Graph Perception.Manage.All, and Perception.Operate.All of the Security Copilot API: choose **Set up this tenant again** on Connect after updating to 1.0.52. On the command line: `options --easm on|off`, and `exposure [--action discover|set-aside|pen-test|protect|session]`.
 
+## New threat articles (lab option)
+
+Perception's **Protect against a threat** playbook takes a threat article Microsoft published, checks the tenant against it and proposes what to fix. The Defender portal offers automation rules for incident playbooks only, so nothing there starts this playbook when a new article comes out. This option does, while the app is open and you are signed in. It is off until you choose it, because each run is billed.
+
+A minute after you sign in, and then every hour, the app:
+
+1. Reads the newest article of the [Microsoft Security Blog's threat intelligence feed](https://www.microsoft.com/en-us/security/blog/topic/threat-intelligence/feed/). An article more than three days old is not news, and the look ends there.
+2. Reads Perception's sessions. The look ends when the playbook ran in the last 24 hours, or on this article before. A run you started yourself, or from another computer, counts too; one you started in the Defender portal on Microsoft's own copy of the article names it differently, so it counts for 24 hours only. The app also keeps its own last start on the lab's record. When the sessions cannot be read, it starts nothing.
+3. Starts the playbook on the article, as you, and says so at the top of the window with a link to the run. When Perception's answer to the start is lost, the window says that too: the run may be under way, and the app does not try again that day.
+
+Nothing is built in Azure for it, and it needs no permission beyond the ones the lab app has for the pen test. Perception runs a playbook only for a signed-in person, so it cannot run while the app is closed. The activity log keeps each run it started and each look that failed.
+
+Cost: Perception bills each run to its pay-as-you-go plan; **Perception cost this month** on **Lab overview** shows what they come to. To stop it, untick the option and save. **Save cost** and **Dehydrate** turn it off as well.
+
 ## Perception scenarios (lab option)
 
 Perception's playbooks need something to work on: an alert to triage, misconfigurations to prioritize, an attack path to close. A new lab has none. This option gives them a small, fixed scenario, so your team spends its time running and explaining the playbooks, not building a target. The playbooks themselves are Microsoft's and cannot be changed; the scenario was matched to the 13 playbooks a tenant lists under **Perception > Playbooks** in December 2026.
@@ -148,7 +162,7 @@ Once the scenario is built, its step on **Hydrate** opens on **What this lab giv
 | Playbook | Perception agents | What the lab gives it |
 | --- | --- | --- |
 | Triage alert, Investigate attack | Triage Agent; Attack Investigation Agent | The test phish: in Outlook, open it and choose **Report** > **Report phishing**, and 10 to 30 minutes later Defender for Office raises the alert "Email reported by user as malware or phish", the email alert Microsoft's phishing triage works on (where the Triage Agent picks up only email alerts, as in the tenant this was built with, it takes this one by itself). Expect the verdict **False Positive**: the message says it is a lab message and its link is harmless, and the agent's reasoning shows what it checked to decide that. Also the detection test's alert and incident on the lab VM, and the sample alerts: run the playbook on those yourself. With the [Active Directory option](#active-directory-and-defender-for-identity-lab-option), also the alerts Defender for Identity raises about the lab's domain |
-| Protect against a threat, Detect emerging threats, Extract threat intelligence | Threat Intelligence Agent, with Recon, Posture Prioritization and Detection Authoring Agents (Protect against a threat) and Detection Authoring Agent (Detect emerging threats) | Nothing needed: choose a recent article under Threat analytics |
+| Protect against a threat, Detect emerging threats, Extract threat intelligence | Threat Intelligence Agent, with Recon, Posture Prioritization and Detection Authoring Agents (Protect against a threat) and Detection Authoring Agent (Detect emerging threats) | Nothing needed: choose a recent article under Threat analytics. The [New threat articles option](#new-threat-articles-lab-option) starts Protect against a threat by itself |
 | Identify attack paths | Recon Agent | The subscription: the internet-exposed web server with a critically vulnerable library, whose identity reaches the key vault and the customer data. Allow up to 24 hours for the first agentless scan |
 | Plan for posture remediation, Reduce exposures risk | Posture Prioritization Agent; Risk Reduction Agent | The scenario's findings that are there to find (the page lists them), which Defender for Cloud shows as recommendations within a few hours. With the [Active Directory option](#active-directory-and-defender-for-identity-lab-option), also the weak spots of the lab's domain |
 | Reduce credential phishing risk | Identity Risk Reduction Agent | The lab's admin personas, which sign in with an access pass rather than phishing-resistant sign-in |

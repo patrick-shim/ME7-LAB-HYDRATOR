@@ -66,6 +66,7 @@ mod removal;
 mod runner;
 mod teardown;
 mod tenant_wide;
+pub mod threat_articles;
 mod undo;
 
 pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
@@ -230,6 +231,10 @@ pub struct LabOptions {
     /// scenarios page starts Perception's web playbooks on what it found (1.0.50).
     #[serde(default)]
     pub easm: bool,
+    /// Lab option: while the app is open, it starts Perception's Protect
+    /// against a threat by itself on a new threat article (1.0.60).
+    #[serde(default)]
+    pub threat_articles: bool,
     /// The default domain of a tenant that looks like a production one and in
     /// which you chose to go on (1.0.52). Empty: not asked, or not answered.
     #[serde(default)]

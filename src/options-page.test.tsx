@@ -25,4 +25,21 @@ describe("Lab options", () => {
     // A time that was chosen is kept, off and on again.
     expect(withVm(withVm({ ...options, shutdownTime: "2130" }, false), true).shutdownTime).toBe("2130");
   });
+
+  it("has new threat articles off until chosen, and says that each run is billed", () => {
+    const box = /<input type="checkbox"( checked="")?\/>Start Perception&#x27;s Protect against a threat by itself/;
+    expect(page({}).match(box)?.[1]).toBeUndefined();
+    expect(page({ threatArticles: true }).match(box)?.[1]).toBe(' checked=""');
+    expect(page({ threatArticles: true })).toContain("Perception bills each run it starts, up to one a day.");
+  });
+
+  it("takes no save while this window runs something, and says why", () => {
+    const html = renderToStaticMarkup(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "hydrate", label: "Hydrating lab abc123" }} onSaved={() => {}} onError={() => {}} />);
+    expect(html).toContain("Hydrating lab abc123 is running. You can save when it ends; what you changed here stays on this page.");
+    expect(html).toMatch(/<button class="button primary" type="submit" disabled="">/);
+    expect(page({})).toMatch(/<button class="button primary" type="submit">/);
+    // An update restarts the app: nothing changed here would stay.
+    const updating = renderToStaticMarkup(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "update", label: "Updating the app to 1.0.61" }} onSaved={() => {}} onError={() => {}} />);
+    expect(updating).toContain("Updating the app to 1.0.61 is running, and the app restarts when it ends. Change the options after that.");
+  });
 });

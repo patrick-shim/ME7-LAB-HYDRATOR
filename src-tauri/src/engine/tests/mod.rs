@@ -34,6 +34,7 @@ mod run;
 mod save_cost;
 mod secure_access;
 mod sources;
+mod threat_articles;
 mod undoing;
 mod vm_apps;
 mod weather_mcp;
@@ -72,6 +73,7 @@ fn lab() -> LabContext {
             perception_scenarios: false,
             identity: false,
             easm: false,
+            threat_articles: false,
         },
         other_labs: vec![],
     }

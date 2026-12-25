@@ -112,6 +112,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         "scenarios" => pages::scenarios(&state, lab_id()?)?,
         "identity" => pages::identity(&state, lab_id()?)?,
         "exposure" => pages::exposure(&state, &args, lab_id()?).await?,
+        "threat-article" => pages::threat_article(&state, &args, lab_id()?).await?,
         "scenario-alerts" => pages::scenario_alerts(&state, lab_id()?).await?,
         "perception-cost" => pages::perception_cost(&state, lab_id()?).await?,
         "licenses" if args.flag("lenders") => options::lenders(&state, lab_id()?).await?,
@@ -148,13 +149,14 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
 
 /// The window's button names, run here without the window: turns the command
 /// into the one that does it. Returns the scenario action, when it is one.
-fn as_engine_command(args: &mut Args) -> Result<Option<&'static str>, String> {
+pub(super) fn as_engine_command(args: &mut Args) -> Result<Option<&'static str>, String> {
     let mut scenario = None;
     match args.command.as_str() {
-        "retry" => {
+        // --step names one step for hydrate too, as it does through the window.
+        "hydrate" | "retry" => {
             args.command = "hydrate".into();
-            if let Some(step) = args.value("step").map(str::to_owned) {
-                args.values.insert("only".into(), step);
+            if let Some(steps) = args.value("only").or(args.value("step")).map(str::to_owned) {
+                args.values.insert("only".into(), steps);
             }
         }
         // Perception scenarios: that one step again, as the window's buttons do.
@@ -191,7 +193,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "portal", "prereqs", "queries", "readiness",
     "exposure", "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
     "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
-    "subscriptions", "sweep", "tenant-wide", "time-zones", "update", "vm", "vm-access",
+    "subscriptions", "sweep", "tenant-wide", "threat-article", "time-zones", "update", "vm", "vm-access",
 ];
 
 /// Commands that work without signing in to the lab (and some without --lab).

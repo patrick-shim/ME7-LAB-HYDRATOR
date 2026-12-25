@@ -222,16 +222,24 @@ where
                 (Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }, Vec::new())
             }
         };
+        // What its own read says it costs, also while it waits for another step.
+        let stated = planned_cost(&read);
         let inspection = match (blocked_dep, pending_dep, read) {
             (_, _, done @ Inspection::Done { .. }) => done,
             (Some(dep), _, _) => Inspection::Blocked { reason: format!("Waits for '{}'.", dep.info.title) },
             // An earlier step still has to run: this one is simply next in line,
             // never "your turn" and never an error yet.
-            (None, Some(dep), _) => {
+            (None, Some(dep), read) => {
                 if matches!(state, StepState::WaitingForUser | StepState::Failed) {
                     state = StepState::Pending;
                 }
-                Inspection::Needed { changes: vec![format!("Runs after '{}'", dep.info.title)] }
+                let mut changes = vec![format!("Runs after '{}'", dep.info.title)];
+                // The price for this tenant and these options is known already,
+                // and the run that builds the earlier step starts it too.
+                if let Inspection::Needed { changes: own } = read {
+                    changes.extend(own.into_iter().filter(|line| line.starts_with(COST)));
+                }
+                Inspection::Needed { changes }
             }
             (None, None, read) => read,
         };
@@ -271,7 +279,7 @@ where
         // The price shown beside the step is the one its plan states (the
         // scenario's server size decides it), else the one it was built at.
         let mut info = info;
-        if let Some(cost) = planned_cost(&inspection) {
+        if let Some(cost) = stated {
             info.est_monthly_usd = cost;
         } else if info.id == scenarios::CLOUD_STEP {
             if let Some(size) = journal.output(&lab.lab_id, scenarios::SIZE_KEY)? {
@@ -309,7 +317,8 @@ fn changed_check(lines: &[String]) -> String {
 }
 
 /// Steps still to build that cost money every month, as (title, US$):
-/// everything not done, except steps only waiting for another step. A plan
+/// everything not done, also a step that waits for a blocked one: the run
+/// looks again, and builds both when what was in the way is gone. A plan
 /// line "Cost: about US$<n> a month ..." gives the price for this tenant
 /// (the Perception scenario's server size); else the step's estimate.
 /// A step built before and only changed since (a role still to give, a new
@@ -323,18 +332,22 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
         .filter(|p| !p.message.starts_with(CHANGED) || planned_cost(&p.inspection).is_some())
         .filter(|p| match &p.inspection {
             Inspection::Done { .. } => false,
-            Inspection::Blocked { reason } => !reason.starts_with("Waits for"),
+            // Built before: it bills already.
+            Inspection::Blocked { .. } => p.state != StepState::Done,
             Inspection::Needed { .. } => true,
         })
         .map(|p| (p.info.title.to_owned(), planned_cost(&p.inspection).unwrap_or(p.info.est_monthly_usd)))
         .collect()
 }
 
+/// How the plan line that states a price opens.
+const COST: &str = r"Cost:";
+
 /// The monthly price a plan line states ("Cost: about US$75 a month…").
 fn planned_cost(inspection: &Inspection) -> Option<u32> {
     let Inspection::Needed { changes } = inspection else { return None };
     changes.iter().find_map(|c| {
-        let rest = c.strip_prefix("Cost:")?.trim_start().strip_prefix("about US$")?;
+        let rest = c.strip_prefix(COST)?.trim_start().strip_prefix("about US$")?;
         rest.split(|ch: char| !ch.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|_| rest.contains(" a month"))
     })
 }
