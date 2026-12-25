@@ -95,6 +95,18 @@ async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
     assert_eq!(view.hosts[1].waf.as_deref(), Some("Could not be read"), "an unread policy is not the same as no WAF");
 }
 
+/// One session Perception does not answer for does not hide the others.
+#[tokio::test(start_paused = true)]
+async fn the_sessions_read_in_time_show_when_another_is_not() {
+    let api = FakeApi::lenient();
+    let one = |id: &str, hours| json!({ "id": id, "displayName": "Run web pen test", "status": "failed", "createdDateTime": hours_ago(hours) });
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [one("s-2", 1), one("s-1", 2)] }));
+    api.expect(Method::Get, "sessions/s-2/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] }));
+    let view = exposure::view(&Silent(api, "sessions/s-1/"), &exposure_lab(), None).await;
+    assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-2");
+    assert!(view.perception_problem.as_deref().unwrap().contains("a run may be missing here"), "{:?}", view.perception_problem);
+}
+
 /// A newer session that could not be read may be the host's last run, and a
 /// done session whose agents could not be read may still work.
 #[tokio::test]

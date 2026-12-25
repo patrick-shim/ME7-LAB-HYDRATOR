@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at};
 
 /// Perception's playbooks the panel starts, by their unique names.
 pub const PEN_TEST: &str = "red-web-pentest";
@@ -197,7 +197,9 @@ fn host_list(options: &super::LabOptions, discovery: Option<&Discovery>) -> Vec<
         }
     }
     hosts.extend(targets::hosts(options).into_iter().map(|(target, host)| (host, target.id)));
-    for found in discovery.map(|d| d.hosts.as_slice()).unwrap_or_default() {
+    // The name EASM starts from is only a name: no web app answers at it.
+    let zone = targets::zone_name(options).filter(|_| targets::chosen(options));
+    for found in discovery.map(|d| d.hosts.as_slice()).unwrap_or_default().iter().filter(|h| Some(&h.name) != zone.as_ref()) {
         if !hosts.iter().any(|(h, _)| *h == found.name) {
             hosts.push((found.name.clone(), "found"));
         }
@@ -239,22 +241,27 @@ async fn recent_sessions(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
     Ok(sessions)
 }
 
-/// The newest session of each host, from Perception's recent sessions.
-async fn last_sessions(api: &dyn Api, hosts: &[String]) -> Result<Sessions, String> {
-    let sessions = recent_sessions(api).await?;
+/// The newest of `sessions` for each host. Waits PATIENCE at most: what it
+/// read until then still shows.
+async fn last_sessions(api: &dyn Api, sessions: Vec<Value>, hosts: &[String]) -> Sessions {
+    let until = tokio::time::Instant::now() + PATIENCE;
     // A few at a time, newest first, until every host has its session.
     let reads: Vec<_> = sessions.into_iter().map(|session| target(api, session)).collect();
     let mut read = futures_util::stream::iter(reads).buffered(4);
     let mut last = Sessions::default();
     while last.found.len() < hosts.len() {
-        let Some(next) = read.next().await else { break };
+        let Ok(next) = timeout_at(until, read.next()).await else {
+            last.incomplete = true;
+            break;
+        };
+        let Some(next) = next else { break };
         match next {
             Ok(Some((host, row))) if hosts.contains(&host) && !last.found.iter().any(|(h, _)| *h == host) => last.found.push((host, row)),
             Ok(_) => {}
             Err(_) => last.incomplete = true,
         }
     }
-    Ok(last)
+    last
 }
 
 /// The session as its agents left it, and whether it left a report. False
@@ -295,7 +302,8 @@ async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
 /// Everything the panel shows. Reads only.
 pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> ExposureView {
     let mut view = ExposureView { portal_url: easm::portal_url(lab), ..Default::default() };
-    // The host behind the WAF needs no answer from EASM, so read both at once.
+    // None of these needs the answer of another, so all are read at once:
+    // Perception alone can take 15 seconds to list its sessions.
     let easm = async {
         match easm::lab_endpoint(api, lab, endpoint).await? {
             Some(endpoint) => Ok::<_, String>((true, Some(easm::discovery(api, lab, &endpoint).await))),
@@ -303,7 +311,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         }
     };
     let waf = async { if lab.options.juice_waf { waf_summary(api, lab).await } else { None } };
-    let (easm, waf, built) = tokio::join!(timeout(PATIENCE, easm), waf, targets::built(api, lab));
+    let (easm, waf, built, sessions) = tokio::join!(timeout(PATIENCE, easm), waf, targets::built(api, lab), timeout(PATIENCE, recent_sessions(api)));
     let unread = |e: &str| Some(format!("Defender EASM could not be read: {e}"));
     match easm {
         Ok(Ok((made, discovery))) => {
@@ -330,15 +338,22 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
     // Only a record with a token is worth asking public DNS about.
     let mut asked: Vec<DnsRecord> = records.iter().filter(|r| !r.value.is_empty()).cloned().collect();
     let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
-    let (_, sessions) = tokio::join!(juice::look_up(&mut asked), timeout(PATIENCE, last_sessions(api, &names)));
+    let last = async {
+        match sessions {
+            Ok(Ok(sessions)) => Ok(last_sessions(api, sessions, &names).await),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err(NO_ANSWER.to_owned()),
+        }
+    };
+    let (_, last) = tokio::join!(juice::look_up(&mut asked), last);
     for record in records.iter_mut() {
         if let Some(seen) = asked.iter().find(|a| a.fqdn == record.fqdn) {
             *record = seen.clone();
         }
     }
     let unread = |e: &str| Some(format!("Perception's sessions could not be read: {e}"));
-    let runs = match sessions {
-        Ok(Ok(last)) => {
+    let runs = match last {
+        Ok(last) => {
             let reads: Vec<_> = last.found.into_iter().map(|(host, row)| details(api, host, row)).collect();
             let (runs, complete): (Vec<_>, Vec<bool>) = futures_util::future::join_all(reads).await.into_iter().unzip();
             if last.incomplete || complete.contains(&false) {
@@ -346,12 +361,8 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             }
             runs
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             view.perception_problem = unread(&e);
-            Vec::new()
-        }
-        Err(_) => {
-            view.perception_problem = unread(NO_ANSWER);
             Vec::new()
         }
     };

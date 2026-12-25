@@ -3585,6 +3585,8 @@
   "Not confirmed clean: {what} could not be checked. Check the items below and run this again.",
   "Not created yet",
   "Not done yet (checked {time}).",
+  "Not every host is found yet. EASM takes the next run from {time}: choose Run discovery again then, or leave it to the weekly run.",
+  "Not every host is found yet: choose Run discovery again",
   "Not everything in the last set went out.",
   "Not found yet",
   "Not in this lab",

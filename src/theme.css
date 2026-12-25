@@ -15,7 +15,9 @@
   --bg-grid: rgba(140, 172, 230, 0.055);
   --panel: #0f1d35;
   --panel-raised: #13243f;
-  --panel-glass: rgba(16, 30, 54, 0.78);
+  --topbar-bg: #0f1c33;
+  --selection-bg: #2b62b8;
+  --selection-text: #ffffff;
   --input: #0a172b;
   --line: #22385c;
   --line-soft: rgba(148, 178, 228, 0.13);
@@ -103,7 +105,9 @@
   --bg-grid: rgba(30, 70, 140, 0.06);
   --panel: #ffffff;
   --panel-raised: #f6f8fd;
-  --panel-glass: rgba(255, 255, 255, 0.86);
+  --topbar-bg: #fdfefe;
+  --selection-bg: #bcd6ff;
+  --selection-text: #0b1b33;
   --input: #ffffff;
   --line: #d6dfed;
   --line-soft: rgba(20, 50, 110, 0.09);

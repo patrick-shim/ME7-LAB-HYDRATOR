@@ -528,6 +528,8 @@
   "Not confirmed clean: {what} could not be checked. Check the items below and run this again.": "정리 완료를 확인하지 못했습니다. 점검하지 못한 항목: {what}. 아래 항목을 확인한 다음 다시 실행하세요.",
   "Not created yet": "아직 만들지 않음",
   "Not done yet (checked {time}).": "아직 완료되지 않았습니다({time} 점검).",
+  "Not every host is found yet. EASM takes the next run from {time}: choose Run discovery again then, or leave it to the weekly run.": "아직 모든 호스트를 찾지 못했습니다. EASM은 {time}부터 다음 검색을 받습니다. 그때 [검색 다시 실행]을 선택하거나 매주 자동 검색을 기다리세요.",
+  "Not every host is found yet: choose Run discovery again": "아직 모든 호스트를 찾지 못했습니다. [검색 다시 실행]을 선택하세요.",
   "Not everything in the last set went out.": "마지막 세트의 신호 중 일부가 전송되지 않았습니다.",
   "Not found yet": "아직 찾지 못함",
   "Not in this lab": "이 랩에 없음",

@@ -51,7 +51,17 @@ function discoveryText(view: ExposureView): { value: string; note: string } {
   const d = view.discovery;
   if (!view.workspace) return { value: t("Not set up"), note: t("Continue hydrating makes it") };
   if (!d || !d.state) return { value: t("Not run yet"), note: t("Runs weekly once started") };
-  if (d.state === "completed") return { value: when(d.completed) || t("Done"), note: t("Runs again every week") };
+  if (d.state === "completed") {
+    // EASM takes one run in 12 hours.
+    const missing = view.hosts.some(h => !h.seen && h.origin !== "found" && !h.stopped);
+    const next = new Date(new Date(d.submitted).getTime() + 12 * 3600_000);
+    const early = missing && next.getTime() > Date.now();
+    return {
+      value: when(d.completed) || t("Done"),
+      note: early ? t("Not every host is found yet. EASM takes the next run from {time}: choose Run discovery again then, or leave it to the weekly run.", { time: when(next.toISOString()) })
+        : missing ? t("Not every host is found yet: choose Run discovery again") : t("Runs again every week"),
+    };
+  }
   if (d.state === "failed") return { value: t("Did not finish"), note: t("Choose Run discovery again") };
   return { value: t("Running"), note: t("Can take a few hours") };
 }

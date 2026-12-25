@@ -528,6 +528,8 @@
   "Not confirmed clean: {what} could not be checked. Check the items below and run this again.": "撤去完了を確認できません: {what} をチェックできませんでした。下の項目を確認して、もう一度実行してください。",
   "Not created yet": "未作成",
   "Not done yet (checked {time}).": "まだ完了していません ({time} にチェック)。",
+  "Not every host is found yet. EASM takes the next run from {time}: choose Run discovery again then, or leave it to the weekly run.": "まだすべてのホストは見つかっていません。EASM は {time} から次の検出を受け付けます。その時に [検出を再実行] を選択するか、毎週の自動検出をお待ちください。",
+  "Not every host is found yet: choose Run discovery again": "まだすべてのホストは見つかっていません。[検出を再実行] を選択してください。",
   "Not everything in the last set went out.": "前回のセットのシグナルの一部が送信されませんでした。",
   "Not found yet": "まだ見つかりません",
   "Not in this lab": "このラボでは利用不可",
